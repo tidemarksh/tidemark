@@ -92,15 +92,27 @@ describe("kernel boot and disks from URLs", () => {
   const kernelBoot = { kernel: "/guest/vmlinuz", initrd: "", cmdline: "console=ttyS0" };
 
   it("is something to boot", () => {
-    expect(validateVmConfig({ ...newVmConfig("v", "k"), kernelBoot }, { otherNames: [] }).errors).toEqual([]);
+    expect(
+      validateVmConfig({ ...newVmConfig("v", "k"), kernelBoot, memoryMib: 1024 }, { otherNames: [] }).errors,
+    ).toEqual([]);
+  });
+
+  it("is limited to the memory the engine holds", () => {
+    const machine = (memoryMib: number) => ({ ...newVmConfig("v", "k"), kernelBoot, memoryMib });
+    expect(validateVmConfig(machine(2047), { otherNames: [] }).errors).toEqual([]);
+    expect(validateVmConfig(machine(2048), { otherNames: [] }).errors).toHaveLength(1);
   });
 
   it("needs URLs", () => {
-    const bad = { ...newVmConfig("v", "k"), kernelBoot: { ...kernelBoot, kernel: "", initrd: "not a url" } };
+    const bad = {
+      ...newVmConfig("v", "k"),
+      memoryMib: 1024,
+      kernelBoot: { ...kernelBoot, kernel: "", initrd: "not a url" },
+    };
     expect(validateVmConfig(bad, { otherNames: [] }).errors).toHaveLength(2);
-    const disk = { ...newVmConfig("v", "d"), kernelBoot, diskUrls: ["ftp://example.com/disk.raw"] };
+    const disk = { ...newVmConfig("v", "d"), memoryMib: 1024, kernelBoot, diskUrls: ["ftp://example.com/disk.raw"] };
     expect(validateVmConfig(disk, { otherNames: [] }).errors).toHaveLength(1);
-    const good = { ...newVmConfig("v", "d"), kernelBoot, diskUrls: ["https://example.com/disk.raw"] };
+    const good = { ...newVmConfig("v", "d"), memoryMib: 1024, kernelBoot, diskUrls: ["https://example.com/disk.raw"] };
     expect(validateVmConfig(good, { otherNames: [] }).errors).toEqual([]);
   });
 });

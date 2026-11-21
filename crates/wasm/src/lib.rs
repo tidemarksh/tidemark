@@ -214,6 +214,10 @@ pub extern "C" fn tm_alloc(len: usize) -> *mut u8 {
 /// The room for the engine's own data, below the guest's RAM.
 const ARENA: u64 = 512 << 20;
 
+/// The most guest RAM the module holds: the RAM is one allocation in the 32-bit linear memory, and an allocation is
+/// smaller than 2 GiB there.
+const MAX_RAM_MIB: u32 = 2047;
+
 /// Build the machine with `cpus` processors, `ram_mib` MiB of RAM and (if `disk_bytes` > 0) a disk of that size
 /// read through `host_disk_read`, and load a Linux kernel. Returns 0, or -1 with the reason logged.
 ///
@@ -237,6 +241,12 @@ pub unsafe extern "C" fn tm_boot(
         let initrd = std::slice::from_raw_parts(initrd, initrd_len);
         let cmdline =
             String::from_utf8_lossy(std::slice::from_raw_parts(cmdline, cmdline_len)).into_owned();
+        if ram_mib > MAX_RAM_MIB {
+            log(&format!(
+                "boot: {ram_mib} MiB of memory asked for; this engine holds at most {MAX_RAM_MIB} MiB"
+            ));
+            return -1;
+        }
         let ram = (ram_mib as u64) << 20;
         let cpus = cpus.max(1) as usize;
         let regions = vec![tm_memory::Region {

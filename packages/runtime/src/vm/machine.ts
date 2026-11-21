@@ -2,7 +2,7 @@
 // shared memory. It boots a Linux kernel directly (`KernelBoot`); its console is the serial port. There is no
 // screen, keyboard or mouse yet, and pausing, suspending and the ACPI power button are not implemented.
 
-import type { VmConfig } from "../config.ts";
+import { LIMITS, type VmConfig } from "../config.ts";
 import {
   FakeMachine,
   type Machine,
@@ -92,6 +92,13 @@ export class VmMachine implements Machine {
     const boot = this.config.kernelBoot;
     if (boot === null) {
       this.log("This machine boots through the firmware, which is not implemented yet: boot a kernel directly.");
+      this.setState("error");
+      return;
+    }
+    if (this.config.memoryMib > LIMITS.maxRunnableMemoryMib) {
+      this.log(
+        `The machine has ${this.config.memoryMib} MiB of memory; it can have at most ${LIMITS.maxRunnableMemoryMib} MiB for now.`,
+      );
       this.setState("error");
       return;
     }
