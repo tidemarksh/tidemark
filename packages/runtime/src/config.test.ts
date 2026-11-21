@@ -97,12 +97,6 @@ describe("kernel boot and disks from URLs", () => {
     ).toEqual([]);
   });
 
-  it("is limited to the memory the engine holds", () => {
-    const machine = (memoryMib: number) => ({ ...newVmConfig("v", "k"), kernelBoot, memoryMib });
-    expect(validateVmConfig(machine(2047), { otherNames: [] }).errors).toEqual([]);
-    expect(validateVmConfig(machine(2048), { otherNames: [] }).errors).toHaveLength(1);
-  });
-
   it("needs URLs", () => {
     const bad = {
       ...newVmConfig("v", "k"),

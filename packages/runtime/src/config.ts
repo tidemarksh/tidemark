@@ -67,12 +67,8 @@ export const LIMITS = {
   maxCpus: 64,
   minMemoryMib: 64,
   maxNics: 8,
+  // The engine will narrow this to what the browser and the engine can hold; that limit is not known yet.
   maxMemoryMib: 65536,
-  /**
-   * The most memory a machine that runs now can have: the engine keeps the guest's RAM as one allocation in its 32-bit
-   * wasm memory, and an allocation is smaller than 2 GiB there (`MAX_RAM_MIB` in crates/wasm).
-   */
-  maxRunnableMemoryMib: 2047,
 } as const;
 
 /** Installers commonly need this much memory to unpack their initial RAM disk. */
@@ -156,11 +152,6 @@ export function validateVmConfig(config: VmConfig, context: ValidationContext): 
   });
   if (config.kernelBoot !== null) {
     const boot = config.kernelBoot;
-    if (Number.isInteger(memory) && memory > LIMITS.maxRunnableMemoryMib) {
-      errors.push(
-        `A machine that boots a kernel directly can have at most ${LIMITS.maxRunnableMemoryMib} MiB of memory for now.`,
-      );
-    }
     if (!isUrl(boot.kernel)) errors.push("Give the kernel's URL.");
     if (boot.initrd.trim() !== "" && !isUrl(boot.initrd))
       errors.push(`The initial RAM disk's URL is not a URL: "${boot.initrd}".`);
