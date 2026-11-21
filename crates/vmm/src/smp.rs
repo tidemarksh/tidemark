@@ -191,17 +191,19 @@ impl Smp {
                 Exit::Stopped => {}
                 Exit::Halted => {
                     if vcpu.state().rflags & rflags::IF == 0 {
-                        // nothing wakes it; the machine goes on unless no processor is left
+                        // only an INIT or a startup IPI from another processor wakes it (firmware parks the other
+                        // processors that way); the machine ends when no processor is left to send one
                         let dead = self.dead.fetch_or(1 << k, SeqCst) | 1 << k;
                         if dead.count_ones() as usize == self.cpus {
                             self.finish(End::Dead {
                                 rip: vcpu.state().rip,
                             });
                         }
-                        while !self.stopped() {
+                        while !self.stopped() && !self.start[k].load(SeqCst) {
                             self.sleep(k, MAX_IDLE);
                         }
-                        break;
+                        self.dead.fetch_and(!(1 << k), SeqCst);
+                        continue;
                     }
                     // its own timer, then sleep until an interrupt is raised for it or the timer is due
                     let wait = {

@@ -9,6 +9,8 @@ export const CTL = {
   INPUT_TAIL: 3,
   /** a word the device thread sleeps on between its looks at the devices */
   TICK: 4,
+  /** set to 1 by the page: the ACPI power button is pressed (the device thread takes it) */
+  POWER_BUTTON: 5,
   WORDS: 8,
 } as const;
 
@@ -28,6 +30,8 @@ export interface Common {
   /** the store of built modules: outside the VM's memory, shared by all threads */
   store: SharedArrayBuffer[];
   disk: DiskStart | null;
+  /** the firmware's variable store: a file of the machine, kept by the files thread */
+  vars: { path: string[] } | null;
   ctl: SharedArrayBuffer;
   input: SharedArrayBuffer;
 }
@@ -37,6 +41,9 @@ export interface FirstStart extends Common {
   role: "first";
   cpus: number;
   wasm: Uint8Array;
+  /** the firmware's code and its variable store as it is now (both empty: a kernel is started directly) */
+  firmware: Uint8Array;
+  firmwareVars: Uint8Array;
   kernel: Uint8Array;
   initrd: Uint8Array;
   cmdline: string;
@@ -63,7 +70,7 @@ export type VmMessage =
   | { type: "console"; bytes: Uint8Array }
   | { type: "log"; text: string }
   /** from the first thread, once the machine is built: start the other threads, one room each (the other
-   *  processors', then the device thread's, then the disk thread's if there is a disk) */
+   *  processors', then the device thread's, then the files thread's if there is a disk or firmware) */
   | { type: "threads"; module: WebAssembly.Module; memory: WebAssembly.Memory; rooms: ThreadRoom[] }
   | { type: "ended"; code: number }
   /** from the disk thread: the disk image is flushed and closed */

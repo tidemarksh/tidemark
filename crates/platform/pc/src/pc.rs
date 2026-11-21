@@ -383,15 +383,15 @@ impl Platform for Pc {
         if let Some((bus, dev, func, reg)) = self.ecam(pa) {
             return self.cfg_read_sized(bus, dev, func, reg, size.min(4)) as u64;
         }
-        if let Some(f) = &self.flash {
-            if f.contains(pa) {
-                return f.read(pa, size);
-            }
+        if let Some(f) = &self.flash
+            && f.contains(pa)
+        {
+            return f.read(pa, size);
         }
-        if let Some(b) = &mut self.blk {
-            if let Some(v) = b.mmio_read(pa, size) {
-                return v;
-            }
+        if let Some(b) = &mut self.blk
+            && let Some(v) = b.mmio_read(pa, size)
+        {
+            return v;
         }
         u64::MAX >> (64 - 8 * size)
     }
@@ -419,22 +419,22 @@ impl Platform for Pc {
             self.cfg_write(bus, dev, func, reg, size.min(4), v as u32);
             return;
         }
-        if let Some(f) = &mut self.flash {
-            if f.contains(pa) {
-                f.write(pa, size, v);
-                return;
-            }
+        if let Some(f) = &mut self.flash
+            && f.contains(pa)
+        {
+            f.write(pa, size, v);
+            return;
         }
         if let Some(b) = &mut self.blk {
             b.mmio_write(pa, size, v, &mut self.lapic);
         }
     }
     fn io_in(&mut self, port: u16, size: u32) -> u32 {
-        if let Some(pm) = self.lpc.pm_base() {
-            if (pm..pm + PM_SIZE).contains(&port) {
-                self.tick();
-                return self.pm.read(port - pm, size, self.now);
-            }
+        if let Some(pm) = self.lpc.pm_base()
+            && (pm..pm + PM_SIZE).contains(&port)
+        {
+            self.tick();
+            return self.pm.read(port - pm, size, self.now);
         }
         let byte = |v: u8| v as u32;
         match port {
@@ -484,14 +484,14 @@ impl Platform for Pc {
         }
     }
     fn io_out(&mut self, port: u16, size: u32, v: u32) {
-        if let Some(pm) = self.lpc.pm_base() {
-            if (pm..pm + PM_SIZE).contains(&port) {
-                if self.pm.write(port - pm, size, v) == Some(PmRequest::PowerOff) {
-                    self.power = Some(PowerRequest::Off);
-                }
-                self.update_irqs();
-                return;
+        if let Some(pm) = self.lpc.pm_base()
+            && (pm..pm + PM_SIZE).contains(&port)
+        {
+            if self.pm.write(port - pm, size, v) == Some(PmRequest::PowerOff) {
+                self.power = Some(PowerRequest::Off);
             }
+            self.update_irqs();
+            return;
         }
         match port {
             COM1..=0x3ff => {

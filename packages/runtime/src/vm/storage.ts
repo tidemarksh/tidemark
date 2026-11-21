@@ -29,9 +29,9 @@ export function storageImports(
   bytes: (ptr: number, len: number) => Uint8Array,
   onError: (error: unknown) => void,
 ) {
-  const whole = (did: string, done: number, len: number, offset: number): boolean => {
+  const whole = (k: number, did: string, done: number, len: number, offset: number): boolean => {
     if (done === len) return true;
-    onError(new Error(`${did} ${done} of ${len} bytes at ${offset} (the file has ${files[0]?.getSize()} bytes)`));
+    onError(new Error(`${did} ${done} of ${len} bytes at ${offset} (the file has ${files[k]?.getSize()} bytes)`));
     return false;
   };
   const attempt = (work: () => boolean): number => {
@@ -53,9 +53,9 @@ export function storageImports(
     },
     // (the handle reads into and writes from the shared memory directly)
     host_storage_read: (k: number, offset: number, ptr: number, len: number) =>
-      attempt(() => whole("read", files[k].read(bytes(ptr, len), { at: offset }), len, offset)),
+      attempt(() => whole(k, "read", files[k].read(bytes(ptr, len), { at: offset }), len, offset)),
     host_storage_write: (k: number, offset: number, ptr: number, len: number) =>
-      attempt(() => whole("wrote", files[k].write(bytes(ptr, len), { at: offset }), len, offset)),
+      attempt(() => whole(k, "wrote", files[k].write(bytes(ptr, len), { at: offset }), len, offset)),
     host_storage_set_size: (k: number, size: number) =>
       attempt(() => {
         files[k].truncate(size);

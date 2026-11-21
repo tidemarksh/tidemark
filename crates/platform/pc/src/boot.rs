@@ -68,7 +68,7 @@ pub fn load_linux(
     let align = u32_at(kernel, 0x230) as u64;
     let init_size = u32_at(kernel, 0x260) as u64;
     let pref = u64_at(kernel, 0x258);
-    let load = if pref != 0 && pref % align.max(1) == 0 {
+    let load = if pref != 0 && pref.is_multiple_of(align.max(1)) {
         pref
     } else {
         0x100_0000

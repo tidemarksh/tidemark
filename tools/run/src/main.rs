@@ -93,6 +93,8 @@ struct Interp {
     st: ArchState,
     kick: Arc<InterpKick>,
     steps: Arc<AtomicU64>,
+    /// where this processor is (linear address of the instruction), for `TM_WHERE`
+    at: Arc<Vec<AtomicU64>>,
 }
 
 impl Vcpu for Interp {
@@ -113,25 +115,27 @@ impl Vcpu for Interp {
             // (interrupts are looked for when a kick says so, and every 64 instructions: the processor's own timer
             // and the 8259s raise them without a kick)
             let look = self.kick.interrupt.swap(false, SeqCst)
-                || n % 64 == 0
+                || n.is_multiple_of(64)
                 || self.st.activity == Activity::Halted;
-            if look && self.st.rflags & rflags::IF != 0 && !self.st.interrupt_shadow {
-                if let Some(v) = machine.pending_interrupt() {
-                    machine.acknowledge_interrupt(v);
-                    let mut wm = WalkMem {
-                        mem: &self.mem,
-                        platform: machine,
-                    };
-                    match deliver_interrupt(&mut self.st, &mut wm, v, &mut fx) {
-                        Step::Shutdown => return Exit::Shutdown,
-                        Step::Unsupported(what) => {
-                            return Exit::Unsupported {
-                                rip: self.st.rip,
-                                what,
-                            };
-                        }
-                        _ => {}
+            if look
+                && self.st.rflags & rflags::IF != 0
+                && !self.st.interrupt_shadow
+                && let Some(v) = machine.pending_interrupt()
+            {
+                machine.acknowledge_interrupt(v);
+                let mut wm = WalkMem {
+                    mem: &self.mem,
+                    platform: machine,
+                };
+                match deliver_interrupt(&mut self.st, &mut wm, v, &mut fx) {
+                    Step::Shutdown => return Exit::Shutdown,
+                    Step::Unsupported(what) => {
+                        return Exit::Unsupported {
+                            rip: self.st.rip,
+                            what,
+                        };
                     }
+                    _ => {}
                 }
             }
             if self.st.activity == Activity::Halted || self.st.activity == Activity::WaitForSipi {
@@ -145,6 +149,10 @@ impl Vcpu for Interp {
             let r = step(&mut self.st, &mut wm, &mut fx);
             fx.clear();
             n += 1;
+            if n.is_multiple_of(65536) {
+                let cs = &self.st.seg[tm_isa_x86_64::arch::seg::CS];
+                self.at[self.id.0 as usize].store(cs.base.wrapping_add(self.st.rip), SeqCst);
+            }
             match r {
                 Step::Done | Step::Halted => {}
                 Step::Shutdown => return Exit::Shutdown,
@@ -168,8 +176,15 @@ impl Vcpu for Interp {
     }
 }
 
-fn vcpu(k: usize, mem: &PhysMem, st: ArchState, steps: &Arc<AtomicU64>) -> Interp {
+fn vcpu(
+    k: usize,
+    mem: &PhysMem,
+    st: ArchState,
+    steps: &Arc<AtomicU64>,
+    at: &Arc<Vec<AtomicU64>>,
+) -> Interp {
     Interp {
+        at: at.clone(),
         id: VcpuId(k as u32),
         mem: mem.clone(),
         st,
@@ -279,18 +294,33 @@ fn main() {
     };
     let smp = Arc::new(Smp::new(pc, a.cpus));
     let steps = Arc::new(AtomicU64::new(0));
+    let at: Arc<Vec<AtomicU64>> = Arc::new((0..a.cpus).map(|_| AtomicU64::new(0)).collect());
     let t0 = Instant::now();
     std::thread::scope(|s| {
         for k in 1..a.cpus {
-            let (smp, mem, steps) = (smp.clone(), mem.clone(), steps.clone());
-            s.spawn(move || smp.run_ap(k, |st| vcpu(k, &mem, st, &steps)));
+            let (smp, mem, steps, at) = (smp.clone(), mem.clone(), steps.clone(), at.clone());
+            s.spawn(move || smp.run_ap(k, |st| vcpu(k, &mem, st, &steps, &at)));
         }
         {
-            let smp = smp.clone();
+            let (smp, at) = (smp.clone(), at.clone());
+            let show = std::env::var_os("TM_WHERE").is_some();
             s.spawn(move || {
+                let mut shown = Instant::now();
                 while !smp.stopped() {
                     smp.poll();
                     std::thread::sleep(Duration::from_millis(1));
+                    if show && shown.elapsed() >= Duration::from_secs(5) {
+                        shown = Instant::now();
+                        let w: Vec<String> = at
+                            .iter()
+                            .map(|a| format!("{:#x}", a.load(SeqCst)))
+                            .collect();
+                        eprintln!(
+                            "[where] {:.0} s: {}",
+                            t0.elapsed().as_secs_f64(),
+                            w.join(" ")
+                        );
+                    }
                     if a.seconds > 0 && t0.elapsed().as_secs() >= a.seconds {
                         smp.finish(End::Interrupted);
                     }
@@ -300,14 +330,15 @@ fn main() {
         if let Some(mut q) = disk_file {
             let (smp, mem, signal) = (smp.clone(), mem.clone(), signal.clone());
             s.spawn(move || {
-                let r =
-                    tm_vmm::disk::serve(&smp, &mem, &mut q, &signal, |e| eprintln!("[disk] {e}"));
+                let r = tm_vmm::disk::serve(&smp, &mem, Some(&mut q), None, &signal, |e| {
+                    eprintln!("[disk] {e}")
+                });
                 if let Err(e) = r {
                     eprintln!("[disk] the last flush failed: {e}");
                 }
             });
         }
-        let mut v = vcpu(0, &mem, first, &steps);
+        let mut v = vcpu(0, &mem, first, &steps, &at);
         smp.run(0, &mut v);
         let st = v.state();
         eprintln!(
@@ -320,16 +351,16 @@ fn main() {
             smp.pc().unknown_ports
         );
     });
-    if let Some(p) = &a.vars {
-        if let Some(f) = &mut smp.pc().flash {
-            let dirty = f.take_dirty();
-            if !dirty.is_empty() {
-                let mut v = std::fs::read(p).unwrap();
-                for (at, bytes) in dirty {
-                    v[at..at + bytes.len()].copy_from_slice(&bytes);
-                }
-                std::fs::write(p, v).unwrap();
+    if let Some(p) = &a.vars
+        && let Some(f) = &mut smp.pc().flash
+    {
+        let dirty = f.take_dirty();
+        if !dirty.is_empty() {
+            let mut v = std::fs::read(p).unwrap();
+            for (at, bytes) in dirty {
+                v[at..at + bytes.len()].copy_from_slice(&bytes);
             }
+            std::fs::write(p, v).unwrap();
         }
     }
 }

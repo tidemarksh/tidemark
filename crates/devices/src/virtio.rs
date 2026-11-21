@@ -64,6 +64,18 @@ struct Queue {
     used_idx: u16,
 }
 
+impl Queue {
+    /// After a reset: the size is the largest the device has (a driver may write a smaller one, or keep it, as
+    /// EDK2's does), no interrupt vector.
+    fn new() -> Queue {
+        Queue {
+            size: QSIZE_MAX,
+            msix: 0xffff,
+            ..Default::default()
+        }
+    }
+}
+
 pub struct VirtioBlk {
     cfg: [u8; 256],
     bar: u64,
@@ -157,10 +169,7 @@ impl VirtioBlk {
             status: 0,
             config_msix: 0xffff,
             qsel: 0,
-            q: Queue {
-                msix: 0xffff,
-                ..Default::default()
-            },
+            q: Queue::new(),
             isr: 0,
             msix: [[0, 0, 0, 1]; NVEC],
             signal,
@@ -285,7 +294,7 @@ impl VirtioBlk {
                 b[0x15] = 0;
                 put16(&mut b, 0x16, self.qsel);
                 if self.qsel == 0 {
-                    put16(&mut b, 0x18, if q.size == 0 { QSIZE_MAX } else { q.size });
+                    put16(&mut b, 0x18, q.size);
                     put16(&mut b, 0x1a, q.msix);
                     put16(&mut b, 0x1c, q.enable);
                     put16(&mut b, 0x1e, 0);
@@ -429,10 +438,7 @@ impl VirtioBlk {
         self.dev_feat_sel = 0;
         self.drv_feat_sel = 0;
         self.config_msix = 0xffff;
-        self.q = Queue {
-            msix: 0xffff,
-            ..Default::default()
-        };
+        self.q = Queue::new();
         self.isr = 0;
         self.generation += 1;
     }
@@ -676,4 +682,89 @@ pub fn execute(req: &Request, mmu: &PhysMem, disk: &mut dyn Disk) -> (Done, Opti
 /// A request with no room for its status byte is not run.
 fn got_header(req: &Request) -> bool {
     req.status_addr != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoMsi;
+    impl Msi for NoMsi {
+        fn msi(&mut self, _: u32, _: u32) {}
+    }
+
+    /// A driver that keeps the queue's size as the device gives it (EDK2's virtio 1.0 driver does: it only reads
+    /// it), and polls the used ring: its read is taken and completed.
+    #[test]
+    fn a_driver_that_keeps_the_queue_size() {
+        let mem = PhysMem::flat(1 << 20);
+        let mut d = VirtioBlk::new(1 << 20, Arc::new(Signal::default()));
+        d.cfg_write(0x10, 4, 0xc000_0000);
+        d.cfg_write(0x04, 2, 0x06);
+        let bar = d.bar;
+        let w = |d: &mut VirtioBlk, off: u64, size: u32, v: u64| {
+            assert!(d.mmio_write(bar + off, size, v, &mut NoMsi))
+        };
+        w(&mut d, 0x14, 1, 1 | 2);
+        w(&mut d, 0x08, 4, 1);
+        w(&mut d, 0x0c, 4, 1);
+        w(&mut d, 0x14, 1, 1 | 2 | 8);
+        w(&mut d, 0x16, 2, 0);
+        assert_eq!(d.mmio_read(bar + 0x18, 2), Some(QSIZE_MAX as u64));
+        let (desc, avail, used) = (0x1000u64, 0x2000u64, 0x3000u64);
+        for (off, a) in [(0x20, desc), (0x28, avail), (0x30, used)] {
+            w(&mut d, off, 4, a);
+            w(&mut d, off + 4, 4, 0);
+        }
+        w(&mut d, 0x1c, 2, 1);
+        w(&mut d, 0x14, 1, 1 | 2 | 8 | 4);
+        // a read of sector 0: header at 0x4000, 512 bytes at 0x5000, status at 0x6000
+        let put = |at: u64, b: &[u8]| mem.write(at, b).unwrap();
+        let descriptor = |a: u64, l: u32, flags: u16, next: u16| {
+            let mut b = [0u8; 16];
+            b[..8].copy_from_slice(&a.to_le_bytes());
+            b[8..12].copy_from_slice(&l.to_le_bytes());
+            b[12..14].copy_from_slice(&flags.to_le_bytes());
+            b[14..16].copy_from_slice(&next.to_le_bytes());
+            b
+        };
+        put(0x4000, &[0; 16]);
+        put(desc, &descriptor(0x4000, 16, 1, 1));
+        put(desc + 16, &descriptor(0x5000, 512, 1 | 2, 2));
+        put(desc + 32, &descriptor(0x6000, 1, 2, 0));
+        put(avail + 4, &0u16.to_le_bytes());
+        put(avail + 2, &1u16.to_le_bytes());
+        put(0x6000, &[0xff]);
+        let reqs = d.take_requests(&mem);
+        assert_eq!(reqs.len(), 1);
+        struct Zero;
+        impl Disk for Zero {
+            fn read(&mut self, _: u64, buf: &mut [u8]) -> io::Result<()> {
+                buf.fill(0x5a);
+                Ok(())
+            }
+            fn write(&mut self, _: u64, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            fn write_zeroes(&mut self, _: u64, _: u64, _: bool) -> io::Result<()> {
+                Ok(())
+            }
+            fn discard(&mut self, _: u64, _: u64) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (done, failure) = execute(&reqs[0], &mem, &mut Zero);
+        assert!(failure.is_none());
+        d.complete(&mem, &[done], &mut NoMsi);
+        let mut b = [0u8; 2];
+        mem.read(used + 2, &mut b).unwrap();
+        assert_eq!(u16::from_le_bytes(b), 1, "the used ring moved");
+        mem.read(0x6000, &mut b[..1]).unwrap();
+        assert_eq!(b[0], S_OK);
+        mem.read(0x5000, &mut b).unwrap();
+        assert_eq!(b, [0x5a, 0x5a]);
+    }
 }

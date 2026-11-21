@@ -8,3 +8,5 @@ node_modules/
 
 # Session exports of the coding tool
 /dsh-tui-export-*.md
+# The UEFI firmware, built by `cargo xtask firmware`
+/packages/webui/public/firmware/

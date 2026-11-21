@@ -13,4 +13,10 @@ rustc_apfloat = "0.2.3"
 
 [dev-dependencies]
 # (an assembler for the tests' small programs; the library itself only decodes)
-iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "fast_fmt", "code_asm"] }
+iced-x86 = { version = "1.21", default-features = false, features = [
+  "std",
+  "decoder",
+  "instr_info",
+  "fast_fmt",
+  "code_asm",
+] }

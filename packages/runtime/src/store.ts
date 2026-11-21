@@ -233,6 +233,23 @@ export class VmStore {
     return summaries.sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  /** Where a file of a machine is, under the storage's root (for a worker that opens the file itself). */
+  vmFilePath(id: string, name: string): string[] {
+    return [VMS, id, name];
+  }
+
+  /** A file of a machine (its UEFI variables), if it has one. */
+  async readVmFile(id: string, name: string): Promise<Blob | undefined> {
+    const directory = await (await this.vmsDirectory()).directory(id);
+    return directory?.read(name);
+  }
+
+  async writeVmFile(id: string, name: string, data: Uint8Array): Promise<void> {
+    const directory = await (await this.vmsDirectory()).directory(id);
+    if (directory === undefined) throw new StoreError(`There is no machine ${id}.`);
+    await directory.write(name, new Blob([data as BlobPart]));
+  }
+
   /** Where an image's bytes are, under the storage's root (for a worker that opens the file itself). */
   imageDataPath(id: string): string[] {
     return [IMAGES, id, DATA];

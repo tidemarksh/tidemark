@@ -512,6 +512,12 @@ impl Ioapic {
     }
 }
 
+impl Default for Ioapic {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod init_sipi_tests {
     use super::*;

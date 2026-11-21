@@ -269,7 +269,7 @@ impl Pm {
             let b = (v >> (8 * k)) as u8;
             let at = off + k;
             match at {
-                0x00..=0x01 => self.sts &= !((b as u16) << (8 * (at - 0x00))),
+                0x00..=0x01 => self.sts &= !((b as u16) << (8 * at)),
                 0x02..=0x03 => {
                     let sh = 8 * (at - 0x02);
                     self.en = (self.en & !(0xff << sh)) | ((b as u16) << sh);

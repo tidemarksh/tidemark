@@ -28,13 +28,16 @@ const INITIAL_PAGES = 1024;
 
 scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   const start = event.data;
-  // the disk thread holds the disk image's file
+  // the files thread holds the disk image (storage 0) and the firmware's variable store (storage 1)
   const files: SyncAccessHandle[] = [];
-  if (start.role === "disk" && start.disk !== null) {
-    try {
-      files.push(await openSyncHandle(start.disk.path));
-    } catch (error) {
-      post({ type: "log", text: `disk: the image's file cannot be opened: ${String(error)}` });
+  if (start.role === "disk") {
+    for (const [k, file] of [start.disk, start.vars].entries()) {
+      if (file === null) continue;
+      try {
+        files[k] = await openSyncHandle(file.path);
+      } catch (error) {
+        post({ type: "log", text: `disk: a file of the machine cannot be opened: ${String(error)}` });
+      }
     }
   }
   const ctl = new Int32Array(start.ctl);
@@ -136,14 +139,16 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   };
 
   if (start.role === "devices") {
-    // timers and the console, every millisecond; a stop asked for by the page is passed on
-    while (x.tm_poll(Atomics.load(ctl, CTL.STOP)) === 0) Atomics.wait(ctl, CTL.TICK, 0, 1);
+    // timers and the console, every millisecond; a stop and the power button asked for by the page are passed on
+    while (x.tm_poll(Atomics.load(ctl, CTL.STOP), Atomics.exchange(ctl, CTL.POWER_BUTTON, 0)) === 0) {
+      Atomics.wait(ctl, CTL.TICK, 0, 1);
+    }
     return;
   }
   if (start.role === "disk") {
     // (without the file, the module stops the machine with the reason)
     x.tm_run_disk();
-    for (const file of files) file.close();
+    for (const file of files) file?.close();
     post({ type: "disk-closed" });
     return;
   }
@@ -159,11 +164,21 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     return ptr;
   };
   const cmdline = new TextEncoder().encode(first.cmdline);
-  const [k, i, c] = [place(first.kernel), place(first.initrd), place(cmdline)];
+  const [f, v, k, i, c] = [
+    place(first.firmware),
+    place(first.firmwareVars),
+    place(first.kernel),
+    place(first.initrd),
+    place(cmdline),
+  ];
   const booted = x.tm_boot(
     first.cpus,
     first.ramMib,
     first.disk?.bytes ?? 0,
+    f,
+    first.firmware.length,
+    v,
+    first.firmwareVars.length,
     k,
     first.kernel.length,
     i,
@@ -178,7 +193,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   // room for the other processors' threads, the device thread and the disk thread
   const [tlsSize, tlsAlign] = [x.__tls_size.value as number, Math.max(x.__tls_align.value as number, 16)];
   const rooms: ThreadRoom[] = [];
-  for (let n = 0; n < first.cpus + (first.disk === null ? 0 : 1); n++) {
+  for (let n = 0; n < first.cpus + (first.disk === null && first.vars === null ? 0 : 1); n++) {
     const stack = x.tm_alloc(STACK_BYTES) >>> 0;
     const raw = x.tm_alloc(tlsSize + tlsAlign) >>> 0;
     rooms.push({ stackTop: stack + STACK_BYTES, tls: (raw + tlsAlign - 1) & ~(tlsAlign - 1) });

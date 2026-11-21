@@ -1,7 +1,8 @@
 // A machine that runs: the VM's wasm module in workers (a thread per processor, one for the devices, one for the
-// disk), on one shared memory. It boots a Linux kernel directly (`KernelBoot`), with its first disk (a qcow2 image in
-// the browser's storage); its console is the serial port. There is no screen, keyboard or mouse yet, CD/DVD drives
-// are not attached, and pausing, suspending and the ACPI power button are not implemented.
+// machine's files), on one shared memory. It starts through UEFI (EDK2's OVMF; its variable store is a file of the
+// machine) or boots a Linux kernel directly (`KernelBoot`), with its first disk (a qcow2 image in the browser's
+// storage); its console is the serial port. There is no screen, keyboard or mouse yet, CD/DVD drives are not
+// attached, and pausing and suspending are not implemented.
 
 import type { VmConfig } from "../config.ts";
 import type { VmStore } from "../store.ts";
@@ -58,10 +59,10 @@ export class VmMachine implements Machine {
   private diskOpen = false;
   private endWaiting: number | undefined;
 
-  /** `wasmUrl`: where the VM's module is served (`cargo xtask wasm` builds it). */
+  /** `files`: where the VM's module and the firmware are served (`cargo xtask wasm`, `cargo xtask firmware`). */
   constructor(
     private readonly config: VmConfig,
-    private readonly wasmUrl: string,
+    private readonly files: MachineFiles,
     private readonly store: VmStore,
   ) {}
 
@@ -90,8 +91,8 @@ export class VmMachine implements Machine {
   async start(): Promise<void> {
     if (this.currentState !== "stopped" && this.currentState !== "error") return;
     const boot = this.config.kernelBoot;
-    if (boot === null) {
-      this.log("This machine boots through the firmware, which is not implemented yet: boot a kernel directly.");
+    if (boot === null && this.config.firmware !== "uefi") {
+      this.log("BIOS is not implemented yet: start the machine through UEFI, or boot a kernel directly.");
       this.setState("error");
       return;
     }
@@ -103,10 +104,15 @@ export class VmMachine implements Machine {
         if (blob === undefined) throw new Error(`the ${what} (${id}) is no longer in the storage`);
         return new Uint8Array(await blob.arrayBuffer());
       };
-      const [wasm, kernel, initrd] = await Promise.all([
-        fetchBytes(this.wasmUrl, "VM's module (build it with `cargo xtask wasm`)"),
-        bootFile(boot.kernel, "kernel"),
-        boot.initrd === null ? new Uint8Array() : bootFile(boot.initrd, "initial RAM disk"),
+      const none = Promise.resolve(new Uint8Array());
+      const [wasm, kernel, initrd, firmware, firmwareVars] = await Promise.all([
+        fetchBytes(this.files.wasm, "VM's module (build it with `cargo xtask wasm`)"),
+        boot === null ? none : bootFile(boot.kernel, "kernel"),
+        boot?.initrd ? bootFile(boot.initrd, "initial RAM disk") : none,
+        boot === null
+          ? fetchBytes(this.files.firmwareCode, "UEFI firmware (build it with `cargo xtask firmware`)")
+          : none,
+        boot === null ? this.variableStore() : none,
       ]);
       const diskId = this.config.disks[0];
       const disk = diskId === undefined ? undefined : images.find((image) => image.id === diskId);
@@ -118,12 +124,15 @@ export class VmMachine implements Machine {
         role: "first",
         cpus: this.config.cpu.count,
         wasm,
+        firmware,
+        firmwareVars,
         kernel,
         initrd,
-        cmdline: boot.cmdline,
+        cmdline: boot?.cmdline ?? "",
         ramMib: this.config.memoryMib,
         store: Array.from({ length: STORE_PIECES }, () => new SharedArrayBuffer(STORE_PIECE)),
         disk: disk === undefined ? null : { path: this.store.imageDataPath(disk.id), bytes: disk.sizeBytes },
+        vars: boot === null ? { path: this.store.vmFilePath(this.config.id, UEFI_VARS) } : null,
         ctl: new SharedArrayBuffer(CTL.WORDS * 4),
         input: new SharedArrayBuffer(INPUT_BYTES),
       });
@@ -131,6 +140,15 @@ export class VmMachine implements Machine {
       this.log(`The machine could not start: ${error instanceof Error ? error.message : String(error)}`);
       this.setState("error");
     }
+  }
+
+  /** The machine's UEFI variable store, made from the firmware's empty one the first time. */
+  private async variableStore(): Promise<Uint8Array> {
+    const saved = await this.store.readVmFile(this.config.id, UEFI_VARS);
+    if (saved !== undefined) return new Uint8Array(await saved.arrayBuffer());
+    const empty = await fetchBytes(this.files.firmwareVars, "UEFI firmware's variable store");
+    await this.store.writeVmFile(this.config.id, UEFI_VARS, empty);
+    return empty;
   }
 
   private spawn(): Worker {
@@ -155,6 +173,7 @@ export class VmMachine implements Machine {
     const common = {
       store: first.store,
       disk: first.disk,
+      vars: first.vars,
       ctl: first.ctl,
       input: first.input,
     };
@@ -242,7 +261,9 @@ export class VmMachine implements Machine {
   }
 
   powerButton(): void {
-    this.notImplemented("The ACPI power button");
+    if (this.ctl === undefined || this.workers.length === 0) return;
+    Atomics.store(this.ctl, CTL.POWER_BUTTON, 1);
+    Atomics.notify(this.ctl, CTL.TICK);
   }
 
   powerOff(): void {
@@ -311,6 +332,20 @@ export class VmMachine implements Machine {
 }
 
 /** The machine for a configuration: the real one for a machine that boots a kernel directly, else the stand-in. */
-export function createMachine(config: VmConfig, options: { wasmUrl: string; store: VmStore }): Machine {
-  return config.kernelBoot === null ? new FakeMachine(config) : new VmMachine(config, options.wasmUrl, options.store);
+/** Where the files a machine runs on are served. */
+export interface MachineFiles {
+  wasm: string;
+  /** the UEFI firmware's code and its empty variable store */
+  firmwareCode: string;
+  firmwareVars: string;
+}
+
+/** A machine's file that holds its UEFI variables. */
+const UEFI_VARS = "uefi-vars";
+
+/** The machine for a configuration: the real one for UEFI and for a kernel started directly, else the stand-in. */
+export function createMachine(config: VmConfig, options: { files: MachineFiles; store: VmStore }): Machine {
+  return config.kernelBoot === null && config.firmware !== "uefi"
+    ? new FakeMachine(config)
+    : new VmMachine(config, options.files, options.store);
 }

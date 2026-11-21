@@ -81,9 +81,7 @@ impl Chip {
             self.isr |= bit;
         }
         // (an edge-triggered request is consumed; a level-triggered one stays while its line is high)
-        if self.elcr & bit == 0 {
-            self.irr &= !bit;
-        } else if self.lines & bit == 0 {
+        if self.elcr & bit == 0 || self.lines & bit == 0 {
             self.irr &= !bit;
         }
     }

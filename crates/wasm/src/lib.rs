@@ -16,7 +16,7 @@ use tm_devices::qcow2::Qcow2;
 use tm_engine::FnEngine;
 use tm_engine::host::CodeHost;
 use tm_engine_api::{ArchState, Engine, PhysMem, VcpuId};
-use tm_platform_pc::{Host, Layout, Pc, boot};
+use tm_platform_pc::{Firmware, Host, Layout, Pc, boot};
 use tm_vmm::End;
 use tm_vmm::smp::Smp;
 
@@ -139,6 +139,9 @@ pub(crate) fn log(s: &str) {
 struct WasmHost;
 
 impl Host for WasmHost {
+    fn firmware_log(&mut self, line: &str) {
+        log(&format!("firmware: {line}"));
+    }
     fn clock(&self) -> std::sync::Arc<dyn Fn() -> u64 + Send + Sync> {
         // Each thread has its own JavaScript clock (its own time origin, rounded on its own): read alone, one
         // processor could see a time earlier than one another processor has already seen. The guest's clocks must be
@@ -172,6 +175,8 @@ struct Vm {
     first: Mutex<Option<ArchState>>,
     /// the disk: its size, and the signal its device raises when the guest has requests
     disk: Option<(u64, std::sync::Arc<Signal>)>,
+    /// the machine runs the firmware, whose variable store the files thread keeps
+    firmware: bool,
 }
 
 static VM: OnceLock<Vm> = OnceLock::new();
@@ -197,15 +202,21 @@ const ARENA: u64 = 512 << 20;
 const MAX_RAM_MIB: u32 = 2047;
 
 /// Build the machine with `cpus` processors, `ram_mib` MiB of RAM and (if `disk_bytes` > 0) a disk of that size
-/// (served by `tm_run_disk`), and load a Linux kernel. Returns 0, or -1 with the reason logged.
+/// (served by `tm_run_disk`). With firmware (`code_len` > 0: its code and its variable store, the files thread keeps
+/// the store) the first processor starts at the reset vector; without, a Linux kernel is loaded and started directly.
+/// Returns 0, or -1 with the reason logged.
 ///
 /// # Safety
-/// The three (pointer, length) pairs must be memory obtained from `tm_alloc` and filled by the host.
+/// The (pointer, length) pairs must be memory obtained from `tm_alloc` and filled by the host.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tm_boot(
     cpus: u32,
     ram_mib: u32,
     disk_bytes: f64,
+    code: *const u8,
+    code_len: usize,
+    vars: *const u8,
+    vars_len: usize,
     kernel: *const u8,
     kernel_len: usize,
     initrd: *const u8,
@@ -215,6 +226,8 @@ pub unsafe extern "C" fn tm_boot(
 ) -> i32 {
     unsafe {
         std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
+        let code = std::slice::from_raw_parts(code, code_len);
+        let vars = std::slice::from_raw_parts(vars, vars_len);
         let kernel = std::slice::from_raw_parts(kernel, kernel_len);
         let initrd = std::slice::from_raw_parts(initrd, initrd_len);
         let cmdline =
@@ -227,7 +240,7 @@ pub unsafe extern "C" fn tm_boot(
         }
         let ram = (ram_mib as u64) << 20;
         let cpus = cpus.max(1) as usize;
-        let layout = Layout::new(ram, 0, 0);
+        let layout = Layout::new(ram, code.len() as u64, vars.len() as u64);
         let disk =
             (disk_bytes > 0.0).then(|| (disk_bytes as u64, std::sync::Arc::new(Signal::default())));
         let engine = FnEngine::new(
@@ -253,26 +266,52 @@ pub unsafe extern "C" fn tm_boot(
             let mut v = Vec::<u8>::new();
             let _ = v.try_reserve_exact(room as usize);
         }
-        let pc = Pc::new(
-            Box::new(WasmHost),
-            mem.clone(),
-            layout,
-            cpus,
-            disk.clone(),
-            None,
-        );
-        let (state, info) =
-            match boot::load_linux(&mem, &layout, &pc.acpi_machine(), kernel, initrd, &cmdline) {
-                Ok(x) => x,
-                Err(e) => {
-                    log(&format!("boot: {e}"));
-                    return -1;
-                }
+        let firmware = !code.is_empty();
+        let (pc, state) = if firmware {
+            if mem.write(layout.code_base(), code).is_err() {
+                log("boot: the firmware does not fit");
+                return -1;
+            }
+            let fw = Firmware {
+                vars: vars.to_vec(),
             };
-        log(&format!(
-            "{cpus} processors, {ram_mib} MiB, kernel at {:#x}, boot protocol {:#x}",
-            info.load_addr, info.protocol
-        ));
+            let pc = Pc::new(
+                Box::new(WasmHost),
+                mem.clone(),
+                layout,
+                cpus,
+                disk.clone(),
+                Some(fw),
+            );
+            log(&format!(
+                "{cpus} processors, {ram_mib} MiB, UEFI firmware of {} KiB",
+                code.len() >> 10
+            ));
+            (pc, ArchState::default())
+        } else {
+            let pc = Pc::new(
+                Box::new(WasmHost),
+                mem.clone(),
+                layout,
+                cpus,
+                disk.clone(),
+                None,
+            );
+            let (state, info) =
+                match boot::load_linux(&mem, &layout, &pc.acpi_machine(), kernel, initrd, &cmdline)
+                {
+                    Ok(x) => x,
+                    Err(e) => {
+                        log(&format!("boot: {e}"));
+                        return -1;
+                    }
+                };
+            log(&format!(
+                "{cpus} processors, {ram_mib} MiB, kernel at {:#x}, boot protocol {:#x}",
+                info.load_addr, info.protocol
+            ));
+            (pc, state)
+        };
         let smp = Smp::new(pc, cpus);
         if VM
             .set(Vm {
@@ -281,6 +320,7 @@ pub unsafe extern "C" fn tm_boot(
                 smp,
                 first: Mutex::new(Some(state)),
                 disk,
+                firmware,
             })
             .is_err()
         {
@@ -312,33 +352,42 @@ pub extern "C" fn tm_run_cpu(k: u32) {
     }
 }
 
-/// Serve the disk on the calling thread until the machine stops, then flush it: the disk image is storage 0 (the
-/// `host_storage_*` imports). Returns 0; -1 if the image could not be used (the machine is then stopped, the
-/// reason logged).
+/// Hold the machine's files on the calling thread until the machine stops, then flush them: the disk image is
+/// storage 0 (the `host_storage_*` imports), the firmware's variable store storage 1. Returns 0; -1 if a file could
+/// not be used (the machine is then stopped, the reason logged).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_run_disk() -> i32 {
     let v = vm();
-    let Some((bytes, signal)) = &v.disk else {
-        return 0;
-    };
     let fail = |what: String| {
         log(&format!("disk: {what}"));
         v.smp.finish(End::Disk { what });
         -1
     };
-    let mut image = match Qcow2::open(storage::HostStorage(0)) {
-        Ok(image) => image,
-        Err(e) => return fail(e.to_string()),
+    let mut image = match &v.disk {
+        None => None,
+        Some((bytes, _)) => match Qcow2::open(storage::HostStorage(0)) {
+            Ok(image) if image.size() == *bytes => Some(image),
+            Ok(image) => {
+                return fail(format!(
+                    "the image holds {} bytes, the machine was built for {bytes}",
+                    image.size()
+                ));
+            }
+            Err(e) => return fail(e.to_string()),
+        },
     };
-    if image.size() != *bytes {
-        return fail(format!(
-            "the image holds {} bytes, the machine was built for {bytes}",
-            image.size()
-        ));
-    }
-    let served = tm_vmm::disk::serve(&v.smp, &v.mem, &mut image, signal, |e| {
-        log(&format!("disk: {e}"))
-    });
+    let mut vars = v.firmware.then_some(storage::HostStorage(1));
+    let idle = Signal::default();
+    let signal = v.disk.as_ref().map_or(&idle, |(_, s)| s.as_ref());
+    let served = tm_vmm::disk::serve(
+        &v.smp,
+        &v.mem,
+        image.as_mut().map(|i| i as &mut dyn tm_devices::Disk),
+        vars.as_mut()
+            .map(|s| s as &mut dyn tm_devices::qcow2::Storage),
+        signal,
+        |e| log(&format!("disk: {e}")),
+    );
     match served {
         Ok(()) => 0,
         Err(e) => {
@@ -349,12 +398,16 @@ pub extern "C" fn tm_run_disk() -> i32 {
 }
 
 /// Look at the devices (timers, the console); to be called every millisecond by a thread of its own. `stop` != 0:
-/// the host wants the machine to stop. Returns 1 once the machine has stopped.
+/// the host wants the machine to stop; `power_button` != 0: the ACPI power button was pressed. Returns 1 once the
+/// machine has stopped.
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_poll(stop: u32) -> u32 {
+pub extern "C" fn tm_poll(stop: u32, power_button: u32) -> u32 {
     let v = vm();
     if stop != 0 {
         v.smp.finish(End::Interrupted);
+    }
+    if power_button != 0 {
+        v.smp.with_machine(|pc| pc.power_button());
     }
     v.smp.poll();
     v.smp.stopped() as u32
