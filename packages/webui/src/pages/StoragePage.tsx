@@ -146,23 +146,29 @@ export function StoragePage() {
       <h1>Storage</h1>
       <p class="hint">Drop files here: .iso files become ISOs, anything else a raw disk image.</p>
       <Loading fallback={<p class="muted">Loading...</p>}>
-        <h2>ISO images</h2>
-        <div class="toolbar">
-          {filePicker("iso", "Import ISO file")}
-          <input
-            type="url"
-            class="grow"
-            placeholder="https://... (the server must allow this page to read it, until the relay exists)"
-            value={url()}
-            onInput={(event) => setUrl(event.currentTarget.value)}
-          />
-          <button type="button" disabled={url().trim() === ""} onClick={() => void importUrl()}>
-            Import from URL
-          </button>
+        <div class="header-row">
+          <h2>ISO images</h2>
+          <div class="toolbar">
+            <input
+              type="url"
+              class="url"
+              placeholder="https://..."
+              title="Until the relay exists, the server must allow this page to read the file (CORS)."
+              value={url()}
+              onInput={(event) => setUrl(event.currentTarget.value)}
+            />
+            <button type="button" disabled={url().trim() === ""} onClick={() => void importUrl()}>
+              Import from URL
+            </button>
+            <span class="separator" />
+            {filePicker("iso", "Import ISO file")}
+          </div>
         </div>
         {table(isos, "iso")}
-        <h2>Disks</h2>
-        <div class="toolbar">{filePicker("disk", "Import raw disk image")}</div>
+        <div class="header-row">
+          <h2>Disks</h2>
+          <div class="toolbar">{filePicker("disk", "Import raw disk image")}</div>
+        </div>
         {table(disks, "disk")}
       </Loading>
     </section>

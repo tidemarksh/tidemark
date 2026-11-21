@@ -116,12 +116,15 @@ h2 {
 
 /* Controls: one height, one radius, one padding */
 
+/* Controls keep the body's type even inside small-type areas (status bars, table headers). */
 button,
 .button,
 select,
 input,
 textarea {
-  font: inherit;
+  font-family: inherit;
+  font-size: var(--text-size);
+  line-height: inherit;
   color: inherit;
 }
 
@@ -435,17 +438,46 @@ input.inline {
 
 /* Toolbars */
 
+/* Buttons sit on the right: in toolbars, in form and dialog footers, and on the bars after the name. */
 .toolbar {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: var(--space-2);
   margin: var(--space-2) 0;
 }
 
-.toolbar .grow {
+/* A title on the left and its toolbar on the right, on one line. */
+.header-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: var(--control-height);
+  margin: 0 0 var(--space-3);
+}
+
+.header-row:has(> h2) {
+  margin-top: var(--space-5);
+}
+
+.header-row > h1,
+.header-row > h2 {
+  margin: 0;
+}
+
+.header-row > .toolbar {
   flex: 1;
-  min-width: 240px;
+  margin: 0;
+}
+
+.toolbar input.url {
+  width: 320px;
+}
+
+/* A form's footer ends where its fields end. */
+fieldset.form > .toolbar {
+  max-width: var(--field-width);
 }
 
 /* Tables: one row height; separate borders, since a collapsed table cannot round its corners */
@@ -641,6 +673,7 @@ dialog.wizard > header {
 }
 
 dialog.wizard > footer {
+  justify-content: flex-end;
   border-top: 1px solid var(--border);
 }
 

@@ -179,7 +179,7 @@ function MachineView(props: { vm: VmSummary }) {
           state={state() === "waiting" || state() === "busy" ? "stopped" : (state() as MachineState)}
           label={state() === "waiting" ? "Opening" : state() === "busy" ? "Running in another tab" : undefined}
         />
-        <span class="separator" />
+        <span class="spacer" />
         <button type="button" popovertarget="power-menu" disabled={state() === "busy" || state() === "waiting"}>
           Power
         </button>

@@ -24,43 +24,52 @@ export function VmListPage() {
 
   return (
     <section class="page">
-      <h1>Virtual machines</h1>
-      <Loading fallback={<p class="muted">Loading...</p>}>
-        <div class="toolbar">
-          <button type="button" class="primary" onClick={() => setCreating(true)}>
-            Create VM
-          </button>
-          <span class="separator" />
-          <button type="button" disabled={selected() === undefined} onClick={() => openMachineTab(selectedId()!)}>
-            {isRunning() ? "Open console" : "Start"}
-          </button>
-          <button
-            type="button"
-            title={SHUT_DOWN_HINT}
-            disabled={!isRunning()}
-            onClick={() => app.sendCommand(selectedId()!, "power-button")}
-          >
-            Shut down
-          </button>
-          <button
-            type="button"
-            title={POWER_OFF_HINT}
-            disabled={!isRunning()}
-            onClick={() => app.sendCommand(selectedId()!, "power-off")}
-          >
-            Power off
-          </button>
-          <button type="button" disabled={!isRunning()} onClick={() => app.sendCommand(selectedId()!, "suspend")}>
-            Suspend
-          </button>
-          <button
-            type="button"
-            class="danger"
-            disabled={selected() === undefined || isRunning()}
-            onClick={() => void remove(selected()!)}
-          >
-            Delete
-          </button>
+      <Loading
+        fallback={
+          <>
+            <h1>Virtual machines</h1>
+            <p class="muted">Loading...</p>
+          </>
+        }
+      >
+        <div class="header-row">
+          <h1>Virtual machines</h1>
+          <div class="toolbar">
+            <button type="button" disabled={selected() === undefined} onClick={() => openMachineTab(selectedId()!)}>
+              {isRunning() ? "Open console" : "Start"}
+            </button>
+            <button
+              type="button"
+              title={SHUT_DOWN_HINT}
+              disabled={!isRunning()}
+              onClick={() => app.sendCommand(selectedId()!, "power-button")}
+            >
+              Shut down
+            </button>
+            <button
+              type="button"
+              title={POWER_OFF_HINT}
+              disabled={!isRunning()}
+              onClick={() => app.sendCommand(selectedId()!, "power-off")}
+            >
+              Power off
+            </button>
+            <button type="button" disabled={!isRunning()} onClick={() => app.sendCommand(selectedId()!, "suspend")}>
+              Suspend
+            </button>
+            <button
+              type="button"
+              class="danger"
+              disabled={selected() === undefined || isRunning()}
+              onClick={() => void remove(selected()!)}
+            >
+              Delete
+            </button>
+            <span class="separator" />
+            <button type="button" class="primary" onClick={() => setCreating(true)}>
+              Create VM
+            </button>
+          </div>
         </div>
         <table class="grid">
           <thead>

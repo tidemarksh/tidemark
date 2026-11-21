@@ -29,6 +29,8 @@ import { StateBadge } from "../components/StateBadge.tsx";
 import { formatBytes, formatDate, openMachineTab } from "../format.ts";
 
 const TABS = ["Summary", "Hardware", "Options", "Log"] as const;
+
+const isStopped = (state: string | undefined) => state === undefined || state === "suspended";
 type Tab = (typeof TABS)[number];
 
 export function VmDetailPage() {
@@ -43,7 +45,14 @@ export function VmDetailPage() {
         <Show when={vm()} fallback={<p>No such machine.</p>}>
           {(found) => (
             <>
-              <h1>{found().config.name}</h1>
+              <div class="header-row">
+                <h1>{found().config.name}</h1>
+                <div class="toolbar">
+                  <button type="button" class="primary" onClick={() => openMachineTab(found().config.id)}>
+                    {isStopped(app.running[found().config.id]) ? "Start" : "Open console"}
+                  </button>
+                </div>
+              </div>
               <div class="tabs" role="tablist">
                 <For each={TABS}>
                   {(name) => (
@@ -95,11 +104,6 @@ function Summary(props: { vm: VmSummary }) {
 
   return (
     <>
-      <div class="toolbar">
-        <button type="button" class="primary" onClick={() => openMachineTab(props.vm.config.id)}>
-          {state() === "stopped" || state() === "suspended" ? "Start" : "Open console"}
-        </button>
-      </div>
       <dl class="summary">
         <dt>State</dt>
         <dd>
@@ -197,6 +201,12 @@ function SaveBar(props: { editor: Editor }) {
         </ul>
       </Show>
       <div class="toolbar">
+        <Show when={props.editor.locked()}>
+          <span class="hint">Stop the machine to change its settings.</span>
+        </Show>
+        <Show when={props.editor.saved()}>
+          <span class="hint">Saved.</span>
+        </Show>
         <button
           type="button"
           class="primary"
@@ -205,12 +215,6 @@ function SaveBar(props: { editor: Editor }) {
         >
           Save
         </button>
-        <Show when={props.editor.locked()}>
-          <span class="hint">Stop the machine to change its settings.</span>
-        </Show>
-        <Show when={props.editor.saved()}>
-          <span class="hint">Saved.</span>
-        </Show>
       </div>
     </>
   );

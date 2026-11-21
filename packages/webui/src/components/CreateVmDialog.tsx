@@ -549,7 +549,6 @@ export function CreateVmDialog(props: { onClose: () => void }) {
           <button type="button" onClick={close}>
             Cancel
           </button>
-          <span class="spacer" />
           <button type="button" disabled={step() === 0} onClick={() => setStep((current) => current - 1)}>
             Back
           </button>
