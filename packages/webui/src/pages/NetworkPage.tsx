@@ -16,7 +16,10 @@ export function NetworkPage() {
   const selected = createMemo(() => app.networks().find((network) => network.config.id === selectedId()));
   const stateOf = (vm: VmSummary): MachineState => app.running[vm.config.id] ?? "stopped";
   const machineNames = (network: NetworkSummary) =>
-    network.usedBy.map((id) => app.vms().find((vm) => vm.config.id === id)?.config.name ?? id).join(", ") || "-";
+    network.usedBy
+      .map((id) => app.vms().find((vm) => vm.config.id === id)?.config.name ?? id)
+      .sort((a, b) => a.localeCompare(b))
+      .join(", ") || "-";
   const gateway = (network: NetworkSummary) => {
     const subnet = parseSubnet(network.config.subnet);
     return network.config.services && subnet !== undefined ? subnetPlan(subnet).gateway : "-";

@@ -18,7 +18,10 @@ export function StoragePage() {
   const [dragging, setDragging] = createSignal(false);
 
   const machineNames = (image: ImageSummary) =>
-    image.usedBy.map((id) => app.vms().find((vm) => vm.config.id === id)?.config.name ?? id).join(", ") || "-";
+    image.usedBy
+      .map((id) => app.vms().find((vm) => vm.config.id === id)?.config.name ?? id)
+      .sort((a, b) => a.localeCompare(b))
+      .join(", ") || "-";
 
   const importFile = async (kind: ImageKind, file: File) => {
     await app

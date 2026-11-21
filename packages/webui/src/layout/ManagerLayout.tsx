@@ -1,7 +1,7 @@
 // The frame of the management tab: the top bar, the navigation tree on the left, the selected page, and the task bar
 // at the bottom (as in ESXi's host client and Proxmox VE).
 
-import type { ParentComponent } from "solid-js";
+import { Loading, type ParentComponent } from "solid-js";
 
 import { TaskBar } from "../components/TaskBar.tsx";
 import { Tree } from "../components/Tree.tsx";
@@ -21,7 +21,10 @@ export const ManagerLayout: ParentComponent = (props) => {
       <nav class="tree" aria-label="Navigation">
         <Tree />
       </nav>
-      <main class="content">{props.children}</main>
+      <main class="content">
+        {/* A page may load lazily (the development pages do); the frame stays while it does. */}
+        <Loading fallback={<p class="page muted">Loading...</p>}>{props.children}</Loading>
+      </main>
       <footer class="taskbar">
         <TaskBar />
       </footer>

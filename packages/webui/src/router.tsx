@@ -1,4 +1,5 @@
 import { createRouter, hashHistory } from "@solidjs/router";
+import { lazy } from "solid-js";
 
 import { ManagerLayout } from "./layout/ManagerLayout.tsx";
 import { HostPage } from "./pages/HostPage.tsx";
@@ -26,6 +27,11 @@ export const Router = createRouter({
         { path: "/storage", component: StoragePage },
         { path: "/network", component: NetworkPage },
         { path: "/host", component: HostPage },
+        // Development server only: the production build drops this route and its module. MODE, not DEV: DEV follows
+        // NODE_ENV, which a shell may have set to "production" even for the development server.
+        ...(import.meta.env.MODE === "development"
+          ? [{ path: "/dev/sample", component: lazy(() => import("./dev/SamplePage.tsx")) }]
+          : []),
       ],
     },
     { path: "*404", component: NotFoundPage },
