@@ -57,7 +57,7 @@ QEMU_IMG=/path/to/qemu-img cargo test -p tm-devices   # also checks the qcow2 im
 ```
 
 The Rust toolchain is pinned in `rust-toolchain.toml`, pnpm in `package.json` (`packageManager`), and the tools that
-build the firmware in `firmware/x86_64/flake.lock`; the firmware is EDK2's release named in `xtask`, built unmodified,
+build the firmware in `firmware/x86_64/flake.lock`; the firmware is the EDK2 commit named in `xtask`, built unmodified,
 with its license notices next to it (`NOTICE.txt`, `LICENSES/`). `tools/run` runs a machine on the terminal with the
 processors interpreted (slow, for checking the machine and the firmware without the engine). The TypeScript
 side uses Vite+ (`vp`) for building, checking and testing, and Solid 2.0 for the web UI.

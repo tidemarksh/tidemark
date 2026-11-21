@@ -89,9 +89,10 @@ fn wasm() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The EDK2 release the firmware is built from, unmodified (`design/firmware-ja.md` 3.4).
-const EDK2_TAG: &str = "edk2-stable202608";
-const EDK2_COMMIT: &str = "2970e5699ba6267f3384ffab20f96647578aebc8";
+/// The EDK2 commit the firmware is built from, unmodified (`design/firmware-ja.md` 3.4): master of 2026-11-17, after
+/// edk2-stable202608, for the fix of CVE-2026-97631 (PXE, critical; edk2 PR 13302) that no stable tag has yet.
+const EDK2_COMMIT: &str = "556dcfb466e9f05affeaff881d738807f8156d3c";
+const EDK2_WHAT: &str = "master of 2026-11-17, after edk2-stable202608";
 /// The settings it is built with (`design/firmware-ja.md` 7).
 const EDK2_DEFINES: [&str; 4] = [
     "SECURE_BOOT_ENABLE=FALSE",
@@ -117,25 +118,44 @@ fn run(what: &str, cmd: &mut Command) -> bool {
 /// EDK2's OVMF for the x86-64 machine: the code and the empty variable store, and the notices of what is in them.
 fn firmware() -> ExitCode {
     let root = root();
-    let src = root.join("target/firmware").join(EDK2_TAG);
+    let src = root
+        .join("target/firmware")
+        .join(format!("edk2-{}", &EDK2_COMMIT[..12]));
     if !src.join(".git").exists() {
-        std::fs::create_dir_all(src.parent().unwrap()).expect("create target/firmware");
-        let cloned = run(
-            "fetching EDK2",
-            Command::new("git")
-                .args([
-                    "clone",
+        std::fs::create_dir_all(&src).expect("create target/firmware");
+        // (the one commit and its submodules, without the history)
+        let git = |args: &[&str]| {
+            let mut c = Command::new("git");
+            c.current_dir(&src).args(args);
+            c
+        };
+        let fetched = run("fetching EDK2", &mut git(&["init", "--quiet"]))
+            && run(
+                "fetching EDK2",
+                &mut git(&[
+                    "fetch",
                     "--quiet",
                     "--depth=1",
-                    "--recurse-submodules",
-                    "--shallow-submodules",
-                    "--branch",
-                    EDK2_TAG,
                     "https://github.com/tianocore/edk2",
-                ])
-                .arg(&src),
-        );
-        if !cloned {
+                    EDK2_COMMIT,
+                ]),
+            )
+            && run(
+                "fetching EDK2",
+                &mut git(&["checkout", "--quiet", "FETCH_HEAD"]),
+            )
+            && run(
+                "fetching EDK2's submodules",
+                &mut git(&[
+                    "submodule",
+                    "update",
+                    "--quiet",
+                    "--init",
+                    "--recursive",
+                    "--depth=1",
+                ]),
+            );
+        if !fetched {
             let _ = std::fs::remove_dir_all(&src);
             return ExitCode::FAILURE;
         }
@@ -147,10 +167,7 @@ fn firmware() -> ExitCode {
         .expect("run git");
     let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
     if head != EDK2_COMMIT {
-        eprintln!(
-            "{} is at {head}, not {EDK2_COMMIT} ({EDK2_TAG})",
-            src.display()
-        );
+        eprintln!("{} is at {head}, not {EDK2_COMMIT}", src.display());
         return ExitCode::FAILURE;
     }
     let jobs = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
@@ -175,8 +192,8 @@ fn firmware() -> ExitCode {
     }
     let build = src.join("Build/OvmfX64/RELEASE_GCC");
     let out = root.join("packages/webui/public/firmware");
-    // (the files are replaced in place: a development server that serves the directory keeps seeing it)
-    let _ = std::fs::remove_dir_all(out.join("LICENSES"));
+    // (the files are replaced in place, and only the stale ones removed: a development server that serves the
+    // directory keeps seeing it)
     std::fs::create_dir_all(out.join("LICENSES")).expect("create the firmware's directory");
     for f in ["OVMF_CODE.fd", "OVMF_VARS.fd"] {
         std::fs::copy(build.join("FV").join(f), out.join(f)).expect("copy the firmware");
@@ -200,13 +217,14 @@ fn firmware() -> ExitCode {
 /// into the firmware: a submodule counts when the library around it was built for the machine.
 fn notices(src: &Path, build: &Path, out: &Path) -> std::io::Result<()> {
     let mut notice = format!(
-        "The UEFI firmware of the x86-64 machine: EDK2's OvmfPkgX64, built unmodified from {EDK2_TAG} \
-         ({EDK2_COMMIT}),\nRELEASE, GCC, with{}.\n\nEDK2: BSD-2-Clause-Patent, LICENSES/edk2-License.txt\n",
+        "The UEFI firmware of the x86-64 machine: EDK2's OvmfPkgX64, built unmodified from {EDK2_COMMIT}\n\
+         ({EDK2_WHAT}), RELEASE, GCC, with{}.\n\nEDK2: BSD-2-Clause-Patent, LICENSES/edk2-License.txt\n",
         EDK2_DEFINES
             .iter()
             .map(|d| format!(" {d}"))
             .collect::<String>()
     );
+    let mut written = vec!["edk2-License.txt".to_string()];
     std::fs::copy(
         src.join("License.txt"),
         out.join("LICENSES/edk2-License.txt"),
@@ -240,6 +258,7 @@ fn notices(src: &Path, build: &Path, out: &Path) -> std::io::Result<()> {
             let to = format!("{tag}-{f}");
             std::fs::copy(dir.join(f), out.join("LICENSES").join(&to))?;
             copied.push(format!("LICENSES/{to}"));
+            written.push(to);
         }
         notice.push_str(&format!(
             "{path}: {}\n",
@@ -249,6 +268,12 @@ fn notices(src: &Path, build: &Path, out: &Path) -> std::io::Result<()> {
                 copied.join(", ")
             }
         ));
+    }
+    for entry in std::fs::read_dir(out.join("LICENSES"))? {
+        let entry = entry?;
+        if !written.contains(&entry.file_name().to_string_lossy().into_owned()) {
+            std::fs::remove_file(entry.path())?;
+        }
     }
     std::fs::write(out.join("NOTICE.txt"), notice)
 }
