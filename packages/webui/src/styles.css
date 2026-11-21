@@ -297,11 +297,19 @@ input.inline {
   min-width: 240px;
 }
 
+/* Separate borders: a collapsed table cannot round its corners. */
 table.grid {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   background: var(--panel);
   border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+table.grid tbody tr:last-child td {
+  border-bottom: none;
 }
 
 table.grid th,
@@ -466,7 +474,7 @@ dialog.wizard {
   height: min(620px, 90vh);
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--panel);
   color: var(--text);
 }
