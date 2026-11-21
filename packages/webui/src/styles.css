@@ -39,9 +39,10 @@
 
   /* Sizes */
   --radius: 4px;
-  --control-height: 28px;
-  --item-height: 28px;
-  --row-height: 36px;
+  --control-height: 32px;
+  --item-height: 32px;
+  --row-height: 44px;
+  --header-row-height: 40px;
   --bar-height: 44px;
   --status-height: 32px;
   --tree-width: 220px;
@@ -60,6 +61,10 @@
   --chrome-inset: var(--space-3);
   /* Pages and dialogs keep this much room from the bars and edges, so they do not crowd under the top bar. */
   --content-inset: var(--space-5);
+  /* Above a page's title: more in a taller window, so the page does not sit pressed against the top bar. */
+  --page-top: clamp(var(--content-inset), 4vh, 48px);
+  /* Left and right of a table cell's text. */
+  --cell-inset: var(--space-4);
   /* Between the sections of a page (each starts with an h2 or a header row). */
   --section-gap: var(--space-6);
   --icon-size: 16px;
@@ -72,7 +77,7 @@
   --mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
   --text-size: 14px;
   --text-small: 12px;
-  --heading-1: 18px;
+  --heading-1: 20px;
   --heading-2: 15px;
 
   font-family: var(--font);
@@ -421,7 +426,7 @@ svg.lucide {
   background: var(--panel);
   border-right: 1px solid var(--border);
   /* The first item lines up with the page's title row. */
-  padding: var(--content-inset) 0;
+  padding: var(--page-top) 0 var(--content-inset);
 }
 
 .tree ul {
@@ -438,7 +443,7 @@ svg.lucide {
 .page {
   max-width: calc(var(--page-width) + 2 * var(--content-inset));
   margin: 0 auto;
-  padding: var(--content-inset);
+  padding: var(--page-top) var(--content-inset) var(--content-inset);
 }
 
 .page.dragging {
@@ -503,7 +508,7 @@ svg.lucide {
   align-items: center;
   gap: var(--space-4);
   min-height: var(--control-height);
-  margin: 0 0 var(--space-4);
+  margin: 0 0 var(--space-5);
 }
 
 .header-row:has(> h2) {
@@ -544,7 +549,7 @@ table.grid {
 table.grid th,
 table.grid td {
   height: var(--row-height);
-  padding: 0 var(--space-3);
+  padding: 0 var(--cell-inset);
   text-align: left;
   vertical-align: middle;
   border-bottom: 1px solid var(--border);
@@ -556,7 +561,9 @@ table.grid tbody tr:last-child td {
 }
 
 table.grid th {
+  height: var(--header-row-height);
   background: var(--panel-alt);
+  color: var(--muted);
   font-weight: 600;
   font-size: var(--text-small);
 }
