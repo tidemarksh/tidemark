@@ -30,6 +30,8 @@ export interface Task {
   progress: number | undefined;
   state: "running" | "done" | "failed";
   detail: string;
+  startedAt: string;
+  finishedAt: string | null;
 }
 
 /** What the running machines were given, added up, at one moment. */
@@ -68,8 +70,8 @@ export interface AppState {
 export const AppContext = createContext<AppState>();
 
 let nextTaskId = 1;
-/** How many finished tasks the task bar keeps. */
-const KEPT_TASKS = 8;
+/** How many tasks the task history keeps, newest first. It lives in this tab: closing the tab clears it. */
+const KEPT_TASKS = 100;
 /** How long the allocation history reaches back. */
 export const ALLOCATION_SPAN_MS = 30 * 60_000;
 
@@ -175,7 +177,15 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
   const runTask = async <T,>(title: string, work: (progress: Progress) => Promise<T>): Promise<T> => {
     const id = nextTaskId++;
     setTasks((draft) => {
-      draft.unshift({ id, title, progress: undefined, state: "running", detail: "" });
+      draft.unshift({
+        id,
+        title,
+        progress: undefined,
+        state: "running",
+        detail: "",
+        startedAt: new Date().toISOString(),
+        finishedAt: null,
+      });
       draft.splice(KEPT_TASKS);
     });
     const update = (change: Partial<Task>) =>
@@ -187,10 +197,14 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
       const result = await work((progress, detail) =>
         update({ progress, ...(detail === undefined ? {} : { detail }) }),
       );
-      update({ state: "done", progress: 1 });
+      update({ state: "done", progress: 1, finishedAt: new Date().toISOString() });
       return result;
     } catch (error) {
-      update({ state: "failed", detail: error instanceof Error ? error.message : String(error) });
+      update({
+        state: "failed",
+        detail: error instanceof Error ? error.message : String(error),
+        finishedAt: new Date().toISOString(),
+      });
       throw error;
     }
   };

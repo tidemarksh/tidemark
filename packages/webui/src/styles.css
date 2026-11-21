@@ -452,43 +452,89 @@ svg.lucide {
   outline-offset: calc(-1 * var(--space-2));
 }
 
+/* The task history: a bar with the latest task, opening into a table of the tasks that scrolls under its header.
+   Its height is set where it is made (five rows at first); the top edge is a handle to drag. */
 .taskbar {
+  position: relative;
   grid-area: tasks;
-  max-height: 140px;
-  overflow: auto;
   border-top: 1px solid var(--border);
   background: var(--panel);
-  padding: var(--space-1) var(--chrome-inset);
-  font-size: var(--text-small);
 }
 
-.tasks {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.taskbar-resize {
+  position: absolute;
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 8px;
+  z-index: 2;
+  cursor: row-resize;
 }
 
-.task {
+.taskbar-resize:hover,
+.taskbar-resize:focus-visible,
+.taskbar-resize:active {
+  outline: none;
+  background: linear-gradient(transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px);
+}
+
+.taskbar-header {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  min-height: 20px;
+  min-height: var(--status-height);
+  padding: 0 var(--chrome-inset);
 }
 
-.task-title {
-  min-width: 260px;
+.taskbar-latest {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: var(--text-small);
 }
 
-.task.failed .task-state {
-  color: var(--danger);
+.task-count {
+  color: var(--accent);
+  font-size: var(--text-small);
 }
 
-.task.done .task-state {
+.taskbar-body {
+  overflow: auto;
+  border-top: 1px solid var(--border);
+}
+
+.taskbar-body table.grid {
+  border: none;
+  border-radius: 0;
+  overflow: visible;
+}
+
+.taskbar-body table.grid th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.task-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.task-progress progress {
+  width: 120px;
+}
+
+.task-done {
   color: var(--ok);
 }
 
-.task progress {
-  width: 160px;
+.task-failed {
+  color: var(--danger);
 }
 
 /* Toolbars */
