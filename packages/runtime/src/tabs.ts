@@ -42,6 +42,9 @@ export async function runningVmIds(): Promise<Set<string>> {
 export interface VmStatus {
   id: string;
   state: MachineState;
+  /** What the running machine was given, so other tabs can add up what all running machines use. */
+  cpus: number;
+  memoryMib: number;
 }
 
 export type VmCommandName = "power-button" | "power-off" | "reset" | "suspend";
@@ -51,13 +54,25 @@ export interface VmCommand {
   command: VmCommandName;
 }
 
-type ChannelMessage = ({ type: "status" } & VmStatus) | ({ type: "command" } & VmCommand);
+type ChannelMessage = ({ type: "status" } & VmStatus) | ({ type: "command" } & VmCommand) | { type: "query" };
 
 export class VmStatusChannel {
   private readonly channel = new BroadcastChannel(CHANNEL);
 
   post(status: VmStatus): void {
     this.channel.postMessage({ type: "status", ...status } satisfies ChannelMessage);
+  }
+
+  /** Ask every machine tab to announce its status again (a tab that opens late hears the running machines). */
+  query(): void {
+    this.channel.postMessage({ type: "query" } satisfies ChannelMessage);
+  }
+
+  /** Hear the requests to announce. Returns a function that stops listening. */
+  onQuery(listener: () => void): () => void {
+    return this.listen((message) => {
+      if (message.type === "query") listener();
+    });
   }
 
   sendCommand(command: VmCommand): void {
@@ -67,7 +82,9 @@ export class VmStatusChannel {
   /** Hear the states other tabs announce. Returns a function that stops listening. */
   subscribe(listener: (status: VmStatus) => void): () => void {
     return this.listen((message) => {
-      if (message.type === "status") listener({ id: message.id, state: message.state });
+      if (message.type === "status") {
+        listener({ id: message.id, state: message.state, cpus: message.cpus, memoryMib: message.memoryMib });
+      }
     });
   }
 

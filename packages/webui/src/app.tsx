@@ -32,6 +32,15 @@ export interface Task {
   detail: string;
 }
 
+/** What the running machines were given, added up, at one moment. */
+export interface AllocationSample {
+  /** Milliseconds since the epoch. */
+  t: number;
+  machines: number;
+  cpus: number;
+  memoryMib: number;
+}
+
 /** Reports a task's progress: a fraction from 0 to 1 (or undefined), and an optional line of detail. */
 export type Progress = (fraction: number | undefined, detail?: string) => void;
 
@@ -45,6 +54,10 @@ export interface AppState {
   reload(): void;
   /** States of the machines running in other tabs, by machine id. A machine not listed is stopped. */
   running: Record<string, MachineState>;
+  /** What each running machine was given, by machine id, as its tab announced it. */
+  resources: Record<string, { cpus: number; memoryMib: number }>;
+  /** The totals over time, from when this tab opened: a sample at each start and stop. */
+  allocation: AllocationSample[];
   tasks: Task[];
   runTask<T>(title: string, work: (progress: Progress) => Promise<T>): Promise<T>;
   sendCommand(id: string, command: VmCommandName): void;
@@ -55,6 +68,8 @@ export const AppContext = createContext<AppState>();
 let nextTaskId = 1;
 /** How many finished tasks the task bar keeps. */
 const KEPT_TASKS = 8;
+/** How long the allocation history reaches back. */
+export const ALLOCATION_SPAN_MS = 30 * 60_000;
 
 export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
   // Lazy: the machine tab never reads the lists, so it never loads them.
@@ -62,6 +77,23 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
   const images = createMemo(() => props.store.listImages(), { lazy: true });
   const networks = createMemo(() => props.store.listNetworks(), { lazy: true });
   const [running, setRunning] = createStore<Record<string, MachineState>>({});
+  const [resources, setResources] = createStore<Record<string, { cpus: number; memoryMib: number }>>({});
+  const [allocation, setAllocation] = createStore<AllocationSample[]>([]);
+  const sample = (totals: Omit<AllocationSample, "t">) =>
+    setAllocation((draft) => {
+      const now = Date.now();
+      const last = draft.at(-1);
+      if (
+        last &&
+        last.machines === totals.machines &&
+        last.cpus === totals.cpus &&
+        last.memoryMib === totals.memoryMib
+      ) {
+        return;
+      }
+      draft.push({ t: now, ...totals });
+      while (draft.length > 1 && draft[1].t < now - ALLOCATION_SPAN_MS) draft.shift();
+    });
   const [tasks, setTasks] = createStore<Task[]>([]);
   const channel = new VmStatusChannel();
 
@@ -72,11 +104,34 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
   };
 
   onSettled(() => {
+    const totals = (given: Record<string, { cpus: number; memoryMib: number }>) => {
+      const all = Object.values(given);
+      return {
+        machines: all.length,
+        cpus: all.reduce((sum, machine) => sum + machine.cpus, 0),
+        memoryMib: all.reduce((sum, machine) => sum + machine.memoryMib, 0),
+      };
+    };
+    sample({ machines: 0, cpus: 0, memoryMib: 0 });
     const stop = channel.subscribe((status) => {
+      const stopped = status.state === "stopped";
       setRunning((draft) => {
-        if (status.state === "stopped") delete draft[status.id];
+        if (stopped) delete draft[status.id];
         else draft[status.id] = status.state;
       });
+      const next = { ...resources };
+      if (stopped) delete next[status.id];
+      else next[status.id] = { cpus: status.cpus, memoryMib: status.memoryMib };
+      setResources((draft) => {
+        const entry = draft[status.id];
+        if (stopped) delete draft[status.id];
+        else if (entry === undefined) draft[status.id] = { cpus: status.cpus, memoryMib: status.memoryMib };
+        else {
+          entry.cpus = status.cpus;
+          entry.memoryMib = status.memoryMib;
+        }
+      });
+      sample(totals(next));
       // A start or a stop changes what the list shows (the last start time).
       if (status.state === "running" || status.state === "stopped") void refresh(vms);
     });
@@ -85,6 +140,8 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
         for (const id of ids) draft[id] ??= "running";
       }),
     );
+    // Machines already running in other tabs announce what they were given.
+    channel.query();
     return () => {
       stop();
       channel.close();
@@ -125,6 +182,8 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
     networks,
     reload,
     running,
+    resources,
+    allocation,
     tasks,
     runTask,
     sendCommand: (id, command) => channel.sendCommand({ id, command }),

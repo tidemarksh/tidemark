@@ -40,7 +40,7 @@ export { default as BackIcon } from "@lucide/solid/icons/arrow-left";
 export { default as NextIcon } from "@lucide/solid/icons/arrow-right";
 
 // Places (the navigation tree) and the parts of a machine's details
-export { default as DeviceIcon } from "@lucide/solid/icons/laptop";
+export { default as OverviewIcon } from "@lucide/solid/icons/layout-dashboard";
 export { default as MachinesIcon } from "@lucide/solid/icons/boxes";
 export { default as StorageIcon } from "@lucide/solid/icons/database";
 export { default as NetworkIcon } from "@lucide/solid/icons/network";

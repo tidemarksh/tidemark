@@ -96,6 +96,7 @@ export function StoragePage() {
       <tbody>
         <For
           each={images()}
+          keyed={(image) => image.id}
           fallback={
             <tr>
               <td colspan={6} class="empty">
@@ -106,14 +107,14 @@ export function StoragePage() {
         >
           {(image) => (
             <tr>
-              <td>{image.name}</td>
-              <td>{formatBytes(image.sizeBytes)}</td>
-              <td>{formatBytes(image.usedBytes)}</td>
-              <td>{machineNames(image)}</td>
-              <td>{formatDate(image.createdAt)}</td>
+              <td>{image().name}</td>
+              <td>{formatBytes(image().sizeBytes)}</td>
+              <td>{formatBytes(image().usedBytes)}</td>
+              <td>{machineNames(image())}</td>
+              <td>{formatDate(image().createdAt)}</td>
               <td class="actions">
                 <Show when={kind === "disk"}>
-                  <button type="button" onClick={() => void download(image)} title="Export as a raw image">
+                  <button type="button" onClick={() => void download(image())} title="Export as a raw image">
                     <ExportIcon />
                     Export
                   </button>
@@ -121,9 +122,9 @@ export function StoragePage() {
                 <button
                   type="button"
                   class="danger"
-                  disabled={image.usedBy.length > 0}
-                  title={image.usedBy.length > 0 ? "Attached to a machine" : undefined}
-                  onClick={() => void remove(image)}
+                  disabled={image().usedBy.length > 0}
+                  title={image().usedBy.length > 0 ? "Attached to a machine" : undefined}
+                  onClick={() => void remove(image())}
                 >
                   <DeleteIcon />
                   Delete

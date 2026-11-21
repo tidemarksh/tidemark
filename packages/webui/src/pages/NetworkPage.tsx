@@ -85,22 +85,22 @@ export function NetworkPage() {
             </tr>
           </thead>
           <tbody>
-            <For each={app.networks()}>
+            <For each={app.networks()} keyed={(network) => network.config.id}>
               {(network) => (
                 <tr
-                  class={{ selected: selectedId() === network.config.id }}
-                  onClick={() => setSelectedId(network.config.id)}
+                  class={{ selected: selectedId() === network().config.id }}
+                  onClick={() => setSelectedId(network().config.id)}
                   onDblClick={() => {
-                    setSelectedId(network.config.id);
+                    setSelectedId(network().config.id);
                     setDialog("edit");
                   }}
                 >
-                  <td>{network.config.name}</td>
-                  <td>{network.config.subnet}</td>
-                  <td>{gateway(network)}</td>
-                  <td>{network.config.services ? "DHCP, DNS, gateway" : "Off"}</td>
-                  <td>{network.config.internet ? "Through the relay" : "Off"}</td>
-                  <td>{machineNames(network)}</td>
+                  <td>{network().config.name}</td>
+                  <td>{network().config.subnet}</td>
+                  <td>{gateway(network())}</td>
+                  <td>{network().config.services ? "DHCP, DNS, gateway" : "Off"}</td>
+                  <td>{network().config.internet ? "Through the relay" : "Off"}</td>
+                  <td>{machineNames(network())}</td>
                 </tr>
               )}
             </For>
@@ -121,6 +121,7 @@ export function NetworkPage() {
           <tbody>
             <For
               each={app.vms()}
+              keyed={(vm) => vm.config.id}
               fallback={
                 <tr>
                   <td colspan={3} class="empty">
@@ -132,12 +133,12 @@ export function NetworkPage() {
               {(vm) => (
                 <tr>
                   <td>
-                    <a href={`#/vms/${vm.config.id}`}>{vm.config.name}</a>
+                    <a href={`#/vms/${vm().config.id}`}>{vm().config.name}</a>
                   </td>
                   <td>
-                    <StateBadge state={stateOf(vm)} />
+                    <StateBadge state={stateOf(vm())} />
                   </td>
-                  <td>{nicsText(vm.config.nics, app.networks())}</td>
+                  <td>{nicsText(vm().config.nics, app.networks())}</td>
                 </tr>
               )}
             </For>

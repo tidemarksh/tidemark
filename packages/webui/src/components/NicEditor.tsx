@@ -40,10 +40,10 @@ export function NicEditor(props: {
                   <td>eth{index()}</td>
                   <td>
                     <select value={nic.network} onChange={(event) => props.onPlug(index(), event.currentTarget.value)}>
-                      <For each={props.networks}>
+                      <For each={props.networks} keyed={(network) => network.config.id}>
                         {(network) => (
-                          <option value={network.config.id}>
-                            {network.config.name} ({network.config.subnet})
+                          <option value={network().config.id}>
+                            {network().config.name} ({network().config.subnet})
                           </option>
                         )}
                       </For>

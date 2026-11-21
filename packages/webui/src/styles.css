@@ -31,6 +31,11 @@
   --bar-hover: #333a42;
   --bar-selected: #3a424d;
   --screen: #000000;
+  /* Charts */
+  --chart-cpu: #1f6feb;
+  --chart-memory: #8250df;
+  --chart-network: #1a7f64;
+  --chart-neutral: #afb8c1;
 
   /* Sizes */
   --radius: 4px;
@@ -92,6 +97,10 @@
     --warning: #d4a72c;
     --ok: #66bb6a;
     --bar: #0d1014;
+    --chart-cpu: #4c8dff;
+    --chart-memory: #a371f7;
+    --chart-network: #3fb68b;
+    --chart-neutral: #4b535d;
   }
 }
 
@@ -918,4 +927,190 @@ dialog.window h2 {
   color: var(--bar-muted);
   font-family: var(--mono);
   font-size: var(--text-small);
+}
+
+/* Cards (the overview): a grid of panels, each with a title and its charts */
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  gap: var(--space-4);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.card > h2 {
+  margin: 0;
+}
+
+.card > p {
+  margin: 0;
+}
+
+dl.summary.compact {
+  grid-template-columns: max-content 1fr;
+  margin: 0;
+}
+
+.meter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.meter-text {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.meter-track {
+  height: var(--space-2);
+  border-radius: var(--radius);
+  background: var(--panel-alt);
+  overflow: hidden;
+}
+
+.meter-fill {
+  height: 100%;
+  border-radius: var(--radius);
+  background: var(--accent);
+}
+
+.meter-fill.over {
+  background: var(--danger);
+}
+
+.donut {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+}
+
+.donut-ring {
+  width: 140px;
+  height: 140px;
+  flex: none;
+}
+
+.donut-track,
+.donut-slice {
+  fill: none;
+  stroke-width: 5;
+}
+
+.donut-track {
+  stroke: var(--panel-alt);
+}
+
+.donut-total {
+  fill: var(--text);
+  font-size: 8px;
+  font-weight: 700;
+  text-anchor: middle;
+}
+
+.donut-caption {
+  fill: var(--muted);
+  font-size: 3.5px;
+  text-anchor: middle;
+}
+
+.legend,
+.bars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: var(--icon-gap);
+}
+
+.legend li > .muted {
+  margin-left: auto;
+  padding-left: var(--space-4);
+}
+
+.swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.line-chart {
+  width: 100%;
+  min-width: 0;
+}
+
+.line-chart svg {
+  display: block;
+}
+
+.grid-line {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.axis-label {
+  fill: var(--muted);
+  font-size: var(--text-small);
+  dominant-baseline: middle;
+}
+
+.axis-label.y {
+  text-anchor: end;
+}
+
+.axis-label.end {
+  text-anchor: end;
+}
+
+.chart-line {
+  fill: none;
+  stroke-width: 2;
+}
+
+.chart-area {
+  opacity: 0.15;
+  stroke: none;
+}
+
+.bars li {
+  display: grid;
+  grid-template-columns: minmax(80px, max-content) 1fr max-content;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.bar-track {
+  height: var(--space-2);
+  border-radius: var(--radius);
+  background: var(--panel-alt);
+  overflow: hidden;
+}
+
+.bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius);
+}
+
+.bar-value {
+  color: var(--muted);
 }

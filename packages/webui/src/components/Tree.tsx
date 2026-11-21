@@ -3,7 +3,7 @@ import { For, Loading, useContext } from "solid-js";
 
 import { AppContext } from "../app.tsx";
 import { STATE_LABELS } from "../format.ts";
-import { DeviceIcon, MachinesIcon, NetworkIcon, StorageIcon } from "../icons.ts";
+import { MachinesIcon, NetworkIcon, OverviewIcon, StorageIcon } from "../icons.ts";
 
 export function Tree() {
   const app = useContext(AppContext);
@@ -13,9 +13,9 @@ export function Tree() {
   return (
     <ul class="tree-root">
       <li>
-        <a href="#/host" class={["item", { selected: current("/host") }]}>
-          <DeviceIcon />
-          This device
+        <a href="#/overview" class={["item", { selected: current("/overview") }]}>
+          <OverviewIcon />
+          Overview
         </a>
       </li>
       <li>
@@ -25,18 +25,22 @@ export function Tree() {
         </a>
         <Loading fallback={<p class="item nested muted">Loading...</p>}>
           <ul>
-            <For each={app.vms()} fallback={<li class="item nested muted">No machines yet</li>}>
+            <For
+              each={app.vms()}
+              keyed={(vm) => vm.config.id}
+              fallback={<li class="item nested muted">No machines yet</li>}
+            >
               {(vm) => (
                 <li>
                   <a
-                    href={`#/vms/${vm.config.id}`}
-                    class={["item", "nested", { selected: current(`/vms/${vm.config.id}`) }]}
+                    href={`#/vms/${vm().config.id}`}
+                    class={["item", "nested", { selected: current(`/vms/${vm().config.id}`) }]}
                   >
                     <span
-                      class={["dot", app.running[vm.config.id] ?? "stopped"]}
-                      title={STATE_LABELS[app.running[vm.config.id] ?? "stopped"]}
+                      class={["dot", app.running[vm().config.id] ?? "stopped"]}
+                      title={STATE_LABELS[app.running[vm().config.id] ?? "stopped"]}
                     />
-                    {vm.config.name}
+                    {vm().config.name}
                   </a>
                 </li>
               )}

@@ -378,7 +378,9 @@ export function CreateVmDialog(props: { onClose: () => void }) {
                       onChange={(event) => setDraft((d) => void (d.diskImage = event.currentTarget.value))}
                     >
                       <option value="">Choose...</option>
-                      <For each={disks()}>{(disk) => <option value={disk.id}>{disk.name}</option>}</For>
+                      <For each={disks()} keyed={(disk) => disk.id}>
+                        {(disk) => <option value={disk().id}>{disk().name}</option>}
+                      </For>
                     </select>
                   </label>
                   <label>
@@ -409,7 +411,9 @@ export function CreateVmDialog(props: { onClose: () => void }) {
                       onChange={(event) => setDraft((d) => void (d.isoImage = event.currentTarget.value))}
                     >
                       <option value="">Choose...</option>
-                      <For each={isos()}>{(iso) => <option value={iso.id}>{iso.name}</option>}</For>
+                      <For each={isos()} keyed={(iso) => iso.id}>
+                        {(iso) => <option value={iso().id}>{iso().name}</option>}
+                      </For>
                     </select>
                   </label>
                   <label>

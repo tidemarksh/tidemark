@@ -94,6 +94,7 @@ export function VmListPage() {
           <tbody>
             <For
               each={app.vms()}
+              keyed={(vm) => vm.config.id}
               fallback={
                 <tr>
                   <td colspan={8} class="empty">
@@ -104,26 +105,26 @@ export function VmListPage() {
             >
               {(vm) => (
                 <tr
-                  class={{ selected: selectedId() === vm.config.id }}
-                  onClick={() => setSelectedId(vm.config.id)}
-                  onDblClick={() => openMachineTab(vm.config.id)}
+                  class={{ selected: selectedId() === vm().config.id }}
+                  onClick={() => setSelectedId(vm().config.id)}
+                  onDblClick={() => openMachineTab(vm().config.id)}
                 >
                   <td>
-                    <a href={`#/vms/${vm.config.id}`}>{vm.config.name}</a>
+                    <a href={`#/vms/${vm().config.id}`}>{vm().config.name}</a>
                   </td>
                   <td>
-                    <StateBadge state={stateOf(vm)} />
+                    <StateBadge state={stateOf(vm())} />
                   </td>
-                  <td>{vm.config.osType === "linux" ? "Linux" : "Other"}</td>
-                  <td>{vm.config.cpu.count}</td>
-                  <td>{vm.config.memoryMib} MiB</td>
+                  <td>{vm().config.osType === "linux" ? "Linux" : "Other"}</td>
+                  <td>{vm().config.cpu.count}</td>
+                  <td>{vm().config.memoryMib} MiB</td>
                   <td>
-                    <Show when={vm.config.disks.length > 0} fallback="-">
-                      {formatBytes(vm.diskUsedBytes)} / {formatBytes(vm.diskCapacityBytes)}
+                    <Show when={vm().config.disks.length > 0} fallback="-">
+                      {formatBytes(vm().diskUsedBytes)} / {formatBytes(vm().diskCapacityBytes)}
                     </Show>
                   </td>
-                  <td>{vm.config.firmware.toUpperCase()}</td>
-                  <td>{formatDate(vm.record.lastStartedAt)}</td>
+                  <td>{vm().config.firmware.toUpperCase()}</td>
+                  <td>{formatDate(vm().record.lastStartedAt)}</td>
                 </tr>
               )}
             </For>

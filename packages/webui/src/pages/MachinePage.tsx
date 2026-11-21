@@ -78,6 +78,8 @@ function MachineView(props: { vm: VmSummary }) {
   onSettled(() => {
     const config = props.vm.config;
     const channel = new VmStatusChannel();
+    const announce = (state: MachineState) =>
+      channel.post({ id: config.id, state, cpus: config.cpu.count, memoryMib: config.memoryMib });
     // wterm keeps the terminal's rows as DOM text (selection, find, screen readers, and tests read them) and follows
     // its element's size by itself; a hidden terminal reports no size, which is not passed on to the machine.
     const terminal = new WTerm(terminalHost!, {
@@ -108,7 +110,7 @@ function MachineView(props: { vm: VmSummary }) {
       cleanups.push(
         running.onState((next) => {
           setState(next);
-          channel.post({ id: config.id, state: next });
+          announce(next);
         }),
         running.onLog((line) =>
           setLog((draft) => {
@@ -117,6 +119,7 @@ function MachineView(props: { vm: VmSummary }) {
           }),
         ),
         running.console.onOutput((bytes) => terminal.write(bytes)),
+        channel.onQuery(() => announce(running.state)),
         channel.onCommand(config.id, (command) => {
           if (command === "power-button") running.powerButton();
           if (command === "power-off") running.powerOff();
@@ -138,7 +141,7 @@ function MachineView(props: { vm: VmSummary }) {
       }
     };
     const onPageHide = () => {
-      if (machine !== undefined) channel.post({ id: config.id, state: "stopped" });
+      if (machine !== undefined) announce("stopped");
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     window.addEventListener("pagehide", onPageHide);
@@ -148,7 +151,7 @@ function MachineView(props: { vm: VmSummary }) {
       window.removeEventListener("beforeunload", onBeforeUnload);
       window.removeEventListener("pagehide", onPageHide);
       for (const cleanup of cleanups) cleanup();
-      if (machine !== undefined) channel.post({ id: config.id, state: "stopped" });
+      if (machine !== undefined) announce("stopped");
       machine?.dispose();
       terminal.destroy();
       lock?.release();
