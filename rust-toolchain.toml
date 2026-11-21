@@ -1,0 +1,5 @@
+# One pinned toolchain for everything. Nightly, because the shared-memory wasm build needs -Z build-std.
+[toolchain]
+channel = "nightly-2026-08-25"
+components = ["rust-src", "rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

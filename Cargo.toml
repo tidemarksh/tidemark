@@ -1,0 +1,12 @@
+# The Rust workspace. A crate under crates/ (or tools/) joins `members` when it gets its first code; until then its
+# directory holds only a .gitkeep. Which crate may depend on which is fixed in design/repository-ja.md and checked by
+# `cargo xtask check` once that exists.
+[workspace]
+members = ["xtask"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+version = "0.1.0"
+publish = false

@@ -1,0 +1,4 @@
+/target/
+node_modules/
+# Internal design documents: never published.
+/design/
