@@ -8,7 +8,7 @@ use crate::cpuid::{self, TSC_HZ};
 use tm_devices::rtc::Rtc;
 use tm_devices::uart::Uart;
 use tm_devices::virtio::VirtioBlk;
-use tm_devices::{Disk, Msi};
+use tm_devices::{Msi, Signal};
 use tm_isa_x86_64::Platform;
 use tm_isa_x86_64::sys::msr;
 use tm_memory::PhysMem;
@@ -54,7 +54,8 @@ pub struct Pc {
     pub ioapic: Ioapic,
     pub uart: Uart,
     pub rtc: Rtc,
-    pub blk: Option<(VirtioBlk, Box<dyn Disk>)>,
+    /// the disk; its requests are run by the thread that serves it (see `tm_devices::virtio`)
+    pub blk: Option<VirtioBlk>,
     pci_addr: u32,
     /// guest time (ns since boot)
     pub now: u64,
@@ -84,7 +85,7 @@ impl Pc {
         host: Box<dyn Host>,
         mem: PhysMem,
         cpus: usize,
-        disk: Option<(u64, Box<dyn Disk>)>,
+        disk: Option<(u64, std::sync::Arc<Signal>)>,
     ) -> Pc {
         let clock = host.clock();
         let boot_host_ns = clock();
@@ -96,7 +97,7 @@ impl Pc {
             ioapic: Ioapic::new(),
             uart: Uart::new(),
             rtc: Rtc::new(),
-            blk: disk.map(|(bytes, d)| (VirtioBlk::new(bytes), d)),
+            blk: disk.map(|(bytes, signal)| VirtioBlk::new(bytes, signal)),
             pci_addr: 0,
             now: 0,
             boot_host_ns,
@@ -166,7 +167,7 @@ impl Pc {
         let reg = (addr & 0xfc) + off;
         let v = match (bus, dev, func, &mut self.blk) {
             (0, 0, 0, _) => host_bridge_cfg(reg & !3),
-            (0, 1, 0, Some((b, _))) => b.cfg_read(reg & !3),
+            (0, 1, 0, Some(b)) => b.cfg_read(reg & !3),
             _ => u32::MAX,
         };
         let sh = (reg & 3) * 8;
@@ -185,7 +186,7 @@ impl Pc {
         let dev = (addr >> 11) & 0x1f;
         let func = (addr >> 8) & 7;
         let reg = (addr & 0xfc) + off;
-        if let (0, 1, 0, Some((b, _))) = (bus, dev, func, &mut self.blk) {
+        if let (0, 1, 0, Some(b)) = (bus, dev, func, &mut self.blk) {
             b.cfg_write(reg, size, v);
         }
     }
@@ -201,7 +202,7 @@ impl Platform for Pc {
         if (IOAPIC_BASE..IOAPIC_BASE + 0x100).contains(&pa) {
             return self.ioapic.read(pa - IOAPIC_BASE) as u64;
         }
-        if let Some((b, _)) = &mut self.blk {
+        if let Some(b) = &mut self.blk {
             if let Some(v) = b.mmio_read(pa, size) {
                 return v;
             }
@@ -228,13 +229,8 @@ impl Platform for Pc {
                 .write(pa - IOAPIC_BASE, v as u32, &mut self.lapic);
             return;
         }
-        if let Some((b, disk)) = &mut self.blk {
-            if b.mmio_write(pa, size, v, &mut self.lapic) {
-                // a queue notification: the requests run now, between two guest instructions
-                if b.notify_pending {
-                    b.process(&self.mem, disk.as_mut(), &mut self.lapic);
-                }
-            }
+        if let Some(b) = &mut self.blk {
+            b.mmio_write(pa, size, v, &mut self.lapic);
         }
     }
     fn io_in(&mut self, port: u16, size: u32) -> u32 {

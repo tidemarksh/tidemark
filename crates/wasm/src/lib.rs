@@ -1,21 +1,27 @@
 //! The VM as one wasm module.
 //!
 //! The host (`packages/runtime`) instantiates the module once per thread, all on one shared memory: a Worker per
-//! processor (`tm_run_cpu`), and one that looks at the devices every millisecond (`tm_poll`). The first instance
-//! builds the machine (`tm_boot`). Everything the VM needs from outside comes through the `host_*` imports, which
-//! every instance has.
+//! processor (`tm_run_cpu`), one that looks at the devices every millisecond (`tm_poll`), and one that serves the
+//! disk (`tm_run_disk`). The first instance builds the machine (`tm_boot`). Everything the VM needs from outside
+//! comes through the `host_*` imports, which every instance has.
+//!
+//! The same module, on a memory of its own, also works on disk images outside a running machine ([`image`]).
 
 #![cfg(target_arch = "wasm32")]
 
 use std::sync::{Mutex, OnceLock};
 
-use tm_devices::{Disk, Overlay};
+use tm_devices::Signal;
+use tm_devices::qcow2::Qcow2;
 use tm_engine::FnEngine;
 use tm_engine::host::CodeHost;
 use tm_engine_api::{ArchState, Engine, PhysMem, VcpuId};
 use tm_platform_pc::{Host, Pc, boot};
 use tm_vmm::End;
 use tm_vmm::smp::Smp;
+
+mod image;
+mod storage;
 
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
@@ -28,8 +34,6 @@ unsafe extern "C" {
     fn host_console_in(ptr: *mut u8, len: usize) -> usize;
     /// 32 random bits
     fn host_random() -> u32;
-    /// read `len` bytes of the disk at `offset` into the memory at `ptr`; 0 = failed
-    fn host_disk_read(offset: f64, ptr: *mut u8, len: usize) -> i32;
     fn host_log(ptr: *const u8, len: usize);
     /// compile the module of `len` bytes at `at` in the store and put its function `f` into table index `index`;
     /// 0 = failed
@@ -38,10 +42,6 @@ unsafe extern "C" {
     fn host_store_put(at: f64, ptr: *const u8, len: usize);
     /// bytes of the store of built modules
     fn host_store_bytes() -> f64;
-    /// the blocks of the disk that the guest has written, kept outside this module's memory: copy block `k` (4096
-    /// bytes) from `ptr` (0 = no room), or to `ptr`
-    fn host_block_put(k: u32, ptr: *const u8) -> i32;
-    fn host_block_get(k: u32, ptr: *mut u8);
     /// put the stub back into table index `index`
     fn host_clear(index: u32);
     /// make table index `index` exist (holding the stub if it is new)
@@ -132,7 +132,7 @@ fn leak(bytes: u64) -> u64 {
     v.as_mut_ptr() as u64
 }
 
-fn log(s: &str) {
+pub(crate) fn log(s: &str) {
     unsafe { host_log(s.as_ptr(), s.len()) }
 }
 
@@ -164,36 +164,14 @@ impl Host for WasmHost {
     }
 }
 
-/// The blocks the guest writes to its disk, kept by the host: the VM's own memory, with the guest's RAM in it, has
-/// no room for them.
-struct HostBlocks;
-
-impl tm_devices::Blocks for HostBlocks {
-    fn put(&mut self, k: u32, data: &[u8; 4096]) -> bool {
-        unsafe { host_block_put(k, data.as_ptr()) != 0 }
-    }
-    fn get(&mut self, k: u32, out: &mut [u8; 4096]) {
-        unsafe { host_block_get(k, out.as_mut_ptr()) }
-    }
-}
-
-struct HostDisk;
-
-impl Disk for HostDisk {
-    fn read(&mut self, offset: u64, buf: &mut [u8]) -> bool {
-        unsafe { host_disk_read(offset as f64, buf.as_mut_ptr(), buf.len()) != 0 }
-    }
-    fn write(&mut self, _offset: u64, _data: &[u8]) -> bool {
-        false
-    }
-}
-
 struct Vm {
     engine: FnEngine,
     mem: PhysMem,
     smp: Smp,
     /// the state the first processor starts in (taken by its thread)
     first: Mutex<Option<ArchState>>,
+    /// the disk: its size, and the signal its device raises when the guest has requests
+    disk: Option<(u64, std::sync::Arc<Signal>)>,
 }
 
 static VM: OnceLock<Vm> = OnceLock::new();
@@ -219,7 +197,7 @@ const ARENA: u64 = 512 << 20;
 const MAX_RAM_MIB: u32 = 2047;
 
 /// Build the machine with `cpus` processors, `ram_mib` MiB of RAM and (if `disk_bytes` > 0) a disk of that size
-/// read through `host_disk_read`, and load a Linux kernel. Returns 0, or -1 with the reason logged.
+/// (served by `tm_run_disk`), and load a Linux kernel. Returns 0, or -1 with the reason logged.
 ///
 /// # Safety
 /// The three (pointer, length) pairs must be memory obtained from `tm_alloc` and filled by the host.
@@ -254,12 +232,8 @@ pub unsafe extern "C" fn tm_boot(
             len: ram,
             offset: 0,
         }];
-        let disk = (disk_bytes > 0.0).then(|| {
-            (
-                disk_bytes as u64,
-                Box::new(Overlay::with_blocks(HostDisk, Box::new(HostBlocks))) as Box<dyn Disk>,
-            )
-        });
+        let disk =
+            (disk_bytes > 0.0).then(|| (disk_bytes as u64, std::sync::Arc::new(Signal::default())));
         let engine = FnEngine::new(
             Box::new(|ram| {
                 // the engine's own data first: low addresses, which the compiler of translated code folds into its
@@ -294,13 +268,17 @@ pub unsafe extern "C" fn tm_boot(
             "{cpus} processors, {ram_mib} MiB, kernel at {:#x}, boot protocol {:#x}",
             info.load_addr, info.protocol
         ));
-        let smp = Smp::new(Pc::new(Box::new(WasmHost), mem.clone(), cpus, disk), cpus);
+        let smp = Smp::new(
+            Pc::new(Box::new(WasmHost), mem.clone(), cpus, disk.clone()),
+            cpus,
+        );
         if VM
             .set(Vm {
                 engine,
                 mem,
                 smp,
                 first: Mutex::new(Some(state)),
+                disk,
             })
             .is_err()
         {
@@ -332,6 +310,42 @@ pub extern "C" fn tm_run_cpu(k: u32) {
     }
 }
 
+/// Serve the disk on the calling thread until the machine stops, then flush it: the disk image is storage 0 (the
+/// `host_storage_*` imports). Returns 0; -1 if the image could not be used (the machine is then stopped, the
+/// reason logged).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_run_disk() -> i32 {
+    let v = vm();
+    let Some((bytes, signal)) = &v.disk else {
+        return 0;
+    };
+    let fail = |what: String| {
+        log(&format!("disk: {what}"));
+        v.smp.finish(End::Disk { what });
+        -1
+    };
+    let mut image = match Qcow2::open(storage::HostStorage(0)) {
+        Ok(image) => image,
+        Err(e) => return fail(e.to_string()),
+    };
+    if image.size() != *bytes {
+        return fail(format!(
+            "the image holds {} bytes, the machine was built for {bytes}",
+            image.size()
+        ));
+    }
+    let served = tm_vmm::disk::serve(&v.smp, &v.mem, &mut image, signal, |e| {
+        log(&format!("disk: {e}"))
+    });
+    match served {
+        Ok(()) => 0,
+        Err(e) => {
+            log(&format!("disk: the last flush failed: {e}"));
+            -1
+        }
+    }
+}
+
 /// Look at the devices (timers, the console); to be called every millisecond by a thread of its own. `stop` != 0:
 /// the host wants the machine to stop. Returns 1 once the machine has stopped.
 #[unsafe(no_mangle)]
@@ -345,7 +359,7 @@ pub extern "C" fn tm_poll(stop: u32) -> u32 {
 }
 
 /// How the run ended: 0 stopped by the host, 1 powered off, 2 reset, 3 shut down (triple fault), 4 halted for good,
-/// 5 the engine met something it does not implement (logged).
+/// 5 the engine met something it does not implement (logged), 6 the disk image could not be used (logged).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_end() -> i32 {
     match vm().smp.end() {
@@ -361,5 +375,6 @@ pub extern "C" fn tm_end() -> i32 {
             log(&format!("unsupported at {rip:#x}: {what}"));
             5
         }
+        End::Disk { .. } => 6,
     }
 }

@@ -94,6 +94,15 @@ impl Smp {
         }
     }
 
+    /// Do something to the machine from outside the processors (a device's thread), then pass on the interrupts it
+    /// raised.
+    pub fn with_machine<R>(&self, f: impl FnOnce(&mut Pc) -> R) -> R {
+        let mut pc = self.pc();
+        let r = f(&mut pc);
+        self.after(&mut pc, None);
+        r
+    }
+
     /// End the run: every processor stops at its next instruction boundary.
     pub fn finish(&self, end: End) {
         self.end.lock().unwrap().get_or_insert(end);

@@ -11,3 +11,4 @@ tm-engine-api = { path = "../engine-api" }
 tm-platform-pc = { path = "../platform/pc" }
 tm-isa-x86_64 = { path = "../isa/x86_64" }
 tm-memory = { path = "../memory" }
+tm-devices = { path = "../devices" }

@@ -1,5 +1,6 @@
-//! Running vCPUs against the machine (see [`smp`]).
+//! Running vCPUs against the machine (see [`smp`]), and the thread that serves the disk ([`disk`]).
 
+pub mod disk;
 pub mod smp;
 
 /// Why the machine stopped running.
@@ -17,4 +18,6 @@ pub enum End {
     Unsupported { rip: u64, what: String },
     /// `keep_going` returned false
     Interrupted,
+    /// the disk image could not be used
+    Disk { what: String },
 }

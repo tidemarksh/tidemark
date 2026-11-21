@@ -1,9 +1,14 @@
 //! virtio 1.x block device on PCI (modern interface), one split virtqueue, MSI-X.
 //!
-//! Register writes only record what to do; requests run in `process`, called by the machine after the instruction that
-//! notified the queue (the device then has the guest RAM to itself).
+//! The device does not run requests itself. A queue notification raises its [`Signal`]; the thread that serves the
+//! disk takes the requests ([`VirtioBlk::take_requests`], under the machine's lock), runs them against the disk image
+//! without the lock ([`execute`]), and hands back what it did ([`VirtioBlk::complete`], under the lock again). The
+//! processors go on running meanwhile, as they would with a real disk.
 
-use crate::{Disk, Msi};
+use std::io;
+use std::sync::Arc;
+
+use crate::{Disk, Msi, Signal};
 use tm_memory::PhysMem;
 
 /// where the BAR is placed (inside the PCI window of the DSDT host bridge)
@@ -22,11 +27,30 @@ const NVEC: usize = 2;
 const F_SEG_MAX: u64 = 1 << 2;
 const F_BLK_SIZE: u64 = 1 << 6;
 const F_FLUSH: u64 = 1 << 9;
+const F_DISCARD: u64 = 1 << 13;
+const F_WRITE_ZEROES: u64 = 1 << 14;
 const F_INDIRECT: u64 = 1 << 28;
 const F_VERSION_1: u64 = 1 << 32;
-const FEATURES: u64 = F_SEG_MAX | F_BLK_SIZE | F_FLUSH | F_INDIRECT | F_VERSION_1;
+const FEATURES: u64 =
+    F_SEG_MAX | F_BLK_SIZE | F_FLUSH | F_DISCARD | F_WRITE_ZEROES | F_INDIRECT | F_VERSION_1;
 
 const SEG_MAX: u32 = 126;
+/// The most sectors one discard or write-zeroes range may have, and the most ranges in one request.
+const MAX_RANGE_SECTORS: u32 = 1 << 22;
+const MAX_RANGES: u32 = 32;
+/// Discards are best aligned to the image's clusters (64 KiB): a part of a cluster takes its room anyway.
+const DISCARD_ALIGNMENT_SECTORS: u32 = 128;
+
+/// Request types (virtio 1.2, 5.2.6).
+const T_IN: u32 = 0;
+const T_OUT: u32 = 1;
+const T_FLUSH: u32 = 4;
+const T_GET_ID: u32 = 8;
+const T_DISCARD: u32 = 11;
+const T_WRITE_ZEROES: u32 = 13;
+const S_OK: u8 = 0;
+const S_IOERR: u8 = 1;
+const S_UNSUPP: u8 = 2;
 
 #[derive(Clone, Copy, Default)]
 struct Queue {
@@ -53,7 +77,30 @@ pub struct VirtioBlk {
     q: Queue,
     isr: u8,
     msix: [[u32; 4]; NVEC],
-    pub notify_pending: bool,
+    /// raised when the driver notifies the queue
+    signal: Arc<Signal>,
+    /// counts resets: a request taken before a reset is not completed after it
+    generation: u64,
+}
+
+/// A request taken from the queue, to be run by [`execute`].
+pub struct Request {
+    generation: u64,
+    head: u16,
+    kind: u32,
+    sector: u64,
+    /// the data buffers: (guest address, length, written by the device)
+    data: Vec<(u64, u32, bool)>,
+    /// where the status byte goes (0: the chain has no room for it)
+    status_addr: u64,
+}
+
+/// A request that was run: what the used ring is told.
+pub struct Done {
+    generation: u64,
+    head: u16,
+    /// bytes the device wrote into the request's buffers (the status byte included)
+    written: u32,
 }
 
 fn put16(b: &mut [u8], o: usize, v: u16) {
@@ -64,7 +111,8 @@ fn put32(b: &mut [u8], o: usize, v: u32) {
 }
 
 impl VirtioBlk {
-    pub fn new(disk_bytes: u64) -> VirtioBlk {
+    /// A disk of `disk_bytes`; `signal` is raised when the driver has requests for it.
+    pub fn new(disk_bytes: u64, signal: Arc<Signal>) -> VirtioBlk {
         let mut c = [0u8; 256];
         put16(&mut c, 0x00, 0x1af4);
         put16(&mut c, 0x02, 0x1042);
@@ -115,7 +163,8 @@ impl VirtioBlk {
             },
             isr: 0,
             msix: [[0, 0, 0, 1]; NVEC],
-            notify_pending: false,
+            signal,
+            generation: 0,
         }
     }
 
@@ -189,6 +238,13 @@ impl VirtioBlk {
         put32(&mut b, 0x0c, SEG_MAX);
         put32(&mut b, 0x14, 512);
         put16(&mut b, 0x22, 1);
+        put32(&mut b, 0x24, MAX_RANGE_SECTORS);
+        put32(&mut b, 0x28, MAX_RANGES);
+        put32(&mut b, 0x2c, DISCARD_ALIGNMENT_SECTORS);
+        put32(&mut b, 0x30, MAX_RANGE_SECTORS);
+        put32(&mut b, 0x34, MAX_RANGES);
+        // write_zeroes_may_unmap
+        b[0x38] = 1;
         b
     }
 
@@ -345,7 +401,7 @@ impl VirtioBlk {
             }
             NOTIFY..=0x3fff => {
                 if (off - NOTIFY) / NOTIFY_MULT as u64 == 0 {
-                    self.notify_pending = true;
+                    self.signal.raise();
                 }
             }
             MSIX_TABLE..=0x4fff => {
@@ -378,7 +434,7 @@ impl VirtioBlk {
             ..Default::default()
         };
         self.isr = 0;
-        self.notify_pending = false;
+        self.generation += 1;
     }
 
     fn interrupt(&mut self, lapic: &mut dyn Msi) {
@@ -398,49 +454,48 @@ impl VirtioBlk {
         lapic.msi(e[0], e[2]);
     }
 
-    /// Run the requests the driver made available.
-    pub fn process(&mut self, mmu: &PhysMem, host: &mut dyn Disk, lapic: &mut dyn Msi) {
-        self.notify_pending = false;
+    /// Take the requests the driver made available (under the machine's lock).
+    pub fn take_requests(&mut self, mmu: &PhysMem) -> Vec<Request> {
         if self.status & 4 == 0 || self.q.enable == 0 || self.q.size == 0 {
-            return;
+            return Vec::new();
         }
         let q = self.q;
-        let rd16 = |m: &PhysMem, a: u64| {
-            let mut b = [0u8; 2];
-            let _ = m.read(a, &mut b);
-            u16::from_le_bytes(b)
-        };
-        let mut done = 0;
-        loop {
+        let mut taken = Vec::new();
+        // (at most one ring's worth: a driver that keeps the ring full is served in turns)
+        for _ in 0..q.size {
             let avail = rd16(mmu, q.driver + 2);
             if self.q.last_avail == avail {
                 break;
             }
             let head = rd16(mmu, q.driver + 4 + 2 * (self.q.last_avail % q.size) as u64);
             self.q.last_avail = self.q.last_avail.wrapping_add(1);
-            let written = self.request(mmu, host, head);
-            // used ring entry, then the index
-            let ue = q.device + 4 + 8 * (self.q.used_idx % q.size) as u64;
+            taken.push(self.parse(mmu, head));
+        }
+        taken
+    }
+
+    /// Put requests that were run into the used ring, and interrupt the driver (under the machine's lock).
+    pub fn complete(&mut self, mmu: &PhysMem, done: &[Done], lapic: &mut dyn Msi) {
+        let q = self.q;
+        let mut any = false;
+        for d in done.iter().filter(|d| d.generation == self.generation) {
+            let entry = q.device + 4 + 8 * (self.q.used_idx % q.size) as u64;
             let mut b = [0u8; 8];
-            b[..4].copy_from_slice(&(head as u32).to_le_bytes());
-            b[4..].copy_from_slice(&written.to_le_bytes());
-            let _ = mmu.write(ue, &b);
+            b[..4].copy_from_slice(&(d.head as u32).to_le_bytes());
+            b[4..].copy_from_slice(&d.written.to_le_bytes());
+            let _ = mmu.write(entry, &b);
             self.q.used_idx = self.q.used_idx.wrapping_add(1);
             let _ = mmu.write(q.device + 2, &self.q.used_idx.to_le_bytes());
-            done += 1;
+            any = true;
         }
-        if done > 0 {
-            let flags = rd16(mmu, q.driver);
-            if flags & 1 == 0 {
-                self.interrupt(lapic);
-            }
+        if any && rd16(mmu, q.driver) & 1 == 0 {
+            self.interrupt(lapic);
         }
     }
 
-    /// one request: returns the number of bytes written to the guest
-    fn request(&mut self, mmu: &PhysMem, host: &mut dyn Disk, head: u16) -> u32 {
+    /// A request's descriptor chain: its header, data buffers and status byte.
+    fn parse(&self, mmu: &PhysMem, head: u16) -> Request {
         let q = self.q;
-        // the descriptor chain (through an indirect table if there is one)
         let mut chain: Vec<(u64, u32, bool)> = Vec::new();
         let rd_desc = |m: &PhysMem, a: u64| -> (u64, u32, u16, u16) {
             let mut b = [0u8; 16];
@@ -489,63 +544,136 @@ impl VirtioBlk {
             }
             k += 1;
         }
-        let ty = u32::from_le_bytes(hdr[..4].try_into().unwrap());
-        let sector = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
-        let (st_a, st_l, _) = match chain.last() {
-            Some(&c) => c,
-            None => return 0,
+        let status_addr = match chain.last() {
+            Some(&(a, l, true)) if l > 0 && k < chain.len() => a + l as u64 - 1,
+            _ => 0,
         };
-        let status_addr = st_a + st_l as u64 - 1;
-        let data: Vec<(u64, u32, bool)> = {
-            let mut d: Vec<(u64, u32, bool)> = chain[k..].to_vec();
-            if let Some(last) = d.last_mut() {
+        let mut data: Vec<(u64, u32, bool)> = chain[k.min(chain.len())..].to_vec();
+        if status_addr != 0 {
+            if let Some(last) = data.last_mut() {
                 last.1 -= 1;
             }
-            d.into_iter().filter(|c| c.1 > 0).collect()
-        };
-        let mut status = 0u8;
-        let mut written = 1u32;
-        let mut off = sector * 512;
-        match ty {
-            0 => {
-                for &(a, l, w) in &data {
-                    if !w {
-                        status = 1;
-                        break;
-                    }
-                    let mut buf = vec![0u8; l as usize];
-                    if !host.read(off, &mut buf) {
-                        status = 1;
-                        break;
-                    }
-                    let _ = mmu.write(a, &buf);
-                    off += l as u64;
-                    written += l;
-                }
-            }
-            1 => {
-                for &(a, l, _) in &data {
-                    let mut buf = vec![0u8; l as usize];
-                    let _ = mmu.read(a, &mut buf);
-                    if !host.write(off, &buf) {
-                        status = 1;
-                        break;
-                    }
-                    off += l as u64;
-                }
-            }
-            4 => host.flush(),
-            8 => {
-                if let Some(&(a, l, _)) = data.first() {
-                    let id = b"tidemark-disk0\0\0\0\0\0\0";
-                    let n = (l as usize).min(20);
-                    let _ = mmu.write(a, &id[..n]);
-                    written += n as u32;
-                }
-            }
-            _ => status = 2,
         }
-        let _ = mmu.write(status_addr, &[status]);
-        written
+        data.retain(|c| c.1 > 0);
+        Request {
+            generation: self.generation,
+            head,
+            kind: u32::from_le_bytes(hdr[..4].try_into().unwrap()),
+            sector: u64::from_le_bytes(hdr[8..16].try_into().unwrap()),
+            data,
+            status_addr,
+        }
     }
+}
+
+fn rd16(m: &PhysMem, a: u64) -> u16 {
+    let mut b = [0u8; 2];
+    let _ = m.read(a, &mut b);
+    u16::from_le_bytes(b)
+}
+
+/// Run a request against the disk (without the machine's lock): its data goes to or from guest RAM, and its status
+/// byte is written. An error of the disk is returned besides (the guest sees an I/O error).
+pub fn execute(req: &Request, mmu: &PhysMem, disk: &mut dyn Disk) -> (Done, Option<io::Error>) {
+    let mut written = 0u32;
+    let mut failure = None;
+    let status = if got_header(req) {
+        let mut run = || -> io::Result<u8> {
+            let mut off = req.sector * 512;
+            match req.kind {
+                T_IN => {
+                    for &(a, l, device_writes) in &req.data {
+                        if !device_writes {
+                            return Ok(S_IOERR);
+                        }
+                        let mut buf = vec![0u8; l as usize];
+                        disk.read(off, &mut buf)?;
+                        let _ = mmu.write(a, &buf);
+                        off += l as u64;
+                        written += l;
+                    }
+                    Ok(S_OK)
+                }
+                T_OUT => {
+                    for &(a, l, _) in &req.data {
+                        let mut buf = vec![0u8; l as usize];
+                        let _ = mmu.read(a, &mut buf);
+                        disk.write(off, &buf)?;
+                        off += l as u64;
+                    }
+                    Ok(S_OK)
+                }
+                T_FLUSH => {
+                    disk.flush()?;
+                    Ok(S_OK)
+                }
+                T_GET_ID => {
+                    if let Some(&(a, l, true)) = req.data.first() {
+                        let id = b"tidemark-disk0\0\0\0\0\0\0";
+                        let n = (l as usize).min(20);
+                        let _ = mmu.write(a, &id[..n]);
+                        written += n as u32;
+                    }
+                    Ok(S_OK)
+                }
+                T_DISCARD | T_WRITE_ZEROES => {
+                    // the ranges: 16 bytes each (sector, sectors, flags)
+                    let mut raw = Vec::new();
+                    for &(a, l, _) in &req.data {
+                        let mut buf = vec![0u8; l as usize];
+                        let _ = mmu.read(a, &mut buf);
+                        raw.extend_from_slice(&buf);
+                    }
+                    if raw.len() % 16 != 0 || raw.len() / 16 > MAX_RANGES as usize {
+                        return Ok(S_UNSUPP);
+                    }
+                    for r in raw.chunks_exact(16) {
+                        let sector = u64::from_le_bytes(r[..8].try_into().unwrap());
+                        let sectors = u32::from_le_bytes(r[8..12].try_into().unwrap());
+                        let flags = u32::from_le_bytes(r[12..16].try_into().unwrap());
+                        if sectors > MAX_RANGE_SECTORS
+                            || (req.kind == T_DISCARD && flags != 0)
+                            || flags & !1 != 0
+                        {
+                            return Ok(S_UNSUPP);
+                        }
+                        let (at, len) = (sector * 512, sectors as u64 * 512);
+                        if req.kind == T_DISCARD {
+                            disk.discard(at, len)?;
+                        } else {
+                            disk.write_zeroes(at, len, flags & 1 != 0)?;
+                        }
+                    }
+                    Ok(S_OK)
+                }
+                _ => Ok(S_UNSUPP),
+            }
+        };
+        match run() {
+            Ok(status) => status,
+            Err(e) => {
+                failure = Some(e);
+                S_IOERR
+            }
+        }
+    } else {
+        S_IOERR
+    };
+    if req.status_addr != 0 {
+        let _ = mmu.write(req.status_addr, &[status]);
+        written += 1;
+    }
+    (
+        Done {
+            generation: req.generation,
+            head: req.head,
+            written,
+        },
+        failure,
+    )
+}
+
+/// A request with no room for its status byte is not run.
+fn got_header(req: &Request) -> bool {
+    req.status_addr != 0
 }
