@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cloudInitFiles, migrateVmConfig, newMac, newVmConfig, validateVmConfig } from "./config.ts";
+import { NO_CUSTOM_FILES, cloudInitFiles, migrateVmConfig, newMac, newVmConfig, validateVmConfig } from "./config.ts";
 
 function bootable() {
   return { ...newVmConfig("id-1", "debian"), cdroms: ["iso-1"] };
@@ -72,7 +72,7 @@ describe("migrateVmConfig", () => {
   it("gives a version 1 machine with a network one card on the default network", () => {
     const { nics: _nics, kernelBoot: _boot, cloudInit: _ci, ...rest } = newVmConfig("vm-1", "old");
     const local = migrateVmConfig({ ...rest, version: 1, network: "local" }, "net-default", []);
-    expect(local.version).toBe(5);
+    expect(local.version).toBe(6);
     expect(local.kernelBoot).toBeNull();
     expect(local.cloudInit).toBeNull();
     expect(local.nics).toHaveLength(1);
@@ -85,17 +85,24 @@ describe("migrateVmConfig", () => {
     const { kernelBoot: _boot, cloudInit: _ci, ...rest } = newVmConfig("vm-2", "two");
     expect(migrateVmConfig({ ...rest, version: 2 }, "net-default", [])).toEqual({
       ...rest,
-      version: 5,
+      version: 6,
       kernelBoot: null,
       cloudInit: null,
     });
+  });
+
+  it("gives a version 5 machine's cloud-init no files of the user's own", () => {
+    const config = newVmConfig("vm-5", "five");
+    const cloudInit = { user: "alice", passwordHash: null, sshKeys: ["k"] };
+    const migrated = migrateVmConfig({ ...config, version: 5, cloudInit }, "net-default", []);
+    expect(migrated).toEqual({ ...config, version: 6, cloudInit: { ...cloudInit, custom: NO_CUSTOM_FILES } });
   });
 
   it("gives a version 4 machine no cloud-init", () => {
     const { cloudInit: _ci, ...rest } = newVmConfig("vm-4", "four");
     expect(migrateVmConfig({ ...rest, version: 4 }, "net-default", [])).toEqual({
       ...rest,
-      version: 5,
+      version: 6,
       cloudInit: null,
     });
   });
@@ -109,7 +116,7 @@ describe("migrateVmConfig", () => {
       kernelBoot: { kernel: "/vmlinuz", initrd: "", cmdline: "console=ttyS0" },
     };
     const migrated = migrateVmConfig(saved, "net-default", []);
-    expect(migrated).toEqual({ ...rest, version: 5, kernelBoot: null, cloudInit: null });
+    expect(migrated).toEqual({ ...rest, version: 6, kernelBoot: null, cloudInit: null });
     expect("diskUrls" in migrated).toBe(false);
   });
 });
@@ -128,9 +135,12 @@ describe("kernel boot", () => {
 });
 
 describe("cloud-init", () => {
-  const withUser = (cloudInit: { user: string; passwordHash: string | null; sshKeys: string[] }) => ({
+  const withUser = (
+    cloudInit: { user: string; passwordHash: string | null; sshKeys: string[] },
+    custom = { ...NO_CUSTOM_FILES },
+  ) => ({
     ...bootable(),
-    cloudInit,
+    cloudInit: { ...cloudInit, custom },
   });
 
   it("needs a valid user name and a way to log in", () => {
@@ -162,5 +172,16 @@ describe("cloud-init", () => {
       "",
     ]);
     expect(cloudInitFiles(bootable())).toEqual([]);
+  });
+
+  it("passes the user's own files as they are, instead of what the fields make", () => {
+    const custom = { ...NO_CUSTOM_FILES, userData: "#cloud-config\nruncmd: [true]\n", networkConfig: "version: 2\n" };
+    const files = cloudInitFiles(withUser({ user: "", passwordHash: null, sshKeys: [] }, custom));
+    expect(files.map((f) => f.name)).toEqual(["meta-data", "user-data", "network-config"]);
+    expect(files[1].data).toBe("#cloud-config\nruncmd: [true]\n");
+    expect(files[2].data).toBe("version: 2\n");
+    // the fields are not checked when they make nothing
+    const config = withUser({ user: "", passwordHash: null, sshKeys: [] }, custom);
+    expect(validateVmConfig(config, { otherNames: [] }).errors).toEqual([]);
   });
 });

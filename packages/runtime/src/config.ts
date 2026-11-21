@@ -5,7 +5,7 @@
 // (crates/machine), which builds a machine from it; this TypeScript shape is the first version of it.
 
 /** Version of the saved shape. Bump it when the shape changes, and migrate old saves when reading them. */
-export const VM_CONFIG_VERSION = 5;
+export const VM_CONFIG_VERSION = 6;
 
 /** The CPU models a machine can present: the x86-64 microarchitecture levels. */
 export const CPU_MODELS = ["x86-64-v1", "x86-64-v2", "x86-64-v3", "x86-64-v4"] as const;
@@ -45,7 +45,25 @@ export interface CloudInit {
   /** null: no password (the user logs in with a key) */
   passwordHash: string | null;
   sshKeys: string[];
+  /** The user's own files, passed as they are, instead of what the fields above make (as Proxmox's `cicustom`);
+   *  null: made from the fields (user-data, meta-data) or not passed (network-config, vendor-data). */
+  custom: CloudInitCustom;
 }
+
+/** The seed's files the user may write: their names on the seed disk. */
+export const CLOUD_INIT_FILES = {
+  userData: "user-data",
+  metaData: "meta-data",
+  networkConfig: "network-config",
+  vendorData: "vendor-data",
+} as const;
+export type CloudInitCustom = { -readonly [K in keyof typeof CLOUD_INIT_FILES]: string | null };
+export const NO_CUSTOM_FILES: CloudInitCustom = {
+  userData: null,
+  metaData: null,
+  networkConfig: null,
+  vendorData: null,
+};
 
 export interface VmConfig {
   version: typeof VM_CONFIG_VERSION;
@@ -156,7 +174,8 @@ export function validateVmConfig(config: VmConfig, context: ValidationContext): 
     errors.push("The machine has nothing to boot: attach a disk or an ISO, or boot a kernel directly.");
   }
   if (config.kernelBoot !== null && config.kernelBoot.kernel === "") errors.push("Choose the kernel to boot.");
-  if (config.cloudInit !== null) {
+  // (the fields are checked only when they make the user-data: the user's own user-data is not looked into)
+  if (config.cloudInit !== null && config.cloudInit.custom.userData === null) {
     const { user, passwordHash, sshKeys } = config.cloudInit;
     if (!USER_PATTERN.test(user)) {
       errors.push("The user name must start with a lowercase letter and have only lowercase letters, digits, - and _.");
@@ -211,6 +230,13 @@ export function newMac(taken: string[]): string {
 }
 
 /** The shape saved by version 4, before cloud-init. */
+/** The shape saved by version 5, whose cloud-init had no files of the user's own. */
+type VmConfigV5 = Omit<VmConfig, "version" | "cloudInit"> & {
+  version: 5;
+  cloudInit: Omit<CloudInit, "custom"> | null;
+};
+
+/** The shape saved by version 4, before cloud-init. */
 type VmConfigV4 = Omit<VmConfig, "version" | "cloudInit"> & { version: 4 };
 
 /** The shape saved by version 3, whose kernel boot read the kernel and initrd from URLs, and which had disks from URLs. */
@@ -233,11 +259,19 @@ type VmConfigV1 = Omit<VmConfigV2, "version" | "nics"> & { version: 1; network: 
  * its kernel and initrd are chosen anew among the boot files. Version 4 had no cloud-init.
  */
 export function migrateVmConfig(
-  saved: VmConfig | VmConfigV4 | VmConfigV3 | VmConfigV2 | VmConfigV1,
+  saved: VmConfig | VmConfigV5 | VmConfigV4 | VmConfigV3 | VmConfigV2 | VmConfigV1,
   defaultNetwork: string,
   takenMacs: string[],
 ): VmConfig {
   if (saved.version === VM_CONFIG_VERSION) return saved;
+  if (saved.version === 5) {
+    const ci = saved.cloudInit;
+    return {
+      ...saved,
+      version: VM_CONFIG_VERSION,
+      cloudInit: ci === null ? null : { ...ci, custom: { ...NO_CUSTOM_FILES } },
+    };
+  }
   const v4 = toV4(saved, defaultNetwork, takenMacs);
   return { ...v4, version: VM_CONFIG_VERSION, cloudInit: null };
 }
@@ -263,12 +297,26 @@ function toV4(
 }
 
 /**
- * The files of the cloud-init seed disk ("NoCloud", `design/cloudimage-ja.md` 3.4): `meta-data` names the machine
- * (its id is the instance id, so cloud-init sets the machine up once), `user-data` makes the user.
+ * The files of the cloud-init seed disk ("NoCloud", `design/cloudimage-ja.md` 3.4). The user's own files go as they
+ * are. Otherwise `meta-data` names the machine (its id is the instance id, so cloud-init sets the machine up once)
+ * and `user-data` makes the user of the fields; `network-config` and `vendor-data` go only when the user wrote them.
  */
 export function cloudInitFiles(config: VmConfig): { name: string; data: string }[] {
   const ci = config.cloudInit;
   if (ci === null) return [];
+  const made = madeCloudInitFiles(config, ci);
+  const custom = ci.custom;
+  const files: { name: string; data: string }[] = [
+    { name: CLOUD_INIT_FILES.metaData, data: custom.metaData ?? made.metaData },
+    { name: CLOUD_INIT_FILES.userData, data: custom.userData ?? made.userData },
+  ];
+  if (custom.networkConfig !== null) files.push({ name: CLOUD_INIT_FILES.networkConfig, data: custom.networkConfig });
+  if (custom.vendorData !== null) files.push({ name: CLOUD_INIT_FILES.vendorData, data: custom.vendorData });
+  return files;
+}
+
+/** The meta-data and user-data the fields make (what a file of the user's own starts from). */
+export function madeCloudInitFiles(config: VmConfig, ci: CloudInit): { metaData: string; userData: string } {
   const quote = (text: string) => JSON.stringify(text);
   const hostname =
     config.name
@@ -291,8 +339,5 @@ export function cloudInitFiles(config: VmConfig): { name: string; data: string }
     for (const key of ci.sshKeys) lines.push(`      - ${quote(key)}`);
   }
   lines.push("ssh_pwauth: false", "");
-  return [
-    { name: "meta-data", data: meta },
-    { name: "user-data", data: lines.join("\n") },
-  ];
+  return { metaData: meta, userData: lines.join("\n") };
 }

@@ -19,8 +19,11 @@ import {
   type Nic,
   type OsType,
   type VmConfig,
+  type CloudInitCustom,
+  NO_CUSTOM_FILES,
   createDisk,
   hashPassword,
+  madeCloudInitFiles,
   importDisk,
   newMac,
   newVmConfig,
@@ -31,6 +34,7 @@ import { AppContext } from "../app.tsx";
 import { GIB, formatBytes, nameFromIso, openMachineTab, uniqueName } from "../format.ts";
 import { CancelIcon, CollapsedIcon, CreateIcon, ExpandedIcon } from "../icons.ts";
 import { WASM_URL } from "../wasm.ts";
+import { CloudInitFilesEditor } from "./CloudInitFields.tsx";
 import { FROM_DEVICE, KernelBootFields, NEW_KERNEL_BOOT } from "./KernelBootFields.tsx";
 import { NicEditor } from "./NicEditor.tsx";
 
@@ -64,6 +68,8 @@ interface Draft {
   user: string;
   password: string;
   sshKey: string;
+  /** the seed's files the user writes */
+  custom: CloudInitCustom;
   size: SizeId | "custom";
   cpuCount: number;
   memoryMib: number;
@@ -104,6 +110,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
     user: DEFAULT_USER,
     password: "",
     sshKey: "",
+    custom: { ...NO_CUSTOM_FILES },
     size: medium.id,
     cpuCount: medium.cpus,
     memoryMib: medium.memoryMib,
@@ -207,6 +214,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
           user: draft.user.trim(),
           passwordHash: draft.password === "" ? null : "pending",
           sshKeys: sshKeys(draft.sshKey),
+          custom: { ...draft.custom },
         }
       : null,
     notes: draft.notes,
@@ -295,6 +303,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
             user: chosen.user.trim(),
             passwordHash: chosen.password === "" ? null : await hashPassword(WASM_URL, chosen.password),
             sshKeys: sshKeys(chosen.sshKey),
+            custom: { ...chosen.custom },
           };
         } else if (chosen.diskMode === "new") {
           diskIds.push((await createDisk(store, WASM_URL, `${machineName} disk`, chosen.diskSizeGib * GIB)).id);
@@ -425,6 +434,16 @@ export function CreateVmDialog(props: { onClose: () => void }) {
                 />
               </label>
             </fieldset>
+            <CloudInitFilesEditor
+              value={draft.custom}
+              made={madeCloudInitFiles(preview(), {
+                user: draft.user.trim(),
+                passwordHash: draft.password === "" ? null : "(the password's hash, made when the machine is created)",
+                sshKeys: sshKeys(draft.sshKey),
+                custom: { ...NO_CUSTOM_FILES },
+              })}
+              onChange={(key, text) => setDraft((d) => void (d.custom[key] = text))}
+            />
           </Show>
 
           <label class="field">

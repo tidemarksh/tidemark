@@ -22,6 +22,7 @@ import {
   type VmConfig,
   type VmSummary,
   validateVmConfig,
+  madeCloudInitFiles,
 } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
@@ -394,6 +395,12 @@ function Options(props: { vm: VmSummary }) {
           />
           <CloudInitFields
             value={editor.draft.cloudInit}
+            made={
+              editor.draft.cloudInit === null
+                ? null
+                : madeCloudInitFiles(editor.draft as VmConfig, editor.draft.cloudInit)
+            }
+            onFile={(key, text) => editor.change((d) => void (d.cloudInit!.custom[key] = text))}
             onToggle={(on) => editor.change((d) => void (d.cloudInit = on ? structuredClone(NEW_CLOUD_INIT) : null))}
             onEdit={(change) => editor.change((d) => void Object.assign(d.cloudInit!, change))}
           />
