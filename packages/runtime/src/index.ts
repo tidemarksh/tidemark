@@ -7,3 +7,4 @@ export * from "./machine.ts";
 export * from "./network.ts";
 export * from "./store.ts";
 export * from "./tabs.ts";
+export { VmMachine, createMachine } from "./vm/machine.ts";

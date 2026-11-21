@@ -691,6 +691,14 @@ dl.summary dt {
   color: var(--muted);
 }
 
+/* A long value (a URL) in a summary keeps to one line. */
+dl.summary dd .ellipsis {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* A machine's Summary tab: its settings on the left, its screen at the right edge, as tall as the settings and as
    wide as a monitor of that height (the height and proportions are set where the screen is made). */
 .summary-layout {
@@ -869,6 +877,22 @@ dialog.window {
 .field-note {
   display: block;
   margin-bottom: var(--space-4);
+}
+
+/* Fields that belong to an option above them (a check box): set in under it. */
+.nested-fields {
+  padding-left: calc(var(--icon-size) + var(--space-2));
+  margin-top: var(--space-2);
+}
+
+.nested-fields > .field:last-child {
+  margin-bottom: 0;
+}
+
+/* A text input inside an option's line takes the rest of the line. */
+.field > label > input.grow-input {
+  flex: 1;
+  min-width: 200px;
 }
 
 .inline-options {

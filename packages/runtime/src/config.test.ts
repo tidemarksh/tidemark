@@ -13,7 +13,7 @@ describe("validateVmConfig", () => {
 
   it("refuses a machine with nothing to boot", () => {
     const { errors } = validateVmConfig(newVmConfig("id-1", "empty"), { otherNames: [] });
-    expect(errors).toEqual(["The machine has nothing to boot: attach a disk or an ISO."]);
+    expect(errors).toEqual(["The machine has nothing to boot: attach a disk or an ISO, or boot a kernel directly."]);
   });
 
   it("refuses an empty name and a name taken by another machine, ignoring case", () => {
@@ -70,12 +70,37 @@ describe("newMac", () => {
 
 describe("migrateVmConfig", () => {
   it("gives a version 1 machine with a network one card on the default network", () => {
-    const { nics: _nics, ...rest } = newVmConfig("vm-1", "old");
+    const { nics: _nics, diskUrls: _urls, kernelBoot: _boot, ...rest } = newVmConfig("vm-1", "old");
     const local = migrateVmConfig({ ...rest, version: 1, network: "local" }, "net-default", []);
-    expect(local.version).toBe(2);
+    expect(local.version).toBe(3);
+    expect(local.kernelBoot).toBeNull();
+    expect(local.diskUrls).toEqual([]);
     expect(local.nics).toHaveLength(1);
     expect(local.nics[0].network).toBe("net-default");
     expect("network" in local).toBe(false);
     expect(migrateVmConfig({ ...rest, version: 1, network: "none" }, "net-default", []).nics).toEqual([]);
+  });
+
+  it("gives a version 2 machine no kernel boot and no disks from URLs", () => {
+    const { diskUrls: _urls, kernelBoot: _boot, ...rest } = newVmConfig("vm-2", "two");
+    const migrated = migrateVmConfig({ ...rest, version: 2 }, "net-default", []);
+    expect(migrated).toEqual({ ...rest, version: 3, diskUrls: [], kernelBoot: null });
+  });
+});
+
+describe("kernel boot and disks from URLs", () => {
+  const kernelBoot = { kernel: "/guest/vmlinuz", initrd: "", cmdline: "console=ttyS0" };
+
+  it("is something to boot", () => {
+    expect(validateVmConfig({ ...newVmConfig("v", "k"), kernelBoot }, { otherNames: [] }).errors).toEqual([]);
+  });
+
+  it("needs URLs", () => {
+    const bad = { ...newVmConfig("v", "k"), kernelBoot: { ...kernelBoot, kernel: "", initrd: "not a url" } };
+    expect(validateVmConfig(bad, { otherNames: [] }).errors).toHaveLength(2);
+    const disk = { ...newVmConfig("v", "d"), kernelBoot, diskUrls: ["ftp://example.com/disk.raw"] };
+    expect(validateVmConfig(disk, { otherNames: [] }).errors).toHaveLength(1);
+    const good = { ...newVmConfig("v", "d"), kernelBoot, diskUrls: ["https://example.com/disk.raw"] };
+    expect(validateVmConfig(good, { otherNames: [] }).errors).toEqual([]);
   });
 });

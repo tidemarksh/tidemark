@@ -1,5 +1,6 @@
-// A running machine, as the web UI drives it. The real machine (the engine and the devices in wasm workers) does not
-// exist yet; FakeMachine stands in for it with the same interface, so the UI does not change when the real one comes.
+// A running machine, as the web UI drives it. The real machine (`VmMachine` in vm/machine.ts) runs the engine and the
+// devices in wasm workers; it boots a kernel directly. FakeMachine stands in for machines that boot through the
+// firmware, which is not implemented yet, with the same interface.
 
 import type { VmConfig } from "./config.ts";
 

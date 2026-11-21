@@ -6,12 +6,12 @@ import "@wterm/dom/src/terminal.css";
 import { useParams } from "@solidjs/router";
 import { For, Loading, Show, createMemo, createSignal, createStore, onSettled, useContext } from "solid-js";
 import {
-  FakeMachine,
   type Machine,
   type MachineState,
   type VmSummary,
   VmStatusChannel,
   acquireVmLock,
+  createMachine,
 } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
@@ -103,7 +103,9 @@ function MachineView(props: { vm: VmSummary }) {
       const current = machine?.state;
       if (current !== "running" && current !== "paused") return;
       if (config.display === "terminal") {
-        const text = await terminal.readText();
+        // (the capture fails when the terminal changes during it: this preview is skipped, the next one comes)
+        const text = await terminal.readText().catch(() => undefined);
+        if (text === undefined) return;
         channel.postPreview({ id: config.id, text: text.trimEnd().split("\n").slice(-PREVIEW_LINES).join("\n") });
         return;
       }
@@ -130,7 +132,7 @@ function MachineView(props: { vm: VmSummary }) {
         return;
       }
       document.title = `${config.name} - Tidemark`;
-      const running = new FakeMachine(config);
+      const running = createMachine(config, { wasmUrl: `${import.meta.env.BASE_URL}tidemark.wasm` });
       machine = running;
       cleanups.push(
         running.onState((next) => {

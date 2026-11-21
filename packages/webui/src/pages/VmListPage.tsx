@@ -119,7 +119,10 @@ export function VmListPage() {
                   <td>{vm().config.cpu.count}</td>
                   <td>{vm().config.memoryMib} MiB</td>
                   <td>
-                    <Show when={vm().config.disks.length > 0} fallback="-">
+                    <Show
+                      when={vm().config.disks.length > 0}
+                      fallback={vm().config.diskUrls.length > 0 ? "From a URL" : "-"}
+                    >
                       {formatBytes(vm().diskUsedBytes)} / {formatBytes(vm().diskCapacityBytes)}
                     </Show>
                   </td>

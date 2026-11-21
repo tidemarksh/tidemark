@@ -12,6 +12,7 @@ import {
   type DisplayMode,
   type Firmware,
   type ImageSummary,
+  type KernelBoot,
   LIMITS,
   type Nic,
   type OsType,
@@ -24,6 +25,7 @@ import {
 import { AppContext } from "../app.tsx";
 import { GIB, formatBytes, nameFromIso, openMachineTab, uniqueName } from "../format.ts";
 import { CancelIcon, CollapsedIcon, CreateIcon, ExpandedIcon } from "../icons.ts";
+import { KernelBootFields, NEW_KERNEL_BOOT } from "./KernelBootFields.tsx";
 import { NicEditor } from "./NicEditor.tsx";
 
 /** Sizes to pick from; each sets the vCPUs, the memory and the new disk. Advanced can set any other values. */
@@ -48,9 +50,11 @@ interface Draft {
   size: SizeId | "custom";
   cpuCount: number;
   memoryMib: number;
-  diskMode: "new" | "existing" | "none";
+  diskMode: "new" | "existing" | "url" | "none";
   diskSizeGib: number;
   diskImage: string;
+  diskUrl: string;
+  kernelBoot: KernelBoot | null;
   cpuModel: CpuModel;
   features: CpuFeature[];
   firmware: Firmware;
@@ -81,6 +85,8 @@ export function CreateVmDialog(props: { onClose: () => void }) {
     cpuCount: medium.cpus,
     memoryMib: medium.memoryMib,
     diskMode: "new",
+    diskUrl: "",
+    kernelBoot: null,
     diskSizeGib: medium.diskGib,
     diskImage: "",
     cpuModel: defaults.cpu.model,
@@ -157,9 +163,11 @@ export function CreateVmDialog(props: { onClose: () => void }) {
         : draft.diskMode === "existing" && draft.diskImage
           ? [draft.diskImage]
           : [],
+    diskUrls: draft.diskMode === "url" ? [draft.diskUrl.trim()] : [],
     cdroms: [isoForConfig()],
     nics: nics().map((nic) => ({ ...nic })),
     display: draft.display,
+    kernelBoot: draft.kernelBoot === null ? null : { ...draft.kernelBoot },
     notes: draft.notes,
   }));
 
@@ -220,9 +228,18 @@ export function CreateVmDialog(props: { onClose: () => void }) {
           cpu: { model: chosen.cpuModel, features: chosen.features, count: chosen.cpuCount },
           memoryMib: chosen.memoryMib,
           disks: diskIds,
+          diskUrls: chosen.diskMode === "url" ? [chosen.diskUrl.trim()] : [],
           cdroms: [iso],
           nics: cards,
           display: chosen.display,
+          kernelBoot:
+            chosen.kernelBoot === null
+              ? null
+              : {
+                  kernel: chosen.kernelBoot.kernel.trim(),
+                  initrd: chosen.kernelBoot.initrd.trim(),
+                  cmdline: chosen.kernelBoot.cmdline,
+                },
           notes: chosen.notes,
         };
         await store.createVm(config);
@@ -350,8 +367,9 @@ export function CreateVmDialog(props: { onClose: () => void }) {
           </button>
           <Show when={!advanced()}>
             <p class="hint">
-              {draft.firmware.toUpperCase()}, {draft.cpuModel}, {nics().length} network{" "}
-              {nics().length === 1 ? "card" : "cards"}, {draft.display === "screen" ? "screen" : "terminal only"}.
+              {draft.kernelBoot === null ? draft.firmware.toUpperCase() : "Linux kernel booted directly"},{" "}
+              {draft.cpuModel}, {nics().length} network {nics().length === 1 ? "card" : "cards"},{" "}
+              {draft.display === "screen" ? "screen" : "terminal only"}.
             </p>
           </Show>
 
@@ -430,12 +448,44 @@ export function CreateVmDialog(props: { onClose: () => void }) {
                   <input
                     type="radio"
                     name="disk"
+                    checked={draft.diskMode === "url"}
+                    onChange={() => setDraft((d) => void (d.diskMode = "url"))}
+                  />
+                  A disk image at a URL
+                  <input
+                    type="url"
+                    class="grow-input"
+                    placeholder="https://.../disk.raw"
+                    disabled={draft.diskMode !== "url"}
+                    value={draft.diskUrl}
+                    onInput={(event) => setDraft((d) => void (d.diskUrl = event.currentTarget.value))}
+                  />
+                  <span class="hint">
+                    Read as the guest needs it, never copied in. What the guest writes is lost when the machine stops.
+                  </span>
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    name="disk"
                     checked={draft.diskMode === "none"}
                     onChange={() => setDraft((d) => void (d.diskMode = "none"))}
                   />
                   No disk
                 </label>
               </fieldset>
+
+              <KernelBootFields
+                boot={draft.kernelBoot}
+                onToggle={(on) =>
+                  setDraft((d) => {
+                    d.kernelBoot = on ? { ...NEW_KERNEL_BOOT } : null;
+                    // the console of a machine booted this way is the serial port
+                    if (on) d.display = "terminal";
+                  })
+                }
+                onEdit={(change) => setDraft((d) => void Object.assign(d.kernelBoot!, change))}
+              />
 
               <div class="field-row">
                 <label class="field">

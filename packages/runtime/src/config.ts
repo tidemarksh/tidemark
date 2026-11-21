@@ -5,7 +5,7 @@
 // (crates/machine), which builds a machine from it; this TypeScript shape is the first version of it.
 
 /** Version of the saved shape. Bump it when the shape changes, and migrate old saves when reading them. */
-export const VM_CONFIG_VERSION = 2;
+export const VM_CONFIG_VERSION = 3;
 
 /** The CPU models a machine can present: the x86-64 microarchitecture levels. */
 export const CPU_MODELS = ["x86-64-v1", "x86-64-v2", "x86-64-v3", "x86-64-v4"] as const;
@@ -25,6 +25,17 @@ export interface Nic {
 /** A graphical screen, or only the text terminal. */
 export type DisplayMode = "screen" | "terminal";
 
+/**
+ * Boot a Linux kernel directly instead of through the firmware: the kernel and the initial RAM disk are read from
+ * their URLs each time the machine starts, and given the command line.
+ */
+export interface KernelBoot {
+  kernel: string;
+  /** Empty: no initial RAM disk. */
+  initrd: string;
+  cmdline: string;
+}
+
 export interface VmConfig {
   version: typeof VM_CONFIG_VERSION;
   id: string;
@@ -35,11 +46,18 @@ export interface VmConfig {
   memoryMib: number;
   /** Ids of disk images, in the order the guest sees them. */
   disks: string[];
+  /**
+   * Disk images read from a URL as the guest needs them, never copied in. What the guest writes to them is kept in
+   * memory and lost when the machine stops.
+   */
+  diskUrls: string[];
   /** CD/DVD drives; each holds the id of an ISO image, or nothing. */
   cdroms: (string | null)[];
   /** Network cards, in the order the guest sees them (eth0, eth1, ...). */
   nics: Nic[];
   display: DisplayMode;
+  /** null: boot through the firmware. */
+  kernelBoot: KernelBoot | null;
   notes: string;
 }
 
@@ -71,8 +89,10 @@ export function newVmConfig(id: string, name: string): VmConfig {
     memoryMib: 2048,
     disks: [],
     cdroms: [null],
+    diskUrls: [],
     nics: [],
     display: "screen",
+    kernelBoot: null,
     notes: "",
   };
 }
@@ -124,8 +144,17 @@ export function validateVmConfig(config: VmConfig, context: ValidationContext): 
   }
 
   const hasIso = config.cdroms.some((iso) => iso !== null);
-  if (config.disks.length === 0 && !hasIso) {
-    errors.push("The machine has nothing to boot: attach a disk or an ISO.");
+  if (config.disks.length === 0 && config.diskUrls.length === 0 && !hasIso && config.kernelBoot === null) {
+    errors.push("The machine has nothing to boot: attach a disk or an ISO, or boot a kernel directly.");
+  }
+  config.diskUrls.forEach((url, index) => {
+    if (!isUrl(url)) errors.push(`Disk URL ${index + 1} is not a URL: "${url}".`);
+  });
+  if (config.kernelBoot !== null) {
+    const boot = config.kernelBoot;
+    if (!isUrl(boot.kernel)) errors.push("Give the kernel's URL.");
+    if (boot.initrd.trim() !== "" && !isUrl(boot.initrd))
+      errors.push(`The initial RAM disk's URL is not a URL: "${boot.initrd}".`);
   }
   if (hasIso && memory < INSTALLER_MEMORY_MIB) {
     warnings.push(`Installers often need ${INSTALLER_MEMORY_MIB} MiB of memory or more to start.`);
@@ -149,6 +178,18 @@ export function validateVmConfig(config: VmConfig, context: ValidationContext): 
   return { errors, warnings };
 }
 
+/** An http(s) URL, or a path on this site (starting with "/"). */
+function isUrl(text: string): boolean {
+  const value = text.trim();
+  if (value.startsWith("/")) return true;
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 const MAC_PATTERN = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
 
 function isMac(mac: string): boolean {
@@ -170,22 +211,33 @@ export function newMac(taken: string[]): string {
   }
 }
 
+/** The shape saved by version 2, before kernel boot and disks from URLs. */
+type VmConfigV2 = Omit<VmConfig, "version" | "diskUrls" | "kernelBoot"> & { version: 2 };
+
 /** The shape saved by version 1, which had one network setting instead of cards. */
-interface VmConfigV1 extends Omit<VmConfig, "version" | "nics"> {
-  version: 1;
-  network: "none" | "local" | "relay";
-}
+type VmConfigV1 = Omit<VmConfigV2, "version" | "nics"> & { version: 1; network: "none" | "local" | "relay" };
 
 /**
- * A saved configuration in the current shape. Version 1 had a single setting ("none", "local" or "relay"); a machine
- * that had a network gets one card on `defaultNetwork`.
+ * A saved configuration in the current shape. Version 1 had a single network setting ("none", "local" or "relay"):
+ * a machine that had a network gets one card on `defaultNetwork`. Version 2 had no kernel boot and no disks from
+ * URLs.
  */
-export function migrateVmConfig(saved: VmConfig | VmConfigV1, defaultNetwork: string, takenMacs: string[]): VmConfig {
+export function migrateVmConfig(
+  saved: VmConfig | VmConfigV2 | VmConfigV1,
+  defaultNetwork: string,
+  takenMacs: string[],
+): VmConfig {
   if (saved.version === VM_CONFIG_VERSION) return saved;
-  const { network, ...rest } = saved;
-  return {
-    ...rest,
-    version: VM_CONFIG_VERSION,
-    nics: network === "none" ? [] : [{ network: defaultNetwork, mac: newMac(takenMacs) }],
-  };
+  let v2: VmConfigV2;
+  if (saved.version === 1) {
+    const { network, ...rest } = saved;
+    v2 = {
+      ...rest,
+      version: 2,
+      nics: network === "none" ? [] : [{ network: defaultNetwork, mac: newMac(takenMacs) }],
+    };
+  } else {
+    v2 = saved;
+  }
+  return { ...v2, version: VM_CONFIG_VERSION, diskUrls: [], kernelBoot: null };
 }

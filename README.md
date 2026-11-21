@@ -36,16 +36,27 @@ The top level is split by language: Rust in `crates/`, TypeScript in `packages/`
 
 ## Usage
 
-The web UI runs on a stand-in machine (`FakeMachine` in `packages/runtime`) until the real one exists: it pretends to
-boot, echoes the console and draws a test picture. Machines, ISOs and disks are kept in the browser's storage (OPFS).
+A machine that boots a Linux kernel directly (its kernel, initial RAM disk and command line given as URLs, under
+Advanced) runs for real: the VM's wasm module runs in workers on shared memory, with the serial port as its console
+and its disk read from a URL as the guest needs it. Booting through the firmware (from an ISO) is not implemented
+yet; such machines run on a stand-in (`FakeMachine` in `packages/runtime`) that pretends to boot. Machines, ISOs and
+disks are kept in the browser's storage (OPFS).
 
 ```
 pnpm install
+cargo xtask wasm    # the VM's wasm module, into packages/webui/public/tidemark.wasm
 pnpm dev            # the web UI's development server (Vite+)
 pnpm build          # the web UI's static files, into target/webui
 pnpm check          # formatting, lint and type checks (vp check)
 pnpm test           # tests (vp test)
-cargo xtask
+cargo test --workspace
+```
+
+To boot local guest files with the development server, give their directory in `TM_GUEST_DIR`; they are served, read
+only and with range requests, under `/@fs/<absolute path>`:
+
+```
+TM_GUEST_DIR=/path/to/guest pnpm dev
 ```
 
 The Rust toolchain is pinned in `rust-toolchain.toml`, and pnpm in `package.json` (`packageManager`). The TypeScript
