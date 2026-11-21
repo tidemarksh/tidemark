@@ -42,6 +42,8 @@
   --tree-width: 220px;
   --label-width: 200px;
   --field-width: 560px;
+  /* Pages are at most this wide and centred in the space beside the tree; narrower windows use their whole width. */
+  --page-width: 1280px;
 
   /* Spacing */
   --space-1: 4px;
@@ -425,6 +427,8 @@ svg.lucide {
 }
 
 .page {
+  max-width: calc(var(--page-width) + 2 * var(--content-inset));
+  margin: 0 auto;
   padding: var(--content-inset);
 }
 
