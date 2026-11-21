@@ -36,6 +36,10 @@ pub struct Lapic {
     /// (threads) the guest time (ns) at which this LAPIC's timer needs attention, from the last device poll
     /// (u64::MAX: none)
     pub next_ns: u64,
+    /// An INIT arrived that the processor has not taken yet (it then waits for a startup IPI).
+    pub init: bool,
+    /// The vector of a startup IPI the processor has not taken yet.
+    pub sipi: Option<u8>,
 }
 
 const LVT_TIMER: usize = 1;
@@ -83,6 +87,8 @@ impl Lapic {
             eoi_level: Vec::new(),
             out: Vec::new(),
             next_ns: 0,
+            init: false,
+            sipi: None,
         }
     }
     /// an application processor's LAPIC (IA32_APIC_BASE without the BSP bit)
@@ -308,11 +314,24 @@ impl Lapics {
         }
     }
     fn hit(&mut self, k: usize, mode: u32, vector: u8, level: bool) {
-        // (NMIs, by IPI or MSI, are not modelled yet)
-        if mode == 4 {
-            return;
+        match mode {
+            // (NMIs, by IPI or MSI, are not modelled yet)
+            4 => return,
+            5 => {
+                // INIT: the local APIC is reset (its ID and base kept), the processor will wait for a startup IPI
+                let l = &mut self.v[k];
+                let (id, base) = (l.id, l.base_msr);
+                *l = Lapic::new(id);
+                l.base_msr = base;
+                l.init = true;
+            }
+            6 => {
+                if self.v[k].sipi.is_none() {
+                    self.v[k].sipi = Some(vector);
+                }
+            }
+            _ => self.v[k].raise(vector, level),
         }
-        self.v[k].raise(vector, level);
         self.woken |= 1 << k;
     }
     #[inline]
@@ -344,13 +363,16 @@ impl Lapics {
             false,
         );
     }
-    /// route the IPIs the running vCPU's ICR writes asked for. INIT and SIPI are not modelled (APs start through
-    /// the ACPI wakeup mailbox); they are ignored
+    /// route the IPIs the running vCPU's ICR writes asked for (fixed, lowest priority, NMI, INIT, startup)
     pub fn route(&mut self) {
         let from = self.cur;
         for (lo, hi) in std::mem::take(&mut self.v[from].out) {
             let mode = (lo >> 8) & 7;
-            if !matches!(mode, 0 | 1 | 4) {
+            if !matches!(mode, 0 | 1 | 4 | 5 | 6) {
+                continue;
+            }
+            // an INIT level de-assert (level 0, level-triggered) has no effect on these processors
+            if mode == 5 && lo & (1 << 14) == 0 && lo & (1 << 15) != 0 {
                 continue;
             }
             let (vector, logical, dest) = (lo as u8, lo & (1 << 11) != 0, hi >> 24);
@@ -477,5 +499,40 @@ impl Ioapic {
                 self.service(n, lapic);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod init_sipi_tests {
+    use super::*;
+
+    /// INIT, then a startup IPI, as a firmware sends them to wake another processor: the target's local APIC is
+    /// reset and holds the startup vector until the processor takes it.
+    #[test]
+    fn init_then_startup_ipi_reach_the_target() {
+        let mut l = Lapics::new(2);
+        l.v[1].tpr = 0x20;
+        l.cur = 0;
+        let send = |l: &mut Lapics, lo: u32, dest: u32| {
+            l.cur().write(0x310, dest << 24, 0);
+            l.cur().write(0x300, lo, 0);
+            l.route();
+        };
+        // INIT, level assert, to APIC ID 1
+        send(&mut l, 0x0000_4500, 1);
+        assert!(
+            l.v[1].init && l.v[1].tpr == 0,
+            "INIT resets the target's local APIC"
+        );
+        assert_eq!(l.woken, 2);
+        // INIT level de-assert: nothing
+        l.v[1].init = false;
+        send(&mut l, 0x0000_8500, 1);
+        assert!(!l.v[1].init);
+        // startup, vector 0x9f; a second one before the processor took the first is dropped
+        send(&mut l, 0x0000_469f, 1);
+        send(&mut l, 0x0000_4610, 1);
+        assert_eq!(l.v[1].sipi, Some(0x9f));
+        assert_eq!((l.v[0].init, l.v[0].sipi), (false, None));
     }
 }

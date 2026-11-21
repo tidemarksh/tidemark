@@ -8,12 +8,14 @@
 //! - `sys`, [`paging`], [`step`]: the system side, as functions of an `ArchState`, the guest memory
 //!   ([`linmem::LinearMem`]) and the machine ([`platform::Platform`]). They return the [`effect::SysEffect`]s an
 //!   engine must honour.
-//! - [`step::step`]: one instruction. Repeating it is the reference execution.
+//! - [`step::step`]: one instruction. Repeating it is the reference execution. Code that is not 64-bit (real mode,
+//!   16- and 32-bit protected mode, compatibility mode) is executed by [`legacy`].
 
 pub mod arch;
 pub mod effect;
 pub mod exec;
 pub mod flags;
+pub mod legacy;
 pub mod linmem;
 pub mod ops;
 pub mod paging;

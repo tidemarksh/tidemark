@@ -99,7 +99,7 @@ fn deliver_event<L: LinearMem>(
     use Exception as E;
     if e.vector == E::UNMODELLED {
         return Step::Unsupported(format!(
-            "{:#x}: a transfer to code that is not 64-bit, at {:#x}",
+            "{:#x}: a call gate, a task switch or virtual-8086 mode (to {:#x})",
             st.rip,
             e.cr2.unwrap_or(0)
         ));
@@ -115,7 +115,7 @@ fn deliver_event<L: LinearMem>(
         st.sys.cr2 = a;
     }
     for _ in 0..3 {
-        let e2 = match exc::deliver(st, mem, v, code, ret, kind) {
+        let e2 = match crate::legacy::deliver(st, mem, v, code, ret, kind) {
             Ok(()) => {
                 fx.push(SysEffect::ModeChanged);
                 return Step::Done;
@@ -155,7 +155,7 @@ pub fn is_locked(i: &iced_x86::Instruction) -> bool {
 
 pub fn step<L: LinearMem>(st: &mut ArchState, mem: &mut L, fx: &mut Vec<SysEffect>) -> Step {
     if !st.long_mode_code() {
-        return Step::Unsupported(format!("{:#x}: code that is not 64-bit", st.rip));
+        return crate::legacy::step(st, mem, fx);
     }
     let i = match decode(st, mem) {
         Ok(i) => i,
@@ -183,14 +183,40 @@ pub fn step_known<L: LinearMem>(
     sys: bool,
     fx: &mut Vec<SysEffect>,
 ) -> Step {
+    run(st, mem, i, sys, fx, None, u64::MAX)
+}
+
+/// The shared semantics (or the system instructions) on code that is not 64-bit: `ea` is the linear address of the
+/// memory operand, computed and checked by `legacy.rs`; RIP wraps at `ip_mask`.
+pub(crate) fn exec_with<L: LinearMem>(
+    st: &mut ArchState,
+    mem: &mut L,
+    i: &Instruction,
+    fx: &mut Vec<SysEffect>,
+    ea: Option<u64>,
+    ip_mask: u64,
+) -> Step {
+    run(st, mem, i, insn::is_sys_cached(i), fx, ea, ip_mask)
+}
+
+fn run<L: LinearMem>(
+    st: &mut ArchState,
+    mem: &mut L,
+    i: &Instruction,
+    sys: bool,
+    fx: &mut Vec<SysEffect>,
+    ea: Option<u64>,
+    ip_mask: u64,
+) -> Step {
     let i = *i;
     let here = st.rip;
-    let next = i.next_ip();
+    let next = i.next_ip() & ip_mask;
     let shadow_before = st.interrupt_shadow;
     let if_before = st.rflags & rflags::IF;
 
     let result = if sys {
         let mut it = Exec::new(st, mem);
+        it.legacy_ea = ea;
         let flow = insn::exec(&mut it, &i);
         fx.append(&mut it.effects);
         match flow {
@@ -228,6 +254,7 @@ pub fn step_known<L: LinearMem>(
         let (flow, fault) = loop {
             let before = locked.then(|| st.clone());
             let mut it = Exec::new(st, mem);
+            it.legacy_ea = ea;
             it.locked = locked.then(Default::default);
             let flow = sem::exec(&mut it, &i);
             let fault = it.fault.take();
@@ -246,9 +273,9 @@ pub fn step_known<L: LinearMem>(
         match flow {
             // (a repeated string instruction that has iterations left stays the next instruction)
             Flow::Next => st.rip = if unfinished { here } else { next },
-            Flow::Jump(t) | Flow::Call(t) => st.rip = t,
-            Flow::JumpInd(t) | Flow::CallInd(t) | Flow::Ret(t) => st.rip = t,
-            Flow::Branch(c, t) => st.rip = if c { t } else { next },
+            Flow::Jump(t) | Flow::Call(t) => st.rip = t & ip_mask,
+            Flow::JumpInd(t) | Flow::CallInd(t) | Flow::Ret(t) => st.rip = t & ip_mask,
+            Flow::Branch(c, t) => st.rip = if c { t & ip_mask } else { next },
             Flow::Syscall | Flow::Halt => {
                 return Step::Unsupported(format!(
                     "{:#x}: {} reached the shared semantics",

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tm_engine_api::{Exit, Kick, KickReason, Vcpu};
 use tm_isa_x86_64::Platform;
-use tm_isa_x86_64::arch::{ArchState, rflags};
+use tm_isa_x86_64::arch::{Activity, ArchState, rflags};
 use tm_memory::PhysMem;
 use tm_platform_pc::apic::LAPIC_BASE;
 use tm_platform_pc::{Pc, PowerRequest, boot};
@@ -34,6 +34,8 @@ pub struct Smp {
     end: Mutex<Option<End>>,
     /// processors that halted with interrupts off (bit per processor): nothing wakes them
     dead: AtomicU64,
+    /// per processor: an INIT or a startup IPI was sent to it (taken between two runs of its vCPU)
+    start: Vec<AtomicBool>,
     /// the machine's clock and the time it was started at: the time-stamp counter without the machine's lock
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     boot_ns: u64,
@@ -54,6 +56,7 @@ impl Smp {
             stop: AtomicBool::new(false),
             end: Mutex::new(None),
             dead: AtomicU64::new(0),
+            start: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
         }
     }
 
@@ -79,9 +82,18 @@ impl Smp {
             let kickers = self.kickers.lock().unwrap();
             for k in (0..self.cpus).filter(|k| woken >> k & 1 != 0) {
                 self.hints[k].store(true, SeqCst);
-                if Some(k) != me {
+                // (an INIT or a startup IPI changes the processor's state: it stops to take it)
+                let start = pc.lapic.v[k].init || pc.lapic.v[k].sipi.is_some();
+                if start {
+                    self.start[k].store(true, SeqCst);
+                }
+                if Some(k) != me || start {
                     if let Some(kick) = &kickers[k] {
-                        kick.kick(KickReason::Interrupt);
+                        kick.kick(if start {
+                            KickReason::Stop
+                        } else {
+                            KickReason::Interrupt
+                        });
                     }
                     self.notify(k);
                 }
@@ -141,11 +153,41 @@ impl Smp {
         std::mem::take(&mut *woken)
     }
 
+    /// An INIT or a startup IPI sent to processor `k`: taken between two runs of its vCPU. True: the processor waits
+    /// for a startup IPI.
+    fn take_init_sipi<V: Vcpu + ?Sized>(&self, k: usize, vcpu: &mut V, waiting: bool) -> bool {
+        if !self.start[k].swap(false, SeqCst) {
+            return waiting;
+        }
+        let (init, sipi) = {
+            let mut pc = self.pc();
+            let l = &mut pc.lapic.v[k];
+            (std::mem::take(&mut l.init), l.sipi.take())
+        };
+        let mut st = vcpu.state();
+        if init {
+            st = st.after_init();
+        }
+        if let Some(v) = sipi.filter(|_| st.activity == Activity::WaitForSipi) {
+            st.start_at(v);
+        }
+        if init || sipi.is_some() {
+            vcpu.set_state(&st);
+        }
+        st.activity == Activity::WaitForSipi
+    }
+
     /// Run processor `k` until the run ends.
     pub fn run<V: Vcpu + ?Sized>(&self, k: usize, vcpu: &mut V) {
         self.kickers.lock().unwrap()[k] = Some(vcpu.kicker());
         let mut port = Port { smp: self, k };
+        let mut waiting = vcpu.state().activity == Activity::WaitForSipi;
         while !self.stopped() {
+            waiting = self.take_init_sipi(k, vcpu, waiting);
+            if waiting {
+                self.sleep(k, MAX_IDLE);
+                continue;
+            }
             match vcpu.run(&mut port) {
                 Exit::Stopped => {}
                 Exit::Halted => {
@@ -189,8 +231,9 @@ impl Smp {
         }
     }
 
-    /// A processor other than the first: wait in the firmware until the operating system starts it (the ACPI
-    /// wakeup mailbox), then make the vCPU from the state it starts in and run it.
+    /// A processor other than the first: it waits until it is started, either by a startup IPI (after an INIT; it
+    /// then starts in real mode, as on hardware) or, when a Linux kernel was started directly, through the ACPI
+    /// wakeup mailbox (in 64-bit mode). Then the vCPU is made from the state it starts in, and run.
     /// Returns the vCPU, if it was started.
     pub fn run_ap<V: Vcpu>(
         &self,
@@ -198,16 +241,26 @@ impl Smp {
         mem: &PhysMem,
         make: impl FnOnce(ArchState) -> V,
     ) -> Option<V> {
-        let vector = loop {
+        let state = loop {
             if self.stopped() {
                 return None;
             }
+            {
+                let mut pc = self.pc();
+                let l = &mut pc.lapic.v[k];
+                l.init = false;
+                if let Some(v) = l.sipi.take() {
+                    let mut st = ArchState::default();
+                    st.start_at(v);
+                    break st;
+                }
+            }
             if let Some(v) = boot::ap_wakeup(mem, k as u32) {
-                break v;
+                break boot::ap_start(v);
             }
             self.sleep(k, Duration::from_micros(200));
         };
-        let mut vcpu = make(boot::ap_start(vector));
+        let mut vcpu = make(state);
         self.run(k, &mut vcpu);
         Some(vcpu)
     }

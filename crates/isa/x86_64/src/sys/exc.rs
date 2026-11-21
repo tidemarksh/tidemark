@@ -1,5 +1,6 @@
-//! Exceptions and interrupts in 64-bit mode, and the privilege changes that go with them:
-//! IDT delivery, IRETQ, SYSCALL/SYSRET, segment register loads, far returns.
+//! Exceptions and interrupts in long mode, and the privilege changes that go with them: IDT delivery, IRETQ,
+//! SYSCALL/SYSRET, segment register loads, far returns (to 64-bit code and to compatibility mode). Outside long mode:
+//! `legacy.rs`.
 
 use crate::arch::rflags::{AC, IF, IOPL, NT, RF, TF, VM};
 use crate::arch::{Activity, ArchState, Segment, seg};
@@ -24,6 +25,8 @@ pub const ATTR_CODE64_K: u16 = 0xa09b;
 pub const ATTR_DATA_K: u16 = 0xc093;
 pub const ATTR_CODE64_U: u16 = 0xa0fb;
 pub const ATTR_DATA_U: u16 = 0xc0f3;
+/// 32-bit user code (compatibility mode), as SYSRET without REX.W loads it
+pub const ATTR_CODE32_U: u16 = 0xc0fb;
 
 fn ts(code: u32) -> Fault {
     Exception::new(vec::TS, Some(code))
@@ -270,19 +273,17 @@ pub fn iretq(cpu: &mut ArchState, mem: &mut dyn LinearMem) -> Result<(), Fault> 
     if !desc_present(cd) {
         return Err(np(cs as u32 & !3));
     }
-    if !is_long(cd) {
-        return Err(Exception {
-            vector: Exception::UNMODELLED,
-            error_code: None,
-            cr2: Some(rip),
-        });
-    }
-    if !canonical(rip) {
+    // to 64-bit code, or to compatibility mode (16- or 32-bit code), whose offset is checked against the limit
+    if is_long(cd) {
+        if !canonical(rip) {
+            return Err(Fault::gp(0));
+        }
+    } else if rip > desc_limit(cd) as u64 {
         return Err(Fault::gp(0));
     }
     let ssd = if ss & !3 == 0 {
-        // a null SS is allowed for a return to CPL 0 (64-bit mode)
-        if rpl == 3 {
+        // a null SS is allowed for a return to 64-bit code at CPL 0..2
+        if rpl == 3 || !is_long(cd) {
             return Err(Fault::gp(0));
         }
         None
@@ -380,6 +381,34 @@ pub fn sysretq(cpu: &mut ArchState, _mem: &mut dyn LinearMem) -> Result<(), Faul
     cpu.set_cpl(3 as u8);
     let fl = (cpu.gpr[11] & 0x3c_7fd7) | 2;
     cpu.rip = rcx;
+    cpu.set_rflags(fl);
+    Ok(())
+}
+
+/// SYSRET without REX.W: return to 32-bit user code (compatibility mode). RIP is ECX.
+pub fn sysret32(cpu: &mut ArchState) -> Result<(), Fault> {
+    if cpu.sys.efer & crate::arch::efer::SCE == 0 {
+        return Err(Fault::ud());
+    }
+    if (cpu.cpl() as u32) != 0 {
+        return Err(Fault::gp(0));
+    }
+    let base = ((cpu.sys.star >> 48) & 0xffff) as u16;
+    cpu.seg[seg::CS] = Segment {
+        selector: base | 3,
+        attr: ATTR_CODE32_U,
+        limit: 0xffff_ffff,
+        base: 0,
+    };
+    cpu.seg[seg::SS] = Segment {
+        selector: (base + 8) | 3,
+        attr: ATTR_DATA_U,
+        limit: 0xffff_ffff,
+        base: 0,
+    };
+    cpu.set_cpl(3);
+    let fl = (cpu.gpr[11] & 0x3c_7fd7) | 2;
+    cpu.rip = cpu.gpr[1] & 0xffff_ffff;
     cpu.set_rflags(fl);
     Ok(())
 }
@@ -487,14 +516,12 @@ pub fn far_ret(
     if !desc_present(cd) {
         return Err(np(cs as u32 & !3));
     }
-    if !is_long(cd) {
-        return Err(Exception {
-            vector: Exception::UNMODELLED,
-            error_code: None,
-            cr2: Some(rip),
-        });
-    }
-    if !canonical(rip) {
+    // to 64-bit code, or to compatibility mode (16- or 32-bit code), whose offset is checked against the limit
+    if is_long(cd) {
+        if !canonical(rip) {
+            return Err(Fault::gp(0));
+        }
+    } else if rip > desc_limit(cd) as u64 {
         return Err(Fault::gp(0));
     }
     cpu.seg[seg::CS] = seg_of(cs, cd);
@@ -526,12 +553,8 @@ pub fn far_jmp(
     if !desc_present(cd) {
         return Err(np(sel as u32 & !3));
     }
-    if !is_long(cd) {
-        return Err(Exception {
-            vector: Exception::UNMODELLED,
-            error_code: None,
-            cr2: Some(off),
-        });
+    if !is_long(cd) && off > desc_limit(cd) as u64 {
+        return Err(Fault::gp(0));
     }
     cpu.seg[seg::CS] = seg_of((sel & !3) | (cpu.cpl() as u32) as u16, cd);
     cpu.rip = off;

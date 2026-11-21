@@ -233,7 +233,10 @@ pub fn exec<L: LinearMem>(it: &mut Exec<L>, i: &Instruction) -> SysFlow {
             tryf!(exc::sysretq(it.st, it.mem));
             SysFlow::Jump
         }
-        M::Sysret => SysFlow::Stop("SYSRET to 32-bit code".into()),
+        M::Sysret => {
+            tryf!(exc::sysret32(it.st));
+            SysFlow::Jump
+        }
         M::Iretq => {
             tryf!(exc::iretq(it.st, it.mem));
             SysFlow::Jump
@@ -552,7 +555,7 @@ fn update_lma_cpu(cpu: &mut ArchState) {
 }
 
 /// MOV to CR0, CR2, CR3 or CR4 at CPL 0 (also called by translated code). Err(None): a state the model does not
-/// have (leaving long mode).
+/// have (paging without long mode).
 pub fn write_cr(
     cpu: &mut ArchState,
     fx: &mut Vec<SysEffect>,
@@ -560,6 +563,7 @@ pub fn write_cr(
     v: u64,
 ) -> Result<(), Option<Fault>> {
     let old_mode = PagingMode::of(cpu);
+    let in_64bit_code = cpu.long_mode_code();
     let s = &mut cpu.sys;
     match n {
         0 => {
@@ -570,7 +574,12 @@ pub fn write_cr(
                 return Err(Some(Fault::gp(0)));
             }
             let lma = s.efer & efer::LMA != 0;
-            if lma && v & cr0::PG == 0 {
+            // leaving long mode: only from compatibility mode
+            if lma && v & cr0::PG == 0 && in_64bit_code {
+                return Err(Some(Fault::gp(0)));
+            }
+            // paging without long mode (32-bit and PAE paging) is not modelled (32-bit operating systems)
+            if v & cr0::PG != 0 && s.cr0 & cr0::PG == 0 && s.efer & efer::LME == 0 {
                 return Err(None);
             }
             if s.cr0 & cr0::PG == 0
@@ -675,7 +684,11 @@ fn mov_special<L: LinearMem>(it: &mut Exec<L>, i: &Instruction) -> SysFlow {
                 match write_cr(it.st, &mut it.effects, n, v) {
                     Ok(()) => {}
                     Err(Some(f)) => return SysFlow::Fault(f),
-                    Err(None) => return SysFlow::Stop("leaving long mode".into()),
+                    Err(None) => {
+                        return SysFlow::Stop(
+                            "paging without long mode (32-bit or PAE paging)".into(),
+                        );
+                    }
                 }
             }
             Register::CR8 => it.mem.platform().cr8_write(v & 0xf),
@@ -734,18 +747,28 @@ fn mov_special<L: LinearMem>(it: &mut Exec<L>, i: &Instruction) -> SysFlow {
 /// When CPL > IOPL, the I/O permission bitmap of the TSS decides: every bit of the ports must be 0 and inside the
 /// TSS limit.
 fn io_allowed<L: LinearMem>(it: &mut Exec<L>, port: u16, size: u32) -> Result<bool, Fault> {
-    let tr = it.st.sys.tr;
+    io_allowed_by_tss(it.st, it.mem, port, size)
+}
+
+/// The I/O permission bitmap of the TSS lets the program use `size` ports from `port` (CPL above IOPL).
+pub(crate) fn io_allowed_by_tss<L: LinearMem>(
+    st: &ArchState,
+    mem: &mut L,
+    port: u16,
+    size: u32,
+) -> Result<bool, Fault> {
+    let tr = st.sys.tr;
     if tr.limit < 0x67 {
         return Ok(false);
     }
     let mut b = [0u8; 2];
-    it.mem.read(it.st, tr.base + 0x66, &mut b, true)?;
+    mem.read(st, tr.base + 0x66, &mut b, true)?;
     let base = u16::from_le_bytes(b) as u64;
     let off = base + port as u64 / 8;
     if off + 1 > tr.limit as u64 {
         return Ok(false);
     }
-    it.mem.read(it.st, tr.base + off, &mut b, true)?;
+    mem.read(st, tr.base + off, &mut b, true)?;
     let bits = u16::from_le_bytes(b) >> (port % 8);
     Ok(bits & ((1u16 << size) - 1) == 0)
 }

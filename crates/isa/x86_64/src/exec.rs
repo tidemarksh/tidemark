@@ -24,6 +24,9 @@ pub struct Exec<'a, M: LinearMem> {
     /// A repeated string instruction stopped before its count ran out (see [`REP_SLICE`]): the instruction is
     /// executed again from the state it has reached.
     pub again: bool,
+    /// Code that is not 64-bit: the linear address of the instruction's memory operand, computed and checked by
+    /// `legacy.rs` (the semantics use it instead of computing one).
+    pub legacy_ea: Option<u64>,
 }
 
 /// The most iterations of a repeated string instruction that one execution performs. The instruction can be
@@ -50,6 +53,7 @@ impl<'a, M: LinearMem> Exec<'a, M> {
             effects: Vec::new(),
             locked: None,
             again: false,
+            legacy_ea: None,
         }
     }
 }
@@ -813,6 +817,9 @@ impl<'a, M: LinearMem> Ops for Exec<'a, M> {
         }
     }
     #[inline]
+    fn legacy_ea(&mut self) -> Option<u64> {
+        self.legacy_ea
+    }
     fn fs_base(&mut self) -> u64 {
         self.st.seg[seg::FS].base
     }

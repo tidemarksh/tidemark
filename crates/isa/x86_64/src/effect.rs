@@ -28,8 +28,8 @@ impl Exception {
     pub const AC: u8 = 17;
     pub const MC: u8 = 18;
     pub const XM: u8 = 19;
-    /// Not an x86 vector: the instruction would enter a state the model does not have (code that is not 64-bit).
-    /// `cr2` carries the target RIP. Never delivered to the guest.
+    /// Not an x86 vector: the instruction would enter a state the model does not have (a call gate, a task switch,
+    /// virtual-8086 mode). `cr2` carries the target. Never delivered to the guest.
     pub const UNMODELLED: u8 = 0xff;
 
     pub fn new(vector: u8, error_code: Option<u32>) -> Exception {

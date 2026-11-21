@@ -277,6 +277,12 @@ pub trait Ops {
     fn load128(&mut self, addr: Self::V) -> Self::X;
     fn store128(&mut self, addr: Self::V, v: Self::X);
     /// segment bases for fs/gs-relative addressing
+    /// The linear address of the memory operand, when the backend has computed it already: code that is not 64-bit
+    /// (segment base, address size, limit and type checks; `legacy.rs`). The translator only handles 64-bit code and
+    /// keeps the default.
+    fn legacy_ea(&mut self) -> Option<Self::V> {
+        None
+    }
     fn fs_base(&mut self) -> Self::V;
     fn gs_base(&mut self) -> Self::V;
 

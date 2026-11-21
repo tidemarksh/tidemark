@@ -278,6 +278,71 @@ impl ArchState {
     pub fn long_mode_code(&self) -> bool {
         self.sys.efer & (1 << 10) != 0 && self.seg[seg::CS].attr & (1 << 13) != 0
     }
+
+    /// The state after an INIT (SDM Vol. 3A, table 10-1): as after RESET, except the x87, SSE and AVX state and the
+    /// MSRs, which INIT leaves as they were (EFER aside, which INIT clears). The processor then waits for a startup
+    /// IPI.
+    pub fn after_init(&self) -> ArchState {
+        let mut s = ArchState::default();
+        s.fpu = self.fpu.clone();
+        let (o, n) = (&self.sys, &mut s.sys);
+        n.star = o.star;
+        n.lstar = o.lstar;
+        n.cstar = o.cstar;
+        n.sfmask = o.sfmask;
+        n.kernel_gs_base = o.kernel_gs_base;
+        n.sysenter_cs = o.sysenter_cs;
+        n.sysenter_esp = o.sysenter_esp;
+        n.sysenter_eip = o.sysenter_eip;
+        n.pat = o.pat;
+        n.tsc_aux = o.tsc_aux;
+        n.spec_ctrl = o.spec_ctrl;
+        n.misc_enable = o.misc_enable;
+        n.ucode_rev = o.ucode_rev;
+        n.debugctl = o.debugctl;
+        n.tsc_offset = o.tsc_offset;
+        n.tsc_adjust = o.tsc_adjust;
+        s.activity = Activity::WaitForSipi;
+        s
+    }
+
+    /// A startup IPI with `vector`: a processor waiting for one starts in real mode at `vector` x 4096.
+    pub fn start_at(&mut self, vector: u8) {
+        let cs = &mut self.seg[seg::CS];
+        cs.selector = (vector as u16) << 8;
+        cs.base = (vector as u64) << 12;
+        cs.limit = 0xffff;
+        cs.attr = 0x009b;
+        self.rip = 0;
+        self.activity = Activity::Running;
+    }
+
+    /// Real mode (CR0.PE clear).
+    pub fn real_mode(&self) -> bool {
+        self.sys.cr0 & cr0::PE == 0
+    }
+
+    /// The default operand and address size of the code running now, in bits: 64, else CS.D (32 or 16).
+    pub fn code_bits(&self) -> u32 {
+        if self.long_mode_code() {
+            64
+        } else if self.seg[seg::CS].attr & (1 << 14) != 0 {
+            32
+        } else {
+            16
+        }
+    }
+
+    /// The size of the stack pointer, in bits: 64 in 64-bit code, else SS.B (32 or 16).
+    pub fn stack_bits(&self) -> u32 {
+        if self.long_mode_code() {
+            64
+        } else if self.seg[seg::SS].attr & (1 << 14) != 0 {
+            32
+        } else {
+            16
+        }
+    }
 }
 
 #[cfg(test)]

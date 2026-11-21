@@ -68,6 +68,9 @@ pub fn put_reg<O: Ops>(o: &mut O, idx: usize, size: u32, high: bool, v: O::V) {
 
 /// Effective address of the memory operand (with the fs/gs base when the segment is fs or gs).
 pub fn ea<O: Ops>(o: &mut O, i: &Instruction) -> O::V {
+    if let Some(a) = o.legacy_ea() {
+        return a;
+    }
     let a = ea_noseg(o, i);
     match i.memory_segment() {
         Register::FS => {
