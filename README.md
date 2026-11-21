@@ -42,7 +42,9 @@ Advanced): the VM's wasm module runs in workers on shared memory, with the seria
 keeps its own UEFI variables. A machine can be made from a cloud image (Debian's, Ubuntu's): the image becomes its
 disk, grown to the chosen size, with a cloud-init seed: its user-data, meta-data, network-config and vendor-data can
 each be written as the user likes and go as written; the user-data and meta-data not written are made from the user
-given in Create VM (a password, kept only as a hash, and SSH keys), as Proxmox VE does. Machines on the same virtual network reach each other, in any tab of this browser:
+given in Create VM (a password, kept only as a hash, and SSH keys), as Proxmox VE does. A machine can also be given
+fw_cfg items and SMBIOS OEM strings, as QEMU's `-fw_cfg` and `-smbios type=11` give them: Ignition (Fedora CoreOS,
+Flatcar) and systemd's credentials read them. Machines on the same virtual network reach each other, in any tab of this browser:
 one tab serves the network (DHCP, DNS for the machines' names under `tidemark.internal`, a gateway that answers
 ping); the internet is not reachable until the relay exists. Disks are kept in the browser's storage (OPFS) in the qcow2 format, taking room only for
 what was written; raw and qcow2 images are imported and exported on the Storage page. Booting through BIOS and from

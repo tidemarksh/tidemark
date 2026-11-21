@@ -186,6 +186,22 @@ fn dsdt(m: &Machine) -> Vec<u8> {
     devices.extend(isa_device("MOU_", "PNP0F13", vec![&mou_irq]));
     devices.extend(isa_device("COM1", "PNP0501", vec![&com_io, &com_irq]));
     devices.extend(isa_device("HPET", "PNP0103", vec![&hpet_mem]));
+    // fw_cfg, as QEMU describes it (docs/specs/fw_cfg.rst: ACPI ID QEMU0002): the guest's kernel finds it here and
+    // shows its files (/sys/firmware/qemu_fw_cfg), where Ignition and systemd read what the user gave the machine
+    let fwcf_hid: aml::AmlStr = "QEMU0002";
+    let fwcf_sta: aml::Byte = 0x0b;
+    let fwcf_io = aml::IO::new(0x510, 0x510, 1, 0x0c);
+    let fwcf_crs = aml::ResourceTemplate::new(vec![&fwcf_io]);
+    let fwcf_names = [
+        aml::Name::new("_HID".into(), &fwcf_hid),
+        aml::Name::new("_STA".into(), &fwcf_sta),
+        aml::Name::new("_CRS".into(), &fwcf_crs),
+    ];
+    aml::Device::new(
+        "FWCF".into(),
+        fwcf_names.iter().map(|x| x as &dyn Aml).collect(),
+    )
+    .to_aml_bytes(&mut devices);
     struct Raw(Vec<u8>);
     impl Aml for Raw {
         fn to_aml_bytes(&self, sink: &mut dyn acpi_tables::AmlSink) {
@@ -510,6 +526,28 @@ mod tests {
             }
         }
         assert_eq!(sigs, ["FACP", "APIC", "MCFG", "HPET"]);
+    }
+
+    /// fw_cfg is described as QEMU does: _HID "QEMU0002" (a string), the ports 0x510 to 0x51b.
+    #[test]
+    fn the_dsdt_describes_fw_cfg() {
+        let d = dsdt(&machine());
+        let at = d
+            .windows(4)
+            .position(|w| w == b"FWCF")
+            .expect("the FWCF device");
+        let after = &d[at..];
+        let hid = after
+            .windows(9)
+            .position(|w| w == b"QEMU0002\0")
+            .expect("its _HID");
+        assert_eq!(after[hid - 1], 0x0d, "a string");
+        // the IO descriptor: decode16, 0x510 to 0x510, alignment 1, 12 ports
+        assert!(
+            after
+                .windows(8)
+                .any(|w| w == [0x47, 0x01, 0x10, 0x05, 0x10, 0x05, 0x01, 0x0c])
+        );
     }
 
     #[test]

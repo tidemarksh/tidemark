@@ -103,6 +103,10 @@ impl FwCfg {
     }
 
     /// The contents of a file, as last made.
+    pub fn has_file(&self, name: &str) -> bool {
+        self.files.iter().any(|(n, _)| n == name)
+    }
+
     pub fn file_bytes(&self, name: &str) -> Option<&[u8]> {
         let item = self.files.iter().find(|(n, _)| n == name)?.1;
         self.items.get(&item).map(|b| b.as_slice())

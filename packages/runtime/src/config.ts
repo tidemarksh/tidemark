@@ -5,7 +5,7 @@
 // (crates/machine), which builds a machine from it; this TypeScript shape is the first version of it.
 
 /** Version of the saved shape. Bump it when the shape changes, and migrate old saves when reading them. */
-export const VM_CONFIG_VERSION = 6;
+export const VM_CONFIG_VERSION = 7;
 
 /** The CPU models a machine can present: the x86-64 microarchitecture levels. */
 export const CPU_MODELS = ["x86-64-v1", "x86-64-v2", "x86-64-v3", "x86-64-v4"] as const;
@@ -84,8 +84,22 @@ export interface VmConfig {
   kernelBoot: KernelBoot | null;
   /** null: no cloud-init seed disk. */
   cloudInit: CloudInit | null;
+  /** What the guest is given through the firmware's interfaces, as QEMU's `-fw_cfg name=…,string=…` (Ignition reads
+   *  `opt/com.coreos/config`, systemd `opt/io.systemd.credentials/<name>`) and `-smbios type=11,value=…` (systemd's
+   *  `io.systemd.credential:<name>=<value>`) give it. Passed as written. */
+  fwCfg: FwCfgItem[];
+  smbiosStrings: string[];
   notes: string;
 }
+
+/** A fw_cfg file the user gives the guest: its name (QEMU keeps `opt/…` for users; at most 55 bytes) and contents. */
+export interface FwCfgItem {
+  name: string;
+  text: string;
+}
+
+/** The longest fw_cfg file name (the directory's entry holds 56 bytes with the ending NUL). */
+export const FW_CFG_NAME_BYTES = 55;
 
 export const LIMITS = {
   nameLength: 64,
@@ -119,6 +133,8 @@ export function newVmConfig(id: string, name: string): VmConfig {
     display: "screen",
     kernelBoot: null,
     cloudInit: null,
+    fwCfg: [],
+    smbiosStrings: [],
     notes: "",
   };
 }
@@ -175,15 +191,33 @@ export function validateVmConfig(config: VmConfig, context: ValidationContext): 
   }
   if (config.kernelBoot !== null && config.kernelBoot.kernel === "") errors.push("Choose the kernel to boot.");
   // (the fields are checked only when they make the user-data: the user's own user-data is not looked into)
+  // (the fields are looked at only when they make the user-data; what they make is the guest's to judge, as with
+  // Proxmox: these are warnings)
   if (config.cloudInit !== null && config.cloudInit.custom.userData === null) {
     const { user, passwordHash, sshKeys } = config.cloudInit;
-    if (!USER_PATTERN.test(user)) {
-      errors.push("The user name must start with a lowercase letter and have only lowercase letters, digits, - and _.");
+    if (user !== "" && !USER_PATTERN.test(user)) {
+      warnings.push(
+        "Most Linux systems take user names of lowercase letters, digits, - and _, starting with a letter.",
+      );
     }
     if (passwordHash === null && sshKeys.length === 0) {
-      errors.push("Give the user a password or an SSH key: without either, nobody can log in.");
+      warnings.push("The user has no password and no SSH key: logging in needs what the image itself allows.");
     }
   }
+  const fwCfgNames = new Set<string>();
+  for (const item of config.fwCfg) {
+    const bytes = new TextEncoder().encode(item.name).length;
+    if (item.name === "") errors.push("A fw_cfg item needs a name.");
+    else if (bytes > FW_CFG_NAME_BYTES)
+      errors.push(`The fw_cfg name "${item.name}" is longer than ${FW_CFG_NAME_BYTES} bytes.`);
+    else if (fwCfgNames.has(item.name)) errors.push(`Two fw_cfg items are named "${item.name}".`);
+    else if (!item.name.startsWith("opt/")) {
+      warnings.push(`The fw_cfg name "${item.name}" does not start with opt/ (the names QEMU keeps for users).`);
+    }
+    fwCfgNames.add(item.name);
+  }
+  if (config.smbiosStrings.some((text) => text === "")) errors.push("An SMBIOS string cannot be empty.");
+  if (config.smbiosStrings.length > 255) errors.push("SMBIOS holds at most 255 OEM strings.");
   if (hasIso && memory < INSTALLER_MEMORY_MIB) {
     warnings.push(`Installers often need ${INSTALLER_MEMORY_MIB} MiB of memory or more to start.`);
   }
@@ -230,14 +264,17 @@ export function newMac(taken: string[]): string {
 }
 
 /** The shape saved by version 4, before cloud-init. */
+/** The shape saved by version 6, before fw_cfg items and SMBIOS strings. */
+type VmConfigV6 = Omit<VmConfig, "version" | "fwCfg" | "smbiosStrings"> & { version: 6 };
+
 /** The shape saved by version 5, whose cloud-init had no files of the user's own. */
-type VmConfigV5 = Omit<VmConfig, "version" | "cloudInit"> & {
+type VmConfigV5 = Omit<VmConfigV6, "version" | "cloudInit"> & {
   version: 5;
   cloudInit: Omit<CloudInit, "custom"> | null;
 };
 
 /** The shape saved by version 4, before cloud-init. */
-type VmConfigV4 = Omit<VmConfig, "version" | "cloudInit"> & { version: 4 };
+type VmConfigV4 = Omit<VmConfigV6, "version" | "cloudInit"> & { version: 4 };
 
 /** The shape saved by version 3, whose kernel boot read the kernel and initrd from URLs, and which had disks from URLs. */
 type VmConfigV3 = Omit<VmConfigV4, "version" | "kernelBoot"> & {
@@ -259,21 +296,25 @@ type VmConfigV1 = Omit<VmConfigV2, "version" | "nics"> & { version: 1; network: 
  * its kernel and initrd are chosen anew among the boot files. Version 4 had no cloud-init.
  */
 export function migrateVmConfig(
-  saved: VmConfig | VmConfigV5 | VmConfigV4 | VmConfigV3 | VmConfigV2 | VmConfigV1,
+  saved: VmConfig | VmConfigV6 | VmConfigV5 | VmConfigV4 | VmConfigV3 | VmConfigV2 | VmConfigV1,
   defaultNetwork: string,
   takenMacs: string[],
 ): VmConfig {
   if (saved.version === VM_CONFIG_VERSION) return saved;
+  return { ...toV6(saved, defaultNetwork, takenMacs), version: VM_CONFIG_VERSION, fwCfg: [], smbiosStrings: [] };
+}
+
+function toV6(
+  saved: VmConfigV6 | VmConfigV5 | VmConfigV4 | VmConfigV3 | VmConfigV2 | VmConfigV1,
+  defaultNetwork: string,
+  takenMacs: string[],
+): VmConfigV6 {
+  if (saved.version === 6) return saved;
   if (saved.version === 5) {
     const ci = saved.cloudInit;
-    return {
-      ...saved,
-      version: VM_CONFIG_VERSION,
-      cloudInit: ci === null ? null : { ...ci, custom: { ...NO_CUSTOM_FILES } },
-    };
+    return { ...saved, version: 6, cloudInit: ci === null ? null : { ...ci, custom: { ...NO_CUSTOM_FILES } } };
   }
-  const v4 = toV4(saved, defaultNetwork, takenMacs);
-  return { ...v4, version: VM_CONFIG_VERSION, cloudInit: null };
+  return { ...toV4(saved, defaultNetwork, takenMacs), version: 6, cloudInit: null };
 }
 
 function toV4(
@@ -316,6 +357,13 @@ export function cloudInitFiles(config: VmConfig): { name: string; data: string }
 }
 
 /** The meta-data and user-data the fields make (what a file of the user's own starts from). */
+/**
+ * The meta-data and user-data the fields make, as Proxmox VE makes them (qemu-server's `Cloudinit.pm`,
+ * `cloudinit_userdata`): the host name, the image's default user renamed to the user given (it keeps the image's
+ * sudo, groups and shell), its password (the hash) and SSH keys, the password not expiring. Unlike Proxmox, no
+ * `package_upgrade` (cloud-init's default is not to upgrade; the machines cannot reach the internet yet), and the
+ * machine's id as the instance id.
+ */
 export function madeCloudInitFiles(config: VmConfig, ci: CloudInit): { metaData: string; userData: string } {
   const quote = (text: string) => JSON.stringify(text);
   const hostname =
@@ -323,21 +371,17 @@ export function madeCloudInitFiles(config: VmConfig, ci: CloudInit): { metaData:
       .toLowerCase()
       .replace(/[^a-z0-9-]+/g, "-")
       .replace(/^-+|-+$/g, "") || "machine";
-  const meta = `instance-id: ${quote(config.id)}\nlocal-hostname: ${quote(hostname)}\n`;
-  const lines = [
-    "#cloud-config",
-    "users:",
-    `  - name: ${quote(ci.user)}`,
-    "    shell: /bin/bash",
-    // (sudo through its own rule, not a group: group names differ between distributions)
-    '    sudo: "ALL=(ALL) NOPASSWD:ALL"',
-    `    lock_passwd: ${ci.passwordHash === null}`,
-  ];
-  if (ci.passwordHash !== null) lines.push(`    hashed_passwd: ${quote(ci.passwordHash)}`);
+  const meta = `instance-id: ${quote(config.id)}\n`;
+  const lines = ["#cloud-config", `hostname: ${hostname}`, "manage_etc_hosts: true", `fqdn: ${hostname}`];
+  if (ci.user !== "") lines.push(`user: ${quote(ci.user)}`);
+  if (ci.user === "root") lines.push("disable_root: False");
+  if (ci.passwordHash !== null) lines.push(`password: ${quote(ci.passwordHash)}`);
   if (ci.sshKeys.length > 0) {
-    lines.push("    ssh_authorized_keys:");
-    for (const key of ci.sshKeys) lines.push(`      - ${quote(key)}`);
+    lines.push("ssh_authorized_keys:");
+    for (const key of ci.sshKeys) lines.push(`  - ${quote(key)}`);
   }
-  lines.push("ssh_pwauth: false", "");
+  lines.push("chpasswd:", "  expire: False");
+  if (ci.user !== "root") lines.push("users:", "  - default");
+  lines.push("");
   return { metaData: meta, userData: lines.join("\n") };
 }

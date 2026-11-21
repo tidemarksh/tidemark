@@ -20,6 +20,7 @@ import {
   type OsType,
   type VmConfig,
   type CloudInitCustom,
+  type FwCfgItem,
   NO_CUSTOM_FILES,
   createDisk,
   hashPassword,
@@ -35,6 +36,7 @@ import { GIB, formatBytes, nameFromIso, openMachineTab, uniqueName } from "../fo
 import { CancelIcon, CollapsedIcon, CreateIcon, ExpandedIcon } from "../icons.ts";
 import { WASM_URL } from "../wasm.ts";
 import { CloudInitFilesEditor } from "./CloudInitFields.tsx";
+import { GuestDataFields } from "./GuestDataFields.tsx";
 import { FROM_DEVICE, KernelBootFields, NEW_KERNEL_BOOT } from "./KernelBootFields.tsx";
 import { NicEditor } from "./NicEditor.tsx";
 
@@ -70,6 +72,8 @@ interface Draft {
   sshKey: string;
   /** the seed's files the user writes */
   custom: CloudInitCustom;
+  fwCfg: FwCfgItem[];
+  smbiosStrings: string[];
   size: SizeId | "custom";
   cpuCount: number;
   memoryMib: number;
@@ -111,6 +115,8 @@ export function CreateVmDialog(props: { onClose: () => void }) {
     password: "",
     sshKey: "",
     custom: { ...NO_CUSTOM_FILES },
+    fwCfg: [],
+    smbiosStrings: [],
     size: medium.id,
     cpuCount: medium.cpus,
     memoryMib: medium.memoryMib,
@@ -217,6 +223,8 @@ export function CreateVmDialog(props: { onClose: () => void }) {
           custom: { ...draft.custom },
         }
       : null,
+    fwCfg: draft.fwCfg.map((item) => ({ ...item })),
+    smbiosStrings: [...draft.smbiosStrings],
     notes: draft.notes,
   }));
 
@@ -322,6 +330,8 @@ export function CreateVmDialog(props: { onClose: () => void }) {
           display: chosen.display,
           kernelBoot,
           cloudInit,
+          fwCfg: chosen.fwCfg,
+          smbiosStrings: chosen.smbiosStrings,
           notes: chosen.notes,
         };
         await store.createVm(config);
@@ -723,6 +733,12 @@ export function CreateVmDialog(props: { onClose: () => void }) {
                 </label>
               </div>
 
+              <GuestDataFields
+                fwCfg={draft.fwCfg}
+                smbiosStrings={draft.smbiosStrings}
+                onFwCfg={(items) => setDraft((d) => void (d.fwCfg = items))}
+                onSmbiosStrings={(strings) => setDraft((d) => void (d.smbiosStrings = strings))}
+              />
               <label class="field">
                 <span>Notes</span>
                 <textarea

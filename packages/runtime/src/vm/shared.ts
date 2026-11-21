@@ -73,6 +73,9 @@ export interface FirstStart extends Common {
   initrd: Uint8Array;
   cmdline: string;
   ramMib: number;
+  /** the user's fw_cfg files and SMBIOS OEM strings, passed as written */
+  fwCfg: { name: string; text: string }[];
+  smbiosStrings: string[];
 }
 
 /** A stack and a thread-local block in the VM's memory, for one more thread. */

@@ -27,6 +27,7 @@ import {
 
 import { AppContext } from "../app.tsx";
 import { CloudInitFields, NEW_CLOUD_INIT } from "../components/CloudInitFields.tsx";
+import { GuestDataFields } from "../components/GuestDataFields.tsx";
 import { KernelBootFields, NEW_KERNEL_BOOT } from "../components/KernelBootFields.tsx";
 import { NicEditor } from "../components/NicEditor.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
@@ -403,6 +404,12 @@ function Options(props: { vm: VmSummary }) {
             onFile={(key, text) => editor.change((d) => void (d.cloudInit!.custom[key] = text))}
             onToggle={(on) => editor.change((d) => void (d.cloudInit = on ? structuredClone(NEW_CLOUD_INIT) : null))}
             onEdit={(change) => editor.change((d) => void Object.assign(d.cloudInit!, change))}
+          />
+          <GuestDataFields
+            fwCfg={editor.draft.fwCfg}
+            smbiosStrings={editor.draft.smbiosStrings}
+            onFwCfg={(items) => editor.change((d) => void (d.fwCfg = items))}
+            onSmbiosStrings={(strings) => editor.change((d) => void (d.smbiosStrings = strings))}
           />
           <label class="field">
             <span>Notes</span>

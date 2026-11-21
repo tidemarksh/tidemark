@@ -18,6 +18,8 @@ pub struct System {
     /// the processor's speed (MHz) and its CPUID leaf 1 EAX and EDX
     pub mhz: u16,
     pub cpuid_1: (u32, u32),
+    /// the OEM strings (type 11), as the user gave them (QEMU's `-smbios type=11`): systemd's credentials, for one
+    pub oem_strings: Vec<String>,
 }
 
 pub const ANCHOR_FILE: &str = "etc/smbios/smbios-anchor";
@@ -223,6 +225,19 @@ pub fn tables(s: &System) -> Vec<u8> {
     let mut t32 = Structure::new(32, 0x2000);
     t32.bytes(&[0; 6]).u8(0);
     list.push(t32);
+    // type 11: the OEM strings (a count, then the strings; empty strings cannot be stored and are left out)
+    let oem: Vec<&String> = s
+        .oem_strings
+        .iter()
+        .filter(|t| !t.is_empty())
+        .take(255)
+        .collect();
+    if !oem.is_empty() {
+        let mut t11 = Structure::new(11, 0xb00);
+        t11.u8(oem.len() as u8);
+        t11.strings = oem.iter().map(|t| t.replace('\0', "")).collect();
+        list.push(t11);
+    }
     list.push(Structure::new(127, 0x7f00));
     let mut out = Vec::new();
     for t in &list {
@@ -284,6 +299,7 @@ mod tests {
             high: 6 << 30,
             mhz: 2000,
             cpuid_1: (0xf06e0, 0x178bfbff),
+            oem_strings: Vec::new(),
         }
     }
 
@@ -337,6 +353,29 @@ mod tests {
         assert_eq!(
             u32::from_le_bytes(a[12..16].try_into().unwrap()) as usize,
             t.len()
+        );
+    }
+
+    /// The OEM strings, as QEMU's `-smbios type=11` gives them: a count, then the strings (systemd reads its
+    /// credentials there).
+    #[test]
+    fn oem_strings() {
+        let strings = vec![
+            "io.systemd.credential:mycred=hello".to_string(),
+            String::new(),
+            "second".to_string(),
+        ];
+        let t = tables(&System {
+            oem_strings: strings,
+            ..system()
+        });
+        let w = walk(&t);
+        let t11 = w.iter().find(|s| s.0 == 11).expect("a type 11 structure");
+        assert_eq!(t11.1, vec![2]);
+        assert_eq!(t11.2, ["io.systemd.credential:mycred=hello", "second"]);
+        assert!(
+            walk(&tables(&system())).iter().all(|s| s.0 != 11),
+            "none without strings"
         );
     }
 

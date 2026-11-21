@@ -326,6 +326,7 @@ fn main() {
         &specs,
         signal.clone(),
         &[],
+        tm_platform_pc::GuestData::default(),
         firmware,
     );
     let first = if direct {

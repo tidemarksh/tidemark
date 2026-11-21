@@ -141,6 +141,8 @@ export class VmMachine implements Machine {
         initrd,
         cmdline: boot?.cmdline ?? "",
         ramMib: this.config.memoryMib,
+        fwCfg: this.config.fwCfg,
+        smbiosStrings: this.config.smbiosStrings,
         store: Array.from({ length: STORE_PIECES }, () => new SharedArrayBuffer(STORE_PIECE)),
         disks,
         seed: cloudInitFiles(this.config),

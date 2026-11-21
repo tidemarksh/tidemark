@@ -181,12 +181,16 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   const cmdline = new TextEncoder().encode(first.cmdline);
   const id = new TextEncoder().encode(first.id);
   const sizes = new Uint8Array(new Float64Array(first.disks.map((disk) => disk.bytes)).buffer);
-  const seed = packSeed(first.seed);
+  const seed = packNamed(first.seed.map((file) => ({ name: file.name, text: file.data })));
+  const fwCfg = packNamed(first.fwCfg);
+  const oem = packList(first.smbiosStrings.map((text) => new TextEncoder().encode(text)));
   const macs = new Uint8Array(first.nics.flatMap((nic) => nic.mac.split(":").map((byte) => Number.parseInt(byte, 16))));
-  const [d, s, m, f, v, k, i, c, n] = [
+  const [d, s, m, w, o, f, v, k, i, c, n] = [
     place(sizes),
     place(seed),
     place(macs),
+    place(fwCfg),
+    place(oem),
     place(first.firmware),
     place(first.firmwareVars),
     place(first.kernel),
@@ -203,6 +207,10 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     seed.length,
     m,
     first.nics.length,
+    w,
+    fwCfg.length,
+    o,
+    oem.length,
     f,
     first.firmware.length,
     v,
@@ -235,20 +243,20 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   post({ type: "ended", code: x.tm_end() });
 };
 
-/** The cloud-init seed's files as `tm_boot` takes them: each its name's length and name, its length and bytes. */
-function packSeed(files: { name: string; data: string }[]): Uint8Array {
-  const parts: Uint8Array[] = [];
-  const length = (n: number) => new Uint8Array(new Uint32Array([n]).buffer);
-  for (const file of files) {
-    const name = new TextEncoder().encode(file.name);
-    const data = new TextEncoder().encode(file.data);
-    parts.push(length(name.length), name, length(data.length), data);
-  }
-  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+/** Named texts as `tm_boot` takes them (the seed's files, the fw_cfg items): each its name and its bytes. */
+function packNamed(items: { name: string; text: string }[]): Uint8Array {
+  return packList(items.flatMap((item) => [new TextEncoder().encode(item.name), new TextEncoder().encode(item.text)]));
+}
+
+/** Pieces one after another, each its length (32-bit little-endian) and bytes. */
+function packList(pieces: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(pieces.reduce((sum, piece) => sum + 4 + piece.length, 0));
+  const view = new DataView(out.buffer);
   let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.length;
+  for (const piece of pieces) {
+    view.setUint32(at, piece.length, true);
+    out.set(piece, at + 4);
+    at += 4 + piece.length;
   }
   return out;
 }

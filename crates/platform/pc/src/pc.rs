@@ -63,6 +63,15 @@ pub struct DiskSpec {
     pub read_only: bool,
 }
 
+/// What the user gives the guest through the machine's firmware interfaces, as QEMU's `-fw_cfg name=…` and
+/// `-smbios type=11,value=…` do (`design/cloudimage-ja.md` 3.4): fw_cfg files (Ignition, systemd's credentials read
+/// them) and SMBIOS OEM strings (systemd's credentials). Tidemark does not look into them.
+#[derive(Clone, Default)]
+pub struct GuestData {
+    pub fw_cfg: Vec<(String, Vec<u8>)>,
+    pub oem_strings: Vec<String>,
+}
+
 /// A network card of the machine: its MAC address, and what tells the host the guest sent frames.
 #[derive(Clone)]
 pub struct NicSpec {
@@ -90,6 +99,8 @@ pub struct Pc {
     cpus: usize,
     /// the machine's UUID (SMBIOS)
     uuid: [u8; 16],
+    /// the user's SMBIOS OEM strings
+    oem_strings: Vec<String>,
     pub lapic: Lapics,
     pub ioapic: Ioapic,
     pub pics: Pics,
@@ -148,6 +159,7 @@ impl Pc {
         disks: &[DiskSpec],
         signal: Arc<Signal>,
         nics: &[NicSpec],
+        guest: GuestData,
         firmware: Option<Firmware>,
     ) -> Pc {
         let clock = host.clock();
@@ -159,6 +171,7 @@ impl Pc {
             layout,
             cpus,
             uuid,
+            oem_strings: guest.oem_strings.clone(),
             lapic: Lapics::new(cpus),
             ioapic: Ioapic::new(),
             pics: Pics::new(),
@@ -211,6 +224,16 @@ impl Pc {
                 pc.lpc.set_pm_base(PM_BASE);
             }
         }
+        // the user's fw_cfg files, after the machine's own (a name the machine uses stays the machine's)
+        for (name, content) in guest.fw_cfg {
+            if pc.fw_cfg.has_file(&name) {
+                pc.host.firmware_log(&format!(
+                    "fw_cfg: \"{name}\" is the machine's own file: the user's is not given"
+                ));
+                continue;
+            }
+            pc.fw_cfg.file(&name, Content::Bytes(content));
+        }
         pc
     }
 
@@ -248,6 +271,7 @@ impl Pc {
             high: self.layout.high,
             mhz: (TSC_HZ / 1_000_000) as u16,
             cpuid_1: (eax, edx),
+            oem_strings: self.oem_strings.clone(),
         }
     }
 

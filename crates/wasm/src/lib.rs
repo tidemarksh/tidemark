@@ -15,7 +15,7 @@ use tm_devices::qcow2::Qcow2;
 use tm_engine::FnEngine;
 use tm_engine::host::CodeHost;
 use tm_engine_api::{ArchState, Engine, PhysMem, VcpuId};
-use tm_platform_pc::{DiskSpec, Firmware, Host, Layout, NicSpec, Pc, boot};
+use tm_platform_pc::{DiskSpec, Firmware, GuestData, Host, Layout, NicSpec, Pc, boot};
 use tm_vmm::End;
 use tm_vmm::smp::Smp;
 
@@ -200,15 +200,16 @@ pub extern "C" fn tm_alloc(len: usize) -> *mut u8 {
 /// The room for the engine's own data, below the guest's RAM.
 const ARENA: u64 = 512 << 20;
 
-/// The most guest RAM the module holds: the RAM is one allocation in the 32-bit linear memory, and an allocation is
-/// smaller than 2 GiB there.
-const MAX_RAM_MIB: u32 = 2047;
+/// What the module holds of the guest's RAM and the firmware's code together: they are one allocation in the 32-bit
+/// linear memory, and an allocation is smaller than 2 GiB there.
+const MAX_BACKING: u64 = (2 << 30) - 1;
 
 /// Build the machine `id` (its UUID comes from it) with `cpus` processors, `ram_mib` MiB of RAM and the disks whose
 /// sizes are the `disks_len` numbers at `disks` (served by `tm_run_disk`), and, if `seed_len` > 0, a cloud-init seed
 /// disk with the files packed at `seed` (each: its name's length and its name, its length and its bytes; lengths are
 /// 32-bit little-endian), and `nics_len` network cards whose MAC addresses (6 bytes each) are at `nics` (their frames
-/// go through the `tm_net_*` exports). With firmware (`code_len` > 0: its code and its variable store, the files thread keeps the
+/// go through the `tm_net_*` exports), and the user's fw_cfg files at `fw_cfg` (packed as the seed's files) and
+/// SMBIOS OEM strings at `oem` (each its length and bytes). With firmware (`code_len` > 0: its code and its variable store, the files thread keeps the
 /// store) the first processor starts at the reset vector; without, a Linux kernel is loaded and started directly.
 /// Returns 0, or -1 with the reason logged.
 ///
@@ -224,6 +225,10 @@ pub unsafe extern "C" fn tm_boot(
     seed_len: usize,
     nics: *const u8,
     nics_len: usize,
+    fw_cfg: *const u8,
+    fw_cfg_len: usize,
+    oem: *const u8,
+    oem_len: usize,
     code: *const u8,
     code_len: usize,
     vars: *const u8,
@@ -248,15 +253,17 @@ pub unsafe extern "C" fn tm_boot(
         let uuid = tm_platform_pc::smbios::uuid_of(&String::from_utf8_lossy(
             std::slice::from_raw_parts(id, id_len),
         ));
-        if ram_mib > MAX_RAM_MIB {
-            log(&format!(
-                "boot: {ram_mib} MiB of memory asked for; this engine holds at most {MAX_RAM_MIB} MiB"
-            ));
-            return -1;
-        }
         let ram = (ram_mib as u64) << 20;
         let cpus = cpus.max(1) as usize;
         let layout = Layout::new(ram, code.len() as u64, vars.len() as u64);
+        if layout.backing() > MAX_BACKING {
+            log(&format!(
+                "boot: {ram_mib} MiB of memory asked for; with the firmware's {} KiB, this engine holds at most {} MiB",
+                code.len() >> 10,
+                (MAX_BACKING - code.len() as u64) >> 20
+            ));
+            return -1;
+        }
         // (8 bytes each, little-endian; the host's buffer need not be aligned)
         let images: Vec<u64> = std::slice::from_raw_parts(disks, disks_len * 8)
             .chunks_exact(8)
@@ -286,6 +293,22 @@ pub unsafe extern "C" fn tm_boot(
                 read_only: true,
             });
         }
+        // the user's fw_cfg files (packed as the seed's files) and SMBIOS OEM strings (each its length and bytes)
+        let Some(fw_cfg_files) = unpack_named(std::slice::from_raw_parts(fw_cfg, fw_cfg_len))
+        else {
+            log("boot: the fw_cfg items are not readable");
+            return -1;
+        };
+        let guest = GuestData {
+            fw_cfg: fw_cfg_files
+                .into_iter()
+                .map(|(n, d)| (n, d.to_vec()))
+                .collect(),
+            oem_strings: unpack_list(std::slice::from_raw_parts(oem, oem_len))
+                .into_iter()
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .collect(),
+        };
         let signal = std::sync::Arc::new(Signal::default());
         let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(net::wake);
         let nic_specs: Vec<NicSpec> = std::slice::from_raw_parts(nics, nics_len * 6)
@@ -336,6 +359,7 @@ pub unsafe extern "C" fn tm_boot(
                 &specs,
                 signal.clone(),
                 &nic_specs,
+                guest.clone(),
                 Some(fw),
             );
             log(&format!(
@@ -353,6 +377,7 @@ pub unsafe extern "C" fn tm_boot(
                 &specs,
                 signal.clone(),
                 &nic_specs,
+                guest.clone(),
                 None,
             );
             let (state, info) = match boot::load_linux(
@@ -418,23 +443,37 @@ pub extern "C" fn tm_run_cpu(k: u32) {
     }
 }
 
+/// Named pieces packed as `tm_boot` takes them: for each, its name's length and name, its length and bytes (lengths
+/// 32-bit little-endian). None: cut short.
+fn unpack_named(packed: &[u8]) -> Option<Vec<(String, &[u8])>> {
+    let pieces = unpack_list(packed);
+    if pieces.len() % 2 != 0 {
+        return None;
+    }
+    pieces
+        .chunks_exact(2)
+        .map(|p| Some((String::from_utf8(p[0].to_vec()).ok()?, p[1])))
+        .collect()
+}
+
+/// Pieces packed one after another, each its length (32-bit little-endian) and bytes. (A piece cut short ends it.)
+fn unpack_list(packed: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while let Some(len) = packed.get(at..at + 4) {
+        let n = u32::from_le_bytes(len.try_into().unwrap()) as usize;
+        let Some(piece) = packed.get(at + 4..at + 4 + n) else {
+            break;
+        };
+        out.push(piece);
+        at += 4 + n;
+    }
+    out
+}
+
 /// The cloud-init seed's volume from the packed files (see `tm_boot`).
 fn seed_volume(packed: &[u8]) -> Option<Vec<u8>> {
-    let mut files: Vec<(String, &[u8])> = Vec::new();
-    let mut at = 0usize;
-    let mut take = |n: usize| -> Option<&[u8]> {
-        let piece = packed.get(at..at + n)?;
-        at += n;
-        Some(piece)
-    };
-    loop {
-        let Some(len) = take(4) else { break };
-        let name =
-            String::from_utf8(take(u32::from_le_bytes(len.try_into().ok()?) as usize)?.to_vec())
-                .ok()?;
-        let len = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
-        files.push((name, take(len)?));
-    }
+    let files = unpack_named(packed)?;
     let list: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (n.as_str(), *d)).collect();
     tm_devices::fat::volume("cidata", &list)
 }
