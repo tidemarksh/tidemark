@@ -1,6 +1,7 @@
 // A thread of a running machine. Every thread instantiates the VM's wasm module on the one shared memory and gives it
-// its imports. The first builds the machine and runs processor 0; the others run a processor each, or look at the
-// devices every millisecond. Console output, logs and the end are posted to the page.
+// its imports. The first builds the machine and runs processor 0; the others run a processor each, look at the
+// devices every millisecond, or serve the disk (the one thread that opens the disk image's file). Console output,
+// logs and the end are posted to the page.
 
 import {
   CTL,
@@ -11,6 +12,7 @@ import {
   type ThreadStart,
   type VmMessage,
 } from "./shared.ts";
+import { type SyncAccessHandle, openSyncHandle, storageImports } from "./storage.ts";
 
 // (the worker's global scope, typed as much as is used: the DOM types describe the page, not a worker)
 const scope = globalThis as unknown as {
@@ -24,22 +26,17 @@ const STACK_BYTES = 8 << 20;
 /** Pages the module asks for at the start (`--initial-memory` in `cargo xtask wasm`). */
 const INITIAL_PAGES = 1024;
 
-/** Reads of the disk image: synchronous range requests (allowed in workers), made between two guest instructions. */
-function readDisk(url: string, offset: number, into: Uint8Array): boolean {
-  const request = new XMLHttpRequest();
-  request.open("GET", url, false);
-  request.responseType = "arraybuffer";
-  request.setRequestHeader("Range", `bytes=${offset}-${offset + into.length - 1}`);
-  request.send();
-  if (request.status !== 206 && request.status !== 200) return false;
-  const got = new Uint8Array(request.response as ArrayBuffer);
-  if (got.length !== into.length) return false;
-  into.set(got);
-  return true;
-}
-
-scope.onmessage = (event: MessageEvent<FirstStart | ThreadStart>) => {
+scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   const start = event.data;
+  // the disk thread holds the disk image's file
+  const files: SyncAccessHandle[] = [];
+  if (start.role === "disk" && start.disk !== null) {
+    try {
+      files.push(await openSyncHandle(start.disk.path));
+    } catch (error) {
+      post({ type: "log", text: `disk: the image's file cannot be opened: ${String(error)}` });
+    }
+  }
   const ctl = new Int32Array(start.ctl);
   const input = new Uint8Array(start.input);
   const memory =
@@ -80,22 +77,7 @@ scope.onmessage = (event: MessageEvent<FirstStart | ThreadStart>) => {
       return n;
     },
     host_random: () => crypto.getRandomValues(new Uint32Array(1))[0],
-    host_disk_read: (offset: number, ptr: number, len: number) => {
-      // (a view of shared memory cannot be read into from a request: through a copy)
-      const copy = new Uint8Array(len);
-      if (start.disk.bytes === 0 || !readDisk(start.disk.url, offset, copy)) return 0;
-      bytes(ptr, len).set(copy);
-      return 1;
-    },
-    host_block_put: (k: number, ptr: number) => {
-      const at = (k >>> 0) * 4096;
-      if (at + 4096 > start.blocks.length * STORE_PIECE) return 0;
-      piece(start.blocks, at, 4096).set(bytes(ptr, 4096));
-      return 1;
-    },
-    host_block_get: (k: number, ptr: number) => {
-      bytes(ptr, 4096).set(piece(start.blocks, (k >>> 0) * 4096, 4096));
-    },
+    ...storageImports(files, bytes, (error) => post({ type: "log", text: `disk: ${String(error)}` })),
     host_log: (ptr: number, len: number) => post({ type: "log", text: text(ptr, len) }),
     // Translated code: compiled here, synchronously, and put into this instance's own function table.
     host_table_base: () => tableBase,
@@ -158,6 +140,13 @@ scope.onmessage = (event: MessageEvent<FirstStart | ThreadStart>) => {
     while (x.tm_poll(Atomics.load(ctl, CTL.STOP)) === 0) Atomics.wait(ctl, CTL.TICK, 0, 1);
     return;
   }
+  if (start.role === "disk") {
+    // (without the file, the module stops the machine with the reason)
+    x.tm_run_disk();
+    for (const file of files) file.close();
+    post({ type: "disk-closed" });
+    return;
+  }
   if (start.role === "cpu") {
     x.tm_run_cpu(start.cpu);
     return;
@@ -174,7 +163,7 @@ scope.onmessage = (event: MessageEvent<FirstStart | ThreadStart>) => {
   const booted = x.tm_boot(
     first.cpus,
     first.ramMib,
-    first.disk.bytes,
+    first.disk?.bytes ?? 0,
     k,
     first.kernel.length,
     i,
@@ -186,10 +175,10 @@ scope.onmessage = (event: MessageEvent<FirstStart | ThreadStart>) => {
     post({ type: "ended", code: -1 });
     return;
   }
-  // room for the other processors' threads and for the device thread
+  // room for the other processors' threads, the device thread and the disk thread
   const [tlsSize, tlsAlign] = [x.__tls_size.value as number, Math.max(x.__tls_align.value as number, 16)];
   const rooms: ThreadRoom[] = [];
-  for (let n = 0; n < first.cpus; n++) {
+  for (let n = 0; n < first.cpus + (first.disk === null ? 0 : 1); n++) {
     const stack = x.tm_alloc(STACK_BYTES) >>> 0;
     const raw = x.tm_alloc(tlsSize + tlsAlign) >>> 0;
     rooms.push({ stackTop: stack + STACK_BYTES, tls: (raw + tlsAlign - 1) & ~(tlsAlign - 1) });

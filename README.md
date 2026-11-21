@@ -36,11 +36,12 @@ The top level is split by language: Rust in `crates/`, TypeScript in `packages/`
 
 ## Usage
 
-A machine that boots a Linux kernel directly (its kernel, initial RAM disk and command line given as URLs, under
-Advanced) runs for real: the VM's wasm module runs in workers on shared memory, with the serial port as its console
-and its disk read from a URL as the guest needs it. Booting through the firmware (from an ISO) is not implemented
-yet; such machines run on a stand-in (`FakeMachine` in `packages/runtime`) that pretends to boot. Machines, ISOs and
-disks are kept in the browser's storage (OPFS).
+A machine that boots a Linux kernel directly (its kernel and initial RAM disk chosen among the boot files imported on
+the Storage page, under Advanced) runs for real: the VM's wasm module runs in workers on shared memory, with the
+serial port as its console and its first disk. Disks are kept in the browser's storage (OPFS) in the qcow2 format,
+taking room only for what was written; raw and qcow2 images are imported and exported on the Storage page. Booting
+through the firmware (from an ISO) is not implemented yet; such machines run on a stand-in (`FakeMachine` in
+`packages/runtime`) that pretends to boot.
 
 ```
 pnpm install
@@ -50,13 +51,7 @@ pnpm build          # the web UI's static files, into target/webui
 pnpm check          # formatting, lint and type checks (vp check)
 pnpm test           # tests (vp test)
 cargo test --workspace
-```
-
-To boot local guest files with the development server, give their directory in `TM_GUEST_DIR`; they are served, read
-only and with range requests, under `/@fs/<absolute path>`:
-
-```
-TM_GUEST_DIR=/path/to/guest pnpm dev
+QEMU_IMG=/path/to/qemu-img cargo test -p tm-devices   # also checks the qcow2 images against QEMU's tools
 ```
 
 The Rust toolchain is pinned in `rust-toolchain.toml`, and pnpm in `package.json` (`packageManager`). The TypeScript

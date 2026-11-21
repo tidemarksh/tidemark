@@ -1,0 +1,166 @@
+// The image tools' thread: the VM's wasm module on a memory of its own (no machine), working on one disk image file
+// at a time through its `tm_image_*` exports. The page drives it with requests (`ImageRequest`) and hears a reply
+// for each (`ImageReply`), and progress while a disk image is imported.
+
+import { type SyncAccessHandle, missingImports, openSyncHandle, storageImports } from "./storage.ts";
+
+export type ImageRequest = { id: number } & (
+  | { op: "load"; wasmUrl: string }
+  /** a new, empty image of `size` bytes */
+  | { op: "create"; path: string[]; size: number }
+  /** a raw or qcow2 disk image from a file the user picked: converted, or copied and checked; replies its size */
+  | { op: "import"; path: string[]; file: File }
+  /** replies the image's size */
+  | { op: "open"; path: string[] }
+  /** replies the bytes, or null when they are all zeros */
+  | { op: "read"; offset: number; length: number }
+  | { op: "close" }
+);
+
+export type ImageReply =
+  | { id: number; ok: true; value?: number | ArrayBuffer | null }
+  | { id: number; ok: false; error: string }
+  | { id: number; progress: number };
+
+// (the worker's global scope, typed as much as is used)
+const scope = globalThis as unknown as {
+  postMessage(message: unknown, transfer?: Transferable[]): void;
+  onmessage: ((event: MessageEvent<ImageRequest>) => void) | null;
+};
+
+/** Bytes moved between the file and the image at a time. */
+const CHUNK = 4 << 20;
+
+let exports: Record<string, any> | undefined;
+let memory: WebAssembly.Memory;
+let buffer = 0;
+const files: SyncAccessHandle[] = [];
+/** what the module logged during the current request */
+let logged: string[] = [];
+
+const bytes = (ptr: number, len: number) => new Uint8Array(memory.buffer, ptr >>> 0, len);
+
+async function load(wasmUrl: string): Promise<void> {
+  const response = await fetch(wasmUrl);
+  if (!response.ok) throw new Error(`cannot read the VM's module at ${wasmUrl}: ${response.status}`);
+  const module = await WebAssembly.compile(await response.arrayBuffer());
+  memory = new WebAssembly.Memory({ initial: 1024, maximum: 65536, shared: true });
+  const host: Record<string, unknown> = {
+    host_log: (ptr: number, len: number) => logged.push(new TextDecoder().decode(bytes(ptr, len).slice())),
+    ...storageImports(files, bytes, (error) => logged.push(String(error))),
+  };
+  const imports = {
+    env: { memory },
+    host: { ...host, ...missingImports(module, host, "to the image tools") },
+  } as WebAssembly.Imports;
+  const instance = await WebAssembly.instantiate(module, imports);
+  exports = instance.exports as Record<string, any>;
+  buffer = exports.tm_alloc(CHUNK) >>> 0;
+}
+
+function x(): Record<string, any> {
+  if (exports === undefined) throw new Error("the image tools are not loaded");
+  return exports;
+}
+
+/** A call into the module that failed, with what it logged. */
+function failed(what: string): Error {
+  return new Error(`${what}${logged.length > 0 ? `: ${logged.join("; ")}` : ""}`);
+}
+
+async function open(path: string[], create: boolean): Promise<void> {
+  closeFiles();
+  files.push(await openSyncHandle(path, { create }));
+}
+
+function closeFiles(): void {
+  for (const file of files.splice(0)) file.close();
+}
+
+async function importImage(id: number, path: string[], file: File): Promise<number> {
+  await open(path, true);
+  const head = new Uint8Array(await file.slice(0, 512).arrayBuffer());
+  bytes(buffer, head.length).set(head);
+  const qcow2 = x().tm_image_probe(buffer, head.length) === 1;
+  let size: number;
+  if (qcow2) {
+    // copied as it is, then opened and checked: what this cannot use is refused now, not when a machine starts
+    for (let at = 0; at < file.size; at += CHUNK) {
+      files[0].write(new Uint8Array(await file.slice(at, at + CHUNK).arrayBuffer()), { at });
+      scope.postMessage({ id, progress: Math.min(at + CHUNK, file.size) } satisfies ImageReply);
+    }
+    files[0].flush();
+    size = x().tm_image_open();
+    if (size < 0) throw failed("the qcow2 image cannot be used");
+    if (x().tm_image_check() !== 1) throw failed("the qcow2 image is damaged");
+  } else {
+    // a raw image: its size rounded up to whole sectors
+    size = Math.ceil(file.size / 512) * 512;
+    if (x().tm_image_create(size) !== 1) throw failed("the image cannot be made");
+    for (let at = 0; at < file.size; at += CHUNK) {
+      const piece = new Uint8Array(await file.slice(at, at + CHUNK).arrayBuffer());
+      bytes(buffer, piece.length).set(piece);
+      if (x().tm_image_import(at, buffer, piece.length) !== 1) throw failed("the image cannot be written");
+      scope.postMessage({ id, progress: at + piece.length } satisfies ImageReply);
+    }
+  }
+  if (x().tm_image_close() !== 1) throw failed("the image cannot be flushed");
+  closeFiles();
+  return size;
+}
+
+function isZero(data: Uint8Array): boolean {
+  const words = new BigUint64Array(data.buffer, data.byteOffset, data.byteLength >> 3);
+  for (const word of words) if (word !== 0n) return false;
+  for (let k = words.length << 3; k < data.length; k++) if (data[k] !== 0) return false;
+  return true;
+}
+
+async function handle(request: ImageRequest): Promise<number | ArrayBuffer | null | undefined> {
+  switch (request.op) {
+    case "load":
+      await load(request.wasmUrl);
+      return undefined;
+    case "create":
+      await open(request.path, true);
+      if (x().tm_image_create(request.size) !== 1) throw failed("the image cannot be made");
+      if (x().tm_image_close() !== 1) throw failed("the image cannot be flushed");
+      closeFiles();
+      return undefined;
+    case "import":
+      return importImage(request.id, request.path, request.file);
+    case "open": {
+      // (a machine that runs on the image holds its file: opening it then fails, as it should)
+      await open(request.path, false);
+      const size = x().tm_image_open();
+      if (size < 0) throw failed("the image cannot be opened");
+      return size;
+    }
+    case "read": {
+      if (request.length > CHUNK) throw new Error(`reads are of at most ${CHUNK} bytes`);
+      if (x().tm_image_read(request.offset, buffer, request.length) !== 1) throw failed("the image cannot be read");
+      const data = bytes(buffer, request.length).slice();
+      return isZero(data) ? null : data.buffer;
+    }
+    case "close":
+      x().tm_image_close();
+      closeFiles();
+      return undefined;
+  }
+}
+
+scope.onmessage = async (event) => {
+  const request = event.data;
+  logged = [];
+  try {
+    const value = await handle(request);
+    scope.postMessage(
+      { id: request.id, ok: true, value } satisfies ImageReply,
+      value instanceof ArrayBuffer ? [value] : [],
+    );
+  } catch (error) {
+    closeFiles();
+    const message = error instanceof Error ? error.message : String(error);
+    scope.postMessage({ id: request.id, ok: false, error: message } satisfies ImageReply);
+  }
+};

@@ -1,8 +1,10 @@
-// A machine that runs: the VM's wasm module in workers (a thread per processor and one for the devices), on one
-// shared memory. It boots a Linux kernel directly (`KernelBoot`); its console is the serial port. There is no
-// screen, keyboard or mouse yet, and pausing, suspending and the ACPI power button are not implemented.
+// A machine that runs: the VM's wasm module in workers (a thread per processor, one for the devices, one for the
+// disk), on one shared memory. It boots a Linux kernel directly (`KernelBoot`), with its first disk (a qcow2 image in
+// the browser's storage); its console is the serial port. There is no screen, keyboard or mouse yet, CD/DVD drives
+// are not attached, and pausing, suspending and the ACPI power button are not implemented.
 
 import type { VmConfig } from "../config.ts";
+import type { VmStore } from "../store.ts";
 import {
   FakeMachine,
   type Machine,
@@ -13,9 +15,10 @@ import {
 } from "../machine.ts";
 import { CTL, END, type FirstStart, INPUT_BYTES, STORE_PIECE, type ThreadStart, type VmMessage } from "./shared.ts";
 
-/** Room for the modules the engine builds (3 GiB) and for what the guest writes to its disk (8 GiB), in pieces. */
+/** Room for the modules the engine builds (3 GiB), in pieces. */
 const STORE_PIECES = 3;
-const BLOCK_PIECES = 8;
+/** How long the disk thread is given to flush the disk once the processors stopped. */
+const DISK_CLOSE_MS = 10_000;
 
 type Listener<T> = (value: T) => void;
 
@@ -36,13 +39,6 @@ async function fetchBytes(url: string, what: string): Promise<Uint8Array> {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-async function sizeOf(url: string): Promise<number> {
-  const response = await fetch(url, { method: "HEAD" });
-  const bytes = Number(response.headers.get("content-length"));
-  if (!response.ok || !(bytes > 0)) throw new Error(`cannot tell the size of the disk at ${url}`);
-  return bytes;
-}
-
 export class VmMachine implements Machine {
   private currentState: MachineState = "stopped";
   private readonly states = new Emitter<MachineState>();
@@ -58,11 +54,15 @@ export class VmMachine implements Machine {
   /** Counts the runs, so that a timer of an earlier run cannot end a later one. */
   private runNumber = 0;
   private receive: (message: VmMessage) => void = () => {};
+  /** The disk thread has the disk's file open; and how the run ended, once the processors stopped before it closed. */
+  private diskOpen = false;
+  private endWaiting: number | undefined;
 
   /** `wasmUrl`: where the VM's module is served (`cargo xtask wasm` builds it). */
   constructor(
     private readonly config: VmConfig,
     private readonly wasmUrl: string,
+    private readonly store: VmStore,
   ) {}
 
   get state(): MachineState {
@@ -97,14 +97,23 @@ export class VmMachine implements Machine {
     }
     this.setState("starting");
     try {
-      const diskUrl = this.config.diskUrls[0];
-      const [wasm, kernel, initrd, diskBytes] = await Promise.all([
+      const images = await this.store.listImages();
+      const bootFile = async (id: string, what: string) => {
+        const blob = await this.store.readImage(id);
+        if (blob === undefined) throw new Error(`the ${what} (${id}) is no longer in the storage`);
+        return new Uint8Array(await blob.arrayBuffer());
+      };
+      const [wasm, kernel, initrd] = await Promise.all([
         fetchBytes(this.wasmUrl, "VM's module (build it with `cargo xtask wasm`)"),
-        fetchBytes(new URL(boot.kernel, location.href).href, "kernel"),
-        boot.initrd.trim() === "" ? new Uint8Array() : fetchBytes(new URL(boot.initrd, location.href).href, "initrd"),
-        diskUrl === undefined ? 0 : sizeOf(new URL(diskUrl, location.href).href),
+        bootFile(boot.kernel, "kernel"),
+        boot.initrd === null ? new Uint8Array() : bootFile(boot.initrd, "initial RAM disk"),
       ]);
-      if (this.config.diskUrls.length > 1) this.log("Only the first disk from a URL is attached for now.");
+      const diskId = this.config.disks[0];
+      const disk = diskId === undefined ? undefined : images.find((image) => image.id === diskId);
+      if (diskId !== undefined && disk === undefined)
+        throw new Error(`the disk (${diskId}) is no longer in the storage`);
+      if (this.config.disks.length > 1) this.log("Only the first disk is attached for now.");
+      if (this.config.cdroms.some((iso) => iso !== null)) this.log("CD/DVD drives are not attached for now.");
       this.run({
         role: "first",
         cpus: this.config.cpu.count,
@@ -114,8 +123,7 @@ export class VmMachine implements Machine {
         cmdline: boot.cmdline,
         ramMib: this.config.memoryMib,
         store: Array.from({ length: STORE_PIECES }, () => new SharedArrayBuffer(STORE_PIECE)),
-        blocks: Array.from({ length: BLOCK_PIECES }, () => new SharedArrayBuffer(STORE_PIECE)),
-        disk: { url: diskUrl === undefined ? "" : new URL(diskUrl, location.href).href, bytes: diskBytes },
+        disk: disk === undefined ? null : { path: this.store.imageDataPath(disk.id), bytes: disk.sizeBytes },
         ctl: new SharedArrayBuffer(CTL.WORDS * 4),
         input: new SharedArrayBuffer(INPUT_BYTES),
       });
@@ -142,9 +150,10 @@ export class VmMachine implements Machine {
     this.inputRing = new Uint8Array(first.input);
     this.pending = [];
     this.feeder = setInterval(() => this.feed(), 5);
+    this.diskOpen = false;
+    this.endWaiting = undefined;
     const common = {
       store: first.store,
-      blocks: first.blocks,
       disk: first.disk,
       ctl: first.ctl,
       input: first.input,
@@ -155,9 +164,10 @@ export class VmMachine implements Machine {
       } else if (message.type === "log") {
         this.log(message.text);
       } else if (message.type === "threads") {
-        // The machine is built: the other processors, and the thread that looks at the devices (the last room).
+        // The machine is built: the other processors, the thread that looks at the devices, the disk's thread.
         message.rooms.forEach((room, n) => {
-          const role = n === message.rooms.length - 1 ? "devices" : "cpu";
+          const role = n < first.cpus - 1 ? "cpu" : n === first.cpus - 1 ? "devices" : "disk";
+          if (role === "disk") this.diskOpen = true;
           this.spawn().postMessage({
             role,
             cpu: n + 1,
@@ -168,6 +178,19 @@ export class VmMachine implements Machine {
           } satisfies ThreadStart);
         });
         this.setState("running");
+      } else if (message.type === "disk-closed") {
+        this.diskOpen = false;
+        if (this.endWaiting !== undefined) this.end(this.endWaiting);
+      } else if (this.diskOpen) {
+        // the processors stopped: the disk is flushed before the threads go
+        this.endWaiting = message.code;
+        const run = this.runNumber;
+        setTimeout(() => {
+          if (run === this.runNumber && this.endWaiting !== undefined) {
+            this.log("The disk was not flushed in time: what the guest wrote since it last flushed may be lost.");
+            this.end(this.endWaiting);
+          }
+        }, DISK_CLOSE_MS);
       } else {
         this.end(message.code);
       }
@@ -177,9 +200,10 @@ export class VmMachine implements Machine {
 
   private end(code: number): void {
     if (this.workers.length === 0) return;
+    this.endWaiting = undefined;
     this.stopThreads();
     this.log(`The machine ${END[code] ?? "failed to start"}.`);
-    this.setState(code === -1 || code === 3 || code === 4 || code === 5 ? "error" : "stopped");
+    this.setState(code === -1 || code >= 3 ? "error" : "stopped");
     if (this.restart || code === 2) {
       this.restart = false;
       void this.start();
@@ -227,10 +251,10 @@ export class VmMachine implements Machine {
     // The device thread passes the stop on; the first thread then reports the end.
     Atomics.store(this.ctl!, CTL.STOP, 1);
     Atomics.notify(this.ctl!, CTL.TICK);
-    // (a machine that does not answer is stopped anyway)
+    // (a machine whose processors do not stop is stopped anyway; one that is flushing its disk is given the time)
     const run = this.runNumber;
     setTimeout(() => {
-      if (run === this.runNumber) this.end(0);
+      if (run === this.runNumber && this.endWaiting === undefined) this.end(0);
     }, 3000);
   }
 
@@ -287,6 +311,6 @@ export class VmMachine implements Machine {
 }
 
 /** The machine for a configuration: the real one for a machine that boots a kernel directly, else the stand-in. */
-export function createMachine(config: VmConfig, options: { wasmUrl: string }): Machine {
-  return config.kernelBoot === null ? new FakeMachine(config) : new VmMachine(config, options.wasmUrl);
+export function createMachine(config: VmConfig, options: { wasmUrl: string; store: VmStore }): Machine {
+  return config.kernelBoot === null ? new FakeMachine(config) : new VmMachine(config, options.wasmUrl, options.store);
 }

@@ -9,10 +9,18 @@ async function freshStore() {
   return VmStore.open(memoryDirectory());
 }
 
+/** A disk as `createDisk` makes it, with stand-in bytes (the image format is the wasm module's, not tested here). */
+function standInDisk(store: VmStore, name: string, sizeBytes: number) {
+  return store.addImage("disk", name, { type: "new" }, async ({ directory, file }) => {
+    await directory.write(file, "");
+    return sizeBytes;
+  });
+}
+
 describe("VmStore", () => {
   it("creates, lists, updates and deletes machines", async () => {
     const store = await freshStore();
-    const disk = await store.createDisk("debian disk", 8 * 2 ** 30);
+    const disk = await standInDisk(store, "debian disk", 8 * 2 ** 30);
     await store.createVm({ ...newVmConfig("vm-1", "debian"), disks: [disk.id] });
 
     const [vm] = await store.listVms();
@@ -60,6 +68,34 @@ describe("VmStore", () => {
     expect(await store.listImages()).toEqual([]);
   });
 
+  it("keeps boot files in use while a machine boots from them, and keeps them when the machine goes", async () => {
+    const store = await freshStore();
+    const kernel = await store.importImage("boot", { file: new File([new Uint8Array(512)], "vmlinuz") });
+    const initrd = await store.importImage("boot", { file: new File([new Uint8Array(256)], "initrd.img") });
+    await store.createVm({
+      ...newVmConfig("vm-1", "direct"),
+      kernelBoot: { kernel: kernel.id, initrd: initrd.id, cmdline: "console=ttyS0" },
+    });
+    const images = await store.listImages();
+    expect(images.map((image) => [image.name, image.kind, image.usedBy])).toEqual([
+      ["initrd.img", "boot", ["vm-1"]],
+      ["vmlinuz", "boot", ["vm-1"]],
+    ]);
+    await expect(store.deleteImage(kernel.id)).rejects.toBeInstanceOf(StoreError);
+    await store.deleteVm("vm-1");
+    expect(await store.listImages()).toHaveLength(2);
+  });
+
+  it("leaves nothing behind when an image cannot be made", async () => {
+    const store = await freshStore();
+    const failing = store.addImage("disk", "broken", { type: "new" }, async ({ directory, file }) => {
+      await directory.write(file, "half");
+      throw new Error("no room");
+    });
+    await expect(failing).rejects.toThrow("no room");
+    expect(await store.listImages()).toEqual([]);
+  });
+
   it("makes a default network on first use, and refuses to delete a network in use", async () => {
     const store = await freshStore();
     const [first] = await store.listNetworks();
@@ -96,15 +132,15 @@ describe("VmStore", () => {
   it("migrates a version 1 machine when it is read", async () => {
     const root = memoryDirectory();
     const store = await VmStore.open(root);
-    const { nics: _nics, diskUrls: _urls, kernelBoot: _boot, ...rest } = newVmConfig("vm-old", "old");
+    const { nics: _nics, kernelBoot: _boot, ...rest } = newVmConfig("vm-old", "old");
     const directory = (await (await root.directory("vms", { create: true }))!.directory("vm-old", { create: true }))!;
     await directory.write("config.json", JSON.stringify({ ...rest, version: 1, network: "local" }));
     const [vm] = await store.listVms();
-    expect(vm.config.version).toBe(3);
+    expect(vm.config.version).toBe(4);
     expect(vm.config.nics).toHaveLength(1);
     const [network] = await store.listNetworks();
     expect(vm.config.nics[0].network).toBe(network.config.id);
     // Written back in the new shape.
-    expect(JSON.parse(await (await directory.read("config.json"))!.text()).version).toBe(3);
+    expect(JSON.parse(await (await directory.read("config.json"))!.text()).version).toBe(4);
   });
 });

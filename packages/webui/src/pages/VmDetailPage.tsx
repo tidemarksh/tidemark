@@ -146,13 +146,8 @@ function Summary(props: { vm: VmSummary }) {
         <dd>{props.vm.config.memoryMib} MiB</dd>
         <dt>Disks</dt>
         <dd>
-          <Show when={props.vm.config.disks.length > 0} fallback={props.vm.config.diskUrls.length > 0 ? "" : "None"}>
+          <Show when={props.vm.config.disks.length > 0} fallback="None">
             {formatBytes(props.vm.diskUsedBytes)} used of {formatBytes(props.vm.diskCapacityBytes)}
-          </Show>
-          <Show when={props.vm.config.diskUrls.length > 0}>
-            <span class="ellipsis" title={props.vm.config.diskUrls.join("\n")}>
-              From a URL: {props.vm.config.diskUrls.join(", ")}
-            </span>
           </Show>
         </dd>
         <dt>CD/DVD</dt>
@@ -161,8 +156,9 @@ function Summary(props: { vm: VmSummary }) {
         <dd>
           <Show when={props.vm.config.kernelBoot} fallback={`Firmware (${props.vm.config.firmware.toUpperCase()})`}>
             {(boot) => (
-              <span class="ellipsis" title={`${boot().kernel}\n${boot().cmdline}`}>
-                Linux kernel directly: {boot().kernel}
+              <span class="ellipsis" title={boot().cmdline}>
+                Linux kernel directly: {imageName(boot().kernel)}
+                {boot().initrd === null ? "" : ` with ${imageName(boot().initrd)}`}
               </span>
             )}
           </Show>
@@ -366,6 +362,7 @@ function Hardware(props: { vm: VmSummary }) {
 }
 
 function Options(props: { vm: VmSummary }) {
+  const app = useContext(AppContext);
   return (
     <SettingsEditor vm={props.vm}>
       {(editor) => (
@@ -390,28 +387,10 @@ function Options(props: { vm: VmSummary }) {
           </label>
           <KernelBootFields
             boot={editor.draft.kernelBoot}
+            bootFiles={app.images().filter((image) => image.kind === "boot")}
             onToggle={(on) => editor.change((d) => void (d.kernelBoot = on ? { ...NEW_KERNEL_BOOT } : null))}
             onEdit={(change) => editor.change((d) => void Object.assign(d.kernelBoot!, change))}
           />
-          <label class="field">
-            <span>Disk image URL</span>
-            <input
-              type="url"
-              placeholder="None"
-              value={editor.draft.diskUrls[0] ?? ""}
-              onInput={(event) =>
-                editor.change((d) => {
-                  const url = event.currentTarget.value.trim();
-                  if (url === "") d.diskUrls.splice(0);
-                  else if (d.diskUrls.length === 0) d.diskUrls.push(url);
-                  else d.diskUrls[0] = url;
-                })
-              }
-            />
-            <span class="hint">
-              Read as the guest needs it, never copied in. What the guest writes is lost when the machine stops.
-            </span>
-          </label>
           <label class="field">
             <span>Notes</span>
             <textarea

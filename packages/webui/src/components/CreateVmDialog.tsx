@@ -1,6 +1,7 @@
 // "Create VM": one page that asks only for what has no good default (what to install from, how large), with every
 // other setting under Advanced, already filled in. The name is suggested from the ISO. Creating runs as a task: it
-// imports the ISO if it came from a file or a URL, makes the disk, then saves the machine.
+// imports the ISO if it came from a file or a URL, and boot files from this device, makes the disk, then saves the
+// machine.
 
 import { useNavigate } from "@solidjs/router";
 import { For, Loading, Show, createMemo, createSignal, createStore, onSettled, snapshot, useContext } from "solid-js";
@@ -17,6 +18,7 @@ import {
   type Nic,
   type OsType,
   type VmConfig,
+  createDisk,
   newMac,
   newVmConfig,
   validateVmConfig,
@@ -25,7 +27,8 @@ import {
 import { AppContext } from "../app.tsx";
 import { GIB, formatBytes, nameFromIso, openMachineTab, uniqueName } from "../format.ts";
 import { CancelIcon, CollapsedIcon, CreateIcon, ExpandedIcon } from "../icons.ts";
-import { KernelBootFields, NEW_KERNEL_BOOT } from "./KernelBootFields.tsx";
+import { WASM_URL } from "../wasm.ts";
+import { FROM_DEVICE, KernelBootFields, NEW_KERNEL_BOOT } from "./KernelBootFields.tsx";
 import { NicEditor } from "./NicEditor.tsx";
 
 /** Sizes to pick from; each sets the vCPUs, the memory and the new disk. Advanced can set any other values. */
@@ -50,11 +53,13 @@ interface Draft {
   size: SizeId | "custom";
   cpuCount: number;
   memoryMib: number;
-  diskMode: "new" | "existing" | "url" | "none";
+  diskMode: "new" | "existing" | "none";
   diskSizeGib: number;
   diskImage: string;
-  diskUrl: string;
+  /** kernel and initrd: ids of boot files, or FROM_DEVICE for the files below */
   kernelBoot: KernelBoot | null;
+  kernelFile: File | null;
+  initrdFile: File | null;
   cpuModel: CpuModel;
   features: CpuFeature[];
   firmware: Firmware;
@@ -85,8 +90,9 @@ export function CreateVmDialog(props: { onClose: () => void }) {
     cpuCount: medium.cpus,
     memoryMib: medium.memoryMib,
     diskMode: "new",
-    diskUrl: "",
     kernelBoot: null,
+    kernelFile: null,
+    initrdFile: null,
     diskSizeGib: medium.diskGib,
     diskImage: "",
     cpuModel: defaults.cpu.model,
@@ -106,6 +112,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
 
   const isos = createMemo(() => app.images().filter((image) => image.kind === "iso"));
   const disks = createMemo(() => app.images().filter((image) => image.kind === "disk" && image.usedBy.length === 0));
+  const bootFiles = createMemo(() => app.images().filter((image) => image.kind === "boot"));
   /** Until the user picks one: the ISO added last, or a file to import when there is none. */
   const source = createMemo(() => {
     if (draft.source !== "") return draft.source;
@@ -163,7 +170,6 @@ export function CreateVmDialog(props: { onClose: () => void }) {
         : draft.diskMode === "existing" && draft.diskImage
           ? [draft.diskImage]
           : [],
-    diskUrls: draft.diskMode === "url" ? [draft.diskUrl.trim()] : [],
     cdroms: [isoForConfig()],
     nics: nics().map((nic) => ({ ...nic })),
     display: draft.display,
@@ -181,6 +187,11 @@ export function CreateVmDialog(props: { onClose: () => void }) {
     });
     if (source() === FROM_FILE && draft.isoFile === null) result.errors.unshift("Choose the ISO file to install from.");
     if (source() === FROM_URL && draft.isoUrl.trim() === "") result.errors.unshift("Enter the ISO's URL.");
+    const boot = draft.kernelBoot;
+    if (boot?.kernel === FROM_DEVICE && draft.kernelFile === null) result.errors.push("Choose the kernel file.");
+    if (boot?.initrd === FROM_DEVICE && draft.initrdFile === null) {
+      result.errors.push("Choose the initial RAM disk file.");
+    }
     return result;
   });
 
@@ -216,9 +227,25 @@ export function CreateVmDialog(props: { onClose: () => void }) {
         } else if (from !== FROM_NOTHING && from !== FROM_FILE && from !== FROM_URL) {
           iso = from;
         }
+        let kernelBoot: KernelBoot | null = null;
+        if (chosen.kernelBoot !== null) {
+          const bootFile = async (id: string | null, file: File | null) =>
+            id === FROM_DEVICE && file !== null
+              ? (
+                  await store.importImage("boot", { file }, (bytes) =>
+                    progress(undefined, `${file.name}: ${formatBytes(bytes)}`),
+                  )
+                ).id
+              : id;
+          kernelBoot = {
+            kernel: (await bootFile(chosen.kernelBoot.kernel, chosen.kernelFile))!,
+            initrd: await bootFile(chosen.kernelBoot.initrd, chosen.initrdFile),
+            cmdline: chosen.kernelBoot.cmdline,
+          };
+        }
         const diskIds: string[] = [];
         if (chosen.diskMode === "new") {
-          diskIds.push((await store.createDisk(`${machineName} disk`, chosen.diskSizeGib * GIB)).id);
+          diskIds.push((await createDisk(store, WASM_URL, `${machineName} disk`, chosen.diskSizeGib * GIB)).id);
         }
         if (chosen.diskMode === "existing" && chosen.diskImage) diskIds.push(chosen.diskImage);
         const config: VmConfig = {
@@ -228,18 +255,10 @@ export function CreateVmDialog(props: { onClose: () => void }) {
           cpu: { model: chosen.cpuModel, features: chosen.features, count: chosen.cpuCount },
           memoryMib: chosen.memoryMib,
           disks: diskIds,
-          diskUrls: chosen.diskMode === "url" ? [chosen.diskUrl.trim()] : [],
           cdroms: [iso],
           nics: cards,
           display: chosen.display,
-          kernelBoot:
-            chosen.kernelBoot === null
-              ? null
-              : {
-                  kernel: chosen.kernelBoot.kernel.trim(),
-                  initrd: chosen.kernelBoot.initrd.trim(),
-                  cmdline: chosen.kernelBoot.cmdline,
-                },
+          kernelBoot,
           notes: chosen.notes,
         };
         await store.createVm(config);
@@ -448,26 +467,6 @@ export function CreateVmDialog(props: { onClose: () => void }) {
                   <input
                     type="radio"
                     name="disk"
-                    checked={draft.diskMode === "url"}
-                    onChange={() => setDraft((d) => void (d.diskMode = "url"))}
-                  />
-                  A disk image at a URL
-                  <input
-                    type="url"
-                    class="grow-input"
-                    placeholder="https://.../disk.raw"
-                    disabled={draft.diskMode !== "url"}
-                    value={draft.diskUrl}
-                    onInput={(event) => setDraft((d) => void (d.diskUrl = event.currentTarget.value))}
-                  />
-                  <span class="hint">
-                    Read as the guest needs it, never copied in. What the guest writes is lost when the machine stops.
-                  </span>
-                </label>
-                <label>
-                  <input
-                    type="radio"
-                    name="disk"
                     checked={draft.diskMode === "none"}
                     onChange={() => setDraft((d) => void (d.diskMode = "none"))}
                   />
@@ -477,6 +476,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
 
               <KernelBootFields
                 boot={draft.kernelBoot}
+                bootFiles={bootFiles()}
                 onToggle={(on) =>
                   setDraft((d) => {
                     d.kernelBoot = on ? { ...NEW_KERNEL_BOOT } : null;
@@ -485,6 +485,12 @@ export function CreateVmDialog(props: { onClose: () => void }) {
                   })
                 }
                 onEdit={(change) => setDraft((d) => void Object.assign(d.kernelBoot!, change))}
+                onDeviceFile={(slot, file) =>
+                  setDraft((d) => {
+                    if (slot === "kernel") d.kernelFile = file;
+                    else d.initrdFile = file;
+                  })
+                }
               />
 
               <div class="field-row">

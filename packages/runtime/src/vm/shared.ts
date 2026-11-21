@@ -14,17 +14,20 @@ export const CTL = {
 
 export const INPUT_BYTES = 4096;
 
-/** The size of one piece of the store of built modules and of the room for written disk blocks. */
+/** The size of one piece of the store of built modules. */
 export const STORE_PIECE = 2 ** 30;
+
+/** The disk: its image's file in the browser's storage (a path under the storage's root), and its size. */
+export interface DiskStart {
+  path: string[];
+  bytes: number;
+}
 
 /** What every thread of the machine needs. */
 export interface Common {
   /** the store of built modules: outside the VM's memory, shared by all threads */
   store: SharedArrayBuffer[];
-  /** room for the blocks of the disk that the guest writes */
-  blocks: SharedArrayBuffer[];
-  /** the disk image, read on demand; none when `bytes` is 0 */
-  disk: { url: string; bytes: number };
+  disk: DiskStart | null;
   ctl: SharedArrayBuffer;
   input: SharedArrayBuffer;
 }
@@ -46,9 +49,10 @@ export interface ThreadRoom {
   tls: number;
 }
 
-/** To every other thread: a processor, or the one that looks at the devices every millisecond. */
+/** To every other thread: a processor, the one that looks at the devices every millisecond, or the one that serves
+ *  the disk. */
 export interface ThreadStart extends Common, ThreadRoom {
-  role: "cpu" | "devices";
+  role: "cpu" | "devices" | "disk";
   /** the processor's number (role "cpu") */
   cpu: number;
   module: WebAssembly.Module;
@@ -58,10 +62,12 @@ export interface ThreadStart extends Common, ThreadRoom {
 export type VmMessage =
   | { type: "console"; bytes: Uint8Array }
   | { type: "log"; text: string }
-  /** from the first thread, once the machine is built: start the other threads (one room each; the last is for the
-   *  device thread) */
+  /** from the first thread, once the machine is built: start the other threads, one room each (the other
+   *  processors', then the device thread's, then the disk thread's if there is a disk) */
   | { type: "threads"; module: WebAssembly.Module; memory: WebAssembly.Memory; rooms: ThreadRoom[] }
-  | { type: "ended"; code: number };
+  | { type: "ended"; code: number }
+  /** from the disk thread: the disk image is flushed and closed */
+  | { type: "disk-closed" };
 
 /** How a run ended, by the code `tm_end` returns. */
 export const END = [
@@ -71,4 +77,5 @@ export const END = [
   "shut down by the processor (triple fault)",
   "halted for good (interrupts off)",
   "stopped at something the engine does not implement",
+  "stopped: its disk image could not be used",
 ] as const;

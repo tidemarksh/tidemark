@@ -16,7 +16,9 @@ import {
   newMac,
   newNetworkConfig,
   newVmConfig,
+  createDisk,
 } from "@tidemarksh/runtime";
+import { WASM_URL } from "../wasm.ts";
 
 const GIB = 2 ** 30;
 
@@ -176,7 +178,9 @@ export async function addSampleData(store: VmStore, progress: (line: string) => 
   for (const sample of VMS) {
     if (names.has(sample.name)) continue;
     const disks =
-      sample.diskGib === null ? [] : [(await store.createDisk(`${sample.name} disk`, sample.diskGib * GIB)).id];
+      sample.diskGib === null
+        ? []
+        : [(await createDisk(store, WASM_URL, `${sample.name} disk`, sample.diskGib * GIB)).id];
     const nics = sample.networks.map((network) => {
       const mac = newMac(macs);
       macs.push(mac);

@@ -1,19 +1,36 @@
 import { For, Loading, Show, createMemo, createSignal, useContext } from "solid-js";
-import type { ImageKind, ImageSummary } from "@tidemarksh/runtime";
+import { type ImageKind, type ImageSummary, type RawTarget, exportDiskRaw, importDisk } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
 import { formatBytes, formatDate } from "../format.ts";
 import { DeleteIcon, ExportIcon, ImportFileIcon, ImportUrlIcon } from "../icons.ts";
+import { WASM_URL } from "../wasm.ts";
 
 /** Files dropped on the page become ISOs by their extension and disk images otherwise. */
 function kindOf(file: File): ImageKind {
   return file.name.toLowerCase().endsWith(".iso") ? "iso" : "disk";
 }
 
+/** The browser's "save as" for a file written as it is made (Chrome and Edge have it; Firefox and Safari do not). */
+type SavePicker = (options: { suggestedName: string }) => Promise<{
+  createWritable(): Promise<{
+    write(chunk: { type: "write"; position: number; data: ArrayBuffer }): Promise<void>;
+    truncate(size: number): Promise<void>;
+    close(): Promise<void>;
+  }>;
+}>;
+const savePicker = (globalThis as { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
+
+/** A disk's name without the extension of the file it came from. */
+function baseName(name: string): string {
+  return name.replace(/\.(raw|img|qcow2)$/i, "");
+}
+
 export function StoragePage() {
   const app = useContext(AppContext);
   const isos = createMemo(() => app.images().filter((image) => image.kind === "iso"));
   const disks = createMemo(() => app.images().filter((image) => image.kind === "disk"));
+  const bootFiles = createMemo(() => app.images().filter((image) => image.kind === "boot"));
   const [url, setUrl] = createSignal("");
   const [dragging, setDragging] = createSignal(false);
 
@@ -25,14 +42,20 @@ export function StoragePage() {
 
   const importFile = async (kind: ImageKind, file: File) => {
     await app
-      .runTask(`Import ${file.name}`, (progress) =>
-        app.store.importImage(kind, { file }, (bytes, total) =>
-          progress(total ? bytes / total : undefined, formatBytes(bytes)),
-        ),
-      )
+      .runTask(`Import ${file.name}`, (progress) => {
+        const report = (bytes: number, total: number | undefined) =>
+          progress(total ? bytes / total : undefined, `${formatBytes(bytes)} of ${formatBytes(file.size)}`);
+        // (a disk is converted to the format machines use; ISOs and boot files are kept as they are)
+        return kind === "disk"
+          ? importDisk(app.store, WASM_URL, file, report)
+          : app.store.importImage(kind, { file }, report);
+      })
       .catch(() => {});
     app.reload();
   };
+
+  /** A disk a running machine uses is not exported: the copy could be half old, half new. */
+  const inUse = (image: ImageSummary) => image.usedBy.some((id) => app.running[id] !== undefined);
 
   const importUrl = async () => {
     const address = url().trim();
@@ -59,9 +82,33 @@ export function StoragePage() {
     if (blob === undefined) return;
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = image.kind === "disk" ? `${image.name}.raw` : image.name;
+    link.download = image.kind === "disk" ? `${baseName(image.name)}.qcow2` : image.name;
     link.click();
     URL.revokeObjectURL(link.href);
+  };
+
+  const exportRaw = async (image: ImageSummary) => {
+    if (savePicker === undefined) return;
+    let file: Awaited<ReturnType<Awaited<ReturnType<SavePicker>>["createWritable"]>>;
+    try {
+      file = await (await savePicker({ suggestedName: `${baseName(image.name)}.raw` })).createWritable();
+    } catch {
+      return; // the user closed the picker
+    }
+    const target: RawTarget = {
+      write: (data, position) => file.write({ type: "write", position, data }),
+      finish: async (size) => {
+        await file.truncate(size);
+        await file.close();
+      },
+    };
+    await app
+      .runTask(`Export ${image.name}`, (progress) =>
+        exportDiskRaw(app.store, WASM_URL, image.id, target, (bytes, total) =>
+          progress(bytes / total, `${formatBytes(bytes)} of ${formatBytes(total)}`),
+        ),
+      )
+      .catch(() => {});
   };
 
   const filePicker = (kind: ImageKind, label: string) => (
@@ -100,7 +147,7 @@ export function StoragePage() {
           fallback={
             <tr>
               <td colspan={6} class="empty">
-                {kind === "iso" ? "No ISOs yet." : "No disks yet."}
+                {kind === "iso" ? "No ISOs yet." : kind === "disk" ? "No disks yet." : "No boot files yet."}
               </td>
             </tr>
           }
@@ -114,9 +161,29 @@ export function StoragePage() {
               <td>{formatDate(image().createdAt)}</td>
               <td class="actions">
                 <Show when={kind === "disk"}>
-                  <button type="button" onClick={() => void download(image())} title="Export as a raw image">
+                  <button
+                    type="button"
+                    disabled={inUse(image())}
+                    title={inUse(image()) ? "A running machine uses it" : "Download the disk as a qcow2 image"}
+                    onClick={() => void download(image())}
+                  >
                     <ExportIcon />
                     Export
+                  </button>
+                  <button
+                    type="button"
+                    disabled={inUse(image()) || savePicker === undefined}
+                    title={
+                      inUse(image())
+                        ? "A running machine uses it"
+                        : savePicker === undefined
+                          ? "This browser cannot save a file as it is written: export the qcow2 image instead"
+                          : "Save the disk as a raw image (where it is empty, the file takes no room on most file systems)"
+                    }
+                    onClick={() => void exportRaw(image())}
+                  >
+                    <ExportIcon />
+                    Export raw
                   </button>
                 </Show>
                 <button
@@ -154,7 +221,7 @@ export function StoragePage() {
       <div class="header-row">
         <h1>Storage</h1>
       </div>
-      <p class="hint">Drop files here: .iso files become ISOs, anything else a raw disk image.</p>
+      <p class="hint">Drop files here: .iso files become ISOs, anything else a disk image (raw or qcow2).</p>
       <Loading fallback={<p class="muted">Loading...</p>}>
         <div class="header-row">
           <h2>ISO images</h2>
@@ -178,9 +245,15 @@ export function StoragePage() {
         {table(isos, "iso")}
         <div class="header-row">
           <h2>Disks</h2>
-          <div class="toolbar">{filePicker("disk", "Import raw disk image")}</div>
+          <div class="toolbar">{filePicker("disk", "Import disk image")}</div>
         </div>
         {table(disks, "disk")}
+        <div class="header-row">
+          <h2>Boot files</h2>
+          <div class="toolbar">{filePicker("boot", "Import boot file")}</div>
+        </div>
+        <p class="hint">Kernels and initial RAM disks, for machines that boot a Linux kernel directly.</p>
+        {table(bootFiles, "boot")}
       </Loading>
     </section>
   );

@@ -6,15 +6,17 @@
 //   vms/<id>/record.json     facts about the machine that are not choices (VmRecord)
 //   networks/<id>/config.json  a virtual network (NetworkConfig)
 //   images/<id>/meta.json    an image's description (ImageMeta)
-//   images/<id>/data         an image's bytes
-//
-// The disk image format is not designed yet, so a new disk is an empty data file plus its capacity in meta.json.
+//   images/<id>/data         an image's bytes: a disk in the qcow2 format (made and read by the VM's wasm module,
+//                            vm/images.ts); an ISO or a boot file as it is
 
 import { type VmConfig, VM_CONFIG_VERSION, migrateVmConfig } from "./config.ts";
 import { type StoreDirectory, openOpfsRoot } from "./directory.ts";
 import { DEFAULT_NETWORK_NAME, type NetworkConfig, NETWORK_CONFIG_VERSION, newNetworkConfig } from "./network.ts";
 
-export type ImageKind = "iso" | "disk";
+/** A disk; an ISO; a file to boot a Linux kernel directly with (a kernel or an initial RAM disk). */
+export type ImageKind = "iso" | "disk" | "boot";
+/** The kinds kept as they are, copied in. */
+export type PlainImageKind = Exclude<ImageKind, "disk">;
 
 export type ImageSource = { type: "file"; fileName: string } | { type: "url"; url: string } | { type: "new" };
 
@@ -213,7 +215,8 @@ export class VmStore {
     const images = await this.imagesDirectory();
     const usage = new Map<string, string[]>();
     for (const { config } of await this.readVmConfigs()) {
-      for (const id of [...config.disks, ...config.cdroms]) {
+      const boot = config.kernelBoot === null ? [] : [config.kernelBoot.kernel, config.kernelBoot.initrd];
+      for (const id of new Set([...config.disks, ...config.cdroms, ...boot])) {
         if (id === null) continue;
         usage.set(id, [...(usage.get(id) ?? []), config.id]);
       }
@@ -230,30 +233,43 @@ export class VmStore {
     return summaries.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  /** A new, empty disk of `sizeBytes` capacity. It takes space only as the guest writes to it. */
-  async createDisk(name: string, sizeBytes: number): Promise<ImageMeta> {
-    if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) throw new StoreError("A disk needs a positive size.");
-    const meta: ImageMeta = {
-      id: crypto.randomUUID(),
-      kind: "disk",
-      name,
-      sizeBytes,
-      source: { type: "new" },
-      createdAt: now(),
-    };
-    const directory = (await (await this.imagesDirectory()).directory(meta.id, { create: true }))!;
-    await directory.write(DATA, "");
-    await writeJson(directory, META, meta);
-    return meta;
+  /** Where an image's bytes are, under the storage's root (for a worker that opens the file itself). */
+  imageDataPath(id: string): string[] {
+    return [IMAGES, id, DATA];
   }
 
   /**
-   * Copy an ISO or a raw disk image into the store, from a file the user picked or from a URL. `onProgress` hears the
-   * bytes copied so far and the total when it is known. A URL must allow this page to read it (CORS) until the relay
-   * exists.
+   * A new image whose bytes `fill` writes (into `directory`'s file `data`, or at `path` from a worker); it returns the
+   * image's size. The image is listed only once it is complete.
+   */
+  async addImage(
+    kind: ImageKind,
+    name: string,
+    source: ImageSource,
+    fill: (target: { path: string[]; directory: StoreDirectory; file: string }) => Promise<number>,
+  ): Promise<ImageMeta> {
+    const id = crypto.randomUUID();
+    const images = await this.imagesDirectory();
+    const directory = (await images.directory(id, { create: true }))!;
+    try {
+      const sizeBytes = await fill({ path: this.imageDataPath(id), directory, file: DATA });
+      const meta: ImageMeta = { id, kind, name, sizeBytes, source, createdAt: now() };
+      // meta.json is written last: an image that stops halfway leaves nothing behind in listImages.
+      await writeJson(directory, META, meta);
+      return meta;
+    } catch (error) {
+      await images.remove(id);
+      throw error;
+    }
+  }
+
+  /**
+   * Copy an ISO or a boot file into the store, from a file the user picked or from a URL. `onProgress` hears the bytes
+   * copied so far and the total when it is known. A URL must allow this page to read it (CORS) until the relay
+   * exists. (Disks are imported by `importDisk`, which converts them.)
    */
   async importImage(
-    kind: ImageKind,
+    kind: PlainImageKind,
     source: ImportSource,
     onProgress?: (bytes: number, total: number | undefined) => void,
   ): Promise<ImageMeta> {
@@ -278,19 +294,9 @@ export class VmStore {
       origin = { type: "url", url: source.url };
     }
 
-    const id = crypto.randomUUID();
-    const images = await this.imagesDirectory();
-    const directory = (await images.directory(id, { create: true }))!;
-    try {
-      const written = await directory.write(DATA, stream, (bytes) => onProgress?.(bytes, total));
-      const meta: ImageMeta = { id, kind, name, sizeBytes: written, source: origin, createdAt: now() };
-      // meta.json is written last: an import that stops halfway leaves no image behind in listImages.
-      await writeJson(directory, META, meta);
-      return meta;
-    } catch (error) {
-      await images.remove(id);
-      throw error;
-    }
+    return this.addImage(kind, name, origin, ({ directory, file }) =>
+      directory.write(file, stream, (bytes) => onProgress?.(bytes, total)),
+    );
   }
 
   async readImage(id: string): Promise<Blob | undefined> {
