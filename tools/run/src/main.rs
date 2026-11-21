@@ -275,7 +275,9 @@ fn main() {
         Firmware { vars }
     });
     let direct = firmware.is_none();
-    let pc = Pc::new(host, mem.clone(), layout, a.cpus, disk, firmware);
+    // (a fixed UUID: the terminal's machine is always the same one)
+    let uuid = tm_platform_pc::smbios::uuid_of("tm-run");
+    let pc = Pc::new(host, mem.clone(), layout, a.cpus, uuid, disk, firmware);
     let first = if direct {
         let kernel = read(a.kernel.as_deref().expect("--firmware or --kernel"));
         let initrd = a.initrd.as_deref().map(read).unwrap_or_default();
@@ -283,6 +285,7 @@ fn main() {
             &mem,
             &layout,
             &pc.acpi_machine(),
+            &pc.smbios(),
             &kernel,
             &initrd,
             &a.append,

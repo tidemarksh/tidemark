@@ -39,6 +39,8 @@ export interface Common {
 /** To the first thread: it builds the machine and runs processor 0. */
 export interface FirstStart extends Common {
   role: "first";
+  /** the machine's id (its SMBIOS UUID comes from it) */
+  id: string;
   cpus: number;
   wasm: Uint8Array;
   /** the firmware's code and its variable store as it is now (both empty: a kernel is started directly) */

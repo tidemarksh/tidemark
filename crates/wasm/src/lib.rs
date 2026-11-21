@@ -201,8 +201,8 @@ const ARENA: u64 = 512 << 20;
 /// smaller than 2 GiB there.
 const MAX_RAM_MIB: u32 = 2047;
 
-/// Build the machine with `cpus` processors, `ram_mib` MiB of RAM and (if `disk_bytes` > 0) a disk of that size
-/// (served by `tm_run_disk`). With firmware (`code_len` > 0: its code and its variable store, the files thread keeps
+/// Build the machine `id` (its UUID comes from it) with `cpus` processors, `ram_mib` MiB of RAM and (if
+/// `disk_bytes` > 0) a disk of that size (served by `tm_run_disk`). With firmware (`code_len` > 0: its code and its variable store, the files thread keeps
 /// the store) the first processor starts at the reset vector; without, a Linux kernel is loaded and started directly.
 /// Returns 0, or -1 with the reason logged.
 ///
@@ -223,6 +223,8 @@ pub unsafe extern "C" fn tm_boot(
     initrd_len: usize,
     cmdline: *const u8,
     cmdline_len: usize,
+    id: *const u8,
+    id_len: usize,
 ) -> i32 {
     unsafe {
         std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
@@ -232,6 +234,9 @@ pub unsafe extern "C" fn tm_boot(
         let initrd = std::slice::from_raw_parts(initrd, initrd_len);
         let cmdline =
             String::from_utf8_lossy(std::slice::from_raw_parts(cmdline, cmdline_len)).into_owned();
+        let uuid = tm_platform_pc::smbios::uuid_of(&String::from_utf8_lossy(
+            std::slice::from_raw_parts(id, id_len),
+        ));
         if ram_mib > MAX_RAM_MIB {
             log(&format!(
                 "boot: {ram_mib} MiB of memory asked for; this engine holds at most {MAX_RAM_MIB} MiB"
@@ -280,6 +285,7 @@ pub unsafe extern "C" fn tm_boot(
                 mem.clone(),
                 layout,
                 cpus,
+                uuid,
                 disk.clone(),
                 Some(fw),
             );
@@ -294,18 +300,25 @@ pub unsafe extern "C" fn tm_boot(
                 mem.clone(),
                 layout,
                 cpus,
+                uuid,
                 disk.clone(),
                 None,
             );
-            let (state, info) =
-                match boot::load_linux(&mem, &layout, &pc.acpi_machine(), kernel, initrd, &cmdline)
-                {
-                    Ok(x) => x,
-                    Err(e) => {
-                        log(&format!("boot: {e}"));
-                        return -1;
-                    }
-                };
+            let (state, info) = match boot::load_linux(
+                &mem,
+                &layout,
+                &pc.acpi_machine(),
+                &pc.smbios(),
+                kernel,
+                initrd,
+                &cmdline,
+            ) {
+                Ok(x) => x,
+                Err(e) => {
+                    log(&format!("boot: {e}"));
+                    return -1;
+                }
+            };
             log(&format!(
                 "{cpus} processors, {ram_mib} MiB, kernel at {:#x}, boot protocol {:#x}",
                 info.load_addr, info.protocol

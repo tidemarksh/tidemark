@@ -122,6 +122,7 @@ export class VmMachine implements Machine {
       if (this.config.cdroms.some((iso) => iso !== null)) this.log("CD/DVD drives are not attached for now.");
       this.run({
         role: "first",
+        id: this.config.id,
         cpus: this.config.cpu.count,
         wasm,
         firmware,

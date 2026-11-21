@@ -164,12 +164,14 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     return ptr;
   };
   const cmdline = new TextEncoder().encode(first.cmdline);
-  const [f, v, k, i, c] = [
+  const id = new TextEncoder().encode(first.id);
+  const [f, v, k, i, c, n] = [
     place(first.firmware),
     place(first.firmwareVars),
     place(first.kernel),
     place(first.initrd),
     place(cmdline),
+    place(id),
   ];
   const booted = x.tm_boot(
     first.cpus,
@@ -185,6 +187,8 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     first.initrd.length,
     c,
     cmdline.length,
+    n,
+    id.length,
   );
   if (booted !== 0) {
     post({ type: "ended", code: -1 });

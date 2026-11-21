@@ -20,6 +20,7 @@ use crate::layout::{Layout, PCIEXBAR_BASE, PM_BASE};
 use crate::pic::Pics;
 use crate::pit::Pit;
 use crate::q35::{Lpc, Mch, PM_SIZE, Pm, PmRequest};
+use crate::smbios;
 use tm_devices::rtc::Rtc;
 use tm_devices::uart::Uart;
 use tm_devices::virtio::VirtioBlk;
@@ -73,6 +74,8 @@ pub struct Pc {
     pub mem: PhysMem,
     pub layout: Layout,
     cpus: usize,
+    /// the machine's UUID (SMBIOS)
+    uuid: [u8; 16],
     pub lapic: Lapics,
     pub ioapic: Ioapic,
     pub pics: Pics,
@@ -115,13 +118,15 @@ impl DmaMem for Dma<'_> {
 }
 
 impl Pc {
-    /// The machine with `cpus` processors and memory laid out as `layout`, with an optional disk, started with
-    /// `firmware` (its code must already be in `mem`, at `layout.code_base()`) or without (a kernel started directly).
+    /// The machine with `cpus` processors and memory laid out as `layout`, identified by `uuid`, with an optional
+    /// disk, started with `firmware` (its code must already be in `mem`, at `layout.code_base()`) or without (a
+    /// kernel started directly).
     pub fn new(
         host: Box<dyn Host>,
         mem: PhysMem,
         layout: Layout,
         cpus: usize,
+        uuid: [u8; 16],
         disk: Option<(u64, Arc<Signal>)>,
         firmware: Option<Firmware>,
     ) -> Pc {
@@ -133,6 +138,7 @@ impl Pc {
             mem,
             layout,
             cpus,
+            uuid,
             lapic: Lapics::new(cpus),
             ioapic: Ioapic::new(),
             pics: Pics::new(),
@@ -171,6 +177,7 @@ impl Pc {
     }
 
     fn fw_cfg_items(&mut self) {
+        let tables = smbios::tables(&self.smbios());
         let f = &mut self.fw_cfg;
         f.set(fw_cfg::NB_CPUS, (self.cpus as u16).to_le_bytes().to_vec());
         f.set(fw_cfg::MAX_CPUS, (self.cpus as u16).to_le_bytes().to_vec());
@@ -184,6 +191,25 @@ impl Pc {
         f.file("etc/e820", Content::Bytes(e820));
         for name in [acpi::TABLES_FILE, acpi::RSDP_FILE, acpi::LOADER_FILE] {
             f.file(name, Content::Dynamic);
+        }
+        // (the firmware places the structures itself: the entry point's address is not used)
+        f.file(
+            smbios::ANCHOR_FILE,
+            Content::Bytes(smbios::anchor(tables.len(), 0)),
+        );
+        f.file(smbios::TABLES_FILE, Content::Bytes(tables));
+    }
+
+    /// What the SMBIOS tables describe.
+    pub fn smbios(&self) -> smbios::System {
+        let [eax, _, _, edx] = cpuid::cpuid_n(1, 0, 0, true, self.cpus as u32);
+        smbios::System {
+            uuid: self.uuid,
+            cpus: self.cpus,
+            low: self.layout.low,
+            high: self.layout.high,
+            mhz: (TSC_HZ / 1_000_000) as u16,
+            cpuid_1: (eax, edx),
         }
     }
 
