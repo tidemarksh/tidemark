@@ -6,7 +6,6 @@
 //! comes through the `host_*` imports, which every instance has.
 //!
 //! The same module, on a memory of its own, also works on disk images outside a running machine ([`image`]).
-
 #![cfg(target_arch = "wasm32")]
 
 use std::sync::{Mutex, OnceLock};
@@ -16,11 +15,12 @@ use tm_devices::qcow2::Qcow2;
 use tm_engine::FnEngine;
 use tm_engine::host::CodeHost;
 use tm_engine_api::{ArchState, Engine, PhysMem, VcpuId};
-use tm_platform_pc::{DiskSpec, Firmware, Host, Layout, Pc, boot};
+use tm_platform_pc::{DiskSpec, Firmware, Host, Layout, NicSpec, Pc, boot};
 use tm_vmm::End;
 use tm_vmm::smp::Smp;
 
 mod image;
+mod net;
 mod storage;
 
 #[link(wasm_import_module = "host")]
@@ -184,7 +184,7 @@ struct Vm {
 
 static VM: OnceLock<Vm> = OnceLock::new();
 
-fn vm() -> &'static Vm {
+pub(crate) fn vm() -> &'static Vm {
     VM.get().expect("tm_boot has not run")
 }
 
@@ -207,7 +207,8 @@ const MAX_RAM_MIB: u32 = 2047;
 /// Build the machine `id` (its UUID comes from it) with `cpus` processors, `ram_mib` MiB of RAM and the disks whose
 /// sizes are the `disks_len` numbers at `disks` (served by `tm_run_disk`), and, if `seed_len` > 0, a cloud-init seed
 /// disk with the files packed at `seed` (each: its name's length and its name, its length and its bytes; lengths are
-/// 32-bit little-endian). With firmware (`code_len` > 0: its code and its variable store, the files thread keeps the
+/// 32-bit little-endian), and `nics_len` network cards whose MAC addresses (6 bytes each) are at `nics` (their frames
+/// go through the `tm_net_*` exports). With firmware (`code_len` > 0: its code and its variable store, the files thread keeps the
 /// store) the first processor starts at the reset vector; without, a Linux kernel is loaded and started directly.
 /// Returns 0, or -1 with the reason logged.
 ///
@@ -221,6 +222,8 @@ pub unsafe extern "C" fn tm_boot(
     disks_len: usize,
     seed: *const u8,
     seed_len: usize,
+    nics: *const u8,
+    nics_len: usize,
     code: *const u8,
     code_len: usize,
     vars: *const u8,
@@ -284,6 +287,14 @@ pub unsafe extern "C" fn tm_boot(
             });
         }
         let signal = std::sync::Arc::new(Signal::default());
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(net::wake);
+        let nic_specs: Vec<NicSpec> = std::slice::from_raw_parts(nics, nics_len * 6)
+            .chunks_exact(6)
+            .map(|m| NicSpec {
+                mac: m.try_into().unwrap(),
+                wake: wake.clone(),
+            })
+            .collect();
         let engine = FnEngine::new(
             Box::new(|ram| {
                 // the engine's own data first: low addresses, which the compiler of translated code folds into its
@@ -324,6 +335,7 @@ pub unsafe extern "C" fn tm_boot(
                 uuid,
                 &specs,
                 signal.clone(),
+                &nic_specs,
                 Some(fw),
             );
             log(&format!(
@@ -340,6 +352,7 @@ pub unsafe extern "C" fn tm_boot(
                 uuid,
                 &specs,
                 signal.clone(),
+                &nic_specs,
                 None,
             );
             let (state, info) = match boot::load_linux(

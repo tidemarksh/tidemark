@@ -25,6 +25,23 @@ export interface DiskStart {
   bytes: number;
 }
 
+/** A network card: its MAC address and the network it is plugged into. */
+export interface NicStart {
+  mac: string;
+  network: string;
+}
+
+/** A network the machine's cards are plugged into: its subnet (the network address as a number, the prefix), and
+ *  whether Tidemark serves it (DHCP, DNS, the gateway). */
+export interface NetworkStart {
+  id: string;
+  base: number;
+  prefix: number;
+  services: boolean;
+  /** the leases kept from when a tab last served it */
+  leases: Uint8Array;
+}
+
 /** What every thread of the machine needs. */
 export interface Common {
   /** the store of built modules: outside the VM's memory, shared by all threads */
@@ -35,6 +52,9 @@ export interface Common {
   seed: { name: string; data: string }[];
   /** the firmware's variable store: a file of the machine, kept by the files thread */
   vars: { path: string[] } | null;
+  /** the network cards, in the order the guest sees them, and their networks */
+  nics: NicStart[];
+  networks: NetworkStart[];
   ctl: SharedArrayBuffer;
   input: SharedArrayBuffer;
 }
@@ -61,10 +81,10 @@ export interface ThreadRoom {
   tls: number;
 }
 
-/** To every other thread: a processor, the one that looks at the devices every millisecond, or the one that serves
- *  the disk. */
+/** To every other thread: a processor, the one that looks at the devices every millisecond, the one that serves
+ *  the disks, or the one that carries the network cards' frames (it never blocks, so it can hear the networks). */
 export interface ThreadStart extends Common, ThreadRoom {
-  role: "cpu" | "devices" | "disk";
+  role: "cpu" | "devices" | "disk" | "net";
   /** the processor's number (role "cpu") */
   cpu: number;
   module: WebAssembly.Module;
@@ -75,11 +95,14 @@ export type VmMessage =
   | { type: "console"; bytes: Uint8Array }
   | { type: "log"; text: string }
   /** from the first thread, once the machine is built: start the other threads, one room each (the other
-   *  processors', then the device thread's, then the files thread's if there is a disk or firmware) */
+   *  processors', then the device thread's, then the files thread's if there is a disk, firmware or a cloud-init
+   *  seed, then the network thread's if there are network cards) */
   | { type: "threads"; module: WebAssembly.Module; memory: WebAssembly.Memory; rooms: ThreadRoom[] }
   | { type: "ended"; code: number }
   /** from the disk thread: the disk image is flushed and closed */
-  | { type: "disk-closed" };
+  | { type: "disk-closed" }
+  /** from the network thread, serving a network: its leases changed (to keep) */
+  | { type: "leases"; network: string; leases: Uint8Array };
 
 /** How a run ended, by the code `tm_end` returns. */
 export const END = [

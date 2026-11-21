@@ -12,6 +12,7 @@ import {
   type ThreadStart,
   type VmMessage,
 } from "./shared.ts";
+import { runNetwork } from "./net-thread.ts";
 import { type SyncAccessHandle, openSyncHandle, storageImports } from "./storage.ts";
 
 // (the worker's global scope, typed as much as is used: the DOM types describe the page, not a worker)
@@ -81,6 +82,8 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
       return n;
     },
     host_random: () => crypto.getRandomValues(new Uint32Array(1))[0],
+    // (a network card sent frames: the network thread waits on this word)
+    host_notify: (ptr: number) => Atomics.notify(new Int32Array(memory.buffer), (ptr >>> 0) / 4),
     ...storageImports(files, bytes, (error) => post({ type: "log", text: `disk: ${String(error)}` })),
     host_log: (ptr: number, len: number) => post({ type: "log", text: text(ptr, len) }),
     // Translated code: compiled here, synchronously, and put into this instance's own function table.
@@ -157,6 +160,17 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     x.tm_run_cpu(start.cpu);
     return;
   }
+  if (start.role === "net") {
+    await runNetwork(
+      x as never,
+      memory,
+      start.nics,
+      start.networks,
+      (line) => post({ type: "log", text: line }),
+      (network, leases) => post({ type: "leases", network, leases }),
+    );
+    return;
+  }
   const first = start as FirstStart;
 
   const place = (data: Uint8Array) => {
@@ -168,9 +182,11 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   const id = new TextEncoder().encode(first.id);
   const sizes = new Uint8Array(new Float64Array(first.disks.map((disk) => disk.bytes)).buffer);
   const seed = packSeed(first.seed);
-  const [d, s, f, v, k, i, c, n] = [
+  const macs = new Uint8Array(first.nics.flatMap((nic) => nic.mac.split(":").map((byte) => Number.parseInt(byte, 16))));
+  const [d, s, m, f, v, k, i, c, n] = [
     place(sizes),
     place(seed),
+    place(macs),
     place(first.firmware),
     place(first.firmwareVars),
     place(first.kernel),
@@ -185,6 +201,8 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     first.disks.length,
     s,
     seed.length,
+    m,
+    first.nics.length,
     f,
     first.firmware.length,
     v,
@@ -206,7 +224,8 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   const [tlsSize, tlsAlign] = [x.__tls_size.value as number, Math.max(x.__tls_align.value as number, 16)];
   const rooms: ThreadRoom[] = [];
   const filesThread = first.disks.length > 0 || first.vars !== null || first.seed.length > 0;
-  for (let n = 0; n < first.cpus + (filesThread ? 1 : 0); n++) {
+  const netThread = first.nics.length > 0;
+  for (let n = 0; n < first.cpus + (filesThread ? 1 : 0) + (netThread ? 1 : 0); n++) {
     const stack = x.tm_alloc(STACK_BYTES) >>> 0;
     const raw = x.tm_alloc(tlsSize + tlsAlign) >>> 0;
     rooms.push({ stackTop: stack + STACK_BYTES, tls: (raw + tlsAlign - 1) & ~(tlsAlign - 1) });

@@ -23,7 +23,7 @@ use crate::q35::{Lpc, Mch, PM_SIZE, Pm, PmRequest};
 use crate::smbios;
 use tm_devices::rtc::Rtc;
 use tm_devices::uart::Uart;
-use tm_devices::virtio::VirtioBlk;
+use tm_devices::virtio::{VirtioBlk, VirtioNet};
 use tm_devices::{Msi, Signal};
 use tm_isa_x86_64::Platform;
 use tm_isa_x86_64::sys::msr;
@@ -63,6 +63,13 @@ pub struct DiskSpec {
     pub read_only: bool,
 }
 
+/// A network card of the machine: its MAC address, and what tells the host the guest sent frames.
+#[derive(Clone)]
+pub struct NicSpec {
+    pub mac: [u8; 6],
+    pub wake: Arc<dyn Fn() + Send + Sync>,
+}
+
 /// What the guest asked of the machine as a whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PowerRequest {
@@ -100,6 +107,8 @@ pub struct Pc {
     /// the disks, at PCI 00:01.0, 00:02.0, ...; their requests are run by the thread that serves them (see
     /// `tm_devices::virtio`)
     pub blk: Vec<VirtioBlk>,
+    /// the network cards, at the PCI devices after the disks
+    pub nics: Vec<VirtioNet>,
     pci_addr: u32,
     reset_control: u8,
     port92: u8,
@@ -127,8 +136,8 @@ impl DmaMem for Dma<'_> {
 
 impl Pc {
     /// The machine with `cpus` processors and memory laid out as `layout`, identified by `uuid`, with `disks`
-    /// (whose devices raise `signal` when the guest has requests), started with `firmware` (its code must already be
-    /// in `mem`, at `layout.code_base()`) or without (a kernel started directly).
+    /// (whose devices raise `signal` when the guest has requests) and network cards, started with `firmware` (its
+    /// code must already be in `mem`, at `layout.code_base()`) or without (a kernel started directly).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         host: Box<dyn Host>,
@@ -138,6 +147,7 @@ impl Pc {
         uuid: [u8; 16],
         disks: &[DiskSpec],
         signal: Arc<Signal>,
+        nics: &[NicSpec],
         firmware: Option<Firmware>,
     ) -> Pc {
         let clock = host.clock();
@@ -169,6 +179,16 @@ impl Pc {
                     let bar =
                         tm_devices::virtio::BAR0_DEFAULT + k as u64 * tm_devices::virtio::BAR_SIZE;
                     VirtioBlk::new(d.bytes, signal.clone(), bar, d.read_only)
+                })
+                .collect(),
+            nics: nics
+                .iter()
+                .enumerate()
+                .map(|(k, n)| {
+                    let slot = (disks.len() + k) as u64;
+                    let bar =
+                        tm_devices::virtio::BAR0_DEFAULT + slot * tm_devices::virtio::BAR_SIZE;
+                    VirtioNet::new(n.mac, bar, n.wake.clone())
                 })
                 .collect(),
             pci_addr: 0,
@@ -360,6 +380,22 @@ impl Pc {
         }
     }
 
+    /// The network card at PCI device `dev` (they follow the disks).
+    fn nic_slot(&self, dev: u32) -> Option<usize> {
+        let first = self.blk.len() as u32 + 1;
+        (dev >= first && ((dev - first) as usize) < self.nics.len()).then(|| (dev - first) as usize)
+    }
+
+    /// A frame from the network for card `k`.
+    pub fn nic_receive(&mut self, k: usize, frame: &[u8]) {
+        let Pc {
+            nics, mem, lapic, ..
+        } = self;
+        if let Some(n) = nics.get_mut(k) {
+            n.receive(frame, mem, lapic);
+        }
+    }
+
     /// PCI configuration space of bus `bus`, device `dev`, function `func`: the dword at `reg` (aligned).
     fn cfg_read(&mut self, bus: u32, dev: u32, func: u32, reg: u32) -> u32 {
         match (bus, dev, func) {
@@ -368,6 +404,14 @@ impl Pc {
             (0, d, 0) if (1..=self.blk.len() as u32).contains(&d) => {
                 if reg < 0x100 {
                     self.blk[d as usize - 1].cfg_read(reg & !3)
+                } else {
+                    0
+                }
+            }
+            (0, d, 0) if self.nic_slot(d).is_some() => {
+                let k = self.nic_slot(d).unwrap();
+                if reg < 0x100 {
+                    self.nics[k].cfg_read(reg & !3)
                 } else {
                     0
                 }
@@ -381,6 +425,10 @@ impl Pc {
             (0, 0x1f, 0) => self.lpc.cfg.write(reg, size, v),
             (0, d, 0) if reg < 0x100 && (1..=self.blk.len() as u32).contains(&d) => {
                 self.blk[d as usize - 1].cfg_write(reg, size, v);
+            }
+            (0, d, 0) if reg < 0x100 && self.nic_slot(d).is_some() => {
+                let k = self.nic_slot(d).unwrap();
+                self.nics[k].cfg_write(reg, size, v);
             }
             _ => {}
         }
@@ -470,6 +518,11 @@ impl Platform for Pc {
                 return v;
             }
         }
+        for n in &mut self.nics {
+            if let Some(v) = n.mmio_read(pa, size) {
+                return v;
+            }
+        }
         u64::MAX >> (64 - 8 * size)
     }
     fn mmio_write(&mut self, pa: u64, size: u32, v: u64) {
@@ -510,6 +563,11 @@ impl Platform for Pc {
         }
         for b in &mut self.blk {
             if b.mmio_write(pa, size, v, &mut self.lapic) {
+                return;
+            }
+        }
+        for n in &mut self.nics {
+            if n.mmio_write(pa, size, v, &self.mem, &mut self.lapic) {
                 return;
             }
         }

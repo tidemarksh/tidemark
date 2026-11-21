@@ -5,6 +5,7 @@
 // attached, and pausing and suspending are not implemented.
 
 import { type VmConfig, cloudInitFiles } from "../config.ts";
+import { parseSubnet } from "../network.ts";
 import type { VmStore } from "../store.ts";
 import {
   FakeMachine,
@@ -14,7 +15,16 @@ import {
   type MachineInput,
   type MachineState,
 } from "../machine.ts";
-import { CTL, END, type FirstStart, INPUT_BYTES, STORE_PIECE, type ThreadStart, type VmMessage } from "./shared.ts";
+import {
+  CTL,
+  END,
+  type FirstStart,
+  INPUT_BYTES,
+  type NetworkStart,
+  STORE_PIECE,
+  type ThreadStart,
+  type VmMessage,
+} from "./shared.ts";
 
 /** Room for the modules the engine builds (3 GiB), in pieces. */
 const STORE_PIECES = 3;
@@ -134,6 +144,8 @@ export class VmMachine implements Machine {
         store: Array.from({ length: STORE_PIECES }, () => new SharedArrayBuffer(STORE_PIECE)),
         disks,
         seed: cloudInitFiles(this.config),
+        nics: this.config.nics.map((nic) => ({ mac: nic.mac, network: nic.network })),
+        networks: await this.networks(),
         vars: boot === null ? { path: this.store.vmFilePath(this.config.id, UEFI_VARS) } : null,
         ctl: new SharedArrayBuffer(CTL.WORDS * 4),
         input: new SharedArrayBuffer(INPUT_BYTES),
@@ -142,6 +154,22 @@ export class VmMachine implements Machine {
       this.log(`The machine could not start: ${error instanceof Error ? error.message : String(error)}`);
       this.setState("error");
     }
+  }
+
+  /** The networks the machine's cards are plugged into. */
+  private async networks(): Promise<NetworkStart[]> {
+    const configs = (await this.store.listNetworks()).map((summary) => summary.config);
+    const ids = [...new Set(this.config.nics.map((nic) => nic.network))];
+    return Promise.all(
+      ids.map(async (id) => {
+        const config = configs.find((network) => network.id === id);
+        if (config === undefined) throw new Error(`a network card is plugged into a network that no longer exists`);
+        const subnet = parseSubnet(config.subnet);
+        if (subnet === undefined) throw new Error(`the network "${config.name}" has no valid subnet`);
+        const leases = await this.store.readNetworkLeases(id);
+        return { id, base: subnet.base, prefix: subnet.prefix, services: config.services, leases };
+      }),
+    );
   }
 
   /** The machine's UEFI variable store, made from the firmware's empty one the first time. */
@@ -184,6 +212,8 @@ export class VmMachine implements Machine {
       store: first.store,
       disks: first.disks,
       seed: first.seed,
+      nics: first.nics,
+      networks: first.networks,
       vars: first.vars,
       ctl: first.ctl,
       input: first.input,
@@ -194,9 +224,17 @@ export class VmMachine implements Machine {
       } else if (message.type === "log") {
         this.log(message.text);
       } else if (message.type === "threads") {
-        // The machine is built: the other processors, the thread that looks at the devices, the disk's thread.
+        // The machine is built: the other processors, the thread that looks at the devices, the files thread, the
+        // network thread.
+        const files = first.disks.length > 0 || first.vars !== null || first.seed.length > 0;
+        const roles: ThreadStart["role"][] = [
+          ...Array<"cpu">(first.cpus - 1).fill("cpu"),
+          "devices",
+          ...(files ? ["disk" as const] : []),
+          ...(first.nics.length > 0 ? ["net" as const] : []),
+        ];
         message.rooms.forEach((room, n) => {
-          const role = n < first.cpus - 1 ? "cpu" : n === first.cpus - 1 ? "devices" : "disk";
+          const role = roles[n];
           if (role === "disk") this.diskOpen = true;
           this.spawn().postMessage({
             role,
@@ -208,6 +246,8 @@ export class VmMachine implements Machine {
           } satisfies ThreadStart);
         });
         this.setState("running");
+      } else if (message.type === "leases") {
+        void this.store.writeNetworkLeases(message.network, message.leases);
       } else if (message.type === "disk-closed") {
         this.diskOpen = false;
         if (this.endWaiting !== undefined) this.end(this.endWaiting);

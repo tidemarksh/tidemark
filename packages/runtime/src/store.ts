@@ -68,6 +68,8 @@ const VMS = "vms";
 const IMAGES = "images";
 const NETWORKS = "networks";
 const CONFIG = "config.json";
+/** A network's leases (`networks/<id>/leases`). */
+const LEASES = "leases";
 const RECORD = "record.json";
 const META = "meta.json";
 const DATA = "data";
@@ -383,6 +385,19 @@ export class VmStore {
       throw new StoreError(`A network with id ${config.id} exists.`);
     }
     await writeJson((await networks.directory(config.id, { create: true }))!, CONFIG, config);
+  }
+
+  /** The addresses a network's services lent (the module's own form), kept for when no tab serves it. */
+  async readNetworkLeases(id: string): Promise<Uint8Array> {
+    const directory = await (await this.networksDirectory()).directory(id);
+    const blob = await directory?.read(LEASES);
+    return blob === undefined ? new Uint8Array() : new Uint8Array(await blob.arrayBuffer());
+  }
+
+  async writeNetworkLeases(id: string, leases: Uint8Array): Promise<void> {
+    const directory = await (await this.networksDirectory()).directory(id);
+    // (a network deleted meanwhile: nothing to keep)
+    if (directory !== undefined) await directory.write(LEASES, new Blob([leases as BlobPart]));
   }
 
   async updateNetwork(config: NetworkConfig): Promise<void> {

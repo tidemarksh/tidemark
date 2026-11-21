@@ -1,0 +1,17 @@
+[package]
+name = "tm-netstack"
+description = "The services of a virtual network (DHCP, DNS, the gateway) on smoltcp, run in the browser by one tab per network."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+smoltcp = { version = "0.14", default-features = false, features = [
+  "std",
+  "medium-ethernet",
+  "proto-ipv4",
+  "proto-dhcpv4",
+  "socket-udp",
+  "auto-icmp-echo-reply",
+] }

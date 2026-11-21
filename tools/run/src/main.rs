@@ -325,6 +325,7 @@ fn main() {
         uuid,
         &specs,
         signal.clone(),
+        &[],
         firmware,
     );
     let first = if direct {
