@@ -3,6 +3,7 @@ import type { ImageKind, ImageSummary } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
 import { formatBytes, formatDate } from "../format.ts";
+import { DeleteIcon, ExportIcon, ImportFileIcon, ImportUrlIcon } from "../icons.ts";
 
 /** Files dropped on the page become ISOs by their extension and disk images otherwise. */
 function kindOf(file: File): ImageKind {
@@ -62,6 +63,7 @@ export function StoragePage() {
 
   const filePicker = (kind: ImageKind, label: string) => (
     <label class="button">
+      <ImportFileIcon />
       {label}
       <input
         type="file"
@@ -109,6 +111,7 @@ export function StoragePage() {
               <td class="actions">
                 <Show when={kind === "disk"}>
                   <button type="button" onClick={() => void download(image)} title="Export as a raw image">
+                    <ExportIcon />
                     Export
                   </button>
                 </Show>
@@ -119,6 +122,7 @@ export function StoragePage() {
                   title={image.usedBy.length > 0 ? "Attached to a machine" : undefined}
                   onClick={() => void remove(image)}
                 >
+                  <DeleteIcon />
                   Delete
                 </button>
               </td>
@@ -158,6 +162,7 @@ export function StoragePage() {
               onInput={(event) => setUrl(event.currentTarget.value)}
             />
             <button type="button" disabled={url().trim() === ""} onClick={() => void importUrl()}>
+              <ImportUrlIcon />
               Import from URL
             </button>
             <span class="separator" />

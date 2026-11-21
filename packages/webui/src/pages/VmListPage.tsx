@@ -5,6 +5,7 @@ import { AppContext } from "../app.tsx";
 import { CreateVmDialog } from "../components/CreateVmDialog.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
 import { POWER_OFF_HINT, SHUT_DOWN_HINT, formatBytes, formatDate, openMachineTab } from "../format.ts";
+import { ConsoleIcon, CreateIcon, DeleteIcon, PowerOffIcon, ShutDownIcon, StartIcon, SuspendIcon } from "../icons.ts";
 
 export function VmListPage() {
   const app = useContext(AppContext);
@@ -36,6 +37,7 @@ export function VmListPage() {
           <h1>Virtual machines</h1>
           <div class="toolbar">
             <button type="button" disabled={selected() === undefined} onClick={() => openMachineTab(selectedId()!)}>
+              {isRunning() ? <ConsoleIcon /> : <StartIcon />}
               {isRunning() ? "Open console" : "Start"}
             </button>
             <button
@@ -44,6 +46,7 @@ export function VmListPage() {
               disabled={!isRunning()}
               onClick={() => app.sendCommand(selectedId()!, "power-button")}
             >
+              <ShutDownIcon />
               Shut down
             </button>
             <button
@@ -52,9 +55,11 @@ export function VmListPage() {
               disabled={!isRunning()}
               onClick={() => app.sendCommand(selectedId()!, "power-off")}
             >
+              <PowerOffIcon />
               Power off
             </button>
             <button type="button" disabled={!isRunning()} onClick={() => app.sendCommand(selectedId()!, "suspend")}>
+              <SuspendIcon />
               Suspend
             </button>
             <button
@@ -63,10 +68,12 @@ export function VmListPage() {
               disabled={selected() === undefined || isRunning()}
               onClick={() => void remove(selected()!)}
             >
+              <DeleteIcon />
               Delete
             </button>
             <span class="separator" />
             <button type="button" class="primary" onClick={() => setCreating(true)}>
+              <CreateIcon />
               Create VM
             </button>
           </div>

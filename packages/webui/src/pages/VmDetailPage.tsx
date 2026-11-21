@@ -27,8 +27,10 @@ import {
 import { AppContext } from "../app.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
 import { formatBytes, formatDate, openMachineTab } from "../format.ts";
+import { ConsoleIcon, HardwareIcon, LogIcon, OptionsIcon, SaveIcon, StartIcon, SummaryIcon } from "../icons.ts";
 
 const TABS = ["Summary", "Hardware", "Options", "Log"] as const;
+const TAB_ICONS = { Summary: SummaryIcon, Hardware: HardwareIcon, Options: OptionsIcon, Log: LogIcon } as const;
 
 const isStopped = (state: string | undefined) => state === undefined || state === "suspended";
 type Tab = (typeof TABS)[number];
@@ -49,23 +51,28 @@ export function VmDetailPage() {
                 <h1>{found().config.name}</h1>
                 <div class="toolbar">
                   <button type="button" class="primary" onClick={() => openMachineTab(found().config.id)}>
+                    {isStopped(app.running[found().config.id]) ? <StartIcon /> : <ConsoleIcon />}
                     {isStopped(app.running[found().config.id]) ? "Start" : "Open console"}
                   </button>
                 </div>
               </div>
               <div class="tabs" role="tablist">
                 <For each={TABS}>
-                  {(name) => (
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={tab() === name ? "true" : "false"}
-                      class={{ selected: tab() === name }}
-                      onClick={() => setTab(name)}
-                    >
-                      {name}
-                    </button>
-                  )}
+                  {(name) => {
+                    const Icon = TAB_ICONS[name];
+                    return (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={tab() === name ? "true" : "false"}
+                        class={{ selected: tab() === name }}
+                        onClick={() => setTab(name)}
+                      >
+                        <Icon />
+                        {name}
+                      </button>
+                    );
+                  }}
                 </For>
               </div>
               <Switch>
@@ -213,6 +220,7 @@ function SaveBar(props: { editor: Editor }) {
           disabled={props.editor.locked() || props.editor.messages().errors.length > 0}
           onClick={() => void props.editor.save()}
         >
+          <SaveIcon />
           Save
         </button>
       </div>

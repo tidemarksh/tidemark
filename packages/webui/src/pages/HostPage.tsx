@@ -3,6 +3,7 @@ import { requestPersistentStorage, storageInfo } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
 import { formatBytes } from "../format.ts";
+import { KeepIcon } from "../icons.ts";
 
 export function HostPage() {
   const app = useContext(AppContext);
@@ -61,6 +62,7 @@ export function HostPage() {
                 <>
                   No: the browser may delete it when space runs low.{" "}
                   <button type="button" onClick={() => void persist()}>
+                    <KeepIcon />
                     Ask to keep it
                   </button>
                 </>

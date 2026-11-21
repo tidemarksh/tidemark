@@ -32,6 +32,7 @@ import {
 
 import { AppContext } from "../app.tsx";
 import { GIB, formatBytes, openMachineTab } from "../format.ts";
+import { BackIcon, CancelIcon, CreateIcon, NextIcon } from "../icons.ts";
 
 interface Draft {
   name: string;
@@ -547,9 +548,11 @@ export function CreateVmDialog(props: { onClose: () => void }) {
         </div>
         <footer>
           <button type="button" onClick={close}>
+            <CancelIcon />
             Cancel
           </button>
           <button type="button" disabled={step() === 0} onClick={() => setStep((current) => current - 1)}>
+            <BackIcon />
             Back
           </button>
           <Show
@@ -561,11 +564,13 @@ export function CreateVmDialog(props: { onClose: () => void }) {
                 disabled={validation().errors.length > 0}
                 onClick={() => void create()}
               >
+                <CreateIcon />
                 Create
               </button>
             }
           >
             <button type="button" class="primary" onClick={() => setStep((current) => current + 1)}>
+              <NextIcon />
               Next
             </button>
           </Show>

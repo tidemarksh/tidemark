@@ -3,6 +3,7 @@ packages:
 
 minimumReleaseAgeExclude:
   - "@solidjs/router@2.0.1"
+  - "@lucide/solid@1.77.0"
 
 # Vite+ ships its own Vite; plugins that ask for `vite` get that one.
 overrides:

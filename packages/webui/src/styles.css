@@ -51,7 +51,10 @@
   --space-5: 24px;
   --chrome-inset: var(--space-3);
   --content-inset: var(--space-4);
-  --indent: 28px;
+  --icon-size: 16px;
+  --icon-gap: 6px;
+  /* A nested item starts where its parent's label starts. */
+  --indent: calc(var(--chrome-inset) + var(--icon-size) + var(--icon-gap));
 
   /* Type */
   --font: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -151,7 +154,7 @@ button,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-1);
+  gap: var(--icon-gap);
   padding: 0 var(--space-3);
   line-height: 1;
   cursor: pointer;
@@ -266,7 +269,19 @@ input.inline {
 .status {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--icon-gap);
+}
+
+/* Icons: one size, beside their text at one gap (buttons, list items, tabs). */
+svg.lucide {
+  flex: none;
+  width: var(--icon-size);
+  height: var(--icon-size);
+}
+
+/* A state's dot takes an icon's place, so names line up with the icon rows above and below. */
+.item > .dot {
+  margin: 0 calc((var(--icon-size) - 8px) / 2);
 }
 
 .dot {
@@ -303,7 +318,7 @@ input.inline {
 .item {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--icon-gap);
   width: 100%;
   min-height: var(--item-height);
   padding: 0 var(--chrome-inset);
@@ -329,6 +344,11 @@ input.inline {
 
 .item.muted {
   color: var(--muted);
+}
+
+/* A nested line with no icon or dot (a placeholder) keeps its text in line with its siblings' names. */
+.item.nested.muted {
+  padding-left: calc(var(--indent) + var(--icon-size) + var(--icon-gap));
 }
 
 .item.danger {

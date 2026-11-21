@@ -10,6 +10,7 @@
     "preview": "vp preview"
   },
   "dependencies": {
+    "@lucide/solid": "1.77.0",
     "@solidjs/router": "2.0.1",
     "@solidjs/web": "2.0.3",
     "@tidemarksh/runtime": "workspace:*",

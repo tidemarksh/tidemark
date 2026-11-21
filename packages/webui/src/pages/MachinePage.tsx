@@ -17,6 +17,24 @@ import {
 import { AppContext } from "../app.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
 import { POWER_OFF_HINT, SHUT_DOWN_HINT } from "../format.ts";
+import {
+  FitIcon,
+  FullScreenIcon,
+  KeysIcon,
+  LogIcon,
+  MenuIcon,
+  PasteIcon,
+  PauseIcon,
+  PowerOffIcon,
+  ResetIcon,
+  ResumeIcon,
+  ScreenIcon,
+  ScreenshotIcon,
+  ShutDownIcon,
+  StartIcon,
+  SuspendIcon,
+  TerminalIcon,
+} from "../icons.ts";
 
 const encoder = new TextEncoder();
 /** How many log lines the tab keeps. */
@@ -181,7 +199,9 @@ function MachineView(props: { vm: VmSummary }) {
         />
         <span class="spacer" />
         <button type="button" popovertarget="power-menu" disabled={state() === "busy" || state() === "waiting"}>
+          <ShutDownIcon />
           Power
+          <MenuIcon />
         </button>
         <div id="power-menu" popover class="menu" ref={(element) => (powerMenu = element)}>
           <button
@@ -195,6 +215,7 @@ function MachineView(props: { vm: VmSummary }) {
               })
             }
           >
+            <StartIcon />
             Start
           </button>
           <button
@@ -204,9 +225,11 @@ function MachineView(props: { vm: VmSummary }) {
             disabled={!active()}
             onClick={() => power((target) => target.powerButton())}
           >
+            <ShutDownIcon />
             Shut down
           </button>
           <button type="button" class="item" disabled={!active()} onClick={() => power((target) => target.reset())}>
+            <ResetIcon />
             Reset
           </button>
           <button
@@ -216,6 +239,7 @@ function MachineView(props: { vm: VmSummary }) {
             disabled={!active()}
             onClick={() => power((target) => target.powerOff())}
           >
+            <PowerOffIcon />
             Power off
           </button>
         </div>
@@ -224,30 +248,38 @@ function MachineView(props: { vm: VmSummary }) {
           disabled={state() !== "running" && state() !== "paused"}
           onClick={() => (state() === "paused" ? machine?.resume() : machine?.pause())}
         >
+          {state() === "paused" ? <ResumeIcon /> : <PauseIcon />}
           {state() === "paused" ? "Resume" : "Pause"}
         </button>
         <button type="button" disabled={!active()} onClick={() => void machine?.suspend()}>
+          <SuspendIcon />
           Suspend
         </button>
         <button type="button" disabled={state() !== "running"} onClick={() => machine?.sendCtrlAltDel()}>
+          <KeysIcon />
           Ctrl+Alt+Del
         </button>
         <span class="separator" />
         <div class="segmented" role="group" aria-label="View">
           <button type="button" class={{ selected: view() === "screen" }} onClick={() => setView("screen")}>
+            <ScreenIcon />
             Screen
           </button>
           <button type="button" class={{ selected: view() === "terminal" }} onClick={() => setView("terminal")}>
+            <TerminalIcon />
             Terminal
           </button>
         </div>
         <button type="button" disabled={view() !== "screen"} onClick={fitToWindow}>
+          <FitIcon />
           Fit to window
         </button>
         <button type="button" disabled={view() !== "screen"} onClick={() => void screenshot()}>
+          <ScreenshotIcon />
           Screenshot
         </button>
         <button type="button" onClick={() => void stage?.requestFullscreen()}>
+          <FullScreenIcon />
           Full screen
         </button>
         <button
@@ -256,6 +288,7 @@ function MachineView(props: { vm: VmSummary }) {
           onClick={() => void paste()}
           title="Type the clipboard's text"
         >
+          <PasteIcon />
           Paste text
         </button>
       </header>
@@ -289,6 +322,7 @@ function MachineView(props: { vm: VmSummary }) {
         <span>Network: {props.vm.config.network === "none" ? "none" : "this browser's machines"}</span>
         <span class="spacer" />
         <button type="button" onClick={() => setShowLog((shown) => !shown)}>
+          <LogIcon />
           {showLog() ? "Hide log" : "Show log"}
         </button>
       </footer>
