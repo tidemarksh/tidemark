@@ -1,0 +1,41 @@
+import type { MachineState } from "@tidemarksh/runtime";
+
+const UNITS = ["B", "KiB", "MiB", "GiB", "TiB"];
+
+export function formatBytes(bytes: number | undefined): string {
+  if (bytes === undefined) return "-";
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < UNITS.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${unit === 0 ? value : value.toFixed(1)} ${UNITS[unit]}`;
+}
+
+export function formatDate(iso: string | null | undefined): string {
+  if (!iso) return "-";
+  return new Date(iso).toLocaleString();
+}
+
+export const STATE_LABELS: Record<MachineState, string> = {
+  stopped: "Stopped",
+  starting: "Starting",
+  running: "Running",
+  paused: "Paused",
+  suspending: "Suspending",
+  suspended: "Suspended",
+  stopping: "Shutting down",
+  error: "Error",
+};
+
+/** The name of the tab a machine runs in: opening it again brings that tab forward. */
+export function machineTabName(id: string): string {
+  return `tidemark-machine-${id}`;
+}
+
+export function openMachineTab(id: string): void {
+  window.open(`#/machine/${id}`, machineTabName(id));
+}
+
+export const GIB = 2 ** 30;

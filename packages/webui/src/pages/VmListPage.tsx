@@ -1,0 +1,102 @@
+import { For, Loading, Show, createMemo, createSignal, useContext } from "solid-js";
+import type { MachineState, VmSummary } from "@tidemarksh/runtime";
+
+import { AppContext } from "../app.tsx";
+import { STATE_LABELS, formatBytes, formatDate, openMachineTab } from "../format.ts";
+
+export function VmListPage() {
+  const app = useContext(AppContext);
+  const [selectedId, setSelectedId] = createSignal<string>();
+  const selected = createMemo(() => app.vms().find((vm) => vm.config.id === selectedId()));
+  const stateOf = (vm: VmSummary | undefined): MachineState =>
+    vm === undefined ? "stopped" : (app.running[vm.config.id] ?? "stopped");
+  const isRunning = () => stateOf(selected()) !== "stopped" && stateOf(selected()) !== "suspended";
+
+  const remove = async (vm: VmSummary) => {
+    if (!window.confirm(`Delete "${vm.config.name}" and its disks? This cannot be undone.`)) return;
+    await app.runTask(`Delete ${vm.config.name}`, () => app.store.deleteVm(vm.config.id)).catch(() => {});
+    setSelectedId(undefined);
+    app.reload();
+  };
+
+  return (
+    <section class="page">
+      <h1>Virtual machines</h1>
+      <Loading fallback={<p class="muted">Loading...</p>}>
+        <div class="toolbar">
+          <button type="button" disabled={selected() === undefined} onClick={() => openMachineTab(selectedId()!)}>
+            {isRunning() ? "Open console" : "Start"}
+          </button>
+          <button type="button" disabled={!isRunning()} onClick={() => app.sendCommand(selectedId()!, "power-button")}>
+            Shut down
+          </button>
+          <button type="button" disabled={!isRunning()} onClick={() => app.sendCommand(selectedId()!, "power-off")}>
+            Power off
+          </button>
+          <button type="button" disabled={!isRunning()} onClick={() => app.sendCommand(selectedId()!, "suspend")}>
+            Suspend
+          </button>
+          <button
+            type="button"
+            class="danger"
+            disabled={selected() === undefined || isRunning()}
+            onClick={() => void remove(selected()!)}
+          >
+            Delete
+          </button>
+        </div>
+        <table class="grid">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>State</th>
+              <th>OS</th>
+              <th>vCPUs</th>
+              <th>Memory</th>
+              <th>Disk</th>
+              <th>Firmware</th>
+              <th>Last started</th>
+            </tr>
+          </thead>
+          <tbody>
+            <For
+              each={app.vms()}
+              fallback={
+                <tr>
+                  <td colspan={8} class="empty">
+                    No machines yet. Use "Create VM" to make one.
+                  </td>
+                </tr>
+              }
+            >
+              {(vm) => (
+                <tr
+                  class={{ selected: selectedId() === vm.config.id }}
+                  onClick={() => setSelectedId(vm.config.id)}
+                  onDblClick={() => openMachineTab(vm.config.id)}
+                >
+                  <td>
+                    <a href={`#/vms/${vm.config.id}`}>{vm.config.name}</a>
+                  </td>
+                  <td>
+                    <span class={["dot", stateOf(vm)]} /> {STATE_LABELS[stateOf(vm)]}
+                  </td>
+                  <td>{vm.config.osType === "linux" ? "Linux" : "Other"}</td>
+                  <td>{vm.config.cpu.count}</td>
+                  <td>{vm.config.memoryMib} MiB</td>
+                  <td>
+                    <Show when={vm.config.disks.length > 0} fallback="-">
+                      {formatBytes(vm.diskUsedBytes)} / {formatBytes(vm.diskCapacityBytes)}
+                    </Show>
+                  </td>
+                  <td>{vm.config.firmware.toUpperCase()}</td>
+                  <td>{formatDate(vm.record.lastStartedAt)}</td>
+                </tr>
+              )}
+            </For>
+          </tbody>
+        </table>
+      </Loading>
+    </section>
+  );
+}

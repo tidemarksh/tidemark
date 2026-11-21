@@ -1,0 +1,305 @@
+// A running machine, as the web UI drives it. The real machine (the engine and the devices in wasm workers) does not
+// exist yet; FakeMachine stands in for it with the same interface, so the UI does not change when the real one comes.
+
+import type { VmConfig } from "./config.ts";
+
+export type MachineState =
+  | "stopped"
+  | "starting"
+  | "running"
+  | "paused"
+  | "suspending"
+  | "suspended"
+  | "stopping"
+  | "error";
+
+export interface MachineConsole {
+  onOutput(listener: (bytes: Uint8Array) => void): () => void;
+  write(bytes: Uint8Array): void;
+  resize(columns: number, rows: number): void;
+}
+
+export interface MachineDisplay {
+  attach(canvas: HTMLCanvasElement): void;
+  requestSize(width: number, height: number): void;
+  screenshot(): Promise<Blob>;
+}
+
+export interface MachineInput {
+  /** A key by its `KeyboardEvent.code`. */
+  key(code: string, down: boolean): void;
+  /** The pointer in screen pixels, with the pressed buttons as in `MouseEvent.buttons`. */
+  pointer(x: number, y: number, buttons: number): void;
+  wheel(delta: number): void;
+  /** Release every key and button (the page lost focus). */
+  releaseAll(): void;
+}
+
+export interface Machine {
+  readonly state: MachineState;
+  onState(listener: (state: MachineState) => void): () => void;
+  onLog(listener: (line: string) => void): () => void;
+  start(): Promise<void>;
+  /** The ACPI power button: the guest shuts itself down. */
+  powerButton(): void;
+  /** Stop at once, as if the power cord were pulled. */
+  powerOff(): void;
+  reset(): void;
+  pause(): void;
+  resume(): void;
+  /** Save the machine's state, then stop. */
+  suspend(): Promise<void>;
+  sendCtrlAltDel(): void;
+  readonly console: MachineConsole;
+  readonly display: MachineDisplay;
+  readonly input: MachineInput;
+  dispose(): void;
+}
+
+type Listener<T> = (value: T) => void;
+
+class Emitter<T> {
+  private readonly listeners = new Set<Listener<T>>();
+  on(listener: Listener<T>): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+  emit(value: T): void {
+    for (const listener of this.listeners) listener(value);
+  }
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+/** How long the fake takes for each step, in milliseconds. */
+const FAKE_DELAY = { bootLine: 120, shutdown: 400, suspend: 600 } as const;
+const PROMPT = "fake:~$ ";
+
+/**
+ * A stand-in for a machine. It pretends to boot (it prints a boot log), echoes what is typed in the console, answers
+ * a few commands, and draws a test picture on the display that shows the last key and pointer position.
+ */
+export class FakeMachine implements Machine {
+  private currentState: MachineState = "stopped";
+  private readonly states = new Emitter<MachineState>();
+  private readonly logs = new Emitter<string>();
+  private readonly output = new Emitter<Uint8Array>();
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+  private line = "";
+  private canvas: HTMLCanvasElement | undefined;
+  private width = 1024;
+  private height = 768;
+  private columns = 80;
+  private rows = 25;
+  private lastKey = "";
+  private pointerAt = { x: 0, y: 0, buttons: 0 };
+
+  constructor(private readonly config: VmConfig) {}
+
+  get state(): MachineState {
+    return this.currentState;
+  }
+
+  onState(listener: (state: MachineState) => void): () => void {
+    return this.states.on(listener);
+  }
+
+  onLog(listener: (line: string) => void): () => void {
+    return this.logs.on(listener);
+  }
+
+  private setState(state: MachineState): void {
+    this.currentState = state;
+    this.logs.emit(`state: ${state}`);
+    this.states.emit(state);
+    this.draw();
+  }
+
+  private print(text: string): void {
+    this.output.emit(encoder.encode(text));
+  }
+
+  private later(delay: number, action: () => void): void {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      action();
+    }, delay);
+    this.timers.add(timer);
+  }
+
+  private cancelTimers(): void {
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear();
+  }
+
+  async start(): Promise<void> {
+    if (this.currentState !== "stopped" && this.currentState !== "suspended") return;
+    this.setState("starting");
+    const { cpu, memoryMib, firmware, name } = this.config;
+    const bootLog = [
+      `Tidemark fake machine "${name}"\r\n`,
+      `${firmware === "uefi" ? "UEFI" : "BIOS"} firmware (fake), ${cpu.count} vCPU ${cpu.model}, ${memoryMib} MiB\r\n`,
+      "Booting...\r\n",
+      "This is a stand-in: nothing runs yet. Type text and press Enter; try 'help'.\r\n",
+    ];
+    bootLog.forEach((text, index) => this.later(FAKE_DELAY.bootLine * (index + 1), () => this.print(text)));
+    this.later(FAKE_DELAY.bootLine * (bootLog.length + 1), () => {
+      this.setState("running");
+      this.print(PROMPT);
+    });
+  }
+
+  powerButton(): void {
+    if (this.currentState !== "running" && this.currentState !== "paused") return;
+    this.cancelTimers();
+    this.setState("stopping");
+    this.print("\r\nPower button pressed: shutting down.\r\n");
+    this.later(FAKE_DELAY.shutdown, () => this.setState("stopped"));
+  }
+
+  powerOff(): void {
+    this.cancelTimers();
+    this.line = "";
+    this.setState("stopped");
+  }
+
+  reset(): void {
+    if (this.currentState === "stopped" || this.currentState === "suspended") return;
+    this.powerOff();
+    this.print("\r\n--- reset ---\r\n");
+    void this.start();
+  }
+
+  pause(): void {
+    if (this.currentState === "running") this.setState("paused");
+  }
+
+  resume(): void {
+    if (this.currentState === "paused") this.setState("running");
+  }
+
+  async suspend(): Promise<void> {
+    if (this.currentState !== "running" && this.currentState !== "paused") return;
+    this.cancelTimers();
+    this.setState("suspending");
+    await new Promise<void>((resolve) => this.later(FAKE_DELAY.suspend, resolve));
+    this.setState("suspended");
+  }
+
+  sendCtrlAltDel(): void {
+    if (this.currentState === "running") this.print("\r\n[Ctrl+Alt+Del]\r\n" + PROMPT);
+  }
+
+  readonly console: MachineConsole = {
+    onOutput: (listener) => this.output.on(listener),
+    write: (bytes) => {
+      if (this.currentState !== "running") return;
+      for (const char of decoder.decode(bytes)) this.type(char);
+    },
+    resize: (columns, rows) => {
+      this.columns = columns;
+      this.rows = rows;
+      this.logs.emit(`console size: ${columns}x${rows}`);
+    },
+  };
+
+  private type(char: string): void {
+    if (char === "\r" || char === "\n") {
+      const command = this.line.trim();
+      this.line = "";
+      this.print("\r\n" + this.answer(command) + PROMPT);
+    } else if (char === "\u007f" || char === "\b") {
+      if (this.line.length > 0) {
+        this.line = this.line.slice(0, -1);
+        this.print("\b \b");
+      }
+    } else if (char >= " ") {
+      this.line += char;
+      this.print(char);
+    }
+  }
+
+  private answer(command: string): string {
+    switch (command) {
+      case "":
+        return "";
+      case "help":
+        return "Commands: help, size, uname, clear\r\n";
+      case "size":
+        return `${this.columns}x${this.rows}\r\n`;
+      case "uname":
+        return "Tidemark fake machine\r\n";
+      case "clear":
+        return "\u001b[2J\u001b[H";
+      default:
+        return `${command}: this machine is a stand-in and runs nothing\r\n`;
+    }
+  }
+
+  readonly display: MachineDisplay = {
+    attach: (canvas) => {
+      this.canvas = canvas;
+      this.draw();
+    },
+    requestSize: (width, height) => {
+      this.width = Math.max(320, Math.round(width));
+      this.height = Math.max(200, Math.round(height));
+      this.logs.emit(`display size: ${this.width}x${this.height}`);
+      this.draw();
+    },
+    screenshot: () =>
+      new Promise<Blob>((resolve, reject) => {
+        if (this.canvas === undefined) return reject(new Error("No display is attached."));
+        this.canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("The screenshot failed."))), "image/png");
+      }),
+  };
+
+  readonly input: MachineInput = {
+    key: (code, down) => {
+      if (down) this.lastKey = code;
+      this.draw();
+    },
+    pointer: (x, y, buttons) => {
+      this.pointerAt = { x, y, buttons };
+      this.draw();
+    },
+    wheel: () => {},
+    releaseAll: () => {
+      this.pointerAt = { ...this.pointerAt, buttons: 0 };
+      this.draw();
+    },
+  };
+
+  /** The test picture: colour bars, the machine's name and state, the last key and the pointer. */
+  private draw(): void {
+    const canvas = this.canvas;
+    if (canvas === undefined) return;
+    canvas.width = this.width;
+    canvas.height = this.height;
+    const context = canvas.getContext("2d");
+    if (context === null) return;
+    const bars = ["#c0c0c0", "#c0c000", "#00c0c0", "#00c000", "#c000c0", "#c00000", "#0000c0"];
+    const barWidth = this.width / bars.length;
+    bars.forEach((colour, index) => {
+      context.fillStyle = colour;
+      context.fillRect(index * barWidth, 0, barWidth + 1, this.height * 0.6);
+    });
+    context.fillStyle = "#101418";
+    context.fillRect(0, this.height * 0.6, this.width, this.height * 0.4);
+    context.fillStyle = "#e8eaed";
+    context.font = "20px monospace";
+    const lines = [
+      `${this.config.name} (fake display)`,
+      `state: ${this.currentState}   ${this.width}x${this.height}`,
+      `last key: ${this.lastKey || "-"}`,
+      `pointer: ${this.pointerAt.x},${this.pointerAt.y}  buttons: ${this.pointerAt.buttons}`,
+    ];
+    lines.forEach((text, index) => context.fillText(text, 24, this.height * 0.6 + 40 + index * 30));
+  }
+
+  dispose(): void {
+    this.cancelTimers();
+    this.canvas = undefined;
+  }
+}

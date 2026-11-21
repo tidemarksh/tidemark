@@ -3,5 +3,15 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
+  "scripts": {
+    "check": "vp check",
+    "test": "vp test",
+    "dev": "vp run --filter @tidemarksh/webui dev",
+    "build": "vp run --filter @tidemarksh/webui build"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "vite-plus": "1.7.0"
+  },
   "packageManager": "pnpm@11.20.0"
 }

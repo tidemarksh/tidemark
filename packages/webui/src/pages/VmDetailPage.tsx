@@ -1,0 +1,316 @@
+import { useParams } from "@solidjs/router";
+import {
+  For,
+  Loading,
+  Match,
+  Show,
+  Switch,
+  createMemo,
+  createSignal,
+  createStore,
+  snapshot,
+  untrack,
+  useContext,
+} from "solid-js";
+import {
+  CPU_MODELS,
+  type CpuModel,
+  type DisplayMode,
+  type Firmware,
+  LIMITS,
+  type NetworkMode,
+  type VmConfig,
+  type VmSummary,
+  validateVmConfig,
+} from "@tidemarksh/runtime";
+
+import { AppContext } from "../app.tsx";
+import { STATE_LABELS, formatBytes, formatDate, openMachineTab } from "../format.ts";
+
+const TABS = ["Summary", "Hardware", "Options", "Log"] as const;
+type Tab = (typeof TABS)[number];
+
+export function VmDetailPage() {
+  const app = useContext(AppContext);
+  const params = useParams<{ id: string }>();
+  const [tab, setTab] = createSignal<Tab>("Summary");
+  const vm = createMemo(() => app.vms().find((candidate) => candidate.config.id === params.id));
+
+  return (
+    <section class="page">
+      <Loading fallback={<p class="muted">Loading...</p>}>
+        <Show when={vm()} fallback={<p>No such machine.</p>}>
+          {(found) => (
+            <>
+              <h1>{found().config.name}</h1>
+              <div class="tabs" role="tablist">
+                <For each={TABS}>
+                  {(name) => (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={tab() === name ? "true" : "false"}
+                      class={{ selected: tab() === name }}
+                      onClick={() => setTab(name)}
+                    >
+                      {name}
+                    </button>
+                  )}
+                </For>
+              </div>
+              <Switch>
+                <Match when={tab() === "Summary"}>
+                  <Summary vm={found()} />
+                </Match>
+                <Match when={tab() === "Hardware"}>
+                  <Hardware vm={found()} />
+                </Match>
+                <Match when={tab() === "Options"}>
+                  <Options vm={found()} />
+                </Match>
+                <Match when={tab() === "Log"}>
+                  <dl class="summary">
+                    <dt>Created</dt>
+                    <dd>{formatDate(found().record.createdAt)}</dd>
+                    <dt>Last started</dt>
+                    <dd>{formatDate(found().record.lastStartedAt)}</dd>
+                  </dl>
+                  <p class="hint">The machine's own log is shown in its tab while it runs.</p>
+                </Match>
+              </Switch>
+            </>
+          )}
+        </Show>
+      </Loading>
+    </section>
+  );
+}
+
+function Summary(props: { vm: VmSummary }) {
+  const app = useContext(AppContext);
+  const state = () => app.running[props.vm.config.id] ?? "stopped";
+  const imageName = (id: string | null) =>
+    id === null ? "Empty" : (app.images().find((image) => image.id === id)?.name ?? "Missing image");
+
+  return (
+    <>
+      <div class="toolbar">
+        <button type="button" class="primary" onClick={() => openMachineTab(props.vm.config.id)}>
+          {state() === "stopped" || state() === "suspended" ? "Start" : "Open console"}
+        </button>
+      </div>
+      <dl class="summary">
+        <dt>State</dt>
+        <dd>
+          <span class={["dot", state()]} /> {STATE_LABELS[state()]}
+        </dd>
+        <dt>CPU</dt>
+        <dd>
+          {props.vm.config.cpu.count} x {props.vm.config.cpu.model}
+          {props.vm.config.cpu.features.length > 0 ? ` + ${props.vm.config.cpu.features.join(", ").toUpperCase()}` : ""}
+        </dd>
+        <dt>Memory</dt>
+        <dd>{props.vm.config.memoryMib} MiB</dd>
+        <dt>Disks</dt>
+        <dd>
+          <Show when={props.vm.config.disks.length > 0} fallback="None">
+            {formatBytes(props.vm.diskUsedBytes)} used of {formatBytes(props.vm.diskCapacityBytes)}
+          </Show>
+        </dd>
+        <dt>CD/DVD</dt>
+        <dd>{props.vm.config.cdroms.map(imageName).join(", ") || "None"}</dd>
+        <dt>Firmware</dt>
+        <dd>{props.vm.config.firmware.toUpperCase()}</dd>
+        <dt>Network</dt>
+        <dd>{props.vm.config.network === "none" ? "None" : "This browser's machines"}</dd>
+        <dt>Display</dt>
+        <dd>{props.vm.config.display === "screen" ? "Screen" : "Terminal only"}</dd>
+        <dt>Notes</dt>
+        <dd>{props.vm.config.notes || "-"}</dd>
+      </dl>
+    </>
+  );
+}
+
+/** Editing a machine's settings. Allowed only while it is stopped: a running machine keeps the settings it started with. */
+function SettingsEditor(props: { vm: VmSummary; children: (edit: Editor) => unknown }) {
+  return <>{props.children(useEditor(() => props.vm))}</>;
+}
+
+interface Editor {
+  draft: VmConfig;
+  change: (apply: (draft: VmConfig) => void) => void;
+  locked: () => boolean;
+  messages: () => { errors: string[]; warnings: string[] };
+  save: () => Promise<void>;
+  saved: () => boolean;
+}
+
+function useEditor(vm: () => VmSummary): Editor {
+  const app = useContext(AppContext);
+  // The draft starts from the saved settings and stays apart from them: the list is read again whenever any machine
+  // starts or stops, which must not throw away what the user is typing. After a save the draft equals what was saved.
+  const [draft, setDraft] = createStore<VmConfig>(structuredClone(untrack(() => snapshot(vm().config))));
+  const [saved, setSaved] = createSignal(false);
+  const locked = () => {
+    const state = app.running[vm().config.id];
+    return state !== undefined && state !== "suspended";
+  };
+  const messages = createMemo(() =>
+    validateVmConfig(draft, {
+      otherNames: app
+        .vms()
+        .filter((other) => other.config.id !== vm().config.id)
+        .map((other) => other.config.name),
+      hostThreads: app.host.threads,
+      hostMemoryMib: app.host.memoryGib === undefined ? undefined : app.host.memoryGib * 1024,
+    }),
+  );
+  return {
+    draft,
+    change: (apply) => {
+      setSaved(false);
+      setDraft((d) => {
+        apply(d);
+      });
+    },
+    locked,
+    messages,
+    saved,
+    save: async () => {
+      const config = structuredClone(snapshot(draft)) as VmConfig;
+      await app.runTask(`Save ${config.name}`, () => app.store.updateVm(config)).catch(() => {});
+      setSaved(true);
+      app.reload();
+    },
+  };
+}
+
+function SaveBar(props: { editor: Editor }) {
+  return (
+    <>
+      <Show when={props.editor.messages().errors.length + props.editor.messages().warnings.length > 0}>
+        <ul class="messages">
+          <For each={props.editor.messages().errors}>{(message) => <li class="error">{message}</li>}</For>
+          <For each={props.editor.messages().warnings}>{(message) => <li class="warning">{message}</li>}</For>
+        </ul>
+      </Show>
+      <div class="toolbar">
+        <button
+          type="button"
+          class="primary"
+          disabled={props.editor.locked() || props.editor.messages().errors.length > 0}
+          onClick={() => void props.editor.save()}
+        >
+          Save
+        </button>
+        <Show when={props.editor.locked()}>
+          <span class="hint">Stop the machine to change its settings.</span>
+        </Show>
+        <Show when={props.editor.saved()}>
+          <span class="hint">Saved.</span>
+        </Show>
+      </div>
+    </>
+  );
+}
+
+function Hardware(props: { vm: VmSummary }) {
+  return (
+    <SettingsEditor vm={props.vm}>
+      {(editor) => (
+        <fieldset class="form" disabled={editor.locked()}>
+          <label class="field">
+            <span>CPU model</span>
+            <select
+              value={editor.draft.cpu.model}
+              onChange={(event) => editor.change((d) => void (d.cpu.model = event.currentTarget.value as CpuModel))}
+            >
+              <For each={CPU_MODELS}>{(model) => <option value={model}>{model}</option>}</For>
+            </select>
+          </label>
+          <label class="field">
+            <span>vCPUs</span>
+            <input
+              type="number"
+              min={LIMITS.minCpus}
+              max={LIMITS.maxCpus}
+              value={editor.draft.cpu.count}
+              onInput={(event) => editor.change((d) => void (d.cpu.count = Number(event.currentTarget.value)))}
+            />
+          </label>
+          <label class="field">
+            <span>Memory (MiB)</span>
+            <input
+              type="number"
+              min={LIMITS.minMemoryMib}
+              max={LIMITS.maxMemoryMib}
+              step={256}
+              value={editor.draft.memoryMib}
+              onInput={(event) => editor.change((d) => void (d.memoryMib = Number(event.currentTarget.value)))}
+            />
+          </label>
+          <label class="field">
+            <span>Network</span>
+            <select
+              value={editor.draft.network}
+              onChange={(event) => editor.change((d) => void (d.network = event.currentTarget.value as NetworkMode))}
+            >
+              <option value="none">No network</option>
+              <option value="local">With the other machines of this browser</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Display</span>
+            <select
+              value={editor.draft.display}
+              onChange={(event) => editor.change((d) => void (d.display = event.currentTarget.value as DisplayMode))}
+            >
+              <option value="screen">Graphical screen, keyboard and mouse</option>
+              <option value="terminal">Text terminal only</option>
+            </select>
+          </label>
+          <SaveBar editor={editor} />
+        </fieldset>
+      )}
+    </SettingsEditor>
+  );
+}
+
+function Options(props: { vm: VmSummary }) {
+  return (
+    <SettingsEditor vm={props.vm}>
+      {(editor) => (
+        <fieldset class="form" disabled={editor.locked()}>
+          <label class="field">
+            <span>Name</span>
+            <input
+              value={editor.draft.name}
+              maxlength={LIMITS.nameLength}
+              onInput={(event) => editor.change((d) => void (d.name = event.currentTarget.value))}
+            />
+          </label>
+          <label class="field">
+            <span>Firmware</span>
+            <select
+              value={editor.draft.firmware}
+              onChange={(event) => editor.change((d) => void (d.firmware = event.currentTarget.value as Firmware))}
+            >
+              <option value="uefi">UEFI</option>
+              <option value="bios">BIOS</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Notes</span>
+            <textarea
+              value={editor.draft.notes}
+              rows={4}
+              onInput={(event) => editor.change((d) => void (d.notes = event.currentTarget.value))}
+            />
+          </label>
+          <SaveBar editor={editor} />
+        </fieldset>
+      )}
+    </SettingsEditor>
+  );
+}
