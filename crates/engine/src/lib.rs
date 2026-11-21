@@ -1429,7 +1429,12 @@ impl Vcpu for FnVcpu {
                 platform: machine,
             };
             // (a call makes the next address the entry of a function)
-            let decoded = tm_isa_x86_64::step::decode(&self.rt.st, &mut wm).ok();
+            // (only 64-bit code is translated: the hint is for it)
+            let decoded = if self.rt.st.long_mode_code() {
+                tm_isa_x86_64::step::decode(&self.rt.st, &mut wm).ok()
+            } else {
+                None
+            };
             let is_call = decoded.is_some_and(|i| {
                 matches!(
                     i.flow_control(),

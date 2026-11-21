@@ -97,6 +97,13 @@ impl Lapic {
         l.base_msr &= !(1 << 8);
         l
     }
+    /// The interrupt of the 8259s reaches this processor: its local APIC is off (globally disabled), or LINT0 is
+    /// unmasked in ExtINT mode (the virtual wire).
+    pub fn accepts_extint(&self) -> bool {
+        let lint0 = self.lvt[4];
+        self.base_msr & (1 << 11) == 0
+            || (self.svr & 0x100 != 0 && lint0 & LVT_MASK == 0 && (lint0 >> 8) & 7 == 7)
+    }
     /// whether this LAPIC is a destination of `dest` (physical: the APIC ID or 0xff; logical: the flat LDR mask)
     pub fn matches(&self, dest: u32, logical: bool) -> bool {
         if logical {
@@ -410,6 +417,9 @@ impl Ioapic {
             rte: [1 << 16; 24],
             line: [false; 24],
         }
+    }
+    pub fn id(&self) -> u32 {
+        self.id
     }
     pub fn read(&mut self, off: u64) -> u32 {
         match off {

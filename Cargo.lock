@@ -161,6 +161,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tm-run"
+version = "0.1.0"
+dependencies = [
+ "tm-devices",
+ "tm-engine-api",
+ "tm-isa-x86_64",
+ "tm-memory",
+ "tm-platform-pc",
+ "tm-vmm",
+]
+
+[[package]]
 name = "tm-vmm"
 version = "0.1.0"
 dependencies = [

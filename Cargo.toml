@@ -11,6 +11,7 @@ members = [
   "crates/platform/pc",
   "crates/vmm",
   "crates/wasm",
+  "tools/run",
   "xtask",
 ]
 resolver = "3"

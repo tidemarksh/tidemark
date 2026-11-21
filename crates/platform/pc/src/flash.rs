@@ -1,0 +1,161 @@
+//! The flash that holds the UEFI variables (the variable store of OVMF), with the Intel command set of CFI flash
+//! (read array, program, block erase, status), as EDK2's OVMF (`OvmfPkg/QemuFlashFvbServicesRuntimeDxe/QemuFlash.c`,
+//! BSD) uses it. The firmware's code is not here: it is read-only memory mapped next to it.
+//!
+//! What is written is noted by block, for whoever keeps the store (the thread that holds the machine's files).
+
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    ReadArray,
+    ReadStatus,
+    ReadId,
+    /// the next write is the byte to program
+    Program,
+    /// the next write confirms the erase of the block at this offset
+    EraseSetup(usize),
+}
+
+const STATUS_READY: u8 = 0x80;
+const STATUS_ERASE_ERROR: u8 = 0x20;
+const STATUS_PROGRAM_ERROR: u8 = 0x10;
+
+pub struct Flash {
+    pub base: u64,
+    data: Vec<u8>,
+    block: usize,
+    mode: Mode,
+    status: u8,
+    dirty: BTreeSet<usize>,
+}
+
+impl Flash {
+    /// A flash at guest-physical `base` holding `data`, erased in blocks of `block` bytes.
+    pub fn new(base: u64, data: Vec<u8>, block: usize) -> Flash {
+        Flash {
+            base,
+            data,
+            block,
+            mode: Mode::ReadArray,
+            status: STATUS_READY,
+            dirty: BTreeSet::new(),
+        }
+    }
+
+    pub fn contains(&self, pa: u64) -> bool {
+        (self.base..self.base + self.data.len() as u64).contains(&pa)
+    }
+
+    pub fn read(&self, pa: u64, size: u32) -> u64 {
+        let off = (pa - self.base) as usize;
+        let mut v = 0u64;
+        for k in 0..size as usize {
+            let b = match self.mode {
+                Mode::ReadArray => self.data.get(off + k).copied().unwrap_or(0xff),
+                Mode::ReadStatus | Mode::Program | Mode::EraseSetup(_) => self.status,
+                // manufacturer (Intel) at offset 0, device at offset 1
+                Mode::ReadId => match (off + k) & 1 {
+                    0 => 0x89,
+                    _ => 0x18,
+                },
+            };
+            v |= (b as u64) << (8 * k);
+        }
+        v
+    }
+
+    pub fn write(&mut self, pa: u64, size: u32, v: u64) {
+        let off = (pa - self.base) as usize;
+        match self.mode {
+            Mode::Program => {
+                for k in 0..size as usize {
+                    if let Some(b) = self.data.get_mut(off + k) {
+                        *b = (v >> (8 * k)) as u8;
+                    }
+                }
+                self.dirty.insert(off / self.block);
+                if (off + size as usize - 1) / self.block != off / self.block {
+                    self.dirty.insert((off + size as usize - 1) / self.block);
+                }
+                self.status = STATUS_READY;
+                self.mode = Mode::ReadStatus;
+            }
+            Mode::EraseSetup(at) => {
+                if v as u8 == 0xd0 {
+                    let start = at / self.block * self.block;
+                    let end = (start + self.block).min(self.data.len());
+                    self.data[start..end].fill(0xff);
+                    self.dirty.insert(at / self.block);
+                    self.status = STATUS_READY;
+                } else {
+                    self.status |= STATUS_ERASE_ERROR | STATUS_PROGRAM_ERROR;
+                }
+                self.mode = Mode::ReadStatus;
+            }
+            _ => match v as u8 {
+                0xff | 0x00 => self.mode = Mode::ReadArray,
+                0x10 | 0x40 => self.mode = Mode::Program,
+                0x20 => self.mode = Mode::EraseSetup(off),
+                // clear status: the read mode stays
+                0x50 => self.status = 0,
+                0x70 => self.mode = Mode::ReadStatus,
+                0x90 => self.mode = Mode::ReadId,
+                _ => {}
+            },
+        }
+    }
+
+    /// The blocks written since this was last asked: (offset in the store, bytes).
+    pub fn take_dirty(&mut self) -> Vec<(usize, Vec<u8>)> {
+        std::mem::take(&mut self.dirty)
+            .into_iter()
+            .map(|b| {
+                let start = b * self.block;
+                (
+                    start,
+                    self.data[start..(start + self.block).min(self.data.len())].to_vec(),
+                )
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// OVMF's detection: clear status, read status (0), program the byte it read, read status (ready, no error).
+    #[test]
+    fn detected_as_writable_flash_by_ovmf() {
+        let mut f = Flash::new(0xffc0_0000, vec![0x5a; 0x2000], 0x1000);
+        let p = 0xffc0_0000;
+        let original = f.read(p, 1) as u8;
+        f.write(p, 1, 0x50);
+        let probe = f.read(p, 1) as u8;
+        assert_eq!(probe, original, "still reads the array");
+        f.write(p, 1, 0x70);
+        assert_eq!(f.read(p, 1), 0x00, "cleared status");
+        f.write(p, 1, 0x10);
+        f.write(p, 1, original as u64);
+        f.write(p, 1, 0x70);
+        assert_eq!(f.read(p, 1) as u8 & 0x10, 0, "no programming error");
+        f.write(p, 1, 0xff);
+        assert_eq!(f.read(p, 1), 0x5a);
+        // erase the second block, program a byte in it
+        f.write(p + 0x1000, 1, 0x20);
+        f.write(p + 0x1000, 1, 0xd0);
+        f.write(p, 1, 0xff);
+        assert_eq!(f.read(p + 0x1abc, 1), 0xff);
+        f.write(p + 0x1abc, 1, 0x10);
+        f.write(p + 0x1abc, 1, 0x42);
+        f.write(p, 1, 0xff);
+        assert_eq!(f.read(p + 0x1abc, 2), 0xff42);
+        let dirty = f.take_dirty();
+        assert_eq!(
+            dirty.iter().map(|d| d.0).collect::<Vec<_>>(),
+            vec![0, 0x1000]
+        );
+        assert!(f.take_dirty().is_empty());
+    }
+}

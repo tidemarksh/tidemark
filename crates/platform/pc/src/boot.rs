@@ -1,6 +1,6 @@
 //! Direct boot of a Linux bzImage by the 64-bit boot protocol: the machine plays the boot loader.
 
-use crate::acpi::{ACPI_BASE, ACPI_SIZE};
+use crate::layout::Layout;
 use tm_isa_x86_64::arch::{ArchState, DescriptorTable, Segment, cr0, cr4, efer, gpr, seg};
 use tm_isa_x86_64::sys::exc::{ATTR_CODE64_K, ATTR_DATA_K};
 use tm_memory::PhysMem;
@@ -32,14 +32,21 @@ pub struct BootInfo {
 /// RAM (`ram` bytes from guest-physical 0), and return the state of the boot processor at the kernel's 64-bit entry.
 /// (`cpus`: the number of processors the ACPI tables describe; the others than the first wait for the operating
 /// system in the firmware, see [`ap_start`])
+/// Where the ACPI tables of a kernel started directly go: the RSDP, then the tables, in the BIOS area (reserved in
+/// the e820 map).
+pub const ACPI_BASE: u64 = 0xe_0000;
+pub const ACPI_SIZE: u64 = 0x2_0000;
+
 pub fn load_linux(
     mem: &PhysMem,
-    ram: u64,
-    cpus: usize,
+    layout: &Layout,
+    acpi: &crate::acpi::Machine,
     kernel: &[u8],
     initrd: &[u8],
     cmdline: &str,
 ) -> Result<(ArchState, BootInfo), String> {
+    // (the kernel and the initramfs go in RAM below 4 GiB)
+    let ram = layout.low;
     if kernel.len() < 0x1000 || u16_at(kernel, 0x1fe) != 0xaa55 || &kernel[0x202..0x206] != b"HdrS"
     {
         return Err("not a bzImage".into());
@@ -108,12 +115,7 @@ pub fn load_linux(
     if version >= 0x020e {
         bp[0x70..0x78].copy_from_slice(&ACPI_BASE.to_le_bytes());
     }
-    // e820: low RAM, the EBDA / BIOS area (ACPI tables), RAM from 1 MiB
-    let e820: [(u64, u64, u32); 3] = [
-        (0, 0x9_fc00, 1),
-        (0x9_fc00, 0x10_0000 - 0x9_fc00, 2),
-        (0x10_0000, ram - 0x10_0000, 1),
-    ];
+    let e820 = layout.e820_for_kernel();
     debug_assert!(ACPI_BASE + ACPI_SIZE <= 0x10_0000);
     bp[0x1e8] = e820.len() as u8;
     for (k, &(a, s, t)) in e820.iter().enumerate() {
@@ -124,13 +126,15 @@ pub fn load_linux(
     }
     wr(BOOT_PARAMS, &bp)?;
 
-    // the tables are one block at ACPI_BASE (boot_params points at the RSDP, its first table)
-    let (tables, rsdp) = crate::acpi::tables_n(cpus);
-    debug_assert_eq!(rsdp, ACPI_BASE);
-    wr(ACPI_BASE, &tables)?;
-    if cpus > 1 {
-        ap_firmware(mem)?;
+    // the RSDP at ACPI_BASE (boot_params points at it), the tables after it; the other processors are started by
+    // the kernel (INIT and startup IPIs)
+    let tables_at = ACPI_BASE + 0x40;
+    let (tables, rsdp) = crate::acpi::build(acpi).place(tables_at, ACPI_BASE);
+    if tables_at + tables.len() as u64 > ACPI_BASE + ACPI_SIZE {
+        return Err("the ACPI tables do not fit".into());
     }
+    wr(ACPI_BASE, &rsdp)?;
+    wr(tables_at, &tables)?;
 
     // GDT: null, null, 0x10 = 64-bit code, 0x18 = data
     let gdt: [u64; 4] = [0, 0, 0x00af_9a00_0000_ffff, 0x00cf_9200_0000_ffff];
@@ -195,79 +199,4 @@ pub fn load_linux(
             protocol: version,
         },
     ))
-}
-
-/// The firmware state of the processors that are started later, in the reserved area below 1 MiB (which the e820
-/// map keeps the operating system out of): a flat GDT and an identity map of the low 1 GiB with 2 MiB pages.
-pub const AP_GDT: u64 = 0xf_a000;
-pub const AP_PML4: u64 = 0xf_b000;
-
-fn ap_firmware(mem: &PhysMem) -> Result<(), String> {
-    let wr = |a: u64, d: &[u8]| {
-        mem.write(a, d)
-            .map_err(|_| format!("cannot place {} bytes at {a:#x}", d.len()))
-    };
-    let gdt: [u64; 4] = [0, 0, 0x00af_9a00_0000_ffff, 0x00cf_9200_0000_ffff];
-    let mut gb = Vec::new();
-    for d in gdt {
-        gb.extend_from_slice(&d.to_le_bytes());
-    }
-    wr(AP_GDT, &gb)?;
-    let mut t = vec![0u8; 0x3000];
-    t[0..8].copy_from_slice(&((AP_PML4 + 0x1000) | 3).to_le_bytes());
-    t[0x1000..0x1008].copy_from_slice(&((AP_PML4 + 0x2000) | 3).to_le_bytes());
-    for e in 0..512u64 {
-        let o = 0x2000 + 8 * e as usize;
-        t[o..o + 8].copy_from_slice(&((e << 21) | 0x83).to_le_bytes());
-    }
-    wr(AP_PML4, &t)?;
-    wr(crate::acpi::MAILBOX, &[0u8; 4096])
-}
-
-/// The ACPI multiprocessor wakeup mailbox: if the operating system has asked processor `apic_id` to start, the
-/// address it is to start at. The command is then acknowledged (cleared), as the firmware does.
-pub fn ap_wakeup(mem: &PhysMem, apic_id: u32) -> Option<u64> {
-    let mut b = [0u8; 16];
-    mem.read(crate::acpi::MAILBOX, &mut b).ok()?;
-    let (command, id, vector) = (u16_at(&b, 0), u32_at(&b, 4), u64_at(&b, 8));
-    if command != 1 || id != apic_id {
-        return None;
-    }
-    mem.write(crate::acpi::MAILBOX, &[0, 0]).ok()?;
-    Some(vector)
-}
-
-/// The state in which a processor leaves the firmware for the operating system's wakeup vector: 64-bit mode,
-/// identity-mapped, interrupts off.
-pub fn ap_start(vector: u64) -> ArchState {
-    let mut cpu = ArchState::default();
-    let s = &mut cpu.sys;
-    s.cr0 = cr0::PE | cr0::MP | cr0::ET | cr0::NE | cr0::WP | cr0::PG;
-    s.cr4 = cr4::PAE;
-    // NXE: Linux's 64-bit trampoline keeps the firmware's EFER and switches to its own page tables, whose entries
-    // carry NX (reserved without NXE: a page fault at the first push)
-    s.efer = efer::LME | efer::LMA | efer::NXE;
-    s.cr3 = AP_PML4;
-    s.gdtr = DescriptorTable {
-        limit: 31,
-        base: AP_GDT,
-    };
-    s.idtr = DescriptorTable { limit: 0, base: 0 };
-    cpu.seg[seg::CS] = Segment {
-        selector: 0x10,
-        attr: ATTR_CODE64_K,
-        limit: 0xffff_ffff,
-        base: 0,
-    };
-    for r in [seg::DS, seg::ES, seg::SS, seg::FS, seg::GS] {
-        cpu.seg[r] = Segment {
-            selector: 0x18,
-            attr: ATTR_DATA_K,
-            limit: 0xffff_ffff,
-            base: 0,
-        };
-    }
-    cpu.rflags = 2;
-    cpu.rip = vector;
-    cpu
 }

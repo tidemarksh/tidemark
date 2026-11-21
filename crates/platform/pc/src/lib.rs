@@ -1,9 +1,17 @@
-//! The machine around the CPUs.
+//! The machine around the CPUs: the q35 PC.
 
 pub mod acpi;
 pub mod apic;
 pub mod boot;
 pub mod cpuid;
+pub mod flash;
+pub mod fw_cfg;
+pub mod kbc;
+pub mod layout;
 pub mod pc;
+pub mod pic;
+pub mod pit;
+pub mod q35;
 
-pub use pc::{Host, Pc, PowerRequest};
+pub use layout::Layout;
+pub use pc::{Firmware, Host, Pc, PowerRequest};

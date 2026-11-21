@@ -16,7 +16,7 @@ use tm_devices::qcow2::Qcow2;
 use tm_engine::FnEngine;
 use tm_engine::host::CodeHost;
 use tm_engine_api::{ArchState, Engine, PhysMem, VcpuId};
-use tm_platform_pc::{Host, Pc, boot};
+use tm_platform_pc::{Host, Layout, Pc, boot};
 use tm_vmm::End;
 use tm_vmm::smp::Smp;
 
@@ -227,11 +227,7 @@ pub unsafe extern "C" fn tm_boot(
         }
         let ram = (ram_mib as u64) << 20;
         let cpus = cpus.max(1) as usize;
-        let regions = vec![tm_memory::Region {
-            guest: 0,
-            len: ram,
-            offset: 0,
-        }];
+        let layout = Layout::new(ram, 0, 0);
         let disk =
             (disk_bytes > 0.0).then(|| (disk_bytes as u64, std::sync::Arc::new(Signal::default())));
         let engine = FnEngine::new(
@@ -247,7 +243,7 @@ pub unsafe extern "C" fn tm_boot(
             }),
             tm_engine::HOT,
         );
-        let mem = engine.new_ram(ram, regions);
+        let mem = engine.new_ram(layout.backing(), layout.regions());
         // The heap the VM will need while it runs is taken from the host now, in one piece, and given back to the
         // allocator: the linear memory then does not grow while the guest runs. Each growth makes V8 update every
         // instance that uses the memory, and there is one per translated unit and processor.
@@ -257,21 +253,27 @@ pub unsafe extern "C" fn tm_boot(
             let mut v = Vec::<u8>::new();
             let _ = v.try_reserve_exact(room as usize);
         }
-        let (state, info) = match boot::load_linux(&mem, ram, cpus, kernel, initrd, &cmdline) {
-            Ok(x) => x,
-            Err(e) => {
-                log(&format!("boot: {e}"));
-                return -1;
-            }
-        };
+        let pc = Pc::new(
+            Box::new(WasmHost),
+            mem.clone(),
+            layout,
+            cpus,
+            disk.clone(),
+            None,
+        );
+        let (state, info) =
+            match boot::load_linux(&mem, &layout, &pc.acpi_machine(), kernel, initrd, &cmdline) {
+                Ok(x) => x,
+                Err(e) => {
+                    log(&format!("boot: {e}"));
+                    return -1;
+                }
+            };
         log(&format!(
             "{cpus} processors, {ram_mib} MiB, kernel at {:#x}, boot protocol {:#x}",
             info.load_addr, info.protocol
         ));
-        let smp = Smp::new(
-            Pc::new(Box::new(WasmHost), mem.clone(), cpus, disk.clone()),
-            cpus,
-        );
+        let smp = Smp::new(pc, cpus);
         if VM
             .set(Vm {
                 engine,
@@ -304,7 +306,7 @@ pub extern "C" fn tm_run_cpu(k: u32) {
         let mut vcpu = v.engine.new_vcpu(VcpuId(0), v.mem.clone(), state);
         v.smp.run(0, &mut vcpu);
     } else {
-        v.smp.run_ap(k, &v.mem, |state| {
+        v.smp.run_ap(k, |state| {
             v.engine.new_vcpu(VcpuId(k as u32), v.mem.clone(), state)
         });
     }

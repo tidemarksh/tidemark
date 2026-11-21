@@ -12,9 +12,8 @@ use std::time::Duration;
 use tm_engine_api::{Exit, Kick, KickReason, Vcpu};
 use tm_isa_x86_64::Platform;
 use tm_isa_x86_64::arch::{Activity, ArchState, rflags};
-use tm_memory::PhysMem;
 use tm_platform_pc::apic::LAPIC_BASE;
-use tm_platform_pc::{Pc, PowerRequest, boot};
+use tm_platform_pc::{Pc, PowerRequest};
 
 use crate::End;
 
@@ -231,16 +230,9 @@ impl Smp {
         }
     }
 
-    /// A processor other than the first: it waits until it is started, either by a startup IPI (after an INIT; it
-    /// then starts in real mode, as on hardware) or, when a Linux kernel was started directly, through the ACPI
-    /// wakeup mailbox (in 64-bit mode). Then the vCPU is made from the state it starts in, and run.
-    /// Returns the vCPU, if it was started.
-    pub fn run_ap<V: Vcpu>(
-        &self,
-        k: usize,
-        mem: &PhysMem,
-        make: impl FnOnce(ArchState) -> V,
-    ) -> Option<V> {
+    /// A processor other than the first: it waits until a startup IPI starts it (in real mode, as on hardware), then
+    /// the vCPU is made from the state it starts in, and run. Returns the vCPU, if it was started.
+    pub fn run_ap<V: Vcpu>(&self, k: usize, make: impl FnOnce(ArchState) -> V) -> Option<V> {
         let state = loop {
             if self.stopped() {
                 return None;
@@ -255,10 +247,7 @@ impl Smp {
                     break st;
                 }
             }
-            if let Some(v) = boot::ap_wakeup(mem, k as u32) {
-                break boot::ap_start(v);
-            }
-            self.sleep(k, Duration::from_micros(200));
+            self.sleep(k, MAX_IDLE);
         };
         let mut vcpu = make(state);
         self.run(k, &mut vcpu);

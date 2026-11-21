@@ -1,10 +1,24 @@
-//! The minimal PC: local APIC and I/O APIC, a 16550A serial port, the CMOS RTC, the PCI configuration ports with a
-//! host bridge and a virtio disk, the ACPI sleep and reset registers. `Pc` is the machine side of
-//! `tm_isa_x86_64::Platform`. The local APICs are per vCPU; a vCPU reaches the machine through its port in
-//! `tm-vmm`.
+//! The q35 machine (`design/firmware-ja.md`): the chipset (MCH and the ICH9's LPC bridge and power management),
+//! the 8259s, the 8254, the keyboard controller, the CMOS RTC, COM1, the local APICs and the I/O APIC, PCI (port and
+//! PCI Express configuration access) with a virtio disk, fw_cfg and the firmware's flash. `Pc` is the machine side of
+//! `tm_isa_x86_64::Platform`. The local APICs are per vCPU; a vCPU reaches the machine through its port in `tm-vmm`.
+//!
+//! The machine starts either with firmware (the first processor at the reset vector, the firmware finds the machine
+//! through fw_cfg) or without (a kernel started directly: the chipset as the firmware would leave it, the ACPI tables
+//! in memory; see `boot.rs`).
 
+use std::sync::Arc;
+
+use crate::acpi;
 use crate::apic::{IOAPIC_BASE, Ioapic, LAPIC_BASE, Lapics};
 use crate::cpuid::{self, TSC_HZ};
+use crate::flash::Flash;
+use crate::fw_cfg::{self, Content, DmaMem, FwCfg};
+use crate::kbc::{Kbc, KbcRequest};
+use crate::layout::{Layout, PCIEXBAR_BASE, PM_BASE};
+use crate::pic::Pics;
+use crate::pit::Pit;
+use crate::q35::{Lpc, Mch, PM_SIZE, Pm, PmRequest};
 use tm_devices::rtc::Rtc;
 use tm_devices::uart::Uart;
 use tm_devices::virtio::VirtioBlk;
@@ -14,24 +28,24 @@ use tm_isa_x86_64::sys::msr;
 use tm_memory::PhysMem;
 
 pub const COM1: u16 = 0x3f8;
-pub const COM1_IRQ: usize = 4;
-/// ACPI hardware-reduced sleep control / status registers (I/O ports, FADT)
-pub const ACPI_SLEEP_CTL: u16 = 0x600;
-pub const ACPI_SLEEP_STS: u16 = 0x601;
-/// ACPI reset register (FADT RESET_REG) and its value
-pub const ACPI_RESET: u16 = 0x602;
-pub const ACPI_RESET_VALUE: u8 = 0x06;
+pub const COM1_IRQ: u8 = 4;
+/// The firmware's debug console (EDK2's `PlatformDebugLibIoPort`): bytes written are its log.
+pub const DEBUG_PORT: u16 = 0x402;
+/// The flash's erase block (EDK2's `PcdOvmfFirmwareBlockSize`).
+const FLASH_BLOCK: usize = 0x1000;
 
-/// What the machine needs from where it runs (Node, a browser Worker, a native test program).
+/// What the machine needs from where it runs (a browser Worker, a test program).
 pub trait Host: Send {
     /// A monotonic clock (ns), callable from any thread (the time-stamp counter is read without the machine).
-    fn clock(&self) -> std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
+    fn clock(&self) -> Arc<dyn Fn() -> u64 + Send + Sync>;
     /// wall-clock time (ns since 1970)
     fn wall_ns(&mut self) -> u64;
     fn console_out(&mut self, b: &[u8]);
     /// console input available now (does not block)
     fn console_in(&mut self, buf: &mut [u8]) -> usize;
     fn random(&mut self) -> u64;
+    /// The firmware's debug log (port 0x402), a line at a time.
+    fn firmware_log(&mut self, _line: &str) {}
 }
 
 impl Msi for Lapics {
@@ -47,63 +61,149 @@ pub enum PowerRequest {
     Reset,
 }
 
+/// The firmware the machine starts with: its code (read-only memory, placed in the guest's memory by the caller)
+/// and its variable store (flash).
+pub struct Firmware {
+    pub vars: Vec<u8>,
+}
+
 pub struct Pc {
     pub host: Box<dyn Host>,
     pub mem: PhysMem,
+    pub layout: Layout,
+    cpus: usize,
     pub lapic: Lapics,
     pub ioapic: Ioapic,
+    pub pics: Pics,
+    pub pit: Pit,
+    pub kbc: Kbc,
     pub uart: Uart,
     pub rtc: Rtc,
+    pub mch: Mch,
+    pub lpc: Lpc,
+    pub pm: Pm,
+    pub fw_cfg: FwCfg,
+    /// the firmware's variable store (none when a kernel is started directly)
+    pub flash: Option<Flash>,
     /// the disk; its requests are run by the thread that serves it (see `tm_devices::virtio`)
     pub blk: Option<VirtioBlk>,
     pci_addr: u32,
+    reset_control: u8,
+    port92: u8,
+    debug_line: Vec<u8>,
     /// guest time (ns since boot)
     pub now: u64,
-    pub clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
+    pub clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     pub boot_host_ns: u64,
     pub power: Option<PowerRequest>,
     /// ports the guest touched that the machine does not have
     pub unknown_ports: Vec<u16>,
 }
 
-/// configuration space of the host bridge at 00:00.0 (class 06 00: Linux's check that type-1 configuration access
-/// works looks for one on bus 0 when there is no DMI table)
-fn host_bridge_cfg(reg: u32) -> u32 {
-    match reg {
-        0x00 => 0x0008_1b36, // vendor 1b36 (Red Hat), device 0008 (PCIe host bridge)
-        0x04 => 0x0000_0006,
-        0x08 => 0x0600_0000, // class 06 00, revision 0
-        0x0c => 0x0000_0000,
-        0x2c => 0x1100_1af4,
-        _ => 0,
+/// Guest memory for fw_cfg's DMA.
+struct Dma<'a>(&'a PhysMem);
+
+impl DmaMem for Dma<'_> {
+    fn read(&mut self, addr: u64, out: &mut [u8]) -> bool {
+        self.0.read(addr, out).is_ok()
+    }
+    fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+        self.0.write(addr, data).is_ok()
     }
 }
 
 impl Pc {
-    /// (`cpus`: the number of processors, each with its local APIC)
+    /// The machine with `cpus` processors and memory laid out as `layout`, with an optional disk, started with
+    /// `firmware` (its code must already be in `mem`, at `layout.code_base()`) or without (a kernel started directly).
     pub fn new(
         host: Box<dyn Host>,
         mem: PhysMem,
+        layout: Layout,
         cpus: usize,
-        disk: Option<(u64, std::sync::Arc<Signal>)>,
+        disk: Option<(u64, Arc<Signal>)>,
+        firmware: Option<Firmware>,
     ) -> Pc {
         let clock = host.clock();
         let boot_host_ns = clock();
-        Pc {
+        let mut pc = Pc {
             clock,
             host,
             mem,
+            layout,
+            cpus,
             lapic: Lapics::new(cpus),
             ioapic: Ioapic::new(),
+            pics: Pics::new(),
+            pit: Pit::new(),
+            kbc: Kbc::new(),
             uart: Uart::new(),
             rtc: Rtc::new(),
+            mch: Mch::new(),
+            lpc: Lpc::new(),
+            pm: Pm::new(),
+            fw_cfg: FwCfg::new(),
+            flash: None,
             blk: disk.map(|(bytes, signal)| VirtioBlk::new(bytes, signal)),
             pci_addr: 0,
+            reset_control: 0,
+            port92: 0,
+            debug_line: Vec::new(),
             now: 0,
             boot_host_ns,
             power: None,
             unknown_ports: Vec::new(),
+        };
+        match firmware {
+            Some(f) => {
+                pc.flash = Some(Flash::new(layout.vars_base(), f.vars, FLASH_BLOCK));
+                pc.fw_cfg_items();
+            }
+            None => {
+                // as the firmware would leave the chipset
+                pc.mch.set_pciexbar(PCIEXBAR_BASE);
+                pc.lpc.set_pm_base(PM_BASE);
+            }
         }
+        pc
+    }
+
+    fn fw_cfg_items(&mut self) {
+        let f = &mut self.fw_cfg;
+        f.set(fw_cfg::NB_CPUS, (self.cpus as u16).to_le_bytes().to_vec());
+        f.set(fw_cfg::MAX_CPUS, (self.cpus as u16).to_le_bytes().to_vec());
+        f.set(fw_cfg::RAM_SIZE, self.layout.ram.to_le_bytes().to_vec());
+        let mut e820 = Vec::new();
+        for (a, l, t) in self.layout.e820_for_firmware() {
+            e820.extend_from_slice(&a.to_le_bytes());
+            e820.extend_from_slice(&l.to_le_bytes());
+            e820.extend_from_slice(&t.to_le_bytes());
+        }
+        f.file("etc/e820", Content::Bytes(e820));
+        for name in [acpi::TABLES_FILE, acpi::RSDP_FILE, acpi::LOADER_FILE] {
+            f.file(name, Content::Dynamic);
+        }
+    }
+
+    /// What the ACPI tables describe now.
+    pub fn acpi_machine(&self) -> acpi::Machine {
+        acpi::Machine {
+            cpus: self.cpus,
+            ioapic_id: self.ioapic.id() as u8,
+            pm_base: self.lpc.pm_base().unwrap_or(PM_BASE),
+            pciexbar: self.mch.pciexbar().map_or(PCIEXBAR_BASE, |w| w.0),
+            low_mem: self.layout.low,
+            high_mem_end: self.layout.high_end(),
+            phys_bits: tm_isa_x86_64::paging::PHYS_BITS,
+        }
+    }
+
+    /// Make the dynamic fw_cfg files (the ACPI tables, from the machine's state now).
+    fn make_fw_cfg(fw: &mut FwCfg, m: &acpi::Machine, name: &str) {
+        let _ = name;
+        let t = acpi::build(m);
+        fw.make(acpi::LOADER_FILE, t.loader());
+        fw.make(acpi::RSDP_FILE, t.rsdp.clone());
+        fw.make(acpi::TABLES_FILE, t.tables);
     }
 
     /// update the guest clock
@@ -113,12 +213,29 @@ impl Pc {
     pub fn tsc_now(&self) -> u64 {
         (self.now as u128 * TSC_HZ as u128 / 1_000_000_000) as u64
     }
-    /// the serial line to the I/O APIC
+
+    /// Set ISA line `irq`: the 8259s, and the I/O APIC (line 0 is its pin 2).
+    fn set_isa_irq(&mut self, irq: u8, level: bool) {
+        self.pics.set_irq(irq, level);
+        let pin = if irq == 0 { 2 } else { irq as usize };
+        self.ioapic.set_line(pin, level, &mut self.lapic);
+    }
+
+    /// The level-triggered and level-held lines of the devices, to the interrupt controllers.
     fn update_irqs(&mut self) {
-        let u = self.uart.irq();
-        self.ioapic.set_line(COM1_IRQ, u, &mut self.lapic);
+        let com = self.uart.irq();
+        self.set_isa_irq(COM1_IRQ, com);
+        let (k1, k12) = (self.kbc.irq1, self.kbc.irq12);
+        self.set_isa_irq(1, k1);
+        self.set_isa_irq(12, k12);
+        let sci = self.pm.sci();
+        self.set_isa_irq(9, sci);
         for v in std::mem::take(&mut self.lapic.cur().eoi_level) {
             self.ioapic.eoi(v, &mut self.lapic);
+        }
+        // the 8259s' interrupt wakes the first processor
+        if self.pics.pending().is_some() && self.lapic.v[0].accepts_extint() {
+            self.lapic.woken |= 1;
         }
     }
 
@@ -136,19 +253,33 @@ impl Pc {
         }
         let t = self.tsc_now();
         let mut next: Option<u64> = None;
+        let mut sooner = |n: u64| next = Some(next.map_or(n, |m: u64| m.min(n)));
         for k in 0..self.lapic.v.len() {
             let nk = self.lapic.v[k].poll_timer(self.now, t);
             self.lapic.v[k].next_ns = nk.unwrap_or(u64::MAX);
             if let Some(n) = nk {
-                next = Some(next.map_or(n, |m: u64| m.min(n)));
+                sooner(n);
             }
             // (a timer that fired is an interrupt for that processor like any other)
             if self.lapic.v[k].pending().is_some() {
                 self.lapic.woken |= 1 << k;
             }
         }
+        if self.pit.take_irq0(self.now) {
+            self.set_isa_irq(0, true);
+            self.set_isa_irq(0, false);
+        }
+        if let Some(n) = self.pit.next_irq0(self.now) {
+            sooner(n);
+        }
         self.update_irqs();
         next
+    }
+
+    /// The ACPI power button was pressed.
+    pub fn power_button(&mut self) {
+        self.pm.power_button();
+        self.update_irqs();
     }
 
     fn unknown_port(&mut self, port: u16) {
@@ -157,37 +288,84 @@ impl Pc {
         }
     }
 
-    fn pci_read(&mut self, addr: u32, off: u32, size: u32) -> u32 {
-        if addr & 0x8000_0000 == 0 {
-            return u32::MAX;
-        }
-        let bus = (addr >> 16) & 0xff;
-        let dev = (addr >> 11) & 0x1f;
-        let func = (addr >> 8) & 7;
-        let reg = (addr & 0xfc) + off;
-        let v = match (bus, dev, func, &mut self.blk) {
-            (0, 0, 0, _) => host_bridge_cfg(reg & !3),
-            (0, 1, 0, Some(b)) => b.cfg_read(reg & !3),
+    /// PCI configuration space of bus `bus`, device `dev`, function `func`: the dword at `reg` (aligned).
+    fn cfg_read(&mut self, bus: u32, dev: u32, func: u32, reg: u32) -> u32 {
+        match (bus, dev, func) {
+            (0, 0, 0) => self.mch.cfg.read(reg),
+            (0, 0x1f, 0) => self.lpc.cfg.read(reg),
+            (0, 1, 0) if reg < 0x100 => {
+                self.blk.as_mut().map_or(u32::MAX, |b| b.cfg_read(reg & !3))
+            }
+            (0, 1, 0) if self.blk.is_some() => 0,
             _ => u32::MAX,
-        };
-        let sh = (reg & 3) * 8;
-        let m = if size == 4 {
-            u32::MAX
-        } else {
-            (1u32 << (size * 8)) - 1
-        };
-        (v >> sh) & m
+        }
     }
-    fn pci_write(&mut self, addr: u32, off: u32, size: u32, v: u32) {
-        if addr & 0x8000_0000 == 0 {
+    fn cfg_write(&mut self, bus: u32, dev: u32, func: u32, reg: u32, size: u32, v: u32) {
+        match (bus, dev, func) {
+            (0, 0, 0) => self.mch.cfg.write(reg, size, v),
+            (0, 0x1f, 0) => self.lpc.cfg.write(reg, size, v),
+            (0, 1, 0) if reg < 0x100 => {
+                if let Some(b) = &mut self.blk {
+                    b.cfg_write(reg, size, v);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn cfg_read_sized(&mut self, bus: u32, dev: u32, func: u32, reg: u32, size: u32) -> u32 {
+        let v = self.cfg_read(bus, dev, func, reg & !3);
+        let v = v >> ((reg & 3) * 8);
+        if size >= 4 {
+            v
+        } else {
+            v & ((1 << (8 * size)) - 1)
+        }
+    }
+
+    /// Port access to configuration space (0xCF8 and 0xCFC..0xCFF).
+    fn pci_port_read(&mut self, off: u32, size: u32) -> u32 {
+        let a = self.pci_addr;
+        if a & 0x8000_0000 == 0 {
+            return u32::MAX >> (32 - 8 * size);
+        }
+        let reg = (a & 0xfc) + off;
+        self.cfg_read_sized((a >> 16) & 0xff, (a >> 11) & 0x1f, (a >> 8) & 7, reg, size)
+    }
+    fn pci_port_write(&mut self, off: u32, size: u32, v: u32) {
+        let a = self.pci_addr;
+        if a & 0x8000_0000 == 0 {
             return;
         }
-        let bus = (addr >> 16) & 0xff;
-        let dev = (addr >> 11) & 0x1f;
-        let func = (addr >> 8) & 7;
-        let reg = (addr & 0xfc) + off;
-        if let (0, 1, 0, Some(b)) = (bus, dev, func, &mut self.blk) {
-            b.cfg_write(reg, size, v);
+        let reg = (a & 0xfc) + off;
+        self.cfg_write(
+            (a >> 16) & 0xff,
+            (a >> 11) & 0x1f,
+            (a >> 8) & 7,
+            reg,
+            size,
+            v,
+        );
+    }
+
+    /// The PCI Express configuration window: (bus, device, function, register) of an address in it.
+    fn ecam(&self, pa: u64) -> Option<(u32, u32, u32, u32)> {
+        let (base, len) = self.mch.pciexbar()?;
+        if !(base..base + len).contains(&pa) {
+            return None;
+        }
+        let o = (pa - base) as u32;
+        Some((o >> 20, (o >> 15) & 0x1f, (o >> 12) & 7, o & 0xfff))
+    }
+
+    fn debug_byte(&mut self, b: u8) {
+        if b == b'\n' {
+            let line = String::from_utf8_lossy(&self.debug_line)
+                .trim_end()
+                .to_string();
+            self.debug_line.clear();
+            self.host.firmware_log(&line);
+        } else if self.debug_line.len() < 4096 {
+            self.debug_line.push(b);
         }
     }
 }
@@ -201,6 +379,14 @@ impl Platform for Pc {
         }
         if (IOAPIC_BASE..IOAPIC_BASE + 0x100).contains(&pa) {
             return self.ioapic.read(pa - IOAPIC_BASE) as u64;
+        }
+        if let Some((bus, dev, func, reg)) = self.ecam(pa) {
+            return self.cfg_read_sized(bus, dev, func, reg, size.min(4)) as u64;
+        }
+        if let Some(f) = &self.flash {
+            if f.contains(pa) {
+                return f.read(pa, size);
+            }
         }
         if let Some(b) = &mut self.blk {
             if let Some(v) = b.mmio_read(pa, size) {
@@ -229,14 +415,45 @@ impl Platform for Pc {
                 .write(pa - IOAPIC_BASE, v as u32, &mut self.lapic);
             return;
         }
+        if let Some((bus, dev, func, reg)) = self.ecam(pa) {
+            self.cfg_write(bus, dev, func, reg, size.min(4), v as u32);
+            return;
+        }
+        if let Some(f) = &mut self.flash {
+            if f.contains(pa) {
+                f.write(pa, size, v);
+                return;
+            }
+        }
         if let Some(b) = &mut self.blk {
             b.mmio_write(pa, size, v, &mut self.lapic);
         }
     }
     fn io_in(&mut self, port: u16, size: u32) -> u32 {
+        if let Some(pm) = self.lpc.pm_base() {
+            if (pm..pm + PM_SIZE).contains(&port) {
+                self.tick();
+                return self.pm.read(port - pm, size, self.now);
+            }
+        }
+        let byte = |v: u8| v as u32;
         match port {
             COM1..=0x3ff => {
                 let v = self.uart.read(port - COM1) as u32;
+                self.update_irqs();
+                v
+            }
+            0x20 | 0x21 | 0xa0 | 0xa1 | 0x4d0 | 0x4d1 => byte(self.pics.read(port)),
+            0x40..=0x43 => {
+                self.tick();
+                byte(self.pit.read(port, self.now))
+            }
+            0x61 => {
+                self.tick();
+                byte(self.pit.read_port_b(self.now))
+            }
+            0x60 | 0x64 => {
+                let v = self.kbc.read(port) as u32;
                 self.update_irqs();
                 v
             }
@@ -244,12 +461,22 @@ impl Platform for Pc {
                 let unix = self.host.wall_ns() / 1_000_000_000;
                 self.rtc.read(port, unix) as u32
             }
-            0xcf8 => self.pci_addr,
-            0xcfc..=0xcff => {
-                let a = self.pci_addr;
-                self.pci_read(a, (port - 0xcfc) as u32, size)
+            0x92 => byte(self.port92 | 0x02),
+            DEBUG_PORT => 0xe9,
+            fw_cfg::PORT_SELECTOR => self.fw_cfg.selected() as u32,
+            fw_cfg::PORT_DATA => {
+                let mut v = 0u32;
+                for k in 0..size {
+                    v |= (self.fw_cfg.read_data() as u32) << (8 * k);
+                }
+                v
             }
-            ACPI_SLEEP_STS | ACPI_SLEEP_CTL => 0,
+            // (the DMA interface's signature, "QEMU CFG" big-endian, at 0x514)
+            0x514 => u32::from_be_bytes(*b"QEMU"),
+            0x518 => u32::from_be_bytes(*b" CFG"),
+            0xcf8 => self.pci_addr,
+            0xcf9 => byte(self.reset_control),
+            0xcfc..=0xcff => self.pci_port_read((port - 0xcfc) as u32, size),
             _ => {
                 self.unknown_port(port);
                 u32::MAX >> (32 - 8 * size)
@@ -257,32 +484,80 @@ impl Platform for Pc {
         }
     }
     fn io_out(&mut self, port: u16, size: u32, v: u32) {
+        if let Some(pm) = self.lpc.pm_base() {
+            if (pm..pm + PM_SIZE).contains(&port) {
+                if self.pm.write(port - pm, size, v) == Some(PmRequest::PowerOff) {
+                    self.power = Some(PowerRequest::Off);
+                }
+                self.update_irqs();
+                return;
+            }
+        }
         match port {
             COM1..=0x3ff => {
                 self.uart.write(port - COM1, v as u8);
                 self.update_irqs();
             }
-            0x70 | 0x71 => self.rtc.write(port, v as u8),
-            0xcf8 if size == 4 => self.pci_addr = v,
-            0xcf8..=0xcfb => {}
-            0xcfc..=0xcff => {
-                let a = self.pci_addr;
-                self.pci_write(a, (port - 0xcfc) as u32, size, v)
+            0x20 | 0x21 | 0xa0 | 0xa1 | 0x4d0 | 0x4d1 => {
+                self.pics.write(port, v as u8);
+                self.update_irqs();
             }
-            ACPI_SLEEP_CTL => {
-                // SLP_EN (bit 5) with SLP_TYP 5 (S5): power off
-                if v & 0x20 != 0 && (v >> 2) & 7 == 5 {
-                    self.power = Some(PowerRequest::Off);
-                }
+            0x40..=0x43 => {
+                self.tick();
+                self.pit.write(port, v as u8, self.now);
             }
-            // write-1-to-clear wake status: nothing to clear
-            ACPI_SLEEP_STS => {}
-            ACPI_RESET => {
-                if v as u8 == ACPI_RESET_VALUE {
+            0x61 => {
+                self.tick();
+                self.pit.write_port_b(v as u8, self.now);
+            }
+            0x60 | 0x64 => {
+                if self.kbc.write(port, v as u8) == Some(KbcRequest::Reset) {
                     self.power = Some(PowerRequest::Reset);
                 }
+                self.update_irqs();
             }
+            0x70 | 0x71 => self.rtc.write(port, v as u8),
             0x80 => {}
+            0x92 => {
+                // bit 0: fast reset; bit 1: A20 (always on here)
+                if v & 1 != 0 && self.port92 & 1 == 0 {
+                    self.power = Some(PowerRequest::Reset);
+                }
+                self.port92 = v as u8 & 1;
+            }
+            DEBUG_PORT => {
+                for k in 0..size {
+                    self.debug_byte((v >> (8 * k)) as u8);
+                }
+            }
+            fw_cfg::PORT_SELECTOR => {
+                let item = v as u16;
+                let m = self.acpi_machine();
+                for name in self.fw_cfg.to_make(item) {
+                    Self::make_fw_cfg(&mut self.fw_cfg, &m, &name);
+                }
+                self.fw_cfg.select(item);
+            }
+            0x514 | 0x518 => {
+                if let Some(addr) = self.fw_cfg.dma_port(port == 0x518, v) {
+                    let m = self.acpi_machine();
+                    let Pc { fw_cfg, mem, .. } = self;
+                    fw_cfg.dma(addr, &mut Dma(mem), &mut |f, name| {
+                        Self::make_fw_cfg(f, &m, name)
+                    });
+                }
+            }
+            0xcf8 if size == 4 => self.pci_addr = v,
+            0xcf8 => {}
+            0xcf9 => {
+                // reset control: a reset when RST_CPU (bit 2) goes from 0 to 1
+                if v & 4 != 0 && self.reset_control & 4 == 0 {
+                    self.power = Some(PowerRequest::Reset);
+                }
+                self.reset_control = v as u8 & 0x0e;
+            }
+            0xcfa | 0xcfb => {}
+            0xcfc..=0xcff => self.pci_port_write((port - 0xcfc) as u32, size, v),
             _ => self.unknown_port(port),
         }
     }
@@ -327,9 +602,21 @@ impl Platform for Pc {
         self.host.random()
     }
     fn pending_interrupt(&mut self) -> Option<u8> {
-        self.lapic.cur().pending()
+        if let Some(v) = self.lapic.cur().pending() {
+            return Some(v);
+        }
+        // the 8259s, through LINT0 of the first processor
+        if self.lapic.cur == 0 && self.lapic.v[0].accepts_extint() {
+            return self.pics.pending();
+        }
+        None
     }
     fn acknowledge_interrupt(&mut self, v: u8) {
-        self.lapic.cur().ack(v);
+        if self.lapic.cur().pending() == Some(v) {
+            self.lapic.cur().ack(v);
+        } else if self.lapic.cur == 0 && self.lapic.v[0].accepts_extint() {
+            self.pics.acknowledge();
+            self.update_irqs();
+        }
     }
 }

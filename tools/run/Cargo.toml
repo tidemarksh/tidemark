@@ -1,0 +1,15 @@
+[package]
+name = "tm-run"
+description = "The VM on the terminal, for development: the q35 machine with EDK2's OVMF or a kernel started directly, the processors interpreted by the reference (no engine), the serial console on the terminal."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tm-devices = { path = "../../crates/devices" }
+tm-engine-api = { path = "../../crates/engine-api" }
+tm-isa-x86_64 = { path = "../../crates/isa/x86_64" }
+tm-memory = { path = "../../crates/memory" }
+tm-platform-pc = { path = "../../crates/platform/pc" }
+tm-vmm = { path = "../../crates/vmm" }
