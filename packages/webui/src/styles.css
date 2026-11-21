@@ -223,9 +223,6 @@ input.inline {
 }
 
 .on-bar .separator {
-  width: 1px;
-  align-self: stretch;
-  margin: var(--space-2) var(--space-1);
   background: var(--bar-border);
 }
 
@@ -246,6 +243,15 @@ input.inline {
 
 .spacer {
   flex: 1;
+}
+
+/* A divider between groups of controls: as tall as a control, on light panels and on the bars alike. */
+.separator {
+  flex: none;
+  width: 1px;
+  height: var(--control-height);
+  margin: 0 var(--space-1);
+  background: var(--border);
 }
 
 .hidden {

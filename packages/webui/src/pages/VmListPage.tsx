@@ -2,12 +2,14 @@ import { For, Loading, Show, createMemo, createSignal, useContext } from "solid-
 import type { MachineState, VmSummary } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
+import { CreateVmDialog } from "../components/CreateVmDialog.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
 import { POWER_OFF_HINT, SHUT_DOWN_HINT, formatBytes, formatDate, openMachineTab } from "../format.ts";
 
 export function VmListPage() {
   const app = useContext(AppContext);
   const [selectedId, setSelectedId] = createSignal<string>();
+  const [creating, setCreating] = createSignal(false);
   const selected = createMemo(() => app.vms().find((vm) => vm.config.id === selectedId()));
   const stateOf = (vm: VmSummary | undefined): MachineState =>
     vm === undefined ? "stopped" : (app.running[vm.config.id] ?? "stopped");
@@ -25,6 +27,10 @@ export function VmListPage() {
       <h1>Virtual machines</h1>
       <Loading fallback={<p class="muted">Loading...</p>}>
         <div class="toolbar">
+          <button type="button" class="primary" onClick={() => setCreating(true)}>
+            Create VM
+          </button>
+          <span class="separator" />
           <button type="button" disabled={selected() === undefined} onClick={() => openMachineTab(selectedId()!)}>
             {isRunning() ? "Open console" : "Start"}
           </button>
@@ -108,6 +114,9 @@ export function VmListPage() {
           </tbody>
         </table>
       </Loading>
+      <Show when={creating()}>
+        <CreateVmDialog onClose={() => setCreating(false)} />
+      </Show>
     </section>
   );
 }
