@@ -8,7 +8,7 @@
  */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   /* Colours */
   --bg: #f4f5f7;
@@ -89,25 +89,25 @@
   accent-color: var(--accent);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #15181c;
-    --panel: #1d2127;
-    --panel-alt: #232830;
-    --border: #353c46;
-    --text: #e6e9ed;
-    --muted: #95a0ad;
-    --accent: #4c8dff;
-    --selected: #24395c;
-    --danger: #ef5350;
-    --warning: #d4a72c;
-    --ok: #66bb6a;
-    --bar: #0d1014;
-    --chart-cpu: #4c8dff;
-    --chart-memory: #a371f7;
-    --chart-network: #3fb68b;
-    --chart-neutral: #4b535d;
-  }
+/* The dark theme: chosen in the top bar, or the system's while nothing is chosen (src/theme.ts). */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #15181c;
+  --panel: #1d2127;
+  --panel-alt: #232830;
+  --border: #353c46;
+  --text: #e6e9ed;
+  --muted: #95a0ad;
+  --accent: #4c8dff;
+  --selected: #24395c;
+  --danger: #ef5350;
+  --warning: #d4a72c;
+  --ok: #66bb6a;
+  --bar: #0d1014;
+  --chart-cpu: #4c8dff;
+  --chart-memory: #a371f7;
+  --chart-network: #3fb68b;
+  --chart-neutral: #4b535d;
 }
 
 * {
@@ -246,6 +246,12 @@ input.inline {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-text);
+}
+
+/* A button with only an icon (its name in its title): square, as tall as the other controls. */
+button.icon-only {
+  width: var(--control-height);
+  padding: 0;
 }
 
 .on-bar .muted {
@@ -415,10 +421,6 @@ svg.lucide {
   font-weight: 700;
   letter-spacing: 0.02em;
   margin-right: var(--space-3);
-}
-
-.topbar .relay {
-  font-size: var(--text-small);
 }
 
 .tree {

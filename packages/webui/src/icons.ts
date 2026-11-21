@@ -13,6 +13,8 @@ export { default as ResumeIcon } from "@lucide/solid/icons/play";
 export { default as SuspendIcon } from "@lucide/solid/icons/moon";
 export { default as KeysIcon } from "@lucide/solid/icons/keyboard";
 export { default as MenuIcon } from "@lucide/solid/icons/chevron-down";
+export { default as LightThemeIcon } from "@lucide/solid/icons/sun";
+export { default as DarkThemeIcon } from "@lucide/solid/icons/moon";
 export { default as CollapsedIcon } from "@lucide/solid/icons/chevron-right";
 export { default as ExpandedIcon } from "@lucide/solid/icons/chevron-down";
 

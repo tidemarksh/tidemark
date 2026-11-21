@@ -23,6 +23,8 @@ import {
   runningVmIds,
 } from "@tidemarksh/runtime";
 
+import { type Theme, createTheme } from "./theme.ts";
+
 export interface Task {
   id: number;
   title: string;
@@ -63,6 +65,9 @@ export interface AppState {
   /** The totals over time, from when this tab opened: a sample at each start and stop. */
   allocation: AllocationSample[];
   tasks: Task[];
+  /** Light or dark, and switching to the other (the choice is saved in this browser). */
+  theme: () => Theme;
+  toggleTheme(): void;
   runTask<T>(title: string, work: (progress: Progress) => Promise<T>): Promise<T>;
   sendCommand(id: string, command: VmCommandName): void;
 }
@@ -105,6 +110,7 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
       while (draft.length > 1 && draft[1].t < now - ALLOCATION_SPAN_MS) draft.shift();
     });
   const [tasks, setTasks] = createStore<Task[]>([]);
+  const theme = createTheme();
   const channel = new VmStatusChannel();
 
   const reload = () => {
@@ -224,6 +230,8 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
     previews,
     allocation,
     tasks,
+    theme: theme.theme,
+    toggleTheme: theme.toggle,
     runTask,
     sendCommand: (id, command) => channel.sendCommand({ id, command }),
   };

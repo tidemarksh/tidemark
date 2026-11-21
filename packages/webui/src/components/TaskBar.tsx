@@ -2,11 +2,12 @@
 // the tasks of this tab (newest first), as the "Recent tasks" panel of a hypervisor's console. While open, its top
 // edge can be dragged (or moved with the arrow keys) to make the table taller or shorter.
 
-import { For, Match, Show, Switch, createSignal, useContext } from "solid-js";
+import { For, Match, Show, Switch, createSignal, onCleanup, useContext } from "solid-js";
 
 import { AppContext, type Task } from "../app.tsx";
 import { formatDate } from "../format.ts";
 import { CollapsedIcon, ExpandedIcon } from "../icons.ts";
+import { createSavedSignal } from "../saved.ts";
 
 /** The table's height: its header row and five rows at first; at least one row; at most what leaves the page room. */
 const DEFAULT_ROWS = 5;
@@ -18,15 +19,25 @@ function cssPixels(name: string): number {
 
 export function TaskBar() {
   const app = useContext(AppContext);
-  const [open, setOpen] = createSignal(false);
+  const [open, setOpen] = createSavedSignal("tasks.open", false, (value) => typeof value === "boolean");
   const rowHeight = () => cssPixels("--row-height");
   const headerHeight = () => cssPixels("--header-row-height");
-  const [height, setHeight] = createSignal<number>();
-  const shownHeight = () => height() ?? headerHeight() + DEFAULT_ROWS * rowHeight() + 1;
-  const resize = (next: number) => {
-    const largest = window.innerHeight - cssPixels("--bar-height") - cssPixels("--status-height") - PAGE_ROOM;
-    setHeight(Math.round(Math.max(headerHeight() + rowHeight() + 1, Math.min(next, largest))));
+  const [height, setHeight] = createSavedSignal<number | null>(
+    "tasks.height",
+    null,
+    (value) => value === null || typeof value === "number",
+  );
+  // A saved height may not fit a smaller window: it is fitted to the window as it is now.
+  const [windowHeight, setWindowHeight] = createSignal(window.innerHeight);
+  const followWindow = () => setWindowHeight(window.innerHeight);
+  window.addEventListener("resize", followWindow);
+  onCleanup(() => window.removeEventListener("resize", followWindow));
+  const fit = (wanted: number) => {
+    const largest = windowHeight() - cssPixels("--bar-height") - cssPixels("--status-height") - PAGE_ROOM;
+    return Math.round(Math.max(headerHeight() + rowHeight() + 1, Math.min(wanted, largest)));
   };
+  const shownHeight = () => fit(height() ?? headerHeight() + DEFAULT_ROWS * rowHeight() + 1);
+  const resize = (next: number) => setHeight(fit(next));
 
   const startDrag = (event: PointerEvent & { currentTarget: HTMLDivElement }) => {
     const handle = event.currentTarget;
@@ -69,7 +80,7 @@ export function TaskBar() {
           type="button"
           class="disclosure"
           aria-expanded={open() ? "true" : "false"}
-          onClick={() => setOpen((shown) => !shown)}
+          onClick={() => setOpen(!open())}
         >
           {open() ? <ExpandedIcon /> : <CollapsedIcon />}
           Tasks
