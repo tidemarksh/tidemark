@@ -39,7 +39,9 @@ The top level is split by language: Rust in `crates/`, TypeScript in `packages/`
 A machine runs for real when it starts through UEFI (EDK2's OVMF, which boots from its first disk) or boots a Linux
 kernel directly (its kernel and initial RAM disk chosen among the boot files imported on the Storage page, under
 Advanced): the VM's wasm module runs in workers on shared memory, with the serial port as its console. Each machine
-keeps its own UEFI variables. Disks are kept in the browser's storage (OPFS) in the qcow2 format, taking room only for
+keeps its own UEFI variables. A machine can be made from a cloud image (Debian's, Ubuntu's): the image becomes its
+disk, grown to the chosen size, and cloud-init makes the user given in Create VM (a password, kept only as a hash, and
+SSH keys) at the first boot. Disks are kept in the browser's storage (OPFS) in the qcow2 format, taking room only for
 what was written; raw and qcow2 images are imported and exported on the Storage page. Booting through BIOS and from
 an ISO are not implemented yet; a BIOS machine runs on a stand-in (`FakeMachine` in `packages/runtime`) that pretends
 to boot.
