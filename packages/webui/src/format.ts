@@ -39,3 +39,6 @@ export function openMachineTab(id: string): void {
 }
 
 export const GIB = 2 ** 30;
+
+export const SHUT_DOWN_HINT = "Press the power button: the guest shuts itself down.";
+export const POWER_OFF_HINT = "Stop at once, as if the power cord were pulled.";

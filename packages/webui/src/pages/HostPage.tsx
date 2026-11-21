@@ -35,12 +35,15 @@ export function HostPage() {
           <dd>{running().length}</dd>
           <dt>Given to running machines</dt>
           <dd>
-            <span class={{ over: app.host.threads !== undefined && allocatedCpus() > app.host.threads }}>
-              {allocatedCpus()} vCPUs
-            </span>
-            {", "}
-            <span class={{ over: memoryMib !== undefined && allocatedMemoryMib() > memoryMib }}>
-              {allocatedMemoryMib()} MiB
+            {/* One item: the summary row lays out its children with gaps. */}
+            <span>
+              <span class={{ over: app.host.threads !== undefined && allocatedCpus() > app.host.threads }}>
+                {allocatedCpus()} vCPUs
+              </span>
+              {", "}
+              <span class={{ over: memoryMib !== undefined && allocatedMemoryMib() > memoryMib }}>
+                {allocatedMemoryMib()} MiB
+              </span>
             </span>
           </dd>
         </dl>
@@ -69,8 +72,12 @@ export function HostPage() {
         </dl>
         <h2>This browser</h2>
         <dl class="summary">
-          <dt>Shared memory between workers</dt>
-          <dd>{app.host.crossOriginIsolated ? "Available" : "Not available: the page is not cross-origin isolated"}</dd>
+          <dt>Shared memory</dt>
+          <dd>
+            {app.host.crossOriginIsolated
+              ? "Available to workers"
+              : "Not available: the page is not cross-origin isolated"}
+          </dd>
           <dt>64-bit WebAssembly memory</dt>
           <dd>{app.host.memory64 ? "Available" : "Not available"}</dd>
           <dt>User agent</dt>

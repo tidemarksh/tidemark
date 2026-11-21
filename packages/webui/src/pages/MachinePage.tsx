@@ -15,7 +15,8 @@ import {
 } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
-import { STATE_LABELS } from "../format.ts";
+import { StateBadge } from "../components/StateBadge.tsx";
+import { POWER_OFF_HINT, SHUT_DOWN_HINT } from "../format.ts";
 
 const encoder = new TextEncoder();
 /** How many log lines the tab keeps. */
@@ -172,16 +173,12 @@ function MachineView(props: { vm: VmSummary }) {
 
   return (
     <div class="machine">
-      <header class="machine-bar">
-        <strong>{props.vm.config.name}</strong>
-        <span class="state">
-          <span class={["dot", state() === "waiting" || state() === "busy" ? "stopped" : state()]} />{" "}
-          {state() === "waiting"
-            ? "Opening"
-            : state() === "busy"
-              ? "Running in another tab"
-              : STATE_LABELS[state() as MachineState]}
-        </span>
+      <header class="machine-bar on-bar">
+        <strong class="name">{props.vm.config.name}</strong>
+        <StateBadge
+          state={state() === "waiting" || state() === "busy" ? "stopped" : (state() as MachineState)}
+          label={state() === "waiting" ? "Opening" : state() === "busy" ? "Running in another tab" : undefined}
+        />
         <span class="separator" />
         <button type="button" popovertarget="power-menu" disabled={state() === "busy" || state() === "waiting"}>
           Power
@@ -189,6 +186,7 @@ function MachineView(props: { vm: VmSummary }) {
         <div id="power-menu" popover class="menu" ref={(element) => (powerMenu = element)}>
           <button
             type="button"
+            class="item"
             disabled={active()}
             onClick={() =>
               power((target) => {
@@ -199,15 +197,22 @@ function MachineView(props: { vm: VmSummary }) {
           >
             Start
           </button>
-          <button type="button" disabled={!active()} onClick={() => power((target) => target.powerButton())}>
-            Shut down (power button)
+          <button
+            type="button"
+            class="item"
+            title={SHUT_DOWN_HINT}
+            disabled={!active()}
+            onClick={() => power((target) => target.powerButton())}
+          >
+            Shut down
           </button>
-          <button type="button" disabled={!active()} onClick={() => power((target) => target.reset())}>
+          <button type="button" class="item" disabled={!active()} onClick={() => power((target) => target.reset())}>
             Reset
           </button>
           <button
             type="button"
-            class="danger"
+            class="item danger"
+            title={POWER_OFF_HINT}
             disabled={!active()}
             onClick={() => power((target) => target.powerOff())}
           >
@@ -222,7 +227,7 @@ function MachineView(props: { vm: VmSummary }) {
           {state() === "paused" ? "Resume" : "Pause"}
         </button>
         <button type="button" disabled={!active()} onClick={() => void machine?.suspend()}>
-          Suspend and save
+          Suspend
         </button>
         <button type="button" disabled={state() !== "running"} onClick={() => machine?.sendCtrlAltDel()}>
           Ctrl+Alt+Del
@@ -280,7 +285,7 @@ function MachineView(props: { vm: VmSummary }) {
         />
         <div class={["terminal", { hidden: view() !== "terminal" }]} ref={(element) => (terminalHost = element)} />
       </div>
-      <footer class="machine-status">
+      <footer class="machine-status on-bar">
         <span>Network: {props.vm.config.network === "none" ? "none" : "this browser's machines"}</span>
         <span class="spacer" />
         <button type="button" onClick={() => setShowLog((shown) => !shown)}>

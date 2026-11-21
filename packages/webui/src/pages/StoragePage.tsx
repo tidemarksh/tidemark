@@ -35,7 +35,7 @@ export function StoragePage() {
     if (address === "") return;
     setUrl("");
     await app
-      .runTask(`Download ${address}`, (progress) =>
+      .runTask(`Import ${address}`, (progress) =>
         app.store.importImage("iso", { url: address }, (bytes, total) =>
           progress(total ? bytes / total : undefined, formatBytes(bytes)),
         ),
@@ -157,7 +157,7 @@ export function StoragePage() {
             onInput={(event) => setUrl(event.currentTarget.value)}
           />
           <button type="button" disabled={url().trim() === ""} onClick={() => void importUrl()}>
-            Download ISO
+            Import from URL
           </button>
         </div>
         {table(isos, "iso")}

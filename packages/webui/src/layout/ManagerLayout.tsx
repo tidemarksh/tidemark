@@ -12,7 +12,7 @@ export const ManagerLayout: ParentComponent = (props) => {
 
   return (
     <div class="manager">
-      <header class="topbar">
+      <header class="topbar on-bar">
         <a class="brand" href="#/">
           tidemark
         </a>
@@ -23,7 +23,7 @@ export const ManagerLayout: ParentComponent = (props) => {
           Import image
         </a>
         <span class="spacer" />
-        <span class="relay" title="The relay connects machines to the internet. It is not designed yet.">
+        <span class="relay muted" title="The relay connects machines to the internet. It is not designed yet.">
           Relay: not set
         </span>
       </header>

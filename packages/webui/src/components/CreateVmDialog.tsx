@@ -194,7 +194,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
             <For each={STEPS}>
               {(title, index) => (
                 <li class={{ current: step() === index(), done: step() > index() }}>
-                  <button type="button" onClick={() => setStep(index())}>
+                  <button type="button" class="item" onClick={() => setStep(index())}>
                     {title}
                   </button>
                 </li>
@@ -525,16 +525,16 @@ export function CreateVmDialog(props: { onClose: () => void }) {
                   <dt>Display</dt>
                   <dd>{draft.display === "screen" ? "Screen" : "Terminal only"}</dd>
                 </dl>
-                <label class="field">
-                  <span>
+                <div class="field">
+                  <label>
                     <input
                       type="checkbox"
                       checked={draft.startAfter}
                       onChange={(event) => setDraft((d) => void (d.startAfter = event.currentTarget.checked))}
-                    />{" "}
+                    />
                     Start the machine when it is created
-                  </span>
-                </label>
+                  </label>
+                </div>
               </Match>
             </Switch>
             <Show when={validation().errors.length > 0 || validation().warnings.length > 0}>

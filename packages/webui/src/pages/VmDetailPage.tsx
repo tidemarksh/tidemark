@@ -25,7 +25,8 @@ import {
 } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
-import { STATE_LABELS, formatBytes, formatDate, openMachineTab } from "../format.ts";
+import { StateBadge } from "../components/StateBadge.tsx";
+import { formatBytes, formatDate, openMachineTab } from "../format.ts";
 
 const TABS = ["Summary", "Hardware", "Options", "Log"] as const;
 type Tab = (typeof TABS)[number];
@@ -102,7 +103,7 @@ function Summary(props: { vm: VmSummary }) {
       <dl class="summary">
         <dt>State</dt>
         <dd>
-          <span class={["dot", state()]} /> {STATE_LABELS[state()]}
+          <StateBadge state={state()} />
         </dd>
         <dt>CPU</dt>
         <dd>

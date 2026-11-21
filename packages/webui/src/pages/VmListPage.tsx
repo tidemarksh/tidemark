@@ -2,7 +2,8 @@ import { For, Loading, Show, createMemo, createSignal, useContext } from "solid-
 import type { MachineState, VmSummary } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
-import { STATE_LABELS, formatBytes, formatDate, openMachineTab } from "../format.ts";
+import { StateBadge } from "../components/StateBadge.tsx";
+import { POWER_OFF_HINT, SHUT_DOWN_HINT, formatBytes, formatDate, openMachineTab } from "../format.ts";
 
 export function VmListPage() {
   const app = useContext(AppContext);
@@ -27,10 +28,20 @@ export function VmListPage() {
           <button type="button" disabled={selected() === undefined} onClick={() => openMachineTab(selectedId()!)}>
             {isRunning() ? "Open console" : "Start"}
           </button>
-          <button type="button" disabled={!isRunning()} onClick={() => app.sendCommand(selectedId()!, "power-button")}>
+          <button
+            type="button"
+            title={SHUT_DOWN_HINT}
+            disabled={!isRunning()}
+            onClick={() => app.sendCommand(selectedId()!, "power-button")}
+          >
             Shut down
           </button>
-          <button type="button" disabled={!isRunning()} onClick={() => app.sendCommand(selectedId()!, "power-off")}>
+          <button
+            type="button"
+            title={POWER_OFF_HINT}
+            disabled={!isRunning()}
+            onClick={() => app.sendCommand(selectedId()!, "power-off")}
+          >
             Power off
           </button>
           <button type="button" disabled={!isRunning()} onClick={() => app.sendCommand(selectedId()!, "suspend")}>
@@ -79,7 +90,7 @@ export function VmListPage() {
                     <a href={`#/vms/${vm.config.id}`}>{vm.config.name}</a>
                   </td>
                   <td>
-                    <span class={["dot", stateOf(vm)]} /> {STATE_LABELS[stateOf(vm)]}
+                    <StateBadge state={stateOf(vm)} />
                   </td>
                   <td>{vm.config.osType === "linux" ? "Linux" : "Other"}</td>
                   <td>{vm.config.cpu.count}</td>

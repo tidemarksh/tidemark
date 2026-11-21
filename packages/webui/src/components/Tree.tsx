@@ -12,20 +12,23 @@ export function Tree() {
   return (
     <ul class="tree-root">
       <li>
-        <a href="#/host" class={{ selected: current("/host") }}>
+        <a href="#/host" class={["item", { selected: current("/host") }]}>
           This device
         </a>
       </li>
       <li>
-        <a href="#/" class={{ selected: current("/") }}>
+        <a href="#/" class={["item", { selected: current("/") }]}>
           Virtual machines
         </a>
-        <Loading fallback={<p class="muted indent">Loading...</p>}>
+        <Loading fallback={<p class="item nested muted">Loading...</p>}>
           <ul>
-            <For each={app.vms()} fallback={<li class="muted indent">No machines yet</li>}>
+            <For each={app.vms()} fallback={<li class="item nested muted">No machines yet</li>}>
               {(vm) => (
                 <li>
-                  <a href={`#/vms/${vm.config.id}`} class={{ selected: current(`/vms/${vm.config.id}`) }}>
+                  <a
+                    href={`#/vms/${vm.config.id}`}
+                    class={["item", "nested", { selected: current(`/vms/${vm.config.id}`) }]}
+                  >
                     <span
                       class={["dot", app.running[vm.config.id] ?? "stopped"]}
                       title={STATE_LABELS[app.running[vm.config.id] ?? "stopped"]}
@@ -39,7 +42,7 @@ export function Tree() {
         </Loading>
       </li>
       <li>
-        <a href="#/storage" class={{ selected: current("/storage") }}>
+        <a href="#/storage" class={["item", { selected: current("/storage") }]}>
           Storage
         </a>
       </li>
