@@ -651,10 +651,14 @@ dialog.wizard > footer {
   outline: none;
 }
 
-.terminal {
+.terminal.wterm {
   width: 100%;
   height: 100%;
-  padding: 4px;
+  padding: 8px;
+  border-radius: 0;
+  box-shadow: none;
+  --term-bg: #000;
+  --term-font-family: var(--mono);
 }
 
 .notice {

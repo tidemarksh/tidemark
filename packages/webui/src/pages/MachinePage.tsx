@@ -1,21 +1,10 @@
 // The machine tab: runs one machine and shows its screen or its text terminal (as ESXi opens a browser console in a
 // window of its own). The tab holds the machine's lock while it runs; closing the tab stops the machine.
 
-import { FitAddon } from "@xterm/addon-fit";
-import { Terminal } from "@xterm/xterm";
-import "@xterm/xterm/css/xterm.css";
+import { WTerm } from "@wterm/dom";
+import "@wterm/dom/src/terminal.css";
 import { useParams } from "@solidjs/router";
-import {
-  For,
-  Loading,
-  Show,
-  createEffect,
-  createMemo,
-  createSignal,
-  createStore,
-  onSettled,
-  useContext,
-} from "solid-js";
+import { For, Loading, Show, createMemo, createSignal, createStore, onSettled, useContext } from "solid-js";
 import {
   FakeMachine,
   type Machine,
@@ -61,7 +50,6 @@ function MachineView(props: { vm: VmSummary }) {
   let terminalHost: HTMLDivElement | undefined;
   let powerMenu: HTMLDivElement | undefined;
   let machine: Machine | undefined;
-  let fit: FitAddon | undefined;
 
   const active = () => {
     const current = state();
@@ -71,16 +59,21 @@ function MachineView(props: { vm: VmSummary }) {
   onSettled(() => {
     const config = props.vm.config;
     const channel = new VmStatusChannel();
-    const terminal = new Terminal({ fontFamily: "ui-monospace, monospace", fontSize: 14, cursorBlink: true });
-    const fitter = new FitAddon();
-    terminal.loadAddon(fitter);
-    terminal.open(terminalHost!);
-    fit = fitter;
+    // wterm keeps the terminal's rows as DOM text (selection, find, screen readers, and tests read them) and follows
+    // its element's size by itself; a hidden terminal reports no size, which is not passed on to the machine.
+    const terminal = new WTerm(terminalHost!, {
+      cursorBlink: true,
+      onData: (data) => machine?.console.write(encoder.encode(data)),
+      onResize: (cols, rows) => {
+        if (cols > 0 && rows > 0) machine?.console.resize(cols, rows);
+      },
+    });
     const cleanups: (() => void)[] = [];
     let disposed = false;
     let lock: { release(): void } | undefined;
 
     void (async () => {
+      await terminal.init();
       lock = await acquireVmLock(config.id);
       if (disposed) {
         lock?.release();
@@ -112,21 +105,13 @@ function MachineView(props: { vm: VmSummary }) {
           if (command === "suspend") void running.suspend();
         }),
       );
-      const typing = terminal.onData((data) => running.console.write(encoder.encode(data)));
-      const resizing = terminal.onResize(({ cols, rows }) => running.console.resize(cols, rows));
-      cleanups.push(
-        () => typing.dispose(),
-        () => resizing.dispose(),
-      );
       running.display.attach(canvas!);
-      fitter.fit();
       running.console.resize(terminal.cols, terminal.rows);
       setState(running.state);
       await app.store.markStarted(config.id);
       await running.start();
     })();
 
-    const onResize = () => fitter.fit();
     // Closing the tab stops the machine at once; the browser asks first while it runs.
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       if (machine !== undefined && machine.state !== "stopped" && machine.state !== "suspended") {
@@ -136,31 +121,21 @@ function MachineView(props: { vm: VmSummary }) {
     const onPageHide = () => {
       if (machine !== undefined) channel.post({ id: config.id, state: "stopped" });
     };
-    window.addEventListener("resize", onResize);
     window.addEventListener("beforeunload", onBeforeUnload);
     window.addEventListener("pagehide", onPageHide);
 
     return () => {
       disposed = true;
-      window.removeEventListener("resize", onResize);
       window.removeEventListener("beforeunload", onBeforeUnload);
       window.removeEventListener("pagehide", onPageHide);
       for (const cleanup of cleanups) cleanup();
       if (machine !== undefined) channel.post({ id: config.id, state: "stopped" });
       machine?.dispose();
-      terminal.dispose();
+      terminal.destroy();
       lock?.release();
       channel.close();
     };
   });
-
-  // A terminal measures 0 columns while it is hidden; fit it once it is shown.
-  createEffect(
-    () => view(),
-    (shown) => {
-      if (shown === "terminal") requestAnimationFrame(() => fit?.fit());
-    },
-  );
 
   const power = (action: (target: Machine) => void) => {
     powerMenu?.hidePopover();
