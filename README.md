@@ -36,25 +36,30 @@ The top level is split by language: Rust in `crates/`, TypeScript in `packages/`
 
 ## Usage
 
-A machine that boots a Linux kernel directly (its kernel and initial RAM disk chosen among the boot files imported on
-the Storage page, under Advanced) runs for real: the VM's wasm module runs in workers on shared memory, with the
-serial port as its console and its first disk. Disks are kept in the browser's storage (OPFS) in the qcow2 format,
-taking room only for what was written; raw and qcow2 images are imported and exported on the Storage page. Booting
-through the firmware (from an ISO) is not implemented yet; such machines run on a stand-in (`FakeMachine` in
-`packages/runtime`) that pretends to boot.
+A machine runs for real when it starts through UEFI (EDK2's OVMF, which boots from its first disk) or boots a Linux
+kernel directly (its kernel and initial RAM disk chosen among the boot files imported on the Storage page, under
+Advanced): the VM's wasm module runs in workers on shared memory, with the serial port as its console. Each machine
+keeps its own UEFI variables. Disks are kept in the browser's storage (OPFS) in the qcow2 format, taking room only for
+what was written; raw and qcow2 images are imported and exported on the Storage page. Booting through BIOS and from
+an ISO are not implemented yet; a BIOS machine runs on a stand-in (`FakeMachine` in `packages/runtime`) that pretends
+to boot.
 
 ```
 pnpm install
-cargo xtask wasm    # the VM's wasm module, into packages/webui/public/tidemark.wasm
-pnpm dev            # the web UI's development server (Vite+)
-pnpm build          # the web UI's static files, into target/webui
-pnpm check          # formatting, lint and type checks (vp check)
-pnpm test           # tests (vp test)
+cargo xtask wasm       # the VM's wasm module, into packages/webui/public/tidemark.wasm
+cargo xtask firmware   # the UEFI firmware (needs nix and git), into packages/webui/public/firmware
+pnpm dev               # the web UI's development server (Vite+)
+pnpm build             # the web UI's static files, into target/webui
+pnpm check             # formatting, lint and type checks (vp check)
+pnpm test              # tests (vp test)
 cargo test --workspace
 QEMU_IMG=/path/to/qemu-img cargo test -p tm-devices   # also checks the qcow2 images against QEMU's tools
 ```
 
-The Rust toolchain is pinned in `rust-toolchain.toml`, and pnpm in `package.json` (`packageManager`). The TypeScript
+The Rust toolchain is pinned in `rust-toolchain.toml`, pnpm in `package.json` (`packageManager`), and the tools that
+build the firmware in `firmware/x86_64/flake.lock`; the firmware is EDK2's release named in `xtask`, built unmodified,
+with its license notices next to it (`NOTICE.txt`, `LICENSES/`). `tools/run` runs a machine on the terminal with the
+processors interpreted (slow, for checking the machine and the firmware without the engine). The TypeScript
 side uses Vite+ (`vp`) for building, checking and testing, and Solid 2.0 for the web UI.
 
 ## License

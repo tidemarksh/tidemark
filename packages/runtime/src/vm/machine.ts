@@ -144,11 +144,19 @@ export class VmMachine implements Machine {
 
   /** The machine's UEFI variable store, made from the firmware's empty one the first time. */
   private async variableStore(): Promise<Uint8Array> {
-    const saved = await this.store.readVmFile(this.config.id, UEFI_VARS);
-    if (saved !== undefined) return new Uint8Array(await saved.arrayBuffer());
     const empty = await fetchBytes(this.files.firmwareVars, "UEFI firmware's variable store");
-    await this.store.writeVmFile(this.config.id, UEFI_VARS, empty);
-    return empty;
+    const saved = await this.store.readVmFile(this.config.id, UEFI_VARS);
+    if (saved === undefined) {
+      await this.store.writeVmFile(this.config.id, UEFI_VARS, empty);
+      return empty;
+    }
+    // (the firmware finds its store at a place that follows from its size: a store of another size is not used)
+    if (saved.size !== empty.length) {
+      throw new Error(
+        `the machine's UEFI variables (${saved.size} bytes) do not fit this firmware's store (${empty.length} bytes)`,
+      );
+    }
+    return new Uint8Array(await saved.arrayBuffer());
   }
 
   private spawn(): Worker {
