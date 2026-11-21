@@ -21,6 +21,8 @@ export interface MachineConsole {
 }
 
 export interface MachineDisplay {
+  /** The machine has a screen (false: only its serial console, the text terminal, shows anything). */
+  readonly present: boolean;
   attach(canvas: HTMLCanvasElement): void;
   requestSize(width: number, height: number): void;
   screenshot(): Promise<Blob>;
@@ -240,6 +242,7 @@ export class FakeMachine implements Machine {
   }
 
   readonly display: MachineDisplay = {
+    present: true,
     attach: (canvas) => {
       this.canvas = canvas;
       this.draw();

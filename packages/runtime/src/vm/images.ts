@@ -107,6 +107,16 @@ export function importDisk(
   );
 }
 
+/**
+ * The SHA-512 crypt hash of a password (what cloud-init is given, `design/cloudimage-ja.md` 3.4), with a random
+ * salt. The password itself is not kept.
+ */
+export function hashPassword(wasmUrl: string, password: string): Promise<string> {
+  return withTools(wasmUrl, (tools) =>
+    tools.ask<string>({ op: "hash", password, salt: crypto.getRandomValues(new Uint8Array(12)) }),
+  );
+}
+
 /** Make a disk `sizeBytes` large (never smaller). It fails while a machine runs on the disk. */
 export async function growDisk(store: VmStore, wasmUrl: string, id: string, sizeBytes: number): Promise<void> {
   await withTools(wasmUrl, (tools) => tools.ask({ op: "grow", path: store.imageDataPath(id), size: sizeBytes }));

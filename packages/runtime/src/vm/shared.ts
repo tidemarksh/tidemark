@@ -19,7 +19,7 @@ export const INPUT_BYTES = 4096;
 /** The size of one piece of the store of built modules. */
 export const STORE_PIECE = 2 ** 30;
 
-/** The disk: its image's file in the browser's storage (a path under the storage's root), and its size. */
+/** A disk: its image's file in the browser's storage (a path under the storage's root), and its size. */
 export interface DiskStart {
   path: string[];
   bytes: number;
@@ -29,7 +29,10 @@ export interface DiskStart {
 export interface Common {
   /** the store of built modules: outside the VM's memory, shared by all threads */
   store: SharedArrayBuffer[];
-  disk: DiskStart | null;
+  /** the disks, in the order the guest sees them */
+  disks: DiskStart[];
+  /** the files of the cloud-init seed disk (none: no seed) */
+  seed: { name: string; data: string }[];
   /** the firmware's variable store: a file of the machine, kept by the files thread */
   vars: { path: string[] } | null;
   ctl: SharedArrayBuffer;

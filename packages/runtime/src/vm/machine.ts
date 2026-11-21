@@ -1,10 +1,10 @@
 // A machine that runs: the VM's wasm module in workers (a thread per processor, one for the devices, one for the
 // machine's files), on one shared memory. It starts through UEFI (EDK2's OVMF; its variable store is a file of the
-// machine) or boots a Linux kernel directly (`KernelBoot`), with its first disk (a qcow2 image in the browser's
-// storage); its console is the serial port. There is no screen, keyboard or mouse yet, CD/DVD drives are not
+// machine) or boots a Linux kernel directly (`KernelBoot`), with its disks (qcow2 images in the browser's storage)
+// and, if it has cloud-init settings, their seed disk; its console is the serial port. There is no screen, keyboard or mouse yet, CD/DVD drives are not
 // attached, and pausing and suspending are not implemented.
 
-import type { VmConfig } from "../config.ts";
+import { type VmConfig, cloudInitFiles } from "../config.ts";
 import type { VmStore } from "../store.ts";
 import {
   FakeMachine,
@@ -114,11 +114,11 @@ export class VmMachine implements Machine {
           : none,
         boot === null ? this.variableStore() : none,
       ]);
-      const diskId = this.config.disks[0];
-      const disk = diskId === undefined ? undefined : images.find((image) => image.id === diskId);
-      if (diskId !== undefined && disk === undefined)
-        throw new Error(`the disk (${diskId}) is no longer in the storage`);
-      if (this.config.disks.length > 1) this.log("Only the first disk is attached for now.");
+      const disks = this.config.disks.map((id) => {
+        const disk = images.find((image) => image.id === id);
+        if (disk === undefined) throw new Error(`the disk (${id}) is no longer in the storage`);
+        return { path: this.store.imageDataPath(disk.id), bytes: disk.sizeBytes };
+      });
       if (this.config.cdroms.some((iso) => iso !== null)) this.log("CD/DVD drives are not attached for now.");
       this.run({
         role: "first",
@@ -132,7 +132,8 @@ export class VmMachine implements Machine {
         cmdline: boot?.cmdline ?? "",
         ramMib: this.config.memoryMib,
         store: Array.from({ length: STORE_PIECES }, () => new SharedArrayBuffer(STORE_PIECE)),
-        disk: disk === undefined ? null : { path: this.store.imageDataPath(disk.id), bytes: disk.sizeBytes },
+        disks,
+        seed: cloudInitFiles(this.config),
         vars: boot === null ? { path: this.store.vmFilePath(this.config.id, UEFI_VARS) } : null,
         ctl: new SharedArrayBuffer(CTL.WORDS * 4),
         input: new SharedArrayBuffer(INPUT_BYTES),
@@ -181,7 +182,8 @@ export class VmMachine implements Machine {
     this.endWaiting = undefined;
     const common = {
       store: first.store,
-      disk: first.disk,
+      disks: first.disks,
+      seed: first.seed,
       vars: first.vars,
       ctl: first.ctl,
       input: first.input,
@@ -321,7 +323,9 @@ export class VmMachine implements Machine {
     resize: () => {},
   };
 
+  // (no screen device yet: the serial console is the machine's terminal)
   readonly display: MachineDisplay = {
+    present: false,
     attach: () => {},
     requestSize: () => {},
     screenshot: () => Promise.reject(new Error("this machine has no screen")),

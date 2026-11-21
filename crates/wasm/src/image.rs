@@ -214,3 +214,37 @@ pub extern "C" fn tm_image_close() -> i32 {
     *IMAGE.lock().unwrap() = None;
     done
 }
+
+/// The SHA-512 crypt hash (`$6$...`, as `/etc/shadow` and cloud-init's `hashed_passwd` take it) of the `pw_len` bytes
+/// of a password at `pw`, with the salt made from the `salt_len` random bytes at `salt`, written to `out` (room for
+/// `cap` bytes). Its length; -1: it does not fit.
+///
+/// # Safety
+/// The (pointer, length) pairs must be memory of this module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_password_hash(
+    pw: *const u8,
+    pw_len: usize,
+    salt: *const u8,
+    salt_len: usize,
+    out: *mut u8,
+    cap: usize,
+) -> i32 {
+    use sha_crypt::{PasswordHasher, ShaCrypt};
+    let (password, salt) = unsafe {
+        (
+            std::slice::from_raw_parts(pw, pw_len),
+            std::slice::from_raw_parts(salt, salt_len),
+        )
+    };
+    let Ok(hash) = ShaCrypt::SHA512.hash_password_with_salt(password, salt) else {
+        log("password: the hash cannot be made");
+        return -1;
+    };
+    let text = hash.to_string();
+    if text.len() > cap {
+        return -1;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len()) };
+    text.len() as i32
+}

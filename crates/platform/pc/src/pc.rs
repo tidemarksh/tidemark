@@ -56,6 +56,13 @@ impl Msi for Lapics {
     }
 }
 
+/// A disk of the machine: its size, and whether the guest may only read it.
+#[derive(Clone, Copy, Debug)]
+pub struct DiskSpec {
+    pub bytes: u64,
+    pub read_only: bool,
+}
+
 /// What the guest asked of the machine as a whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PowerRequest {
@@ -90,8 +97,9 @@ pub struct Pc {
     pub fw_cfg: FwCfg,
     /// the firmware's variable store (none when a kernel is started directly)
     pub flash: Option<Flash>,
-    /// the disk; its requests are run by the thread that serves it (see `tm_devices::virtio`)
-    pub blk: Option<VirtioBlk>,
+    /// the disks, at PCI 00:01.0, 00:02.0, ...; their requests are run by the thread that serves them (see
+    /// `tm_devices::virtio`)
+    pub blk: Vec<VirtioBlk>,
     pci_addr: u32,
     reset_control: u8,
     port92: u8,
@@ -118,16 +126,18 @@ impl DmaMem for Dma<'_> {
 }
 
 impl Pc {
-    /// The machine with `cpus` processors and memory laid out as `layout`, identified by `uuid`, with an optional
-    /// disk, started with `firmware` (its code must already be in `mem`, at `layout.code_base()`) or without (a
-    /// kernel started directly).
+    /// The machine with `cpus` processors and memory laid out as `layout`, identified by `uuid`, with `disks`
+    /// (whose devices raise `signal` when the guest has requests), started with `firmware` (its code must already be
+    /// in `mem`, at `layout.code_base()`) or without (a kernel started directly).
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         host: Box<dyn Host>,
         mem: PhysMem,
         layout: Layout,
         cpus: usize,
         uuid: [u8; 16],
-        disk: Option<(u64, Arc<Signal>)>,
+        disks: &[DiskSpec],
+        signal: Arc<Signal>,
         firmware: Option<Firmware>,
     ) -> Pc {
         let clock = host.clock();
@@ -152,7 +162,15 @@ impl Pc {
             pm: Pm::new(),
             fw_cfg: FwCfg::new(),
             flash: None,
-            blk: disk.map(|(bytes, signal)| VirtioBlk::new(bytes, signal)),
+            blk: disks
+                .iter()
+                .enumerate()
+                .map(|(k, d)| {
+                    let bar =
+                        tm_devices::virtio::BAR0_DEFAULT + k as u64 * tm_devices::virtio::BAR_SIZE;
+                    VirtioBlk::new(d.bytes, signal.clone(), bar, d.read_only)
+                })
+                .collect(),
             pci_addr: 0,
             reset_control: 0,
             port92: 0,
@@ -347,10 +365,13 @@ impl Pc {
         match (bus, dev, func) {
             (0, 0, 0) => self.mch.cfg.read(reg),
             (0, 0x1f, 0) => self.lpc.cfg.read(reg),
-            (0, 1, 0) if reg < 0x100 => {
-                self.blk.as_mut().map_or(u32::MAX, |b| b.cfg_read(reg & !3))
+            (0, d, 0) if (1..=self.blk.len() as u32).contains(&d) => {
+                if reg < 0x100 {
+                    self.blk[d as usize - 1].cfg_read(reg & !3)
+                } else {
+                    0
+                }
             }
-            (0, 1, 0) if self.blk.is_some() => 0,
             _ => u32::MAX,
         }
     }
@@ -358,10 +379,8 @@ impl Pc {
         match (bus, dev, func) {
             (0, 0, 0) => self.mch.cfg.write(reg, size, v),
             (0, 0x1f, 0) => self.lpc.cfg.write(reg, size, v),
-            (0, 1, 0) if reg < 0x100 => {
-                if let Some(b) = &mut self.blk {
-                    b.cfg_write(reg, size, v);
-                }
+            (0, d, 0) if reg < 0x100 && (1..=self.blk.len() as u32).contains(&d) => {
+                self.blk[d as usize - 1].cfg_write(reg, size, v);
             }
             _ => {}
         }
@@ -446,10 +465,10 @@ impl Platform for Pc {
         {
             return f.read(pa, size);
         }
-        if let Some(b) = &mut self.blk
-            && let Some(v) = b.mmio_read(pa, size)
-        {
-            return v;
+        for b in &mut self.blk {
+            if let Some(v) = b.mmio_read(pa, size) {
+                return v;
+            }
         }
         u64::MAX >> (64 - 8 * size)
     }
@@ -489,8 +508,10 @@ impl Platform for Pc {
             f.write(pa, size, v);
             return;
         }
-        if let Some(b) = &mut self.blk {
-            b.mmio_write(pa, size, v, &mut self.lapic);
+        for b in &mut self.blk {
+            if b.mmio_write(pa, size, v, &mut self.lapic) {
+                return;
+            }
         }
     }
     fn io_in(&mut self, port: u16, size: u32) -> u32 {

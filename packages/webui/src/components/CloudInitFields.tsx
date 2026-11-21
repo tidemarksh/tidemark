@@ -1,0 +1,97 @@
+// The cloud-init settings of a machine (`design/cloudimage-ja.md` 3.4, 3.6): the user cloud-init makes, its password
+// (hashed at once; only the hash is kept) and its SSH keys. They reach the guest on a seed disk at every start, and
+// cloud-init uses them at the machine's first boot.
+
+import { Show, createSignal } from "solid-js";
+import { type CloudInit, hashPassword } from "@tidemarksh/runtime";
+
+import { WASM_URL } from "../wasm.ts";
+
+export const NEW_CLOUD_INIT: CloudInit = { user: "user", passwordHash: null, sshKeys: [] };
+
+export function CloudInitFields(props: {
+  value: CloudInit | null;
+  onToggle: (on: boolean) => void;
+  onEdit: (change: Partial<CloudInit>) => void;
+}) {
+  const [password, setPassword] = createSignal("");
+  const [hashing, setHashing] = createSignal(false);
+  const setNewPassword = async () => {
+    setHashing(true);
+    try {
+      props.onEdit({ passwordHash: await hashPassword(WASM_URL, password()) });
+      setPassword("");
+    } finally {
+      setHashing(false);
+    }
+  };
+  return (
+    <fieldset class="field">
+      <legend>Cloud-init</legend>
+      <label>
+        <input
+          type="checkbox"
+          checked={props.value !== null}
+          onChange={(event) => props.onToggle(event.currentTarget.checked)}
+        />
+        Give cloud-init a user (on a seed disk)
+      </label>
+      <Show when={props.value}>
+        {(ci) => (
+          <>
+            <label class="field">
+              <span>User</span>
+              <input
+                value={ci().user}
+                autocomplete="off"
+                onInput={(event) => props.onEdit({ user: event.currentTarget.value })}
+              />
+            </label>
+            <div class="field">
+              <span>Password: {ci().passwordHash === null ? "none" : "set"}</span>
+              <div class="field-row">
+                <input
+                  type="password"
+                  value={password()}
+                  autocomplete="new-password"
+                  placeholder="A new password"
+                  onInput={(event) => setPassword(event.currentTarget.value)}
+                />
+                <button type="button" disabled={password() === "" || hashing()} onClick={() => void setNewPassword()}>
+                  Set
+                </button>
+                <button
+                  type="button"
+                  disabled={ci().passwordHash === null}
+                  onClick={() => props.onEdit({ passwordHash: null })}
+                >
+                  Remove
+                </button>
+              </div>
+            </div>
+            <label class="field">
+              <span>SSH public keys</span>
+              <textarea
+                rows={2}
+                value={ci().sshKeys.join("\n")}
+                placeholder="ssh-ed25519 AAAA... (one per line)"
+                onInput={(event) =>
+                  props.onEdit({
+                    sshKeys: event.currentTarget.value
+                      .split("\n")
+                      .map((line) => line.trim())
+                      .filter((line) => line !== ""),
+                  })
+                }
+              />
+            </label>
+            <span class="hint">
+              cloud-init uses these at the machine's first boot only: a change later does not reach a machine that has
+              booted.
+            </span>
+          </>
+        )}
+      </Show>
+    </fieldset>
+  );
+}

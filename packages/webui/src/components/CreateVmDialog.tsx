@@ -1,6 +1,7 @@
 // "Create VM": one page that asks only for what has no good default (what to install from, how large), with every
-// other setting under Advanced, already filled in. The name is suggested from the ISO. Creating runs as a task: it
-// imports the ISO if it came from a file or a URL, and boot files from this device, makes the disk, then saves the
+// other setting under Advanced, already filled in. The name is suggested from the ISO or the cloud image. Creating
+// runs as a task: it imports the ISO if it came from a file or a URL, and boot files from this device, makes the disk
+// (or imports the cloud image as the disk, grown to the size's disk), hashes the cloud-init password, then saves the
 // machine.
 
 import { useNavigate } from "@solidjs/router";
@@ -19,6 +20,8 @@ import {
   type OsType,
   type VmConfig,
   createDisk,
+  hashPassword,
+  importDisk,
   newMac,
   newVmConfig,
   validateVmConfig,
@@ -39,10 +42,16 @@ const SIZES = [
 ] as const;
 type SizeId = (typeof SIZES)[number]["id"];
 
-/** Where the machine installs from: an imported ISO (by id), a file to import, a URL to import, or nothing. */
+/**
+ * Where the machine installs from: an imported ISO (by id), a file to import, a URL to import, a cloud image file
+ * (which becomes the machine's disk, `design/cloudimage-ja.md` 3.6), or nothing.
+ */
 const FROM_FILE = "file";
 const FROM_URL = "url";
+const FROM_CLOUD = "cloud";
 const FROM_NOTHING = "none";
+/** The user cloud-init makes when nothing else is typed. */
+const DEFAULT_USER = "user";
 
 interface Draft {
   /** null until the user types a name: until then the name follows the suggestion. */
@@ -50,6 +59,11 @@ interface Draft {
   source: string;
   isoFile: File | null;
   isoUrl: string;
+  cloudFile: File | null;
+  /** the cloud-init user (the password is hashed when the machine is created, and only the hash is kept) */
+  user: string;
+  password: string;
+  sshKey: string;
   size: SizeId | "custom";
   cpuCount: number;
   memoryMib: number;
@@ -86,6 +100,10 @@ export function CreateVmDialog(props: { onClose: () => void }) {
     source: "",
     isoFile: null,
     isoUrl: "",
+    cloudFile: null,
+    user: DEFAULT_USER,
+    password: "",
+    sshKey: "",
     size: medium.id,
     cpuCount: medium.cpus,
     memoryMib: medium.memoryMib,
@@ -128,7 +146,9 @@ export function CreateVmDialog(props: { onClose: () => void }) {
         ? draft.isoFile?.name
         : source() === FROM_URL
           ? draft.isoUrl.split("/").pop()
-          : undefined);
+          : source() === FROM_CLOUD
+            ? draft.cloudFile?.name
+            : undefined);
     const base = (fromIso && nameFromIso(fromIso)) || "machine";
     return uniqueName(
       base,
@@ -157,23 +177,38 @@ export function CreateVmDialog(props: { onClose: () => void }) {
     return null;
   };
 
+  const cloud = () => source() === FROM_CLOUD;
+  const sshKeys = (text: string) =>
+    text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+
   /** The configuration the draft describes, with stand-ins for the disk and ISO still to be made. */
   const preview = createMemo((): VmConfig => ({
     ...newVmConfig("preview", name()),
     osType: draft.osType,
-    firmware: draft.firmware,
+    // (a cloud image boots through UEFI: BIOS is not there yet)
+    firmware: cloud() ? "uefi" : draft.firmware,
     cpu: { model: draft.cpuModel, features: [...draft.features], count: draft.cpuCount },
     memoryMib: draft.memoryMib,
     disks:
-      draft.diskMode === "new"
+      cloud() || draft.diskMode === "new"
         ? [PENDING_DISK]
         : draft.diskMode === "existing" && draft.diskImage
           ? [draft.diskImage]
           : [],
-    cdroms: [isoForConfig()],
+    cdroms: [cloud() ? null : isoForConfig()],
     nics: nics().map((nic) => ({ ...nic })),
     display: draft.display,
     kernelBoot: draft.kernelBoot === null ? null : { ...draft.kernelBoot },
+    cloudInit: cloud()
+      ? {
+          user: draft.user.trim(),
+          passwordHash: draft.password === "" ? null : "pending",
+          sshKeys: sshKeys(draft.sshKey),
+        }
+      : null,
     notes: draft.notes,
   }));
 
@@ -187,6 +222,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
     });
     if (source() === FROM_FILE && draft.isoFile === null) result.errors.unshift("Choose the ISO file to install from.");
     if (source() === FROM_URL && draft.isoUrl.trim() === "") result.errors.unshift("Enter the ISO's URL.");
+    if (cloud() && draft.cloudFile === null) result.errors.unshift("Choose the cloud image file.");
     const boot = draft.kernelBoot;
     if (boot?.kernel === FROM_DEVICE && draft.kernelFile === null) result.errors.push("Choose the kernel file.");
     if (boot?.initrd === FROM_DEVICE && draft.initrdFile === null) {
@@ -224,7 +260,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
           iso = (await store.importImage("iso", { file: chosen.isoFile }, reportCopy)).id;
         } else if (from === FROM_URL && chosen.isoUrl.trim() !== "") {
           iso = (await store.importImage("iso", { url: chosen.isoUrl.trim() }, reportCopy)).id;
-        } else if (from !== FROM_NOTHING && from !== FROM_FILE && from !== FROM_URL) {
+        } else if (from !== FROM_NOTHING && from !== FROM_FILE && from !== FROM_URL && from !== FROM_CLOUD) {
           iso = from;
         }
         let kernelBoot: KernelBoot | null = null;
@@ -244,14 +280,31 @@ export function CreateVmDialog(props: { onClose: () => void }) {
           };
         }
         const diskIds: string[] = [];
-        if (chosen.diskMode === "new") {
+        let cloudInit: VmConfig["cloudInit"] = null;
+        if (from === FROM_CLOUD && chosen.cloudFile !== null) {
+          // the cloud image becomes the machine's disk, as large as the size's disk (the guest grows its partition)
+          const image = await importDisk(
+            store,
+            WASM_URL,
+            chosen.cloudFile,
+            (done, total) => progress(done / total, `Disk: ${formatBytes(done)} of ${formatBytes(total)}`),
+            { name: `${machineName} disk`, growTo: chosen.diskSizeGib * GIB },
+          );
+          diskIds.push(image.id);
+          cloudInit = {
+            user: chosen.user.trim(),
+            passwordHash: chosen.password === "" ? null : await hashPassword(WASM_URL, chosen.password),
+            sshKeys: sshKeys(chosen.sshKey),
+          };
+        } else if (chosen.diskMode === "new") {
           diskIds.push((await createDisk(store, WASM_URL, `${machineName} disk`, chosen.diskSizeGib * GIB)).id);
+        } else if (chosen.diskMode === "existing" && chosen.diskImage) {
+          diskIds.push(chosen.diskImage);
         }
-        if (chosen.diskMode === "existing" && chosen.diskImage) diskIds.push(chosen.diskImage);
         const config: VmConfig = {
           ...newVmConfig(crypto.randomUUID(), machineName),
           osType: chosen.osType,
-          firmware: chosen.firmware,
+          firmware: from === FROM_CLOUD ? "uefi" : chosen.firmware,
           cpu: { model: chosen.cpuModel, features: chosen.features, count: chosen.cpuCount },
           memoryMib: chosen.memoryMib,
           disks: diskIds,
@@ -259,6 +312,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
           nics: cards,
           display: chosen.display,
           kernelBoot,
+          cloudInit,
           notes: chosen.notes,
         };
         await store.createVm(config);
@@ -302,8 +356,23 @@ export function CreateVmDialog(props: { onClose: () => void }) {
               </Show>
               <option value={FROM_FILE}>An ISO file on this device...</option>
               <option value={FROM_URL}>An ISO from a URL...</option>
+              <option value={FROM_CLOUD}>A cloud image file on this device...</option>
               <option value={FROM_NOTHING}>Nothing for now</option>
             </select>
+            <Show when={cloud()}>
+              <input
+                type="file"
+                accept=".qcow2,.img,.raw"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0] ?? null;
+                  setDraft((d) => void (d.cloudFile = file));
+                }}
+              />
+              <span class="hint">
+                An installed disk image (qcow2 or raw) such as Debian's or Ubuntu's cloud images. It becomes the
+                machine's disk; cloud-init makes the user below at the first boot.
+              </span>
+            </Show>
             <Show when={source() === FROM_FILE}>
               <input
                 type="file"
@@ -324,6 +393,39 @@ export function CreateVmDialog(props: { onClose: () => void }) {
               <span class="hint">Until the relay exists, the server must allow this page to read the file (CORS).</span>
             </Show>
           </label>
+
+          <Show when={cloud()}>
+            <fieldset class="field">
+              <legend>User</legend>
+              <label class="field">
+                <span>User name</span>
+                <input
+                  value={draft.user}
+                  autocomplete="off"
+                  onInput={(event) => setDraft((d) => void (d.user = event.currentTarget.value))}
+                />
+              </label>
+              <label class="field">
+                <span>Password</span>
+                <input
+                  type="password"
+                  value={draft.password}
+                  autocomplete="new-password"
+                  onInput={(event) => setDraft((d) => void (d.password = event.currentTarget.value))}
+                />
+                <span class="hint">For the console. Only a hash of it is kept.</span>
+              </label>
+              <label class="field">
+                <span>SSH public keys (optional)</span>
+                <textarea
+                  rows={2}
+                  value={draft.sshKey}
+                  placeholder="ssh-ed25519 AAAA... (one per line)"
+                  onInput={(event) => setDraft((d) => void (d.sshKey = event.currentTarget.value))}
+                />
+              </label>
+            </fieldset>
+          </Show>
 
           <label class="field">
             <span>Name</span>
@@ -386,8 +488,12 @@ export function CreateVmDialog(props: { onClose: () => void }) {
           </button>
           <Show when={!advanced()}>
             <p class="hint">
-              {draft.kernelBoot === null ? draft.firmware.toUpperCase() : "Linux kernel booted directly"},{" "}
-              {draft.cpuModel}, {nics().length} network {nics().length === 1 ? "card" : "cards"},{" "}
+              {cloud()
+                ? "UEFI, cloud-init"
+                : draft.kernelBoot === null
+                  ? draft.firmware.toUpperCase()
+                  : "Linux kernel booted directly"}
+              , {draft.cpuModel}, {nics().length} network {nics().length === 1 ? "card" : "cards"},{" "}
               {draft.display === "screen" ? "screen" : "terminal only"}.
             </p>
           </Show>
@@ -423,56 +529,79 @@ export function CreateVmDialog(props: { onClose: () => void }) {
                 memory.
               </span>
 
-              <fieldset class="field">
-                <legend>Disk</legend>
-                <label>
-                  <input
-                    type="radio"
-                    name="disk"
-                    checked={draft.diskMode === "new"}
-                    onChange={() => setDraft((d) => void (d.diskMode = "new"))}
-                  />
-                  New disk of
-                  <input
-                    type="number"
-                    class="inline"
-                    min={1}
-                    value={draft.diskSizeGib}
-                    onInput={sizeInput((d, value) => void (d.diskSizeGib = value))}
-                  />
-                  GiB
-                  <span class="hint">Takes space only as the guest writes to it.</span>
-                </label>
-                <label class={{ disabled: disks().length === 0 }}>
-                  <input
-                    type="radio"
-                    name="disk"
-                    checked={draft.diskMode === "existing"}
-                    disabled={disks().length === 0}
-                    onChange={() => setDraft((d) => void (d.diskMode = "existing"))}
-                  />
-                  An imported disk image
-                  <select
-                    disabled={draft.diskMode !== "existing"}
-                    value={draft.diskImage}
-                    onChange={(event) => setDraft((d) => void (d.diskImage = event.currentTarget.value))}
-                  >
-                    <option value="">Choose...</option>
-                    <For each={disks()} keyed={(disk) => disk.id}>
-                      {(disk) => <option value={disk().id}>{disk().name}</option>}
-                    </For>
-                  </select>
-                </label>
-                <label>
-                  <input
-                    type="radio"
-                    name="disk"
-                    checked={draft.diskMode === "none"}
-                    onChange={() => setDraft((d) => void (d.diskMode = "none"))}
-                  />
-                  No disk
-                </label>
-              </fieldset>
+              <Show
+                when={!cloud()}
+                fallback={
+                  <fieldset class="field">
+                    <legend>Disk</legend>
+                    <label>
+                      The cloud image, grown to
+                      <input
+                        type="number"
+                        class="inline"
+                        min={1}
+                        value={draft.diskSizeGib}
+                        onInput={sizeInput((d, value) => void (d.diskSizeGib = value))}
+                      />
+                      GiB
+                      <span class="hint">
+                        Takes space only as the guest writes to it. An image that is larger stays as large.
+                      </span>
+                    </label>
+                  </fieldset>
+                }
+              >
+                <fieldset class="field">
+                  <legend>Disk</legend>
+                  <label>
+                    <input
+                      type="radio"
+                      name="disk"
+                      checked={draft.diskMode === "new"}
+                      onChange={() => setDraft((d) => void (d.diskMode = "new"))}
+                    />
+                    New disk of
+                    <input
+                      type="number"
+                      class="inline"
+                      min={1}
+                      value={draft.diskSizeGib}
+                      onInput={sizeInput((d, value) => void (d.diskSizeGib = value))}
+                    />
+                    GiB
+                    <span class="hint">Takes space only as the guest writes to it.</span>
+                  </label>
+                  <label class={{ disabled: disks().length === 0 }}>
+                    <input
+                      type="radio"
+                      name="disk"
+                      checked={draft.diskMode === "existing"}
+                      disabled={disks().length === 0}
+                      onChange={() => setDraft((d) => void (d.diskMode = "existing"))}
+                    />
+                    An imported disk image
+                    <select
+                      disabled={draft.diskMode !== "existing"}
+                      value={draft.diskImage}
+                      onChange={(event) => setDraft((d) => void (d.diskImage = event.currentTarget.value))}
+                    >
+                      <option value="">Choose...</option>
+                      <For each={disks()} keyed={(disk) => disk.id}>
+                        {(disk) => <option value={disk().id}>{disk().name}</option>}
+                      </For>
+                    </select>
+                  </label>
+                  <label>
+                    <input
+                      type="radio"
+                      name="disk"
+                      checked={draft.diskMode === "none"}
+                      onChange={() => setDraft((d) => void (d.diskMode = "none"))}
+                    />
+                    No disk
+                  </label>
+                </fieldset>
+              </Show>
 
               <KernelBootFields
                 boot={draft.kernelBoot}
@@ -506,7 +635,8 @@ export function CreateVmDialog(props: { onClose: () => void }) {
                 <label class="field">
                   <span>Firmware</span>
                   <select
-                    value={draft.firmware}
+                    value={cloud() ? "uefi" : draft.firmware}
+                    disabled={cloud()}
                     onChange={(event) => setDraft((d) => void (d.firmware = event.currentTarget.value as Firmware))}
                   >
                     <option value="uefi">UEFI</option>

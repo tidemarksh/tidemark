@@ -12,6 +12,8 @@ export type ImageRequest = { id: number } & (
   | { op: "import"; path: string[]; file: File }
   /** make the image `size` bytes (never smaller) */
   | { op: "grow"; path: string[]; size: number }
+  /** a password's SHA-512 crypt hash, with this salt; replies the hash */
+  | { op: "hash"; password: string; salt: Uint8Array }
   /** replies the image's size */
   | { op: "open"; path: string[] }
   /** replies the bytes, or null when they are all zeros */
@@ -20,7 +22,7 @@ export type ImageRequest = { id: number } & (
 );
 
 export type ImageReply =
-  | { id: number; ok: true; value?: number | ArrayBuffer | null }
+  | { id: number; ok: true; value?: number | string | ArrayBuffer | null }
   | { id: number; ok: false; error: string }
   /** `total`: what the progress counts up to, when it is not the file's size */
   | { id: number; progress: number; total?: number };
@@ -145,7 +147,7 @@ function isZero(data: Uint8Array): boolean {
   return true;
 }
 
-async function handle(request: ImageRequest): Promise<number | ArrayBuffer | null | undefined> {
+async function handle(request: ImageRequest): Promise<number | string | ArrayBuffer | null | undefined> {
   switch (request.op) {
     case "load":
       await load(request.wasmUrl);
@@ -183,6 +185,16 @@ async function handle(request: ImageRequest): Promise<number | ArrayBuffer | nul
       x().tm_image_close();
       closeFiles();
       return undefined;
+    case "hash": {
+      const password = new TextEncoder().encode(request.password);
+      if (password.length + request.salt.length + 256 > CHUNK) throw new Error("the password is too long");
+      bytes(buffer, password.length).set(password);
+      bytes(buffer + password.length, request.salt.length).set(request.salt);
+      const out = buffer + password.length + request.salt.length;
+      const n = x().tm_password_hash(buffer, password.length, buffer + password.length, request.salt.length, out, 256);
+      if (n < 0) throw failed("the password cannot be hashed");
+      return new TextDecoder().decode(bytes(out, n).slice());
+    }
   }
 }
 

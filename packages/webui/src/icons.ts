@@ -36,6 +36,7 @@ export { default as SaveIcon } from "@lucide/solid/icons/save";
 export { default as ImportFileIcon } from "@lucide/solid/icons/file-up";
 export { default as ImportUrlIcon } from "@lucide/solid/icons/link";
 export { default as ExportIcon } from "@lucide/solid/icons/download";
+export { default as GrowIcon } from "@lucide/solid/icons/maximize-2";
 export { default as KeepIcon } from "@lucide/solid/icons/shield";
 
 // Dialogs

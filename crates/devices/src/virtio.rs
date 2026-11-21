@@ -11,9 +11,10 @@ use std::sync::Arc;
 use crate::{Disk, Msi, Signal};
 use tm_memory::PhysMem;
 
-/// where the BAR is placed (inside the PCI window of the DSDT host bridge)
+/// Where the first disk's BAR is placed before the firmware places it (inside the 32-bit PCI window): a kernel started
+/// directly finds the disks there. Disk k's is `BAR_SIZE` x k above.
 pub const BAR0_DEFAULT: u64 = 0xc000_0000;
-const BAR_SIZE: u64 = 0x8000;
+pub const BAR_SIZE: u64 = 0x8000;
 const COMMON: u64 = 0x0000;
 const ISR: u64 = 0x1000;
 const DEVCFG: u64 = 0x2000;
@@ -25,6 +26,7 @@ const QSIZE_MAX: u16 = 256;
 const NVEC: usize = 2;
 
 const F_SEG_MAX: u64 = 1 << 2;
+const F_RO: u64 = 1 << 5;
 const F_BLK_SIZE: u64 = 1 << 6;
 const F_FLUSH: u64 = 1 << 9;
 const F_DISCARD: u64 = 1 << 13;
@@ -79,6 +81,7 @@ impl Queue {
 pub struct VirtioBlk {
     cfg: [u8; 256],
     bar: u64,
+    read_only: bool,
     sectors: u64,
     dev_feat_sel: u32,
     drv_feat_sel: u32,
@@ -105,6 +108,8 @@ pub struct Request {
     data: Vec<(u64, u32, bool)>,
     /// where the status byte goes (0: the chain has no room for it)
     status_addr: u64,
+    /// the disk is read only: writes are refused
+    read_only: bool,
 }
 
 /// A request that was run: what the used ring is told.
@@ -123,8 +128,9 @@ fn put32(b: &mut [u8], o: usize, v: u32) {
 }
 
 impl VirtioBlk {
-    /// A disk of `disk_bytes`; `signal` is raised when the driver has requests for it.
-    pub fn new(disk_bytes: u64, signal: Arc<Signal>) -> VirtioBlk {
+    /// A disk of `disk_bytes`, its BAR at `bar` until the guest moves it, read only or not; `signal` is raised when
+    /// the driver has requests for it.
+    pub fn new(disk_bytes: u64, signal: Arc<Signal>, bar: u64, read_only: bool) -> VirtioBlk {
         let mut c = [0u8; 256];
         put16(&mut c, 0x00, 0x1af4);
         put16(&mut c, 0x02, 0x1042);
@@ -132,8 +138,8 @@ impl VirtioBlk {
         c[0x08] = 1; // revision
         c[0x0a] = 0x80; // subclass: other mass storage
         c[0x0b] = 0x01; // class: mass storage
-        put32(&mut c, 0x10, BAR0_DEFAULT as u32 | 0x4); // 64-bit memory BAR
-        put32(&mut c, 0x14, (BAR0_DEFAULT >> 32) as u32);
+        put32(&mut c, 0x10, bar as u32 | 0x4); // 64-bit memory BAR
+        put32(&mut c, 0x14, (bar >> 32) as u32);
         put16(&mut c, 0x2c, 0x1af4);
         put16(&mut c, 0x2e, 0x1100);
         c[0x34] = 0x40;
@@ -161,7 +167,8 @@ impl VirtioBlk {
         put32(&mut c, 0x8c, MSIX_PBA as u32);
         VirtioBlk {
             cfg: c,
-            bar: BAR0_DEFAULT,
+            bar,
+            read_only,
             sectors: disk_bytes / 512,
             dev_feat_sel: 0,
             drv_feat_sel: 0,
@@ -234,6 +241,15 @@ impl VirtioBlk {
             _ => {}
         }
     }
+    /// What the device offers: a read-only disk says so, and takes no discards or zeroing.
+    fn features(&self) -> u64 {
+        if self.read_only {
+            (FEATURES & !(F_DISCARD | F_WRITE_ZEROES)) | F_RO
+        } else {
+            FEATURES
+        }
+    }
+
     fn mem_enabled(&self) -> bool {
         self.cfg[4] & 2 != 0
     }
@@ -267,7 +283,7 @@ impl VirtioBlk {
             COMMON..=0x3f => {
                 let mut b = [0u8; 0x40];
                 let q = self.q;
-                let f = FEATURES;
+                let f = self.features();
                 put32(&mut b, 0x00, self.dev_feat_sel);
                 put32(
                     &mut b,
@@ -359,7 +375,7 @@ impl VirtioBlk {
                     let mut s = s;
                     // features must be a subset of what is offered and include VERSION_1
                     if s & 8 != 0
-                        && (self.drv_features & !FEATURES != 0
+                        && (self.drv_features & !self.features() != 0
                             || self.drv_features & F_VERSION_1 == 0)
                     {
                         s &= !8;
@@ -568,6 +584,7 @@ impl VirtioBlk {
             sector: u64::from_le_bytes(hdr[8..16].try_into().unwrap()),
             data,
             status_addr,
+            read_only: self.read_only,
         }
     }
 }
@@ -586,6 +603,9 @@ pub fn execute(req: &Request, mmu: &PhysMem, disk: &mut dyn Disk) -> (Done, Opti
     let status = if got_header(req) {
         let mut run = || -> io::Result<u8> {
             let mut off = req.sector * 512;
+            if req.read_only && matches!(req.kind, T_OUT | T_DISCARD | T_WRITE_ZEROES) {
+                return Ok(S_IOERR);
+            }
             match req.kind {
                 T_IN => {
                     for &(a, l, device_writes) in &req.data {
@@ -698,7 +718,7 @@ mod tests {
     #[test]
     fn a_driver_that_keeps_the_queue_size() {
         let mem = PhysMem::flat(1 << 20);
-        let mut d = VirtioBlk::new(1 << 20, Arc::new(Signal::default()));
+        let mut d = VirtioBlk::new(1 << 20, Arc::new(Signal::default()), BAR0_DEFAULT, false);
         d.cfg_write(0x10, 4, 0xc000_0000);
         d.cfg_write(0x04, 2, 0x06);
         let bar = d.bar;

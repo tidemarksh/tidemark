@@ -28,10 +28,11 @@ const INITIAL_PAGES = 1024;
 
 scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   const start = event.data;
-  // the files thread holds the disk image (storage 0) and the firmware's variable store (storage 1)
+  // the files thread holds the disk images (storage 0, 1, ...) and the firmware's variable store (the storage after
+  // them)
   const files: SyncAccessHandle[] = [];
   if (start.role === "disk") {
-    for (const [k, file] of [start.disk, start.vars].entries()) {
+    for (const [k, file] of [...start.disks, start.vars].entries()) {
       if (file === null) continue;
       try {
         files[k] = await openSyncHandle(file.path);
@@ -165,7 +166,11 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   };
   const cmdline = new TextEncoder().encode(first.cmdline);
   const id = new TextEncoder().encode(first.id);
-  const [f, v, k, i, c, n] = [
+  const sizes = new Uint8Array(new Float64Array(first.disks.map((disk) => disk.bytes)).buffer);
+  const seed = packSeed(first.seed);
+  const [d, s, f, v, k, i, c, n] = [
+    place(sizes),
+    place(seed),
     place(first.firmware),
     place(first.firmwareVars),
     place(first.kernel),
@@ -176,7 +181,10 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   const booted = x.tm_boot(
     first.cpus,
     first.ramMib,
-    first.disk?.bytes ?? 0,
+    d,
+    first.disks.length,
+    s,
+    seed.length,
     f,
     first.firmware.length,
     v,
@@ -197,7 +205,8 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   // room for the other processors' threads, the device thread and the disk thread
   const [tlsSize, tlsAlign] = [x.__tls_size.value as number, Math.max(x.__tls_align.value as number, 16)];
   const rooms: ThreadRoom[] = [];
-  for (let n = 0; n < first.cpus + (first.disk === null && first.vars === null ? 0 : 1); n++) {
+  const filesThread = first.disks.length > 0 || first.vars !== null || first.seed.length > 0;
+  for (let n = 0; n < first.cpus + (filesThread ? 1 : 0); n++) {
     const stack = x.tm_alloc(STACK_BYTES) >>> 0;
     const raw = x.tm_alloc(tlsSize + tlsAlign) >>> 0;
     rooms.push({ stackTop: stack + STACK_BYTES, tls: (raw + tlsAlign - 1) & ~(tlsAlign - 1) });
@@ -206,3 +215,21 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   x.tm_run_cpu(0);
   post({ type: "ended", code: x.tm_end() });
 };
+
+/** The cloud-init seed's files as `tm_boot` takes them: each its name's length and name, its length and bytes. */
+function packSeed(files: { name: string; data: string }[]): Uint8Array {
+  const parts: Uint8Array[] = [];
+  const length = (n: number) => new Uint8Array(new Uint32Array([n]).buffer);
+  for (const file of files) {
+    const name = new TextEncoder().encode(file.name);
+    const data = new TextEncoder().encode(file.data);
+    parts.push(length(name.length), name, length(data.length), data);
+  }
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}

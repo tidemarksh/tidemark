@@ -1,5 +1,6 @@
-//! The VM on the terminal, for development: `tm-run --firmware OVMF_CODE.fd --vars OVMF_VARS.fd [--disk x.qcow2]`
-//! or `tm-run --kernel bzImage [--initrd x] [--append "..."] [--disk x.qcow2]`.
+//! The VM on the terminal, for development: `tm-run --firmware OVMF_CODE.fd --vars OVMF_VARS.fd [--disk x.qcow2]...
+//! [--seed dir]` or `tm-run --kernel bzImage [--initrd x] [--append "..."] [--disk x.qcow2]...`. `--seed` makes a
+//! cloud-init seed disk of the files in a directory (`meta-data`, `user-data`).
 //!
 //! The processors are interpreted one instruction at a time by the reference (`tm_isa_x86_64::step`): slow, but
 //! independent of any engine, so that the machine and the firmware can be checked on their own. The serial console
@@ -18,7 +19,7 @@ use tm_isa_x86_64::WalkMem;
 use tm_isa_x86_64::arch::{Activity, ArchState, rflags};
 use tm_isa_x86_64::step::{Step, deliver_interrupt, step};
 use tm_memory::PhysMem;
-use tm_platform_pc::{Firmware, Host, Layout, Pc, boot};
+use tm_platform_pc::{DiskSpec, Firmware, Host, Layout, Pc, boot};
 use tm_vmm::End;
 use tm_vmm::smp::Smp;
 
@@ -202,7 +203,8 @@ struct Args {
     kernel: Option<String>,
     initrd: Option<String>,
     append: String,
-    disk: Option<String>,
+    disks: Vec<String>,
+    seed: Option<String>,
     mem_mib: u64,
     cpus: usize,
     seconds: u64,
@@ -215,7 +217,8 @@ fn args() -> Args {
         kernel: None,
         initrd: None,
         append: "console=ttyS0".into(),
-        disk: None,
+        disks: Vec::new(),
+        seed: None,
         mem_mib: 1024,
         cpus: 1,
         seconds: 0,
@@ -229,7 +232,8 @@ fn args() -> Args {
             "--kernel" => a.kernel = Some(v()),
             "--initrd" => a.initrd = Some(v()),
             "--append" => a.append = v(),
-            "--disk" => a.disk = Some(v()),
+            "--disk" => a.disks.push(v()),
+            "--seed" => a.seed = Some(v()),
             "--mem" => a.mem_mib = v().parse().expect("--mem MiB"),
             "--cpus" => a.cpus = v().parse().expect("--cpus N"),
             "--seconds" => a.seconds = v().parse().expect("--seconds N"),
@@ -260,15 +264,51 @@ fn main() {
         input: Mutex::new(rx),
     });
     let signal = Arc::new(Signal::default());
-    let disk_file = a.disk.as_ref().map(|p| {
-        let f = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(p)
-            .unwrap_or_else(|e| panic!("{p}: {e}"));
-        Qcow2::open(f).unwrap_or_else(|e| panic!("{p}: {e}"))
+    let mut images: Vec<Qcow2<std::fs::File>> = a
+        .disks
+        .iter()
+        .map(|p| {
+            let f = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(p)
+                .unwrap_or_else(|e| panic!("{p}: {e}"));
+            Qcow2::open(f).unwrap_or_else(|e| panic!("{p}: {e}"))
+        })
+        .collect();
+    let seed = a.seed.as_ref().map(|dir| {
+        let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("{dir}: {e}"))
+            .map(|e| {
+                let e = e.unwrap();
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        files.sort();
+        let list: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(n, d)| (n.as_str(), d.as_slice()))
+            .collect();
+        tm_devices::ReadOnlyDisk(
+            tm_devices::fat::volume("cidata", &list).expect("the seed files fit"),
+        )
     });
-    let disk = disk_file.as_ref().map(|q| (q.size(), signal.clone()));
+    let mut specs: Vec<DiskSpec> = images
+        .iter()
+        .map(|q| DiskSpec {
+            bytes: q.size(),
+            read_only: false,
+        })
+        .collect();
+    if let Some(s) = &seed {
+        specs.push(DiskSpec {
+            bytes: s.0.len() as u64,
+            read_only: true,
+        });
+    }
     let firmware = (!code.is_empty()).then(|| {
         mem.write(layout.code_base(), &code)
             .expect("place the firmware");
@@ -277,7 +317,16 @@ fn main() {
     let direct = firmware.is_none();
     // (a fixed UUID: the terminal's machine is always the same one)
     let uuid = tm_platform_pc::smbios::uuid_of("tm-run");
-    let pc = Pc::new(host, mem.clone(), layout, a.cpus, uuid, disk, firmware);
+    let pc = Pc::new(
+        host,
+        mem.clone(),
+        layout,
+        a.cpus,
+        uuid,
+        &specs,
+        signal.clone(),
+        firmware,
+    );
     let first = if direct {
         let kernel = read(a.kernel.as_deref().expect("--firmware or --kernel"));
         let initrd = a.initrd.as_deref().map(read).unwrap_or_default();
@@ -330,10 +379,19 @@ fn main() {
                 }
             });
         }
-        if let Some(mut q) = disk_file {
+        if !specs.is_empty() {
             let (smp, mem, signal) = (smp.clone(), mem.clone(), signal.clone());
+            let mut seed = seed;
+            let images = &mut images;
             s.spawn(move || {
-                let r = tm_vmm::disk::serve(&smp, &mem, Some(&mut q), None, &signal, |e| {
+                let mut disks: Vec<&mut dyn tm_devices::Disk> = images
+                    .iter_mut()
+                    .map(|q| q as &mut dyn tm_devices::Disk)
+                    .collect();
+                if let Some(s) = seed.as_mut() {
+                    disks.push(s);
+                }
+                let r = tm_vmm::disk::serve(&smp, &mem, disks, None, &signal, |e| {
                     eprintln!("[disk] {e}")
                 });
                 if let Err(e) = r {

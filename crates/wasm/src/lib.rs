@@ -16,7 +16,7 @@ use tm_devices::qcow2::Qcow2;
 use tm_engine::FnEngine;
 use tm_engine::host::CodeHost;
 use tm_engine_api::{ArchState, Engine, PhysMem, VcpuId};
-use tm_platform_pc::{Firmware, Host, Layout, Pc, boot};
+use tm_platform_pc::{DiskSpec, Firmware, Host, Layout, Pc, boot};
 use tm_vmm::End;
 use tm_vmm::smp::Smp;
 
@@ -173,8 +173,11 @@ struct Vm {
     smp: Smp,
     /// the state the first processor starts in (taken by its thread)
     first: Mutex<Option<ArchState>>,
-    /// the disk: its size, and the signal its device raises when the guest has requests
-    disk: Option<(u64, std::sync::Arc<Signal>)>,
+    /// the disk images' sizes (storage 0, 1, ...), the cloud-init seed's volume (the last disk, held in memory), and
+    /// the signal their devices raise when the guest has requests
+    disks: Vec<u64>,
+    seed: Option<Vec<u8>>,
+    signal: std::sync::Arc<Signal>,
     /// the machine runs the firmware, whose variable store the files thread keeps
     firmware: bool,
 }
@@ -201,9 +204,11 @@ const ARENA: u64 = 512 << 20;
 /// smaller than 2 GiB there.
 const MAX_RAM_MIB: u32 = 2047;
 
-/// Build the machine `id` (its UUID comes from it) with `cpus` processors, `ram_mib` MiB of RAM and (if
-/// `disk_bytes` > 0) a disk of that size (served by `tm_run_disk`). With firmware (`code_len` > 0: its code and its variable store, the files thread keeps
-/// the store) the first processor starts at the reset vector; without, a Linux kernel is loaded and started directly.
+/// Build the machine `id` (its UUID comes from it) with `cpus` processors, `ram_mib` MiB of RAM and the disks whose
+/// sizes are the `disks_len` numbers at `disks` (served by `tm_run_disk`), and, if `seed_len` > 0, a cloud-init seed
+/// disk with the files packed at `seed` (each: its name's length and its name, its length and its bytes; lengths are
+/// 32-bit little-endian). With firmware (`code_len` > 0: its code and its variable store, the files thread keeps the
+/// store) the first processor starts at the reset vector; without, a Linux kernel is loaded and started directly.
 /// Returns 0, or -1 with the reason logged.
 ///
 /// # Safety
@@ -212,7 +217,10 @@ const MAX_RAM_MIB: u32 = 2047;
 pub unsafe extern "C" fn tm_boot(
     cpus: u32,
     ram_mib: u32,
-    disk_bytes: f64,
+    disks: *const u8,
+    disks_len: usize,
+    seed: *const u8,
+    seed_len: usize,
     code: *const u8,
     code_len: usize,
     vars: *const u8,
@@ -246,8 +254,36 @@ pub unsafe extern "C" fn tm_boot(
         let ram = (ram_mib as u64) << 20;
         let cpus = cpus.max(1) as usize;
         let layout = Layout::new(ram, code.len() as u64, vars.len() as u64);
-        let disk =
-            (disk_bytes > 0.0).then(|| (disk_bytes as u64, std::sync::Arc::new(Signal::default())));
+        // (8 bytes each, little-endian; the host's buffer need not be aligned)
+        let images: Vec<u64> = std::slice::from_raw_parts(disks, disks_len * 8)
+            .chunks_exact(8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()) as u64)
+            .collect();
+        let seed = if seed_len == 0 {
+            None
+        } else {
+            match seed_volume(std::slice::from_raw_parts(seed, seed_len)) {
+                Some(v) => Some(v),
+                None => {
+                    log("boot: the cloud-init settings do not fit their disk");
+                    return -1;
+                }
+            }
+        };
+        let mut specs: Vec<DiskSpec> = images
+            .iter()
+            .map(|&bytes| DiskSpec {
+                bytes,
+                read_only: false,
+            })
+            .collect();
+        if let Some(v) = &seed {
+            specs.push(DiskSpec {
+                bytes: v.len() as u64,
+                read_only: true,
+            });
+        }
+        let signal = std::sync::Arc::new(Signal::default());
         let engine = FnEngine::new(
             Box::new(|ram| {
                 // the engine's own data first: low addresses, which the compiler of translated code folds into its
@@ -286,7 +322,8 @@ pub unsafe extern "C" fn tm_boot(
                 layout,
                 cpus,
                 uuid,
-                disk.clone(),
+                &specs,
+                signal.clone(),
                 Some(fw),
             );
             log(&format!(
@@ -301,7 +338,8 @@ pub unsafe extern "C" fn tm_boot(
                 layout,
                 cpus,
                 uuid,
-                disk.clone(),
+                &specs,
+                signal.clone(),
                 None,
             );
             let (state, info) = match boot::load_linux(
@@ -332,7 +370,9 @@ pub unsafe extern "C" fn tm_boot(
                 mem,
                 smp,
                 first: Mutex::new(Some(state)),
-                disk,
+                disks: images,
+                seed,
+                signal,
                 firmware,
             })
             .is_err()
@@ -365,9 +405,31 @@ pub extern "C" fn tm_run_cpu(k: u32) {
     }
 }
 
-/// Hold the machine's files on the calling thread until the machine stops, then flush them: the disk image is
-/// storage 0 (the `host_storage_*` imports), the firmware's variable store storage 1. Returns 0; -1 if a file could
-/// not be used (the machine is then stopped, the reason logged).
+/// The cloud-init seed's volume from the packed files (see `tm_boot`).
+fn seed_volume(packed: &[u8]) -> Option<Vec<u8>> {
+    let mut files: Vec<(String, &[u8])> = Vec::new();
+    let mut at = 0usize;
+    let mut take = |n: usize| -> Option<&[u8]> {
+        let piece = packed.get(at..at + n)?;
+        at += n;
+        Some(piece)
+    };
+    loop {
+        let Some(len) = take(4) else { break };
+        let name =
+            String::from_utf8(take(u32::from_le_bytes(len.try_into().ok()?) as usize)?.to_vec())
+                .ok()?;
+        let len = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+        files.push((name, take(len)?));
+    }
+    let list: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (n.as_str(), *d)).collect();
+    tm_devices::fat::volume("cidata", &list)
+}
+
+/// Hold the machine's files on the calling thread until the machine stops, then flush them: the disk images are
+/// storage 0, 1, ... (the `host_storage_*` imports), the firmware's variable store the storage after them; the
+/// cloud-init seed is in memory. Returns 0; -1 if a file could not be used (the machine is then stopped, the reason
+/// logged).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_run_disk() -> i32 {
     let v = vm();
@@ -376,29 +438,37 @@ pub extern "C" fn tm_run_disk() -> i32 {
         v.smp.finish(End::Disk { what });
         -1
     };
-    let mut image = match &v.disk {
-        None => None,
-        Some((bytes, _)) => match Qcow2::open(storage::HostStorage(0)) {
-            Ok(image) if image.size() == *bytes => Some(image),
+    let mut images = Vec::new();
+    for (k, &bytes) in v.disks.iter().enumerate() {
+        match Qcow2::open(storage::HostStorage(k as u32)) {
+            Ok(image) if image.size() == bytes => images.push(image),
             Ok(image) => {
                 return fail(format!(
-                    "the image holds {} bytes, the machine was built for {bytes}",
+                    "disk {k} holds {} bytes, the machine was built for {bytes}",
                     image.size()
                 ));
             }
-            Err(e) => return fail(e.to_string()),
-        },
-    };
-    let mut vars = v.firmware.then_some(storage::HostStorage(1));
-    let idle = Signal::default();
-    let signal = v.disk.as_ref().map_or(&idle, |(_, s)| s.as_ref());
+            Err(e) => return fail(format!("disk {k}: {e}")),
+        }
+    }
+    let mut seed = v.seed.clone().map(tm_devices::ReadOnlyDisk);
+    let mut disks: Vec<&mut dyn tm_devices::Disk> = images
+        .iter_mut()
+        .map(|i| i as &mut dyn tm_devices::Disk)
+        .collect();
+    if let Some(s) = seed.as_mut() {
+        disks.push(s);
+    }
+    let mut vars = v
+        .firmware
+        .then_some(storage::HostStorage(v.disks.len() as u32));
     let served = tm_vmm::disk::serve(
         &v.smp,
         &v.mem,
-        image.as_mut().map(|i| i as &mut dyn tm_devices::Disk),
+        disks,
         vars.as_mut()
             .map(|s| s as &mut dyn tm_devices::qcow2::Storage),
-        signal,
+        &v.signal,
         |e| log(&format!("disk: {e}")),
     );
     match served {

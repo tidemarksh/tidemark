@@ -1,9 +1,16 @@
 import { For, Loading, Show, createMemo, createSignal, useContext } from "solid-js";
-import { type ImageKind, type ImageSummary, type RawTarget, exportDiskRaw, importDisk } from "@tidemarksh/runtime";
+import {
+  type ImageKind,
+  type ImageSummary,
+  type RawTarget,
+  exportDiskRaw,
+  growDisk,
+  importDisk,
+} from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
-import { formatBytes, formatDate } from "../format.ts";
-import { DeleteIcon, ExportIcon, ImportFileIcon, ImportUrlIcon } from "../icons.ts";
+import { GIB, formatBytes, formatDate } from "../format.ts";
+import { DeleteIcon, ExportIcon, GrowIcon, ImportFileIcon, ImportUrlIcon } from "../icons.ts";
 import { WASM_URL } from "../wasm.ts";
 
 /** Files dropped on the page become ISOs by their extension and disk images otherwise. */
@@ -111,6 +118,25 @@ export function StoragePage() {
       .catch(() => {});
   };
 
+  /** A disk is made larger, never smaller (`design/cloudimage-ja.md` 3.2); the guest grows its partition itself. */
+  const grow = async (image: ImageSummary) => {
+    const now = image.sizeBytes / GIB;
+    const answer = window.prompt(
+      `Grow "${image.name}" to how many GiB? It has ${now.toFixed(1)} GiB.`,
+      `${Math.ceil(now * 2)}`,
+    );
+    if (answer === null) return;
+    const gib = Number(answer);
+    if (!Number.isFinite(gib) || gib * GIB <= image.sizeBytes) {
+      window.alert("A disk can only grow: give a size larger than it has now.");
+      return;
+    }
+    await app
+      .runTask(`Grow ${image.name}`, () => growDisk(app.store, WASM_URL, image.id, Math.round(gib * GIB)))
+      .catch(() => {});
+    app.reload();
+  };
+
   const filePicker = (kind: ImageKind, label: string) => (
     <label class="button">
       <ImportFileIcon />
@@ -184,6 +210,15 @@ export function StoragePage() {
                   >
                     <ExportIcon />
                     Export raw
+                  </button>
+                  <button
+                    type="button"
+                    disabled={inUse(image())}
+                    title={inUse(image()) ? "A running machine uses it" : "Make the disk larger"}
+                    onClick={() => void grow(image())}
+                  >
+                    <GrowIcon />
+                    Grow
                   </button>
                 </Show>
                 <button

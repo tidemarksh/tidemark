@@ -16,3 +16,5 @@ tm-platform-pc = { path = "../platform/pc" }
 tm-devices = { path = "../devices" }
 tm-memory = { path = "../memory" }
 tm-vmm = { path = "../vmm" }
+# the cloud-init user's password, hashed in the page (design/cloudimage-ja.md 3.4)
+sha-crypt = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }

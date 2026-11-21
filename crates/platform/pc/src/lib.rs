@@ -16,4 +16,4 @@ pub mod q35;
 pub mod smbios;
 
 pub use layout::Layout;
-pub use pc::{Firmware, Host, Pc, PowerRequest};
+pub use pc::{DiskSpec, Firmware, Host, Pc, PowerRequest};

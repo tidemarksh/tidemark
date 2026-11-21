@@ -25,6 +25,7 @@ import {
 } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
+import { CloudInitFields, NEW_CLOUD_INIT } from "../components/CloudInitFields.tsx";
 import { KernelBootFields, NEW_KERNEL_BOOT } from "../components/KernelBootFields.tsx";
 import { NicEditor } from "../components/NicEditor.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
@@ -390,6 +391,11 @@ function Options(props: { vm: VmSummary }) {
             bootFiles={app.images().filter((image) => image.kind === "boot")}
             onToggle={(on) => editor.change((d) => void (d.kernelBoot = on ? { ...NEW_KERNEL_BOOT } : null))}
             onEdit={(change) => editor.change((d) => void Object.assign(d.kernelBoot!, change))}
+          />
+          <CloudInitFields
+            value={editor.draft.cloudInit}
+            onToggle={(on) => editor.change((d) => void (d.cloudInit = on ? structuredClone(NEW_CLOUD_INIT) : null))}
+            onEdit={(change) => editor.change((d) => void Object.assign(d.cloudInit!, change))}
           />
           <label class="field">
             <span>Notes</span>

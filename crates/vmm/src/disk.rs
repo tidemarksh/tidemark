@@ -17,12 +17,13 @@ use crate::smp::Smp;
 /// is looked at this often).
 const IDLE: Duration = Duration::from_millis(50);
 
-/// Serve the disk and keep the variable store until the machine stops; then flush both. `on_error` hears the errors
-/// of the files (the guest sees an I/O error for a disk request); the returned error is the final flushes'.
+/// Serve the disks (in the order of the machine's devices) and keep the variable store until the machine stops; then
+/// flush them. `on_error` hears the errors of the files (the guest sees an I/O error for a disk request); the returned
+/// error is the final flushes'.
 pub fn serve(
     smp: &Smp,
     mem: &PhysMem,
-    mut disk: Option<&mut dyn Disk>,
+    mut disks: Vec<&mut dyn Disk>,
     mut vars: Option<&mut dyn Storage>,
     signal: &Signal,
     mut on_error: impl FnMut(&io::Error),
@@ -34,31 +35,33 @@ pub fn serve(
         {
             on_error(&e);
         }
-        let requests = match &disk {
-            Some(_) => smp.with_machine(|pc| {
-                pc.blk
-                    .as_mut()
-                    .map(|b| b.take_requests(mem))
-                    .unwrap_or_default()
-            }),
-            None => Vec::new(),
-        };
-        if requests.is_empty() {
+        let requests: Vec<Vec<virtio::Request>> = smp.with_machine(|pc| {
+            pc.blk
+                .iter_mut()
+                .take(disks.len())
+                .map(|b| b.take_requests(mem))
+                .collect()
+        });
+        if requests.iter().all(|r| r.is_empty()) {
             if stopping {
                 break;
             }
             signal.wait(IDLE);
             continue;
         }
-        let d = disk.as_deref_mut().expect("requests come from a disk");
-        let done: Vec<Done> = requests
+        let done: Vec<Vec<Done>> = requests
             .iter()
-            .map(|r| {
-                let (done, failure) = virtio::execute(r, mem, d);
-                if let Some(e) = failure {
-                    on_error(&e);
-                }
-                done
+            .zip(disks.iter_mut())
+            .map(|(rs, d)| {
+                rs.iter()
+                    .map(|r| {
+                        let (done, failure) = virtio::execute(r, mem, *d);
+                        if let Some(e) = failure {
+                            on_error(&e);
+                        }
+                        done
+                    })
+                    .collect()
             })
             .collect();
         smp.with_machine(|pc| {
@@ -68,8 +71,10 @@ pub fn serve(
                 mem: pc_mem,
                 ..
             } = pc;
-            if let Some(b) = blk {
-                b.complete(pc_mem, &done, lapic);
+            for (b, done) in blk.iter_mut().zip(&done) {
+                if !done.is_empty() {
+                    b.complete(pc_mem, done, lapic);
+                }
             }
         });
     }
@@ -77,7 +82,7 @@ pub fn serve(
     if let Some(v) = vars {
         result = save_vars(smp, v);
     }
-    if let Some(d) = disk {
+    for d in disks {
         result = result.and(d.flush());
     }
     result

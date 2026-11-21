@@ -5,7 +5,7 @@
 // (crates/machine), which builds a machine from it; this TypeScript shape is the first version of it.
 
 /** Version of the saved shape. Bump it when the shape changes, and migrate old saves when reading them. */
-export const VM_CONFIG_VERSION = 4;
+export const VM_CONFIG_VERSION = 5;
 
 /** The CPU models a machine can present: the x86-64 microarchitecture levels. */
 export const CPU_MODELS = ["x86-64-v1", "x86-64-v2", "x86-64-v3", "x86-64-v4"] as const;
@@ -36,6 +36,17 @@ export interface KernelBoot {
   cmdline: string;
 }
 
+/**
+ * What cloud-init is given at the first boot (`design/cloudimage-ja.md` 3.4): one user, with a password (kept only as
+ * its SHA-512 crypt hash) and SSH public keys.
+ */
+export interface CloudInit {
+  user: string;
+  /** null: no password (the user logs in with a key) */
+  passwordHash: string | null;
+  sshKeys: string[];
+}
+
 export interface VmConfig {
   version: typeof VM_CONFIG_VERSION;
   id: string;
@@ -53,6 +64,8 @@ export interface VmConfig {
   display: DisplayMode;
   /** null: boot through the firmware. */
   kernelBoot: KernelBoot | null;
+  /** null: no cloud-init seed disk. */
+  cloudInit: CloudInit | null;
   notes: string;
 }
 
@@ -87,6 +100,7 @@ export function newVmConfig(id: string, name: string): VmConfig {
     nics: [],
     display: "screen",
     kernelBoot: null,
+    cloudInit: null,
     notes: "",
   };
 }
@@ -142,6 +156,15 @@ export function validateVmConfig(config: VmConfig, context: ValidationContext): 
     errors.push("The machine has nothing to boot: attach a disk or an ISO, or boot a kernel directly.");
   }
   if (config.kernelBoot !== null && config.kernelBoot.kernel === "") errors.push("Choose the kernel to boot.");
+  if (config.cloudInit !== null) {
+    const { user, passwordHash, sshKeys } = config.cloudInit;
+    if (!USER_PATTERN.test(user)) {
+      errors.push("The user name must start with a lowercase letter and have only lowercase letters, digits, - and _.");
+    }
+    if (passwordHash === null && sshKeys.length === 0) {
+      errors.push("Give the user a password or an SSH key: without either, nobody can log in.");
+    }
+  }
   if (hasIso && memory < INSTALLER_MEMORY_MIB) {
     warnings.push(`Installers often need ${INSTALLER_MEMORY_MIB} MiB of memory or more to start.`);
   }
@@ -165,6 +188,8 @@ export function validateVmConfig(config: VmConfig, context: ValidationContext): 
 }
 
 const MAC_PATTERN = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
+/** A user name Debian and Ubuntu accept (`adduser`'s default rule), at most 32 characters. */
+const USER_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 
 function isMac(mac: string): boolean {
   // Unicast: the lowest bit of the first byte is clear.
@@ -185,15 +210,18 @@ export function newMac(taken: string[]): string {
   }
 }
 
+/** The shape saved by version 4, before cloud-init. */
+type VmConfigV4 = Omit<VmConfig, "version" | "cloudInit"> & { version: 4 };
+
 /** The shape saved by version 3, whose kernel boot read the kernel and initrd from URLs, and which had disks from URLs. */
-type VmConfigV3 = Omit<VmConfig, "version" | "kernelBoot"> & {
+type VmConfigV3 = Omit<VmConfigV4, "version" | "kernelBoot"> & {
   version: 3;
   diskUrls: string[];
   kernelBoot: { kernel: string; initrd: string; cmdline: string } | null;
 };
 
 /** The shape saved by version 2, before kernel boot. */
-type VmConfigV2 = Omit<VmConfig, "version" | "kernelBoot"> & { version: 2 };
+type VmConfigV2 = Omit<VmConfigV4, "version" | "kernelBoot"> & { version: 2 };
 
 /** The shape saved by version 1, which had one network setting instead of cards. */
 type VmConfigV1 = Omit<VmConfigV2, "version" | "nics"> & { version: 1; network: "none" | "local" | "relay" };
@@ -202,24 +230,69 @@ type VmConfigV1 = Omit<VmConfigV2, "version" | "nics"> & { version: 1; network: 
  * A saved configuration in the current shape. Version 1 had a single network setting ("none", "local" or "relay"):
  * a machine that had a network gets one card on `defaultNetwork`. Version 2 had no kernel boot. Version 3 booted
  * kernels and attached disks from URLs, which no longer exist: such a machine boots through the firmware again, and
- * its kernel and initrd are chosen anew among the boot files.
+ * its kernel and initrd are chosen anew among the boot files. Version 4 had no cloud-init.
  */
 export function migrateVmConfig(
-  saved: VmConfig | VmConfigV3 | VmConfigV2 | VmConfigV1,
+  saved: VmConfig | VmConfigV4 | VmConfigV3 | VmConfigV2 | VmConfigV1,
   defaultNetwork: string,
   takenMacs: string[],
 ): VmConfig {
   if (saved.version === VM_CONFIG_VERSION) return saved;
+  const v4 = toV4(saved, defaultNetwork, takenMacs);
+  return { ...v4, version: VM_CONFIG_VERSION, cloudInit: null };
+}
+
+function toV4(
+  saved: VmConfigV4 | VmConfigV3 | VmConfigV2 | VmConfigV1,
+  defaultNetwork: string,
+  takenMacs: string[],
+): VmConfigV4 {
+  if (saved.version === 4) return saved;
   if (saved.version === 3) {
     const { diskUrls: _urls, kernelBoot: _boot, ...rest } = saved;
-    return { ...rest, version: VM_CONFIG_VERSION, kernelBoot: null };
+    return { ...rest, version: 4, kernelBoot: null };
   }
-  if (saved.version === 2) return { ...saved, version: VM_CONFIG_VERSION, kernelBoot: null };
+  if (saved.version === 2) return { ...saved, version: 4, kernelBoot: null };
   const { network, ...rest } = saved;
   return {
     ...rest,
-    version: VM_CONFIG_VERSION,
+    version: 4,
     nics: network === "none" ? [] : [{ network: defaultNetwork, mac: newMac(takenMacs) }],
     kernelBoot: null,
   };
+}
+
+/**
+ * The files of the cloud-init seed disk ("NoCloud", `design/cloudimage-ja.md` 3.4): `meta-data` names the machine
+ * (its id is the instance id, so cloud-init sets the machine up once), `user-data` makes the user.
+ */
+export function cloudInitFiles(config: VmConfig): { name: string; data: string }[] {
+  const ci = config.cloudInit;
+  if (ci === null) return [];
+  const quote = (text: string) => JSON.stringify(text);
+  const hostname =
+    config.name
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "machine";
+  const meta = `instance-id: ${quote(config.id)}\nlocal-hostname: ${quote(hostname)}\n`;
+  const lines = [
+    "#cloud-config",
+    "users:",
+    `  - name: ${quote(ci.user)}`,
+    "    shell: /bin/bash",
+    // (sudo through its own rule, not a group: group names differ between distributions)
+    '    sudo: "ALL=(ALL) NOPASSWD:ALL"',
+    `    lock_passwd: ${ci.passwordHash === null}`,
+  ];
+  if (ci.passwordHash !== null) lines.push(`    hashed_passwd: ${quote(ci.passwordHash)}`);
+  if (ci.sshKeys.length > 0) {
+    lines.push("    ssh_authorized_keys:");
+    for (const key of ci.sshKeys) lines.push(`      - ${quote(key)}`);
+  }
+  lines.push("ssh_pwauth: false", "");
+  return [
+    { name: "meta-data", data: meta },
+    { name: "user-data", data: lines.join("\n") },
+  ];
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { migrateVmConfig, newMac, newVmConfig, validateVmConfig } from "./config.ts";
+import { cloudInitFiles, migrateVmConfig, newMac, newVmConfig, validateVmConfig } from "./config.ts";
 
 function bootable() {
   return { ...newVmConfig("id-1", "debian"), cdroms: ["iso-1"] };
@@ -70,10 +70,11 @@ describe("newMac", () => {
 
 describe("migrateVmConfig", () => {
   it("gives a version 1 machine with a network one card on the default network", () => {
-    const { nics: _nics, kernelBoot: _boot, ...rest } = newVmConfig("vm-1", "old");
+    const { nics: _nics, kernelBoot: _boot, cloudInit: _ci, ...rest } = newVmConfig("vm-1", "old");
     const local = migrateVmConfig({ ...rest, version: 1, network: "local" }, "net-default", []);
-    expect(local.version).toBe(4);
+    expect(local.version).toBe(5);
     expect(local.kernelBoot).toBeNull();
+    expect(local.cloudInit).toBeNull();
     expect(local.nics).toHaveLength(1);
     expect(local.nics[0].network).toBe("net-default");
     expect("network" in local).toBe(false);
@@ -81,16 +82,26 @@ describe("migrateVmConfig", () => {
   });
 
   it("gives a version 2 machine no kernel boot", () => {
-    const { kernelBoot: _boot, ...rest } = newVmConfig("vm-2", "two");
+    const { kernelBoot: _boot, cloudInit: _ci, ...rest } = newVmConfig("vm-2", "two");
     expect(migrateVmConfig({ ...rest, version: 2 }, "net-default", [])).toEqual({
       ...rest,
-      version: 4,
+      version: 5,
       kernelBoot: null,
+      cloudInit: null,
+    });
+  });
+
+  it("gives a version 4 machine no cloud-init", () => {
+    const { cloudInit: _ci, ...rest } = newVmConfig("vm-4", "four");
+    expect(migrateVmConfig({ ...rest, version: 4 }, "net-default", [])).toEqual({
+      ...rest,
+      version: 5,
+      cloudInit: null,
     });
   });
 
   it("drops a version 3 machine's URLs: it boots through the firmware again", () => {
-    const { kernelBoot: _boot, ...rest } = newVmConfig("vm-3", "three");
+    const { kernelBoot: _boot, cloudInit: _ci, ...rest } = newVmConfig("vm-3", "three");
     const saved = {
       ...rest,
       version: 3 as const,
@@ -98,7 +109,7 @@ describe("migrateVmConfig", () => {
       kernelBoot: { kernel: "/vmlinuz", initrd: "", cmdline: "console=ttyS0" },
     };
     const migrated = migrateVmConfig(saved, "net-default", []);
-    expect(migrated).toEqual({ ...rest, version: 4, kernelBoot: null });
+    expect(migrated).toEqual({ ...rest, version: 5, kernelBoot: null, cloudInit: null });
     expect("diskUrls" in migrated).toBe(false);
   });
 });
@@ -113,5 +124,43 @@ describe("kernel boot", () => {
   it("needs a kernel", () => {
     const config = { ...newVmConfig("v", "k"), kernelBoot: { ...kernelBoot, kernel: "" } };
     expect(validateVmConfig(config, { otherNames: [] }).errors).toEqual(["Choose the kernel to boot."]);
+  });
+});
+
+describe("cloud-init", () => {
+  const withUser = (cloudInit: { user: string; passwordHash: string | null; sshKeys: string[] }) => ({
+    ...bootable(),
+    cloudInit,
+  });
+
+  it("needs a valid user name and a way to log in", () => {
+    const ok = withUser({ user: "alice", passwordHash: "$6$s$h", sshKeys: [] });
+    expect(validateVmConfig(ok, { otherNames: [] }).errors).toEqual([]);
+    const bad = validateVmConfig(withUser({ user: "Alice!", passwordHash: null, sshKeys: [] }), { otherNames: [] });
+    expect(bad.errors).toHaveLength(2);
+  });
+
+  it("makes the seed's files", () => {
+    const config = {
+      ...withUser({ user: "alice", passwordHash: "$6$salt$hash", sshKeys: ["ssh-ed25519 AAAA alice@home"] }),
+      name: "My Debian",
+    };
+    const [meta, user] = cloudInitFiles(config);
+    expect(meta).toEqual({ name: "meta-data", data: 'instance-id: "id-1"\nlocal-hostname: "my-debian"\n' });
+    expect(user.name).toBe("user-data");
+    expect(user.data.split("\n")).toEqual([
+      "#cloud-config",
+      "users:",
+      '  - name: "alice"',
+      "    shell: /bin/bash",
+      '    sudo: "ALL=(ALL) NOPASSWD:ALL"',
+      "    lock_passwd: false",
+      '    hashed_passwd: "$6$salt$hash"',
+      "    ssh_authorized_keys:",
+      '      - "ssh-ed25519 AAAA alice@home"',
+      "ssh_pwauth: false",
+      "",
+    ]);
+    expect(cloudInitFiles(bootable())).toEqual([]);
   });
 });

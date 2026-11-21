@@ -5,6 +5,7 @@ use std::io;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
+pub mod fat;
 pub mod qcow2;
 pub mod rtc;
 pub mod uart;
@@ -42,6 +43,42 @@ impl<S: qcow2::Storage + Send> Disk for qcow2::Qcow2<S> {
     }
     fn discard(&mut self, offset: u64, len: u64) -> io::Result<()> {
         Ok(qcow2::Qcow2::discard(self, offset, len)?)
+    }
+}
+
+/// A disk held in memory that the guest may only read (the cloud-init seed, made when the machine starts).
+pub struct ReadOnlyDisk(pub Vec<u8>);
+
+impl Disk for ReadOnlyDisk {
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let at = offset as usize;
+        let src = self
+            .0
+            .get(at..at + buf.len())
+            .ok_or_else(|| io::Error::other("past the end of the disk"))?;
+        buf.copy_from_slice(src);
+        Ok(())
+    }
+    fn write(&mut self, _: u64, _: &[u8]) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the disk is read only",
+        ))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn write_zeroes(&mut self, _: u64, _: u64, _: bool) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the disk is read only",
+        ))
+    }
+    fn discard(&mut self, _: u64, _: u64) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the disk is read only",
+        ))
     }
 }
 

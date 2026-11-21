@@ -68,6 +68,8 @@ function MachineView(props: { vm: VmSummary }) {
   const [view, setView] = createSignal<"screen" | "terminal">(() =>
     props.vm.config.display === "screen" ? "screen" : "terminal",
   );
+  /** false once the machine says it has no screen */
+  const [screenPresent, setScreenPresent] = createSignal(true);
   const [log, setLog] = createStore<string[]>([]);
   const [showLog, setShowLog] = createSignal(false);
   let canvas: HTMLCanvasElement | undefined;
@@ -159,6 +161,11 @@ function MachineView(props: { vm: VmSummary }) {
         }),
       );
       running.display.attach(canvas!);
+      // (a machine without a screen shows only its terminal)
+      if (!running.display.present) {
+        setScreenPresent(false);
+        setView("terminal");
+      }
       running.console.resize(terminal.cols, terminal.rows);
       setState(running.state);
       await app.store.markStarted(config.id);
@@ -295,7 +302,13 @@ function MachineView(props: { vm: VmSummary }) {
         </button>
         <span class="separator" />
         <div class="segmented" role="group" aria-label="View">
-          <button type="button" class={{ selected: view() === "screen" }} onClick={() => setView("screen")}>
+          <button
+            type="button"
+            class={{ selected: view() === "screen" }}
+            disabled={!screenPresent()}
+            title={screenPresent() ? undefined : "This machine has no screen yet: its console is the terminal"}
+            onClick={() => setView("screen")}
+          >
             <ScreenIcon />
             Screen
           </button>
