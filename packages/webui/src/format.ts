@@ -1,4 +1,4 @@
-import type { MachineState } from "@tidemarksh/runtime";
+import type { MachineState, NetworkSummary, Nic } from "@tidemarksh/runtime";
 
 const UNITS = ["B", "KiB", "MiB", "GiB", "TiB"];
 
@@ -39,6 +39,16 @@ export function openMachineTab(id: string): void {
 }
 
 export const GIB = 2 ** 30;
+
+/** The name of a network, by id. */
+export function networkName(networks: NetworkSummary[], id: string): string {
+  return networks.find((network) => network.config.id === id)?.config.name ?? "Missing network";
+}
+
+/** A machine's network cards as text: the names of the networks they are plugged into. */
+export function nicsText(nics: Nic[], networks: NetworkSummary[]): string {
+  return nics.length === 0 ? "No network" : nics.map((nic) => networkName(networks, nic.network)).join(", ");
+}
 
 export const SHUT_DOWN_HINT = "Press the power button: the guest shuts itself down.";
 export const POWER_OFF_HINT = "Stop at once, as if the power cord were pulled.";

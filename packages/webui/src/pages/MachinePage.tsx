@@ -16,7 +16,7 @@ import {
 
 import { AppContext } from "../app.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
-import { POWER_OFF_HINT, SHUT_DOWN_HINT } from "../format.ts";
+import { POWER_OFF_HINT, SHUT_DOWN_HINT, nicsText } from "../format.ts";
 import {
   FitIcon,
   FullScreenIcon,
@@ -319,7 +319,7 @@ function MachineView(props: { vm: VmSummary }) {
         <div class={["terminal", { hidden: view() !== "terminal" }]} ref={(element) => (terminalHost = element)} />
       </div>
       <footer class="machine-status on-bar">
-        <span>Network: {props.vm.config.network === "none" ? "none" : "this browser's machines"}</span>
+        <span>Network: {nicsText(props.vm.config.nics, app.networks())}</span>
         <span class="spacer" />
         <button type="button" onClick={() => setShowLog((shown) => !shown)}>
           <LogIcon />

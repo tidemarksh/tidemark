@@ -25,6 +25,9 @@ export { default as LogIcon } from "@lucide/solid/icons/scroll-text";
 
 // Data
 export { default as DeleteIcon } from "@lucide/solid/icons/trash";
+export { default as EditIcon } from "@lucide/solid/icons/pencil";
+export { default as AddIcon } from "@lucide/solid/icons/plus";
+export { default as RemoveIcon } from "@lucide/solid/icons/minus";
 export { default as SaveIcon } from "@lucide/solid/icons/save";
 export { default as ImportFileIcon } from "@lucide/solid/icons/file-up";
 export { default as ImportUrlIcon } from "@lucide/solid/icons/link";
@@ -40,6 +43,7 @@ export { default as NextIcon } from "@lucide/solid/icons/arrow-right";
 export { default as DeviceIcon } from "@lucide/solid/icons/laptop";
 export { default as MachinesIcon } from "@lucide/solid/icons/boxes";
 export { default as StorageIcon } from "@lucide/solid/icons/database";
+export { default as NetworkIcon } from "@lucide/solid/icons/network";
 export { default as SummaryIcon } from "@lucide/solid/icons/info";
 export { default as HardwareIcon } from "@lucide/solid/icons/cpu";
 export { default as OptionsIcon } from "@lucide/solid/icons/settings";

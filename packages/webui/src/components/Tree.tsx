@@ -3,7 +3,7 @@ import { For, Loading, useContext } from "solid-js";
 
 import { AppContext } from "../app.tsx";
 import { STATE_LABELS } from "../format.ts";
-import { DeviceIcon, MachinesIcon, StorageIcon } from "../icons.ts";
+import { DeviceIcon, MachinesIcon, NetworkIcon, StorageIcon } from "../icons.ts";
 
 export function Tree() {
   const app = useContext(AppContext);
@@ -48,6 +48,12 @@ export function Tree() {
         <a href="#/storage" class={["item", { selected: current("/storage") }]}>
           <StorageIcon />
           Storage
+        </a>
+      </li>
+      <li>
+        <a href="#/network" class={["item", { selected: current("/network") }]}>
+          <NetworkIcon />
+          Network
         </a>
       </li>
     </ul>

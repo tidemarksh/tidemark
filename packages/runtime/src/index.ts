@@ -4,5 +4,6 @@ export * from "./config.ts";
 export * from "./directory.ts";
 export * from "./host.ts";
 export * from "./machine.ts";
+export * from "./network.ts";
 export * from "./store.ts";
 export * from "./tabs.ts";

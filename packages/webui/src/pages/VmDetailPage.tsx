@@ -18,15 +18,15 @@ import {
   type DisplayMode,
   type Firmware,
   LIMITS,
-  type NetworkMode,
   type VmConfig,
   type VmSummary,
   validateVmConfig,
 } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
+import { NicEditor } from "../components/NicEditor.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
-import { formatBytes, formatDate, openMachineTab } from "../format.ts";
+import { formatBytes, formatDate, nicsText, openMachineTab } from "../format.ts";
 import { ConsoleIcon, HardwareIcon, LogIcon, OptionsIcon, SaveIcon, StartIcon, SummaryIcon } from "../icons.ts";
 
 const TABS = ["Summary", "Hardware", "Options", "Log"] as const;
@@ -134,7 +134,7 @@ function Summary(props: { vm: VmSummary }) {
         <dt>Firmware</dt>
         <dd>{props.vm.config.firmware.toUpperCase()}</dd>
         <dt>Network</dt>
-        <dd>{props.vm.config.network === "none" ? "None" : "This browser's machines"}</dd>
+        <dd>{nicsText(props.vm.config.nics, app.networks())}</dd>
         <dt>Display</dt>
         <dd>{props.vm.config.display === "screen" ? "Screen" : "Terminal only"}</dd>
         <dt>Notes</dt>
@@ -176,6 +176,11 @@ function useEditor(vm: () => VmSummary): Editor {
         .map((other) => other.config.name),
       hostThreads: app.host.threads,
       hostMemoryMib: app.host.memoryGib === undefined ? undefined : app.host.memoryGib * 1024,
+      networkIds: app.networks().map((network) => network.config.id),
+      otherMacs: app
+        .vms()
+        .filter((other) => other.config.id !== vm().config.id)
+        .flatMap((other) => other.config.nics.map((nic) => nic.mac)),
     }),
   );
   return {
@@ -229,6 +234,7 @@ function SaveBar(props: { editor: Editor }) {
 }
 
 function Hardware(props: { vm: VmSummary }) {
+  const app = useContext(AppContext);
   return (
     <SettingsEditor vm={props.vm}>
       {(editor) => (
@@ -263,16 +269,20 @@ function Hardware(props: { vm: VmSummary }) {
               onInput={(event) => editor.change((d) => void (d.memoryMib = Number(event.currentTarget.value)))}
             />
           </label>
-          <label class="field">
-            <span>Network</span>
-            <select
-              value={editor.draft.network}
-              onChange={(event) => editor.change((d) => void (d.network = event.currentTarget.value as NetworkMode))}
-            >
-              <option value="none">No network</option>
-              <option value="local">With the other machines of this browser</option>
-            </select>
-          </label>
+          <fieldset class="field">
+            <legend>Network cards</legend>
+            <NicEditor
+              nics={editor.draft.nics}
+              networks={app.networks()}
+              otherMacs={app
+                .vms()
+                .filter((other) => other.config.id !== props.vm.config.id)
+                .flatMap((other) => other.config.nics.map((nic) => nic.mac))}
+              onAdd={(nic) => editor.change((d) => void d.nics.push(nic))}
+              onPlug={(index, network) => editor.change((d) => void (d.nics[index].network = network))}
+              onRemove={(index) => editor.change((d) => void d.nics.splice(index, 1))}
+            />
+          </fieldset>
           <label class="field">
             <span>Display</span>
             <select

@@ -13,6 +13,7 @@ import {
 import {
   type HostInfo,
   type ImageSummary,
+  type NetworkSummary,
   type MachineState,
   type VmCommandName,
   type VmStore,
@@ -39,6 +40,7 @@ export interface AppState {
   host: HostInfo;
   vms: Accessor<VmSummary[]>;
   images: Accessor<ImageSummary[]>;
+  networks: Accessor<NetworkSummary[]>;
   /** Read the lists again after a change to the store. */
   reload(): void;
   /** States of the machines running in other tabs, by machine id. A machine not listed is stopped. */
@@ -58,6 +60,7 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
   // Lazy: the machine tab never reads the lists, so it never loads them.
   const vms = createMemo(() => props.store.listVms(), { lazy: true });
   const images = createMemo(() => props.store.listImages(), { lazy: true });
+  const networks = createMemo(() => props.store.listNetworks(), { lazy: true });
   const [running, setRunning] = createStore<Record<string, MachineState>>({});
   const [tasks, setTasks] = createStore<Task[]>([]);
   const channel = new VmStatusChannel();
@@ -65,6 +68,7 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
   const reload = () => {
     void refresh(vms);
     void refresh(images);
+    void refresh(networks);
   };
 
   onSettled(() => {
@@ -118,6 +122,7 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
     host: hostInfo(),
     vms,
     images,
+    networks,
     reload,
     running,
     tasks,

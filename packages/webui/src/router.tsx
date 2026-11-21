@@ -3,6 +3,7 @@ import { createRouter, hashHistory } from "@solidjs/router";
 import { ManagerLayout } from "./layout/ManagerLayout.tsx";
 import { HostPage } from "./pages/HostPage.tsx";
 import { MachinePage } from "./pages/MachinePage.tsx";
+import { NetworkPage } from "./pages/NetworkPage.tsx";
 import { NotFoundPage } from "./pages/NotFoundPage.tsx";
 import { StoragePage } from "./pages/StoragePage.tsx";
 import { VmDetailPage } from "./pages/VmDetailPage.tsx";
@@ -23,6 +24,7 @@ export const Router = createRouter({
         { path: "/", component: VmListPage },
         { path: "/vms/:id", component: VmDetailPage },
         { path: "/storage", component: StoragePage },
+        { path: "/network", component: NetworkPage },
         { path: "/host", component: HostPage },
       ],
     },

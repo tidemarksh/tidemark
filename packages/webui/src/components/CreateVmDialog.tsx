@@ -23,16 +23,18 @@ import {
   type DisplayMode,
   type Firmware,
   LIMITS,
-  type NetworkMode,
+  type Nic,
   type OsType,
   type VmConfig,
+  newMac,
   newVmConfig,
   validateVmConfig,
 } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
-import { GIB, formatBytes, openMachineTab } from "../format.ts";
+import { GIB, formatBytes, nicsText, openMachineTab } from "../format.ts";
 import { BackIcon, CancelIcon, CreateIcon, NextIcon } from "../icons.ts";
+import { NicEditor } from "./NicEditor.tsx";
 
 interface Draft {
   name: string;
@@ -49,7 +51,8 @@ interface Draft {
   isoImage: string;
   isoFile: File | null;
   isoUrl: string;
-  network: NetworkMode;
+  /** The cards the user chose; null until the first change, meaning the default card. */
+  nics: Nic[] | null;
   display: DisplayMode;
   startAfter: boolean;
 }
@@ -80,7 +83,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
     isoImage: "",
     isoFile: null,
     isoUrl: "",
-    network: defaults.network,
+    nics: null,
     display: defaults.display,
     startAfter: true,
   });
@@ -89,6 +92,20 @@ export function CreateVmDialog(props: { onClose: () => void }) {
   onSettled(() => {
     dialog?.showModal();
   });
+
+  const otherMacs = createMemo(() => app.vms().flatMap((vm) => vm.config.nics.map((nic) => nic.mac)));
+  // Until the user changes them, a new machine has one card on the first network (the default one).
+  const defaultMac = createMemo(() => newMac(otherMacs()));
+  const nics = createMemo((): Nic[] => {
+    if (draft.nics !== null) return draft.nics;
+    const first = app.networks()[0];
+    return first === undefined ? [] : [{ network: first.config.id, mac: defaultMac() }];
+  });
+  const editNics = (apply: (cards: Nic[]) => void) =>
+    setDraft((d) => {
+      d.nics ??= structuredClone(nics());
+      apply(d.nics);
+    });
 
   const isos = createMemo(() => app.images().filter((image) => image.kind === "iso"));
   const disks = createMemo(() => app.images().filter((image) => image.kind === "disk" && image.usedBy.length === 0));
@@ -117,7 +134,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
             ? [draft.diskImage]
             : [],
       cdroms: [iso || null],
-      network: draft.network,
+      nics: nics().map((nic) => ({ ...nic })),
       display: draft.display,
     };
   });
@@ -127,6 +144,8 @@ export function CreateVmDialog(props: { onClose: () => void }) {
       otherNames: app.vms().map((vm) => vm.config.name),
       hostThreads: app.host.threads,
       hostMemoryMib: app.host.memoryGib === undefined ? undefined : app.host.memoryGib * 1024,
+      networkIds: app.networks().map((network) => network.config.id),
+      otherMacs: otherMacs(),
     }),
   );
 
@@ -134,6 +153,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
 
   const create = async () => {
     const chosen = snapshot(draft) as Draft;
+    const cards = structuredClone(snapshot(nics()));
     const store = app.store;
     close();
     let created: VmConfig;
@@ -162,7 +182,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
           memoryMib: chosen.memoryMib,
           disks: diskIds,
           cdroms: [iso],
-          network: chosen.network,
+          nics: cards,
           display: chosen.display,
         };
         await store.createVm(config);
@@ -184,7 +204,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
     };
 
   return (
-    <dialog class="wizard" ref={(element) => (dialog = element)} onClose={() => props.onClose()}>
+    <dialog class="window wizard" ref={(element) => (dialog = element)} onClose={() => props.onClose()}>
       <header>
         <h2>Create a virtual machine</h2>
       </header>
@@ -440,29 +460,16 @@ export function CreateVmDialog(props: { onClose: () => void }) {
               </Match>
               <Match when={step() === 6}>
                 <fieldset class="field">
-                  <legend>Network</legend>
-                  <label>
-                    <input
-                      type="radio"
-                      name="network"
-                      checked={draft.network === "none"}
-                      onChange={() => setDraft((d) => void (d.network = "none"))}
-                    />
-                    No network
-                  </label>
-                  <label>
-                    <input
-                      type="radio"
-                      name="network"
-                      checked={draft.network === "local"}
-                      onChange={() => setDraft((d) => void (d.network = "local"))}
-                    />
-                    With the other machines of this browser
-                  </label>
-                  <label class="disabled">
-                    <input type="radio" name="network" disabled />
-                    Out to the internet through the relay (not available yet)
-                  </label>
+                  <legend>Network cards</legend>
+                  <NicEditor
+                    nics={nics()}
+                    networks={app.networks()}
+                    otherMacs={otherMacs()}
+                    onAdd={(nic) => editNics((cards) => void cards.push(nic))}
+                    onPlug={(index, network) => editNics((cards) => void (cards[index].network = network))}
+                    onRemove={(index) => editNics((cards) => void cards.splice(index, 1))}
+                  />
+                  <span class="hint">Networks are made on the Network page. Each card plugs into one.</span>
                 </fieldset>
               </Match>
               <Match when={step() === 7}>
@@ -522,7 +529,7 @@ export function CreateVmDialog(props: { onClose: () => void }) {
                           : "None"}
                   </dd>
                   <dt>Network</dt>
-                  <dd>{draft.network === "none" ? "None" : "This browser's machines"}</dd>
+                  <dd>{nicsText(nics(), app.networks())}</dd>
                   <dt>Display</dt>
                   <dd>{draft.display === "screen" ? "Screen" : "Terminal only"}</dd>
                 </dl>

@@ -195,8 +195,11 @@ textarea:focus {
   border-color: var(--accent);
 }
 
+/* Check boxes and radio buttons are as large as an icon, so the text after them lines up with icon rows. */
 input[type="checkbox"],
 input[type="radio"] {
+  width: var(--icon-size);
+  height: var(--icon-size);
   margin: 0;
 }
 
@@ -245,6 +248,10 @@ input.inline {
 
 .small {
   font-size: var(--text-small);
+}
+
+.mono {
+  font-family: var(--mono);
 }
 
 .spacer {
@@ -544,6 +551,10 @@ table.grid tbody tr.selected {
   background: var(--selected);
 }
 
+table.grid td.wrap {
+  white-space: normal;
+}
+
 table.grid td.empty {
   height: calc(2 * var(--row-height));
   color: var(--muted);
@@ -601,12 +612,16 @@ dl.summary dt {
   color: var(--muted);
 }
 
+/* Fieldsets lose the browser's frame; a fieldset field keeps the same spacing as a label field (.field). */
 fieldset.form,
 fieldset.field {
   border: none;
-  margin: 0;
   padding: 0;
   min-width: 0;
+}
+
+fieldset.form {
+  margin: 0;
 }
 
 .field {
@@ -640,6 +655,12 @@ fieldset.field {
   color: var(--muted);
 }
 
+/* An option's explanation goes on its own line, under the option's text. */
+.field > label > .hint {
+  flex-basis: 100%;
+  padding-left: calc(var(--icon-size) + var(--space-2));
+}
+
 .messages {
   list-style: none;
   padding: 0;
@@ -660,9 +681,8 @@ fieldset.field {
 
 /* Dialogs */
 
-dialog.wizard {
-  width: min(860px, 94vw);
-  height: min(620px, 90vh);
+/* Every dialog: one frame (header bar, body, footer bar). The wizard is large; a form dialog is as tall as its form. */
+dialog.window {
   padding: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -670,7 +690,21 @@ dialog.wizard {
   color: var(--text);
 }
 
-dialog.wizard[open] {
+dialog.wizard {
+  width: min(860px, 94vw);
+  height: min(620px, 90vh);
+}
+
+dialog.form-dialog {
+  width: min(600px, 94vw);
+}
+
+.dialog-body {
+  padding: var(--content-inset);
+  overflow: auto;
+}
+
+dialog.window[open] {
   display: flex;
   flex-direction: column;
 }
@@ -679,8 +713,8 @@ dialog::backdrop {
   background: rgb(0 0 0 / 0.45);
 }
 
-dialog.wizard > header,
-dialog.wizard > footer {
+dialog.window > header,
+dialog.window > footer {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -688,16 +722,16 @@ dialog.wizard > footer {
   padding: 0 var(--content-inset);
 }
 
-dialog.wizard > header {
+dialog.window > header {
   border-bottom: 1px solid var(--border);
 }
 
-dialog.wizard > footer {
+dialog.window > footer {
   justify-content: flex-end;
   border-top: 1px solid var(--border);
 }
 
-dialog.wizard h2 {
+dialog.window h2 {
   margin: 0;
 }
 

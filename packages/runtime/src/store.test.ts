@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { newVmConfig } from "./config.ts";
+import { newNetworkConfig } from "./network.ts";
 import { memoryDirectory } from "./directory.ts";
 import { StoreError, VmStore } from "./store.ts";
 
@@ -57,5 +58,53 @@ describe("VmStore", () => {
     await store.deleteVm("vm-1");
     await store.deleteImage(iso.id);
     expect(await store.listImages()).toEqual([]);
+  });
+
+  it("makes a default network on first use, and refuses to delete a network in use", async () => {
+    const store = await freshStore();
+    const [first] = await store.listNetworks();
+    expect(first.config.name).toBe("Default");
+    expect(first.config.subnet).toBe("10.0.1.0/24");
+
+    const lab = newNetworkConfig("net-lab", "Lab", [first.config.subnet]);
+    expect(lab.subnet).toBe("10.0.2.0/24");
+    await store.createNetwork(lab);
+    await expect(store.createNetwork(newNetworkConfig("net-x", "lab", []))).rejects.toBeInstanceOf(StoreError);
+
+    await store.createVm({
+      ...newVmConfig("vm-1", "router"),
+      nics: [
+        { network: first.config.id, mac: "02:00:00:00:00:01" },
+        { network: "net-lab", mac: "02:00:00:00:00:02" },
+      ],
+    });
+    const lists = await store.listNetworks();
+    expect(lists.map((network) => [network.config.name, network.usedBy])).toEqual([
+      ["Default", ["vm-1"]],
+      ["Lab", ["vm-1"]],
+    ]);
+    await expect(store.deleteNetwork("net-lab")).rejects.toBeInstanceOf(StoreError);
+    await expect(
+      store.createVm({ ...newVmConfig("vm-2", "lost"), nics: [{ network: "nowhere", mac: "02:00:00:00:00:03" }] }),
+    ).rejects.toBeInstanceOf(StoreError);
+
+    await store.deleteVm("vm-1");
+    await store.deleteNetwork("net-lab");
+    expect((await store.listNetworks()).map((network) => network.config.name)).toEqual(["Default"]);
+  });
+
+  it("migrates a version 1 machine when it is read", async () => {
+    const root = memoryDirectory();
+    const store = await VmStore.open(root);
+    const { nics: _nics, ...rest } = newVmConfig("vm-old", "old");
+    const directory = (await (await root.directory("vms", { create: true }))!.directory("vm-old", { create: true }))!;
+    await directory.write("config.json", JSON.stringify({ ...rest, version: 1, network: "local" }));
+    const [vm] = await store.listVms();
+    expect(vm.config.version).toBe(2);
+    expect(vm.config.nics).toHaveLength(1);
+    const [network] = await store.listNetworks();
+    expect(vm.config.nics[0].network).toBe(network.config.id);
+    // Written back in the new shape.
+    expect(JSON.parse(await (await directory.read("config.json"))!.text()).version).toBe(2);
   });
 });

@@ -4,13 +4,15 @@
 //
 //   vms/<id>/config.json     the machine's configuration (VmConfig): the user's choices only
 //   vms/<id>/record.json     facts about the machine that are not choices (VmRecord)
+//   networks/<id>/config.json  a virtual network (NetworkConfig)
 //   images/<id>/meta.json    an image's description (ImageMeta)
 //   images/<id>/data         an image's bytes
 //
 // The disk image format is not designed yet, so a new disk is an empty data file plus its capacity in meta.json.
 
-import { type VmConfig, VM_CONFIG_VERSION } from "./config.ts";
+import { type VmConfig, VM_CONFIG_VERSION, migrateVmConfig } from "./config.ts";
 import { type StoreDirectory, openOpfsRoot } from "./directory.ts";
+import { DEFAULT_NETWORK_NAME, type NetworkConfig, NETWORK_CONFIG_VERSION, newNetworkConfig } from "./network.ts";
 
 export type ImageKind = "iso" | "disk";
 
@@ -47,6 +49,12 @@ export interface VmSummary {
   diskCapacityBytes: number;
 }
 
+export interface NetworkSummary {
+  config: NetworkConfig;
+  /** Ids of the machines with a card plugged into it. */
+  usedBy: string[];
+}
+
 export type ImportSource = { file: File } | { url: string; name?: string };
 
 /** The store refuses an operation that would leave it inconsistent (a name taken twice, an image still in use). */
@@ -56,6 +64,7 @@ export class StoreError extends Error {
 
 const VMS = "vms";
 const IMAGES = "images";
+const NETWORKS = "networks";
 const CONFIG = "config.json";
 const RECORD = "record.json";
 const META = "meta.json";
@@ -99,15 +108,36 @@ export class VmStore {
     return (await this.root.directory(IMAGES, { create: true }))!;
   }
 
-  async listVms(): Promise<VmSummary[]> {
+  private async networksDirectory(): Promise<StoreDirectory> {
+    return (await this.root.directory(NETWORKS, { create: true }))!;
+  }
+
+  /** Every saved machine configuration, in the current shape (older saves are migrated and written back). */
+  private async readVmConfigs(): Promise<{ config: VmConfig; directory: StoreDirectory }[]> {
     const vms = await this.vmsDirectory();
-    const images = new Map((await this.listImages()).map((image) => [image.id, image]));
-    const summaries: VmSummary[] = [];
+    const found: { config: VmConfig; directory: StoreDirectory }[] = [];
     for (const entry of await vms.list()) {
       if (entry.kind !== "directory") continue;
       const directory = (await vms.directory(entry.name))!;
-      const config = await readJson<VmConfig>(directory, CONFIG);
-      if (config === undefined) continue;
+      const saved = await readJson<VmConfig>(directory, CONFIG);
+      if (saved !== undefined) found.push({ config: saved, directory });
+    }
+    if (found.every((vm) => vm.config.version === VM_CONFIG_VERSION)) return found;
+    const fallback = (await this.ensureDefaultNetwork()).id;
+    const macs = found.flatMap((vm) => (vm.config.nics ?? []).map((nic) => nic.mac));
+    for (const vm of found) {
+      if (vm.config.version === VM_CONFIG_VERSION) continue;
+      vm.config = migrateVmConfig(vm.config, fallback, macs);
+      macs.push(...vm.config.nics.map((nic) => nic.mac));
+      await writeJson(vm.directory, CONFIG, vm.config);
+    }
+    return found;
+  }
+
+  async listVms(): Promise<VmSummary[]> {
+    const images = new Map((await this.listImages()).map((image) => [image.id, image]));
+    const summaries: VmSummary[] = [];
+    for (const { config, directory } of await this.readVmConfigs()) {
       const record = (await readJson<VmRecord>(directory, RECORD)) ?? { createdAt: "", lastStartedAt: null };
       const disks = config.disks.map((id) => images.get(id)).filter((disk) => disk !== undefined);
       summaries.push({
@@ -132,11 +162,19 @@ export class VmStore {
     }
   }
 
+  private async checkNetworks(config: VmConfig): Promise<void> {
+    const ids = new Set((await this.listNetworkConfigs()).map((network) => network.id));
+    if (config.nics.some((nic) => !ids.has(nic.network))) {
+      throw new StoreError("A network card is plugged into a network that does not exist.");
+    }
+  }
+
   async createVm(config: VmConfig): Promise<void> {
     // The type says the version is right; a configuration read from an older or newer save may still say otherwise.
     const version: number = config.version;
     if (version !== VM_CONFIG_VERSION) throw new StoreError(`Unknown configuration version ${version}.`);
     await this.checkName(config);
+    await this.checkNetworks(config);
     const vms = await this.vmsDirectory();
     if ((await vms.directory(config.id)) !== undefined) throw new StoreError(`A machine with id ${config.id} exists.`);
     const directory = (await vms.directory(config.id, { create: true }))!;
@@ -147,6 +185,7 @@ export class VmStore {
   /** Replace a machine's configuration. The caller makes sure the machine is not running. */
   async updateVm(config: VmConfig): Promise<void> {
     await this.checkName(config);
+    await this.checkNetworks(config);
     const directory = await (await this.vmsDirectory()).directory(config.id);
     if (directory === undefined) throw new StoreError(`No machine with id ${config.id}.`);
     await writeJson(directory, CONFIG, config);
@@ -173,10 +212,7 @@ export class VmStore {
   async listImages(): Promise<ImageSummary[]> {
     const images = await this.imagesDirectory();
     const usage = new Map<string, string[]>();
-    for (const entry of await (await this.vmsDirectory()).list()) {
-      if (entry.kind !== "directory") continue;
-      const config = await readJson<VmConfig>((await (await this.vmsDirectory()).directory(entry.name))!, CONFIG);
-      if (config === undefined) continue;
+    for (const { config } of await this.readVmConfigs()) {
       for (const id of [...config.disks, ...config.cdroms]) {
         if (id === null) continue;
         usage.set(id, [...(usage.get(id) ?? []), config.id]);
@@ -267,5 +303,69 @@ export class VmStore {
     if (image === undefined) return;
     if (image.usedBy.length > 0) throw new StoreError(`"${image.name}" is attached to a machine.`);
     await (await this.imagesDirectory()).remove(id);
+  }
+
+  /** The network a new machine is plugged into: the first one, made ("Default") when there is none. */
+  async ensureDefaultNetwork(): Promise<NetworkConfig> {
+    const networks = await this.listNetworkConfigs();
+    if (networks.length > 0) return networks[0];
+    const config = newNetworkConfig(crypto.randomUUID(), DEFAULT_NETWORK_NAME, []);
+    await this.createNetwork(config);
+    return config;
+  }
+
+  private async listNetworkConfigs(): Promise<NetworkConfig[]> {
+    const networks = await this.networksDirectory();
+    const configs: NetworkConfig[] = [];
+    for (const entry of await networks.list()) {
+      if (entry.kind !== "directory") continue;
+      const config = await readJson<NetworkConfig>((await networks.directory(entry.name))!, CONFIG);
+      if (config !== undefined) configs.push(config);
+    }
+    return configs.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** The networks, with the machines plugged into each. Makes the default network when there is none. */
+  async listNetworks(): Promise<NetworkSummary[]> {
+    await this.ensureDefaultNetwork();
+    const vms = await this.readVmConfigs();
+    return (await this.listNetworkConfigs()).map((config) => ({
+      config,
+      usedBy: vms.filter((vm) => vm.config.nics.some((nic) => nic.network === config.id)).map((vm) => vm.config.id),
+    }));
+  }
+
+  private async checkNetworkName(config: NetworkConfig): Promise<void> {
+    const name = config.name.trim().toLowerCase();
+    const others = (await this.listNetworkConfigs()).filter((other) => other.id !== config.id);
+    if (others.some((other) => other.name.trim().toLowerCase() === name)) {
+      throw new StoreError(`Another network is already called "${config.name}".`);
+    }
+  }
+
+  async createNetwork(config: NetworkConfig): Promise<void> {
+    const version: number = config.version;
+    if (version !== NETWORK_CONFIG_VERSION) throw new StoreError(`Unknown network version ${version}.`);
+    await this.checkNetworkName(config);
+    const networks = await this.networksDirectory();
+    if ((await networks.directory(config.id)) !== undefined) {
+      throw new StoreError(`A network with id ${config.id} exists.`);
+    }
+    await writeJson((await networks.directory(config.id, { create: true }))!, CONFIG, config);
+  }
+
+  async updateNetwork(config: NetworkConfig): Promise<void> {
+    await this.checkNetworkName(config);
+    const directory = await (await this.networksDirectory()).directory(config.id);
+    if (directory === undefined) throw new StoreError(`No network with id ${config.id}.`);
+    await writeJson(directory, CONFIG, config);
+  }
+
+  /** Remove a network. Refused while a machine has a card plugged into it. */
+  async deleteNetwork(id: string): Promise<void> {
+    const network = (await this.listNetworks()).find((summary) => summary.config.id === id);
+    if (network === undefined) return;
+    if (network.usedBy.length > 0) throw new StoreError(`Machines are plugged into "${network.config.name}".`);
+    await (await this.networksDirectory()).remove(id);
   }
 }

@@ -140,6 +140,7 @@ export class FakeMachine implements Machine {
     const bootLog = [
       `Tidemark fake machine "${name}"\r\n`,
       `${firmware === "uefi" ? "UEFI" : "BIOS"} firmware (fake), ${cpu.count} vCPU ${cpu.model}, ${memoryMib} MiB\r\n`,
+      `Network cards: ${this.config.nics.map((nic) => nic.mac).join(", ") || "none"}\r\n`,
       "Booting...\r\n",
       "This is a stand-in: nothing runs yet. Type text and press Enter; try 'help'.\r\n",
     ];

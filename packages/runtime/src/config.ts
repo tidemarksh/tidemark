@@ -5,7 +5,7 @@
 // (crates/machine), which builds a machine from it; this TypeScript shape is the first version of it.
 
 /** Version of the saved shape. Bump it when the shape changes, and migrate old saves when reading them. */
-export const VM_CONFIG_VERSION = 1;
+export const VM_CONFIG_VERSION = 2;
 
 /** The CPU models a machine can present: the x86-64 microarchitecture levels. */
 export const CPU_MODELS = ["x86-64-v1", "x86-64-v2", "x86-64-v3", "x86-64-v4"] as const;
@@ -17,8 +17,11 @@ export type CpuFeature = (typeof CPU_FEATURES)[number];
 
 export type OsType = "linux" | "other";
 export type Firmware = "uefi" | "bios";
-/** No network; machines of this browser on one shared segment; out to the internet through the relay. */
-export type NetworkMode = "none" | "local" | "relay";
+/** A network card: the virtual network it is plugged into, and its MAC address (chosen once, never changed). */
+export interface Nic {
+  network: string;
+  mac: string;
+}
 /** A graphical screen, or only the text terminal. */
 export type DisplayMode = "screen" | "terminal";
 
@@ -34,7 +37,8 @@ export interface VmConfig {
   disks: string[];
   /** CD/DVD drives; each holds the id of an ISO image, or nothing. */
   cdroms: (string | null)[];
-  network: NetworkMode;
+  /** Network cards, in the order the guest sees them (eth0, eth1, ...). */
+  nics: Nic[];
   display: DisplayMode;
   notes: string;
 }
@@ -44,6 +48,7 @@ export const LIMITS = {
   minCpus: 1,
   maxCpus: 64,
   minMemoryMib: 64,
+  maxNics: 8,
   // The engine will narrow this to what the browser and the engine can hold; that limit is not known yet.
   maxMemoryMib: 65536,
 } as const;
@@ -66,7 +71,7 @@ export function newVmConfig(id: string, name: string): VmConfig {
     memoryMib: 2048,
     disks: [],
     cdroms: [null],
-    network: "none",
+    nics: [],
     display: "screen",
     notes: "",
   };
@@ -80,6 +85,10 @@ export interface ValidationContext {
   hostThreads?: number;
   /** Memory of this device in MiB, when the browser tells. */
   hostMemoryMib?: number;
+  /** Ids of the virtual networks that exist (a card must be plugged into one of them). */
+  networkIds?: string[];
+  /** MAC addresses of the other machines' cards (a MAC must be unique on this browser). */
+  otherMacs?: string[];
 }
 
 export interface Validation {
@@ -122,5 +131,61 @@ export function validateVmConfig(config: VmConfig, context: ValidationContext): 
     warnings.push(`Installers often need ${INSTALLER_MEMORY_MIB} MiB of memory or more to start.`);
   }
 
+  if (config.nics.length > LIMITS.maxNics) errors.push(`A machine has at most ${LIMITS.maxNics} network cards.`);
+  const macs = new Set<string>();
+  config.nics.forEach((nic, index) => {
+    const card = `Network card ${index + 1}`;
+    if (context.networkIds !== undefined && !context.networkIds.includes(nic.network)) {
+      errors.push(`${card} is plugged into a network that does not exist.`);
+    }
+    const mac = nic.mac.toLowerCase();
+    if (!isMac(mac)) errors.push(`${card} has an invalid MAC address "${nic.mac}".`);
+    else if (macs.has(mac) || context.otherMacs?.some((other) => other.toLowerCase() === mac)) {
+      errors.push(`${card}'s MAC address ${nic.mac} is used by another card.`);
+    }
+    macs.add(mac);
+  });
+
   return { errors, warnings };
+}
+
+const MAC_PATTERN = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
+
+function isMac(mac: string): boolean {
+  // Unicast: the lowest bit of the first byte is clear.
+  return MAC_PATTERN.test(mac) && (Number.parseInt(mac.slice(0, 2), 16) & 1) === 0;
+}
+
+/**
+ * A new MAC address: random, unicast and locally administered (the first byte is x2, x6, xA or xE), so it can never
+ * be a real card's. `taken` lists addresses already in use.
+ */
+export function newMac(taken: string[]): string {
+  const used = new Set(taken.map((mac) => mac.toLowerCase()));
+  for (;;) {
+    const bytes = crypto.getRandomValues(new Uint8Array(6));
+    bytes[0] = (bytes[0] & 0xfc) | 0x02;
+    const mac = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join(":");
+    if (!used.has(mac)) return mac;
+  }
+}
+
+/** The shape saved by version 1, which had one network setting instead of cards. */
+interface VmConfigV1 extends Omit<VmConfig, "version" | "nics"> {
+  version: 1;
+  network: "none" | "local" | "relay";
+}
+
+/**
+ * A saved configuration in the current shape. Version 1 had a single setting ("none", "local" or "relay"); a machine
+ * that had a network gets one card on `defaultNetwork`.
+ */
+export function migrateVmConfig(saved: VmConfig | VmConfigV1, defaultNetwork: string, takenMacs: string[]): VmConfig {
+  if (saved.version === VM_CONFIG_VERSION) return saved;
+  const { network, ...rest } = saved;
+  return {
+    ...rest,
+    version: VM_CONFIG_VERSION,
+    nics: network === "none" ? [] : [{ network: defaultNetwork, mac: newMac(takenMacs) }],
+  };
 }
