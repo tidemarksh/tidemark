@@ -1,0 +1,355 @@
+//! The VM as one wasm module.
+//!
+//! The host (`packages/runtime`) instantiates the module once per thread, all on one shared memory: a Worker per
+//! processor (`tm_run_cpu`), and one that looks at the devices every millisecond (`tm_poll`). The first instance
+//! builds the machine (`tm_boot`). Everything the VM needs from outside comes through the `host_*` imports, which
+//! every instance has.
+
+#![cfg(target_arch = "wasm32")]
+
+use std::sync::{Mutex, OnceLock};
+
+use tm_devices::{Disk, Overlay};
+use tm_engine::FnEngine;
+use tm_engine::host::CodeHost;
+use tm_engine_api::{ArchState, Engine, PhysMem, VcpuId};
+use tm_platform_pc::{Host, Pc, boot};
+use tm_vmm::End;
+use tm_vmm::smp::Smp;
+
+#[link(wasm_import_module = "host")]
+unsafe extern "C" {
+    /// monotonic time (ns)
+    fn host_now_ns() -> f64;
+    /// wall-clock time (ms since 1970)
+    fn host_wall_ms() -> f64;
+    fn host_console_out(ptr: *const u8, len: usize);
+    /// console input available now: copies up to `len` bytes, returns how many
+    fn host_console_in(ptr: *mut u8, len: usize) -> usize;
+    /// 32 random bits
+    fn host_random() -> u32;
+    /// read `len` bytes of the disk at `offset` into the memory at `ptr`; 0 = failed
+    fn host_disk_read(offset: f64, ptr: *mut u8, len: usize) -> i32;
+    fn host_log(ptr: *const u8, len: usize);
+    /// compile the module of `len` bytes at `at` in the store and put its function `f` into table index `index`;
+    /// 0 = failed
+    fn host_install(index: u32, at: f64, len: usize) -> i32;
+    /// copy (ptr, len) into the store of built modules at `at`
+    fn host_store_put(at: f64, ptr: *const u8, len: usize);
+    /// bytes of the store of built modules
+    fn host_store_bytes() -> f64;
+    /// the blocks of the disk that the guest has written, kept outside this module's memory: copy block `k` (4096
+    /// bytes) from `ptr` (0 = no room), or to `ptr`
+    fn host_block_put(k: u32, ptr: *const u8) -> i32;
+    fn host_block_get(k: u32, ptr: *mut u8);
+    /// put the stub back into table index `index`
+    fn host_clear(index: u32);
+    /// make table index `index` exist (holding the stub if it is new)
+    fn host_ensure(index: u32);
+    /// the units' instances of this thread are to be given this as their base (the vCPU's block)
+    fn host_set_base(at: u32);
+    /// the first table index of the region for translated code (every index from there holds the stub or a unit)
+    fn host_table_base() -> u32;
+}
+
+/// What an empty slot of the table of units holds: a call to it returns `EXITED`.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_stub() -> u32 {
+    tm_engine::host::EXITED
+}
+
+/// Translated code lives in this module's own memory and function table; the JavaScript host compiles it.
+struct JsSpace {
+    ram_at: u64,
+    arena: (u64, u64),
+}
+
+impl tm_engine::host::Space for JsSpace {
+    fn base(&self) -> *mut u8 {
+        // offsets in the linear memory are addresses
+        std::ptr::null_mut()
+    }
+    fn ram_at(&self) -> u64 {
+        self.ram_at
+    }
+    fn arena(&self) -> (u64, u64) {
+        self.arena
+    }
+    fn shared_memory(&self) -> bool {
+        true
+    }
+    fn code_host(&self) -> Box<dyn CodeHost> {
+        Box::new(JsHost {
+            tbase: unsafe { host_table_base() },
+        })
+    }
+    fn store_bytes(&self) -> u64 {
+        unsafe { host_store_bytes() as u64 }
+    }
+    fn store_put(&self, at: u64, wasm: &[u8]) {
+        unsafe { host_store_put(at as f64, wasm.as_ptr(), wasm.len()) }
+    }
+}
+
+struct JsHost {
+    tbase: u32,
+}
+
+impl CodeHost for JsHost {
+    fn set_base(&mut self, at: u32) {
+        unsafe { host_set_base(at) }
+    }
+    fn table_base(&self) -> u32 {
+        self.tbase
+    }
+    fn reserve(&mut self, slot: u32) {
+        unsafe { host_clear(self.tbase + slot) }
+    }
+    fn reserve_once(&mut self, slot: u32) {
+        unsafe { host_ensure(self.tbase + slot) }
+    }
+    fn install(&mut self, slot: u32, at: u64, len: u64) -> Result<(), String> {
+        if unsafe { host_install(self.tbase + slot, at as f64, len as usize) } != 0 {
+            Ok(())
+        } else {
+            Err("the host could not compile the module".into())
+        }
+    }
+    fn clear(&mut self, slot: u32) {
+        unsafe { host_clear(self.tbase + slot) }
+    }
+    fn call(&mut self, slot: u32) -> u32 {
+        // SAFETY: a function pointer is a table index, and every index of the region holds a `() -> i32` function
+        let f: extern "C" fn() -> u32 =
+            unsafe { std::mem::transmute((self.tbase + slot) as usize) };
+        f()
+    }
+}
+
+/// Zeroed memory that is never freed.
+fn leak(bytes: u64) -> u64 {
+    let mut v = std::mem::ManuallyDrop::new(vec![0u8; bytes as usize]);
+    v.as_mut_ptr() as u64
+}
+
+fn log(s: &str) {
+    unsafe { host_log(s.as_ptr(), s.len()) }
+}
+
+struct WasmHost;
+
+impl Host for WasmHost {
+    fn clock(&self) -> std::sync::Arc<dyn Fn() -> u64 + Send + Sync> {
+        // Each thread has its own JavaScript clock (its own time origin, rounded on its own): read alone, one
+        // processor could see a time earlier than one another processor has already seen. The guest's clocks must be
+        // one clock for all processors, so no thread is given a time behind what any thread has been given.
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        std::sync::Arc::new(|| {
+            let t = unsafe { host_now_ns() as u64 };
+            LAST.fetch_max(t, std::sync::atomic::Ordering::SeqCst)
+                .max(t)
+        })
+    }
+    fn wall_ns(&mut self) -> u64 {
+        unsafe { (host_wall_ms() * 1e6) as u64 }
+    }
+    fn console_out(&mut self, b: &[u8]) {
+        unsafe { host_console_out(b.as_ptr(), b.len()) }
+    }
+    fn console_in(&mut self, buf: &mut [u8]) -> usize {
+        unsafe { host_console_in(buf.as_mut_ptr(), buf.len()) }
+    }
+    fn random(&mut self) -> u64 {
+        unsafe { ((host_random() as u64) << 32) | host_random() as u64 }
+    }
+}
+
+/// The blocks the guest writes to its disk, kept by the host: the VM's own memory, with the guest's RAM in it, has
+/// no room for them.
+struct HostBlocks;
+
+impl tm_devices::Blocks for HostBlocks {
+    fn put(&mut self, k: u32, data: &[u8; 4096]) -> bool {
+        unsafe { host_block_put(k, data.as_ptr()) != 0 }
+    }
+    fn get(&mut self, k: u32, out: &mut [u8; 4096]) {
+        unsafe { host_block_get(k, out.as_mut_ptr()) }
+    }
+}
+
+struct HostDisk;
+
+impl Disk for HostDisk {
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> bool {
+        unsafe { host_disk_read(offset as f64, buf.as_mut_ptr(), buf.len()) != 0 }
+    }
+    fn write(&mut self, _offset: u64, _data: &[u8]) -> bool {
+        false
+    }
+}
+
+struct Vm {
+    engine: FnEngine,
+    mem: PhysMem,
+    smp: Smp,
+    /// the state the first processor starts in (taken by its thread)
+    first: Mutex<Option<ArchState>>,
+}
+
+static VM: OnceLock<Vm> = OnceLock::new();
+
+fn vm() -> &'static Vm {
+    VM.get().expect("tm_boot has not run")
+}
+
+/// Memory for the host to copy a file into, or to give a thread as its stack.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_alloc(len: usize) -> *mut u8 {
+    let mut v = Vec::<u8>::with_capacity(len);
+    let p = v.as_mut_ptr();
+    std::mem::forget(v);
+    p
+}
+
+/// The room for the engine's own data, below the guest's RAM.
+const ARENA: u64 = 512 << 20;
+
+/// Build the machine with `cpus` processors, `ram_mib` MiB of RAM and (if `disk_bytes` > 0) a disk of that size
+/// read through `host_disk_read`, and load a Linux kernel. Returns 0, or -1 with the reason logged.
+///
+/// # Safety
+/// The three (pointer, length) pairs must be memory obtained from `tm_alloc` and filled by the host.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_boot(
+    cpus: u32,
+    ram_mib: u32,
+    disk_bytes: f64,
+    kernel: *const u8,
+    kernel_len: usize,
+    initrd: *const u8,
+    initrd_len: usize,
+    cmdline: *const u8,
+    cmdline_len: usize,
+) -> i32 {
+    unsafe {
+        std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
+        let kernel = std::slice::from_raw_parts(kernel, kernel_len);
+        let initrd = std::slice::from_raw_parts(initrd, initrd_len);
+        let cmdline =
+            String::from_utf8_lossy(std::slice::from_raw_parts(cmdline, cmdline_len)).into_owned();
+        let ram = (ram_mib as u64) << 20;
+        let cpus = cpus.max(1) as usize;
+        let regions = vec![tm_memory::Region {
+            guest: 0,
+            len: ram,
+            offset: 0,
+        }];
+        let disk = (disk_bytes > 0.0).then(|| {
+            (
+                disk_bytes as u64,
+                Box::new(Overlay::with_blocks(HostDisk, Box::new(HostBlocks))) as Box<dyn Disk>,
+            )
+        });
+        let engine = FnEngine::new(
+            Box::new(|ram| {
+                // the engine's own data first: low addresses, which the compiler of translated code folds into its
+                // instructions (above 2 GiB it cannot)
+                let arena = leak(ARENA);
+                let at = leak(ram);
+                std::sync::Arc::new(JsSpace {
+                    ram_at: at,
+                    arena: (arena, arena + ARENA),
+                }) as std::sync::Arc<dyn tm_engine::host::Space>
+            }),
+            tm_engine::HOT,
+        );
+        let mem = engine.new_ram(ram, regions);
+        // The heap the VM will need while it runs is taken from the host now, in one piece, and given back to the
+        // allocator: the linear memory then does not grow while the guest runs. Each growth makes V8 update every
+        // instance that uses the memory, and there is one per translated unit and processor.
+        {
+            let have = (core::arch::wasm32::memory_size(0) as u64) << 16;
+            let room = ((4u64 << 30) - have).saturating_sub(96 << 20).min(1 << 30);
+            let mut v = Vec::<u8>::new();
+            let _ = v.try_reserve_exact(room as usize);
+        }
+        let (state, info) = match boot::load_linux(&mem, ram, cpus, kernel, initrd, &cmdline) {
+            Ok(x) => x,
+            Err(e) => {
+                log(&format!("boot: {e}"));
+                return -1;
+            }
+        };
+        log(&format!(
+            "{cpus} processors, {ram_mib} MiB, kernel at {:#x}, boot protocol {:#x}",
+            info.load_addr, info.protocol
+        ));
+        let smp = Smp::new(Pc::new(Box::new(WasmHost), mem.clone(), cpus, disk), cpus);
+        if VM
+            .set(Vm {
+                engine,
+                mem,
+                smp,
+                first: Mutex::new(Some(state)),
+            })
+            .is_err()
+        {
+            log("tm_boot was called twice");
+            return -1;
+        }
+        0
+    }
+}
+
+/// Run processor `k` on the calling thread, until the machine stops.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_run_cpu(k: u32) {
+    let v = vm();
+    let k = k as usize;
+    if k == 0 {
+        let state = v
+            .first
+            .lock()
+            .unwrap()
+            .take()
+            .expect("processor 0 runs once");
+        let mut vcpu = v.engine.new_vcpu(VcpuId(0), v.mem.clone(), state);
+        v.smp.run(0, &mut vcpu);
+    } else {
+        v.smp.run_ap(k, &v.mem, |state| {
+            v.engine.new_vcpu(VcpuId(k as u32), v.mem.clone(), state)
+        });
+    }
+}
+
+/// Look at the devices (timers, the console); to be called every millisecond by a thread of its own. `stop` != 0:
+/// the host wants the machine to stop. Returns 1 once the machine has stopped.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_poll(stop: u32) -> u32 {
+    let v = vm();
+    if stop != 0 {
+        v.smp.finish(End::Interrupted);
+    }
+    v.smp.poll();
+    v.smp.stopped() as u32
+}
+
+/// How the run ended: 0 stopped by the host, 1 powered off, 2 reset, 3 shut down (triple fault), 4 halted for good,
+/// 5 the engine met something it does not implement (logged).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_end() -> i32 {
+    match vm().smp.end() {
+        End::Interrupted => 0,
+        End::PowerOff => 1,
+        End::Reset => 2,
+        End::Shutdown => 3,
+        End::Dead { rip } => {
+            log(&format!("halted with interrupts disabled at {rip:#x}"));
+            4
+        }
+        End::Unsupported { rip, what } => {
+            log(&format!("unsupported at {rip:#x}: {what}"));
+            5
+        }
+    }
+}

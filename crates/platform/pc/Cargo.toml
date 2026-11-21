@@ -1,0 +1,13 @@
+[package]
+name = "tm-platform-pc"
+description = "The PC around the CPUs: APICs, serial, RTC, PCI with a virtio disk, ACPI, the CPU it presents (CPUID), and the Linux boot protocol."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tm-isa-x86_64 = { path = "../../isa/x86_64" }
+tm-memory = { path = "../../memory" }
+tm-devices = { path = "../../devices" }
+acpi_tables = "0.2.1"

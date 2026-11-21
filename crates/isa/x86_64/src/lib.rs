@@ -1,0 +1,33 @@
+//! x86-64 as the guest sees it.
+//!
+//! Nothing in this crate depends on how an execution engine represents guest code or guest state.
+//!
+//! - [`arch::ArchState`]: the state a guest can observe.
+//! - [`ops::Ops`] and `sem*`: the meaning of the instructions, written once against an operation interface that a
+//!   backend performs at once ([`exec::Exec`]) or records (a translating engine).
+//! - `sys`, [`paging`], [`step`]: the system side, as functions of an `ArchState`, the guest memory
+//!   ([`linmem::LinearMem`]) and the machine ([`platform::Platform`]). They return the [`effect::SysEffect`]s an
+//!   engine must honour.
+//! - [`step::step`]: one instruction. Repeating it is the reference execution.
+
+pub mod arch;
+pub mod effect;
+pub mod exec;
+pub mod flags;
+pub mod linmem;
+pub mod ops;
+pub mod paging;
+pub mod platform;
+pub mod probe;
+pub mod sem;
+pub mod sem_mmx;
+pub mod sem_sse;
+pub mod step;
+pub mod sys;
+pub mod x87;
+
+pub use arch::ArchState;
+pub use effect::{Access, Exception, SysEffect};
+pub use linmem::{LinearMem, WalkMem};
+pub use platform::Platform;
+pub use step::{Step, step};

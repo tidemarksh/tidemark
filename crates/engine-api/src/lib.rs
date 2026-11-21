@@ -1,0 +1,99 @@
+//! The boundary between an execution engine and the rest of the machine.
+//!
+//! An engine is the replaceable part: how guest code is represented (translation unit, where guest state lives,
+//! how memory accesses are checked, how code reaches V8) is entirely inside it. Everything else (the x86 system
+//! semantics, the machine, the devices, the scheduling of vCPUs, the tests) is written against this boundary and
+//! does not change when the engine does.
+//!
+//! The boundary follows from what a guest can observe, not from any engine:
+//!
+//! - CPU state crosses it only as [`ArchState`], and only when the vCPU is not inside [`Vcpu::run`]. While running,
+//!   an engine owes nobody a precise state except at the points where the guest observes one (an exception or
+//!   interrupt is delivered, a privileged instruction runs): there it fills an `ArchState` and hands it to the
+//!   system semantics in `tm-isa-x86_64`.
+//! - Guest RAM is provided by the engine ([`Engine::new_ram`]) and reached by everyone else through [`PhysMem`],
+//!   which tells the engine of their writes.
+//! - Device memory, ports, time and interrupts come from the [`Machine`] (one handle per vCPU), each access passed
+//!   on once and in order.
+//! - A [`Kick`] must be honoured within a bounded amount of guest execution, at an instruction boundary.
+//!
+//! Everything is per vCPU.
+
+use std::sync::Arc;
+
+pub use tm_isa_x86_64::ArchState;
+/// What an engine needs from the machine while it runs a vCPU: the machine as that vCPU sees it.
+pub use tm_isa_x86_64::Platform as Machine;
+pub use tm_memory::{PhysMem, Region, WriteObserver};
+
+/// A virtual CPU, numbered from 0 (also its initial APIC ID).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct VcpuId(pub u32);
+
+/// Why someone outside wants a running vCPU's attention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KickReason {
+    /// An interrupt may have become pending: look at [`Machine::pending_interrupt`] at the next instruction
+    /// boundary where interrupts can be taken. `run` need not return.
+    Interrupt,
+    /// Return from [`Vcpu::run`] at the next instruction boundary.
+    Stop,
+}
+
+/// A handle that any thread may use to get a vCPU's attention. The engine provides it, so that the engine chooses
+/// where the request is stored and how its code looks at it.
+pub trait Kick: Send + Sync {
+    /// The request must take effect within a bounded amount of guest execution, whatever the guest is doing, and
+    /// must not be lost if the vCPU is not running now.
+    fn kick(&self, reason: KickReason);
+
+    /// For a kicker that shares only the linear memory with the engine and cannot call into it (a browser Worker):
+    /// a 32-bit word that lives as long as the vCPU; storing 1 into it has the effect of `kick(Stop)`.
+    fn stop_word(&self) -> *const std::sync::atomic::AtomicU32;
+}
+
+/// Why [`Vcpu::run`] returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exit {
+    /// The guest executed HLT and no interrupt is deliverable: the caller waits, then runs the vCPU again.
+    Halted,
+    /// A [`KickReason::Stop`] was honoured.
+    Stopped,
+    /// The processor shut down (triple fault).
+    Shutdown,
+    /// The engine met something it does not implement. An honest stop, never a silent approximation.
+    Unsupported { rip: u64, what: String },
+}
+
+/// One virtual CPU as an engine runs it. It lives on one host thread.
+pub trait Vcpu {
+    fn id(&self) -> VcpuId;
+
+    /// Execute guest code until an [`Exit`]. Interrupts that become deliverable are taken inside.
+    fn run(&mut self, machine: &mut dyn Machine) -> Exit;
+
+    /// The architectural state, precise at an instruction boundary. Only called between runs.
+    fn state(&mut self) -> ArchState;
+    /// Replace the architectural state (boot, reset, tests). Only called between runs. The engine drops whatever
+    /// it derived from the old state.
+    fn set_state(&mut self, state: &ArchState);
+
+    fn kicker(&self) -> Arc<dyn Kick>;
+}
+
+/// An execution engine: one way of representing and running guest code.
+pub trait Engine {
+    type Vcpu: Vcpu;
+
+    /// A short name, for logs.
+    fn name(&self) -> &'static str;
+
+    /// Guest RAM of `bytes` bytes. The engine provides it, because where the bytes live is the engine's business:
+    /// its code must be able to reach them (translated wasm code can only address its own linear memory), and it may
+    /// want to choose their placement. The engine also hears, through the port it returns, of every write that others
+    /// (devices, the boot loader) make to the RAM. Called once, before any vCPU is created.
+    fn new_ram(&self, bytes: u64, regions: Vec<Region>) -> PhysMem;
+
+    /// A vCPU in the given state, executing in `mem` (the port returned by `new_ram`).
+    fn new_vcpu(&self, id: VcpuId, mem: PhysMem, state: ArchState) -> Self::Vcpu;
+}

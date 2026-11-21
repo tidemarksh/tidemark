@@ -2,3 +2,6 @@
 node_modules/
 # Internal design documents: never published.
 /design/
+
+# The VM module, built by `cargo xtask wasm`
+/packages/webui/public/tidemark.wasm

@@ -1,0 +1,12 @@
+[package]
+name = "tm-isa-x86_64"
+description = "x86-64 as the guest sees it: architectural state, instruction semantics and the events of the system semantics. Independent of how an engine represents guest code."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tm-memory = { path = "../../memory" }
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "fast_fmt"] }
+rustc_apfloat = "0.2.3"

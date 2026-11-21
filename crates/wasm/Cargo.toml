@@ -1,0 +1,18 @@
+[package]
+name = "tm-wasm"
+description = "The VM as one wasm module for the browser: the engine, the machine and the scheduling loop behind a small C interface for the host."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tm-engine-api = { path = "../engine-api" }
+tm-engine = { path = "../engine" }
+tm-platform-pc = { path = "../platform/pc" }
+tm-devices = { path = "../devices" }
+tm-memory = { path = "../memory" }
+tm-vmm = { path = "../vmm" }
