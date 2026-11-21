@@ -8,6 +8,7 @@ import {
   createMemo,
   createSignal,
   createStore,
+  onSettled,
   snapshot,
   untrack,
   useContext,
@@ -109,9 +110,28 @@ function Summary(props: { vm: VmSummary }) {
   const imageName = (id: string | null) =>
     id === null ? "Empty" : (app.images().find((image) => image.id === id)?.name ?? "Missing image");
 
+  const preview = () => app.previews[props.vm.config.id];
+  const stopped = () => isStopped(app.running[props.vm.config.id]);
+
+  // The screen is as tall as the settings beside it and as wide as a monitor of that height: the picture's own
+  // proportions while one is shown, 4:3 otherwise.
+  const [factsHeight, setFactsHeight] = createSignal(320);
+  const [pictureRatio, setPictureRatio] = createSignal<number>();
+  const ratio = () => (!stopped() && preview()?.url !== undefined && pictureRatio()) || 4 / 3;
+  let facts: HTMLDListElement | undefined;
+  onSettled(() => {
+    if (facts === undefined) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const height = Math.round(entry.borderBoxSize[0].blockSize);
+      requestAnimationFrame(() => setFactsHeight(height));
+    });
+    observer.observe(facts);
+    return () => observer.disconnect();
+  });
+
   return (
-    <>
-      <dl class="summary">
+    <div class="summary-layout">
+      <dl class="summary" ref={(element) => (facts = element)}>
         <dt>State</dt>
         <dd>
           <StateBadge state={state()} />
@@ -140,7 +160,38 @@ function Summary(props: { vm: VmSummary }) {
         <dt>Notes</dt>
         <dd>{props.vm.config.notes || "-"}</dd>
       </dl>
-    </>
+      {/* The machine's screen. A click does what the Open console button does (and starts a stopped machine). */}
+      <button
+        type="button"
+        class="screen-preview"
+        style={{ height: `${factsHeight()}px`, "aspect-ratio": String(ratio()) }}
+        title={stopped() ? "Start" : "Open console"}
+        onClick={() => openMachineTab(props.vm.config.id)}
+      >
+        <Switch>
+          <Match when={!stopped() && preview()?.url}>
+            {(url) => (
+              <img
+                src={url()}
+                alt={`The screen of ${props.vm.config.name}`}
+                onLoad={(event) =>
+                  setPictureRatio(event.currentTarget.naturalWidth / event.currentTarget.naturalHeight)
+                }
+              />
+            )}
+          </Match>
+          <Match when={!stopped() && preview()?.text !== undefined}>
+            <pre class="terminal-preview">{preview()!.text}</pre>
+          </Match>
+          <Match when={!stopped()}>
+            <span class="muted">Waiting for the screen...</span>
+          </Match>
+          <Match when={stopped()}>
+            <span class="muted">{state() === "suspended" ? "Suspended" : "Stopped"}</span>
+          </Match>
+        </Switch>
+      </button>
+    </div>
   );
 }
 

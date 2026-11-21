@@ -39,6 +39,11 @@ import {
 const encoder = new TextEncoder();
 /** How many log lines the tab keeps. */
 const KEPT_LOG_LINES = 500;
+/** How often a running machine sends a preview of its screen to the other tabs. */
+const PREVIEW_MS = 2_000;
+/** The preview's largest width in pixels (the screen's own size up to this), and how many terminal lines it carries. */
+const PREVIEW_WIDTH = 1280;
+const PREVIEW_LINES = 40;
 
 export function MachinePage() {
   const app = useContext(AppContext);
@@ -91,6 +96,26 @@ function MachineView(props: { vm: VmSummary }) {
     });
     const cleanups: (() => void)[] = [];
     let disposed = false;
+
+    // A preview for the management tab: the screen scaled down, or the terminal's last lines for a machine without
+    // a screen. Sent while the machine runs or is paused.
+    const sendPreview = async () => {
+      const current = machine?.state;
+      if (current !== "running" && current !== "paused") return;
+      if (config.display === "terminal") {
+        const text = await terminal.readText();
+        channel.postPreview({ id: config.id, text: text.trimEnd().split("\n").slice(-PREVIEW_LINES).join("\n") });
+        return;
+      }
+      if (canvas === undefined || canvas.width === 0 || canvas.height === 0) return;
+      const width = Math.min(PREVIEW_WIDTH, canvas.width);
+      const height = Math.round((canvas.height * width) / canvas.width);
+      const scaled = new OffscreenCanvas(width, height);
+      scaled.getContext("2d")!.drawImage(canvas, 0, 0, width, height);
+      channel.postPreview({ id: config.id, image: await scaled.convertToBlob({ type: "image/jpeg", quality: 0.8 }) });
+    };
+    const previewTimer = setInterval(() => void sendPreview(), PREVIEW_MS);
+    cleanups.push(() => clearInterval(previewTimer));
     let lock: { release(): void } | undefined;
 
     void (async () => {
@@ -119,7 +144,10 @@ function MachineView(props: { vm: VmSummary }) {
           }),
         ),
         running.console.onOutput((bytes) => terminal.write(bytes)),
-        channel.onQuery(() => announce(running.state)),
+        channel.onQuery(() => {
+          announce(running.state);
+          void sendPreview();
+        }),
         channel.onCommand(config.id, (command) => {
           if (command === "power-button") running.powerButton();
           if (command === "power-off") running.powerOff();

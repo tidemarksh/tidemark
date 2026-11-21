@@ -46,7 +46,6 @@
   --bar-height: 44px;
   --status-height: 32px;
   --tree-width: 220px;
-  --label-width: 200px;
   --field-width: 560px;
   /* Pages are at most this wide and centred in the space beside the tree; narrower windows use their whole width. */
   --page-width: 1280px;
@@ -67,6 +66,8 @@
   --cell-inset: var(--space-4);
   /* Between the sections of a page (each starts with an h2 or a header row). */
   --section-gap: var(--space-6);
+  /* Between a label and its value (dl.summary). */
+  --label-gap: 40px;
   --icon-size: 16px;
   --icon-gap: 6px;
   /* A nested item starts where its parent's label starts. */
@@ -620,10 +621,11 @@ table.grid td.actions button + button {
   font-weight: 600;
 }
 
+/* Labels and values: the label column is as wide as the longest label, then a fixed gap. */
 dl.summary {
   display: grid;
-  grid-template-columns: var(--label-width) 1fr;
-  gap: var(--space-1) var(--space-4);
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--label-gap);
   margin: var(--space-2) 0;
 }
 
@@ -639,6 +641,64 @@ dl.summary dd {
 
 dl.summary dt {
   color: var(--muted);
+}
+
+/* A machine's Summary tab: its settings on the left, its screen at the right edge, as tall as the settings and as
+   wide as a monitor of that height (the height and proportions are set where the screen is made). */
+.summary-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.summary-layout > dl.summary {
+  margin: 0;
+}
+
+/* The screen: dark like a monitor, the picture kept to its proportions inside. A click opens the console. */
+button.screen-preview {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  container-type: inline-size;
+  padding: 0;
+  overflow: hidden;
+  background: var(--screen);
+  border: 1px solid var(--border);
+}
+
+button.screen-preview:hover:not(:disabled) {
+  background: var(--screen);
+  border-color: var(--accent);
+}
+
+.screen-preview img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.terminal-preview {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: var(--space-3);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  color: var(--bar-text);
+  font-family: var(--mono);
+  /* Scaled with the screen, as a picture of it would be: 80 columns fill its width. */
+  font-size: calc((100cqw - 2 * var(--space-3)) / 48);
+  line-height: 1.25;
+  text-align: left;
+  white-space: pre;
 }
 
 /* Fieldsets lose the browser's frame; a fieldset field keeps the same spacing as a label field (.field). */

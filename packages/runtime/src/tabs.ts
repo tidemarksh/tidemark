@@ -54,7 +54,18 @@ export interface VmCommand {
   command: VmCommandName;
 }
 
-type ChannelMessage = ({ type: "status" } & VmStatus) | ({ type: "command" } & VmCommand) | { type: "query" };
+/** A small picture of a running machine's screen, or the last lines of its text terminal, for other tabs to show. */
+export interface VmPreview {
+  id: string;
+  image?: Blob;
+  text?: string;
+}
+
+type ChannelMessage =
+  | ({ type: "status" } & VmStatus)
+  | ({ type: "command" } & VmCommand)
+  | ({ type: "preview" } & VmPreview)
+  | { type: "query" };
 
 export class VmStatusChannel {
   private readonly channel = new BroadcastChannel(CHANNEL);
@@ -85,6 +96,17 @@ export class VmStatusChannel {
       if (message.type === "status") {
         listener({ id: message.id, state: message.state, cpus: message.cpus, memoryMib: message.memoryMib });
       }
+    });
+  }
+
+  postPreview(preview: VmPreview): void {
+    this.channel.postMessage({ type: "preview", ...preview } satisfies ChannelMessage);
+  }
+
+  /** Hear the previews other tabs send. Returns a function that stops listening. */
+  onPreview(listener: (preview: VmPreview) => void): () => void {
+    return this.listen((message) => {
+      if (message.type === "preview") listener({ id: message.id, image: message.image, text: message.text });
     });
   }
 

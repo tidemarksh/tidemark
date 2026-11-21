@@ -56,6 +56,8 @@ export interface AppState {
   running: Record<string, MachineState>;
   /** What each running machine was given, by machine id, as its tab announced it. */
   resources: Record<string, { cpus: number; memoryMib: number }>;
+  /** The latest preview of each running machine's screen, by machine id: an object URL of a picture, or text. */
+  previews: Record<string, { url?: string; text?: string }>;
   /** The totals over time, from when this tab opened: a sample at each start and stop. */
   allocation: AllocationSample[];
   tasks: Task[];
@@ -79,6 +81,12 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
   const [running, setRunning] = createStore<Record<string, MachineState>>({});
   const [resources, setResources] = createStore<Record<string, { cpus: number; memoryMib: number }>>({});
   const [allocation, setAllocation] = createStore<AllocationSample[]>([]);
+  const [previews, setPreviews] = createStore<Record<string, { url?: string; text?: string }>>({});
+  const dropPreview = (id: string) =>
+    setPreviews((draft) => {
+      if (draft[id]?.url) URL.revokeObjectURL(draft[id].url);
+      delete draft[id];
+    });
   const sample = (totals: Omit<AllocationSample, "t">) =>
     setAllocation((draft) => {
       const now = Date.now();
@@ -132,6 +140,7 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
         }
       });
       sample(totals(next));
+      if (stopped) dropPreview(status.id);
       // A start or a stop changes what the list shows (the last start time).
       if (status.state === "running" || status.state === "stopped") void refresh(vms);
     });
@@ -140,10 +149,25 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
         for (const id of ids) draft[id] ??= "running";
       }),
     );
-    // Machines already running in other tabs announce what they were given.
+    const stopPreviews = channel.onPreview((preview) =>
+      setPreviews((draft) => {
+        const url = preview.image === undefined ? undefined : URL.createObjectURL(preview.image);
+        const entry = draft[preview.id];
+        if (entry === undefined) {
+          draft[preview.id] = { url, text: preview.text };
+          return;
+        }
+        if (entry.url) URL.revokeObjectURL(entry.url);
+        entry.url = url;
+        entry.text = preview.text;
+      }),
+    );
+    // Machines already running in other tabs announce what they were given, and send their screens.
     channel.query();
     return () => {
       stop();
+      stopPreviews();
+      for (const id of Object.keys(previews)) dropPreview(id);
       channel.close();
     };
   });
@@ -183,6 +207,7 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
     reload,
     running,
     resources,
+    previews,
     allocation,
     tasks,
     runTask,
