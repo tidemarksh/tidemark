@@ -1,5 +1,5 @@
 //! The q35 machine (`design/firmware-ja.md`): the chipset (MCH and the ICH9's LPC bridge and power management),
-//! the 8259s, the 8254, the keyboard controller, the CMOS RTC, COM1, the local APICs and the I/O APIC, PCI (port and
+//! the 8259s, the 8254, the HPET, the keyboard controller, the CMOS RTC, COM1, the local APICs and the I/O APIC, PCI (port and
 //! PCI Express configuration access) with a virtio disk, fw_cfg and the firmware's flash. `Pc` is the machine side of
 //! `tm_isa_x86_64::Platform`. The local APICs are per vCPU; a vCPU reaches the machine through its port in `tm-vmm`.
 //!
@@ -14,6 +14,7 @@ use crate::apic::{IOAPIC_BASE, Ioapic, LAPIC_BASE, Lapics};
 use crate::cpuid::{self, TSC_HZ};
 use crate::flash::Flash;
 use crate::fw_cfg::{self, Content, DmaMem, FwCfg};
+use crate::hpet::{HPET_BASE, HPET_SIZE, Hpet};
 use crate::kbc::{Kbc, KbcRequest};
 use crate::layout::{Layout, PCIEXBAR_BASE, PM_BASE};
 use crate::pic::Pics;
@@ -76,6 +77,7 @@ pub struct Pc {
     pub ioapic: Ioapic,
     pub pics: Pics,
     pub pit: Pit,
+    pub hpet: Hpet,
     pub kbc: Kbc,
     pub uart: Uart,
     pub rtc: Rtc,
@@ -135,6 +137,7 @@ impl Pc {
             ioapic: Ioapic::new(),
             pics: Pics::new(),
             pit: Pit::new(),
+            hpet: Hpet::new(),
             kbc: Kbc::new(),
             uart: Uart::new(),
             rtc: Rtc::new(),
@@ -265,15 +268,40 @@ impl Pc {
                 self.lapic.woken |= 1 << k;
             }
         }
-        if self.pit.take_irq0(self.now) {
+        // (with the HPET's legacy route, its timer 0 is line 0 instead of the 8254)
+        if self.pit.take_irq0(self.now) && !self.hpet.legacy() {
             self.set_isa_irq(0, true);
             self.set_isa_irq(0, false);
         }
         if let Some(n) = self.pit.next_irq0(self.now) {
             sooner(n);
         }
+        self.poll_hpet();
+        if let Some(n) = self.hpet.next_event(self.now) {
+            sooner(n);
+        }
         self.update_irqs();
         next
+    }
+
+    /// The HPET's timers to their lines: the legacy route's pins 2 and 8 are ISA lines 0 and 8 (the 8259s too), the
+    /// others I/O APIC pins only.
+    fn poll_hpet(&mut self) {
+        for l in self.hpet.poll(self.now) {
+            let isa = match l.pin {
+                2 if self.hpet.legacy() => Some(0),
+                8 if self.hpet.legacy() => Some(8),
+                _ => None,
+            };
+            let set = |pc: &mut Pc, high: bool| match isa {
+                Some(irq) => pc.set_isa_irq(irq, high),
+                None => pc.ioapic.set_line(l.pin, high, &mut pc.lapic),
+            };
+            set(self, l.high);
+            if l.pulse {
+                set(self, false);
+            }
+        }
     }
 
     /// The ACPI power button was pressed.
@@ -380,6 +408,10 @@ impl Platform for Pc {
         if (IOAPIC_BASE..IOAPIC_BASE + 0x100).contains(&pa) {
             return self.ioapic.read(pa - IOAPIC_BASE) as u64;
         }
+        if (HPET_BASE..HPET_BASE + HPET_SIZE).contains(&pa) {
+            self.tick();
+            return self.hpet.read(pa - HPET_BASE, size, self.now);
+        }
         if let Some((bus, dev, func, reg)) = self.ecam(pa) {
             return self.cfg_read_sized(bus, dev, func, reg, size.min(4)) as u64;
         }
@@ -413,6 +445,12 @@ impl Platform for Pc {
         if (IOAPIC_BASE..IOAPIC_BASE + 0x100).contains(&pa) {
             self.ioapic
                 .write(pa - IOAPIC_BASE, v as u32, &mut self.lapic);
+            return;
+        }
+        if (HPET_BASE..HPET_BASE + HPET_SIZE).contains(&pa) {
+            self.tick();
+            self.hpet.write(pa - HPET_BASE, size, v, self.now);
+            self.poll_hpet();
             return;
         }
         if let Some((bus, dev, func, reg)) = self.ecam(pa) {

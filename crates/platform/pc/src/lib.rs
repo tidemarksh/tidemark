@@ -6,6 +6,7 @@ pub mod boot;
 pub mod cpuid;
 pub mod flash;
 pub mod fw_cfg;
+pub mod hpet;
 pub mod kbc;
 pub mod layout;
 pub mod pc;

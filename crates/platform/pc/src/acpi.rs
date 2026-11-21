@@ -1,4 +1,5 @@
-//! The ACPI tables of the q35 machine: FACS, DSDT, FADT, MADT, MCFG and the XSDT, and the RSDP that points at them.
+//! The ACPI tables of the q35 machine: FACS, DSDT, FADT, MADT, MCFG, HPET and the XSDT, and the RSDP that points at
+//! them.
 //!
 //! They are made from the machine's state (the PCI Express window the firmware placed, the power management block,
 //! the memory). The pointers between them are kept as fixups, so that the same tables serve both ways in:
@@ -12,6 +13,7 @@ use acpi_tables::aml::{self, AddressSpace, AddressSpaceCacheable};
 
 use crate::apic::{IOAPIC_BASE, LAPIC_BASE};
 use crate::fw_cfg::loader;
+use crate::hpet::{HPET_BASE, HPET_SIZE};
 
 const OEM_ID: &[u8; 6] = b"TIDEMK";
 const OEM_TABLE: &[u8; 8] = b"TIDEMARK";
@@ -171,6 +173,7 @@ fn dsdt(m: &Machine) -> Vec<u8> {
     let kbd_io1 = aml::IO::new(0x64, 0x64, 1, 1);
     let kbd_irq = aml::Interrupt::new(true, true, false, false, 1);
     let mou_irq = aml::Interrupt::new(true, true, false, false, 12);
+    let hpet_mem = aml::Memory32Fixed::new(false, HPET_BASE as u32, HPET_SIZE as u32);
     let com_io = aml::IO::new(0x3f8, 0x3f8, 0, 8);
     let com_irq = aml::Interrupt::new(true, true, false, false, 4);
     let mut devices = Vec::new();
@@ -182,6 +185,7 @@ fn dsdt(m: &Machine) -> Vec<u8> {
     ));
     devices.extend(isa_device("MOU_", "PNP0F13", vec![&mou_irq]));
     devices.extend(isa_device("COM1", "PNP0501", vec![&com_io, &com_irq]));
+    devices.extend(isa_device("HPET", "PNP0103", vec![&hpet_mem]));
     struct Raw(Vec<u8>);
     impl Aml for Raw {
         fn to_aml_bytes(&self, sink: &mut dyn acpi_tables::AmlSink) {
@@ -264,6 +268,19 @@ fn mcfg(m: &Machine) -> Vec<u8> {
     finish(t)
 }
 
+fn hpet() -> Vec<u8> {
+    let mut t = header(b"HPET", 1);
+    // the event timer block's ID: GCAP_ID's low half (revision 1, 3 timers, 64-bit, legacy route capable, Intel)
+    t.extend_from_slice(&(0x8086_a201u32).to_le_bytes());
+    // its registers: a 64-bit memory address
+    t.extend_from_slice(&[0, 64, 0, 0]);
+    t.extend_from_slice(&HPET_BASE.to_le_bytes());
+    t.push(0); // HPET number
+    t.extend_from_slice(&0x80u16.to_le_bytes()); // the smallest periodic tick
+    t.push(0); // no page protection
+    finish(t)
+}
+
 fn facs() -> Vec<u8> {
     let mut t = vec![0u8; 64];
     t[0..4].copy_from_slice(b"FACS");
@@ -329,8 +346,9 @@ pub fn build(m: &Machine) -> Tables {
     let fadt_at = place(&mut out, fadt(m), 16, true);
     let madt_at = place(&mut out, madt(m), 16, true);
     let mcfg_at = place(&mut out, mcfg(m), 16, true);
+    let hpet_at = place(&mut out, hpet(), 16, true);
     let mut xsdt = header(b"XSDT", 1);
-    for at in [fadt_at, madt_at, mcfg_at] {
+    for at in [fadt_at, madt_at, mcfg_at, hpet_at] {
         xsdt.extend_from_slice(&(at as u64).to_le_bytes());
     }
     let xsdt_at = place(&mut out, finish(xsdt), 16, true);
@@ -348,7 +366,7 @@ pub fn build(m: &Machine) -> Tables {
     };
     pointers.push(tables_ptr(fadt_at + FADT_FIRMWARE_CTRL, 4));
     pointers.push(tables_ptr(fadt_at + FADT_DSDT, 4));
-    for k in 0..3 {
+    for k in 0..4 {
         pointers.push(tables_ptr(xsdt_at + 36 + 8 * k, 8));
     }
     // the RSDP (ACPI 2.0): the XSDT's address, both checksums
@@ -491,7 +509,7 @@ mod tests {
                 assert_eq!(&tables[facs as usize..facs as usize + 4], b"FACS");
             }
         }
-        assert_eq!(sigs, ["FACP", "APIC", "MCFG"]);
+        assert_eq!(sigs, ["FACP", "APIC", "MCFG", "HPET"]);
     }
 
     #[test]
