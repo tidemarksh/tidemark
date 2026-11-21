@@ -147,7 +147,9 @@ export function StoragePage() {
         for (const file of event.dataTransfer?.files ?? []) void importFile(kindOf(file), file);
       }}
     >
-      <h1>Storage</h1>
+      <div class="header-row">
+        <h1>Storage</h1>
+      </div>
       <p class="hint">Drop files here: .iso files become ISOs, anything else a raw disk image.</p>
       <Loading fallback={<p class="muted">Loading...</p>}>
         <div class="header-row">

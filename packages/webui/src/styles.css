@@ -49,8 +49,12 @@
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 24px;
+  --space-6: 32px;
   --chrome-inset: var(--space-3);
-  --content-inset: var(--space-4);
+  /* Pages and dialogs keep this much room from the bars and edges, so they do not crowd under the top bar. */
+  --content-inset: var(--space-5);
+  /* Between the sections of a page (each starts with an h2 or a header row). */
+  --section-gap: var(--space-6);
   --icon-size: 16px;
   --icon-gap: 6px;
   /* A nested item starts where its parent's label starts. */
@@ -104,12 +108,12 @@ a {
 
 h1 {
   font-size: var(--heading-1);
-  margin: 0 0 var(--space-3);
+  margin: 0 0 var(--space-4);
 }
 
 h2 {
   font-size: var(--heading-2);
-  margin: var(--space-5) 0 var(--space-2);
+  margin: var(--section-gap) 0 var(--space-3);
 }
 
 :focus-visible {
@@ -244,6 +248,10 @@ input.inline {
 .hint {
   color: var(--muted);
   font-size: var(--text-small);
+}
+
+.page p {
+  margin: 0 0 var(--space-4);
 }
 
 .small {
@@ -401,7 +409,8 @@ svg.lucide {
   overflow: auto;
   background: var(--panel);
   border-right: 1px solid var(--border);
-  padding: var(--space-2) 0;
+  /* The first item lines up with the page's title row. */
+  padding: var(--content-inset) 0;
 }
 
 .tree ul {
@@ -481,11 +490,11 @@ svg.lucide {
   align-items: center;
   gap: var(--space-4);
   min-height: var(--control-height);
-  margin: 0 0 var(--space-3);
+  margin: 0 0 var(--space-4);
 }
 
 .header-row:has(> h2) {
-  margin-top: var(--space-5);
+  margin: var(--section-gap) 0 var(--space-3);
 }
 
 .header-row > h1,

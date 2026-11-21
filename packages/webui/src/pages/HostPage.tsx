@@ -20,7 +20,9 @@ export function HostPage() {
 
   return (
     <section class="page">
-      <h1>This device</h1>
+      <div class="header-row">
+        <h1>This device</h1>
+      </div>
       <Loading fallback={<p class="muted">Loading...</p>}>
         <h2>Resources</h2>
         <dl class="summary">
