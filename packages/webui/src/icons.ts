@@ -13,6 +13,8 @@ export { default as ResumeIcon } from "@lucide/solid/icons/play";
 export { default as SuspendIcon } from "@lucide/solid/icons/moon";
 export { default as KeysIcon } from "@lucide/solid/icons/keyboard";
 export { default as MenuIcon } from "@lucide/solid/icons/chevron-down";
+export { default as CollapsedIcon } from "@lucide/solid/icons/chevron-right";
+export { default as ExpandedIcon } from "@lucide/solid/icons/chevron-down";
 
 // The machine's screen and terminal
 export { default as ScreenIcon } from "@lucide/solid/icons/monitor";

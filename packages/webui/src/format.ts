@@ -52,3 +52,18 @@ export function nicsText(nics: Nic[], networks: NetworkSummary[]): string {
 
 export const SHUT_DOWN_HINT = "Press the power button: the guest shuts itself down.";
 export const POWER_OFF_HINT = "Stop at once, as if the power cord were pulled.";
+
+/** A short machine name from an ISO's file name: its first word and major version ("debian-13.2.0-amd64.iso" → "debian-13"). */
+export function nameFromIso(fileName: string): string {
+  const base = fileName.replace(/\.iso$/i, "").toLowerCase();
+  const match = /^([a-z]+)(?:[-_ ]v?(\d+))?/.exec(base);
+  if (match === null) return "";
+  return match[2] === undefined ? match[1] : `${match[1]}-${match[2]}`;
+}
+
+/** `name`, or `name-2`, `name-3`, ... when it is taken (names compare without case). */
+export function uniqueName(name: string, taken: string[]): string {
+  const used = new Set(taken.map((other) => other.trim().toLowerCase()));
+  if (!used.has(name)) return name;
+  for (let n = 2; ; n++) if (!used.has(`${name}-${n}`)) return `${name}-${n}`;
+}

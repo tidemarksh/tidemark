@@ -1,5 +1,5 @@
 // A machine's network cards: one row per card (the network it is plugged into, its MAC address), add and remove.
-// The same editor serves the creation wizard and the machine's hardware settings.
+// The same editor serves the creation dialog and the machine's hardware settings.
 
 import { For, Show } from "solid-js";
 import { LIMITS, type NetworkSummary, type Nic, newMac } from "@tidemarksh/runtime";
