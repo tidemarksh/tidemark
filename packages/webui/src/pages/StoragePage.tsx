@@ -44,7 +44,7 @@ export function StoragePage() {
     await app
       .runTask(`Import ${file.name}`, (progress) => {
         const report = (bytes: number, total: number | undefined) =>
-          progress(total ? bytes / total : undefined, `${formatBytes(bytes)} of ${formatBytes(file.size)}`);
+          progress(total ? bytes / total : undefined, `${formatBytes(bytes)} of ${formatBytes(total ?? file.size)}`);
         // (a disk is converted to the format machines use; ISOs and boot files are kept as they are)
         return kind === "disk"
           ? importDisk(app.store, WASM_URL, file, report)

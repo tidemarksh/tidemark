@@ -8,8 +8,10 @@ export type ImageRequest = { id: number } & (
   | { op: "load"; wasmUrl: string }
   /** a new, empty image of `size` bytes */
   | { op: "create"; path: string[]; size: number }
-  /** a raw or qcow2 disk image from a file the user picked: converted, or copied and checked; replies its size */
+  /** a raw or qcow2 disk image from a file the user picked, written anew in this format; replies its size */
   | { op: "import"; path: string[]; file: File }
+  /** make the image `size` bytes (never smaller) */
+  | { op: "grow"; path: string[]; size: number }
   /** replies the image's size */
   | { op: "open"; path: string[] }
   /** replies the bytes, or null when they are all zeros */
@@ -20,7 +22,8 @@ export type ImageRequest = { id: number } & (
 export type ImageReply =
   | { id: number; ok: true; value?: number | ArrayBuffer | null }
   | { id: number; ok: false; error: string }
-  | { id: number; progress: number };
+  /** `total`: what the progress counts up to, when it is not the file's size */
+  | { id: number; progress: number; total?: number };
 
 // (the worker's global scope, typed as much as is used)
 const scope = globalThis as unknown as {
@@ -34,6 +37,7 @@ const CHUNK = 4 << 20;
 let exports: Record<string, any> | undefined;
 let memory: WebAssembly.Memory;
 let buffer = 0;
+/** storage 0: the image worked on; storage 1: the file being imported (read only) */
 const files: SyncAccessHandle[] = [];
 /** what the module logged during the current request */
 let logged: string[] = [];
@@ -77,6 +81,30 @@ function closeFiles(): void {
   for (const file of files.splice(0)) file.close();
 }
 
+/** The synchronous file reader of workers (not in the DOM's types). */
+declare const FileReaderSync: { new (): { readAsArrayBuffer(blob: Blob): ArrayBuffer } };
+
+/** A file the user picked, as storage the module reads synchronously (`FileReaderSync`, which workers have). */
+function readOnly(file: File): SyncAccessHandle {
+  const reader = new FileReaderSync();
+  const refused = () => {
+    throw new Error("the imported file is read only");
+  };
+  return {
+    getSize: () => file.size,
+    read: (into: Uint8Array, options?: { at?: number }) => {
+      const at = options?.at ?? 0;
+      const data = new Uint8Array(reader.readAsArrayBuffer(file.slice(at, at + into.length)));
+      into.set(data);
+      return data.length;
+    },
+    write: refused,
+    truncate: refused,
+    flush: () => {},
+    close: () => {},
+  } as unknown as SyncAccessHandle;
+}
+
 async function importImage(id: number, path: string[], file: File): Promise<number> {
   await open(path, true);
   const head = new Uint8Array(await file.slice(0, 512).arrayBuffer());
@@ -84,15 +112,16 @@ async function importImage(id: number, path: string[], file: File): Promise<numb
   const qcow2 = x().tm_image_probe(buffer, head.length) === 1;
   let size: number;
   if (qcow2) {
-    // copied as it is, then opened and checked: what this cannot use is refused now, not when a machine starts
-    for (let at = 0; at < file.size; at += CHUNK) {
-      files[0].write(new Uint8Array(await file.slice(at, at + CHUNK).arrayBuffer()), { at });
-      scope.postMessage({ id, progress: Math.min(at + CHUNK, file.size) } satisfies ImageReply);
+    // read anew (whatever version, compressed or not) and written in this format; progress is in bytes of the
+    // virtual disk
+    files[1] = readOnly(file);
+    size = x().tm_image_convert_begin();
+    if (size < 0) throw failed("the qcow2 image cannot be imported");
+    for (let done = 0; done < size;) {
+      done = x().tm_image_convert_next(CHUNK * 4);
+      if (done < 0) throw failed("the qcow2 image cannot be imported");
+      scope.postMessage({ id, progress: done, total: size } satisfies ImageReply);
     }
-    files[0].flush();
-    size = x().tm_image_open();
-    if (size < 0) throw failed("the qcow2 image cannot be used");
-    if (x().tm_image_check() !== 1) throw failed("the qcow2 image is damaged");
   } else {
     // a raw image: its size rounded up to whole sectors
     size = Math.ceil(file.size / 512) * 512;
@@ -129,6 +158,14 @@ async function handle(request: ImageRequest): Promise<number | ArrayBuffer | nul
       return undefined;
     case "import":
       return importImage(request.id, request.path, request.file);
+    case "grow": {
+      await open(request.path, false);
+      if (x().tm_image_open() < 0) throw failed("the image cannot be opened");
+      if (x().tm_image_grow(request.size) !== 1) throw failed("the image cannot be grown");
+      if (x().tm_image_close() !== 1) throw failed("the image cannot be flushed");
+      closeFiles();
+      return undefined;
+    }
     case "open": {
       // (a machine that runs on the image holds its file: opening it then fails, as it should)
       await open(request.path, false);

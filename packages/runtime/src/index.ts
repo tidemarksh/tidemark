@@ -7,5 +7,5 @@ export * from "./machine.ts";
 export * from "./network.ts";
 export * from "./store.ts";
 export * from "./tabs.ts";
-export { type RawTarget, createDisk, exportDiskRaw, importDisk } from "./vm/images.ts";
+export { type RawTarget, createDisk, exportDiskRaw, growDisk, importDisk } from "./vm/images.ts";
 export { type MachineFiles, VmMachine, createMachine } from "./vm/machine.ts";

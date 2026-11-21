@@ -1,6 +1,7 @@
-//! Work on a disk image outside a running machine: make a new one, convert a raw image into one, read one out, check
-//! one. The host instantiates the module on a memory of its own for this, and gives it the image's file as storage 0.
-//! One image is open at a time.
+//! Work on a disk image outside a running machine: make a new one, convert a raw image into one, import a qcow2
+//! image made elsewhere (written anew), grow one, read one out, check one. The host instantiates the module on a
+//! memory of its own for this, and gives it the image's file as storage 0 (and the file being imported as storage
+//! 1, read only). One image is open at a time.
 
 use std::sync::Mutex;
 
@@ -10,6 +11,8 @@ use crate::log;
 use crate::storage::HostStorage;
 
 static IMAGE: Mutex<Option<Qcow2<HostStorage>>> = Mutex::new(None);
+/// A qcow2 image being imported: read from storage 1 (the file the user picked), written anew into the open image.
+static SOURCE: Mutex<Option<(qcow2::Source<HostStorage>, u64)>> = Mutex::new(None);
 
 fn with_image(what: &str, f: impl FnOnce(&mut Qcow2<HostStorage>) -> qcow2::Result<()>) -> i32 {
     let mut image = IMAGE.lock().unwrap();
@@ -90,6 +93,82 @@ pub unsafe extern "C" fn tm_image_import(offset: f64, ptr: *const u8, len: usize
         }
         Ok(())
     })
+}
+
+/// Start importing the qcow2 image in storage 1 (any version, compressed or not): storage 0 becomes a new image of
+/// the same size, which `tm_image_convert_next` fills. The size in bytes; -1: the image cannot be used (logged).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_image_convert_begin() -> f64 {
+    let source = match qcow2::Source::open(HostStorage(1)) {
+        Ok(s) => s,
+        Err(e) => {
+            log(&format!("import: {e}"));
+            return -1.0;
+        }
+    };
+    if source.snapshots() > 0 {
+        log(&format!(
+            "import: the image's {} internal snapshots are left out",
+            source.snapshots()
+        ));
+    }
+    // (a size that is not whole sectors is rounded up)
+    let size = source.size().div_ceil(512) * 512;
+    match Qcow2::create(HostStorage(0), size) {
+        Ok(image) => {
+            *IMAGE.lock().unwrap() = Some(image);
+            *SOURCE.lock().unwrap() = Some((source, 0));
+            size as f64
+        }
+        Err(e) => {
+            log(&format!("import: {e}"));
+            -1.0
+        }
+    }
+}
+
+/// Import about `bytes` more of the image's virtual disk. The bytes done so far (the size when all is done); -1:
+/// failed (logged).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_image_convert_next(bytes: f64) -> f64 {
+    let mut source = SOURCE.lock().unwrap();
+    let Some((src, next)) = source.as_mut() else {
+        log("import: nothing is being imported");
+        return -1.0;
+    };
+    let cs = src.cluster_size();
+    let clusters = src.size().div_ceil(cs);
+    let end = (*next + (bytes as u64 / cs).max(1)).min(clusters);
+    let mut buf = vec![0u8; cs as usize];
+    let done = with_image("import", |image| {
+        for c in *next..end {
+            if src.read_cluster(c, &mut buf)? {
+                let at = c * cs;
+                let n = cs.min(src.size() - at) as usize;
+                // (what is all zeros is left out: it reads as zeros already)
+                if !is_zero(&buf[..n]) {
+                    image.write(at, &buf[..n])?;
+                }
+            }
+        }
+        Ok(())
+    });
+    if done != 1 {
+        return -1.0;
+    }
+    *next = end;
+    if end == clusters {
+        let size = src.size().div_ceil(512) * 512;
+        *source = None;
+        return size as f64;
+    }
+    (end * cs) as f64
+}
+
+/// Grow the open image to `size` bytes. 1: done (durable); 0: failed (logged).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_image_grow(size: f64) -> i32 {
+    with_image("grow", |image| image.grow(size as u64))
 }
 
 fn is_zero(bytes: &[u8]) -> bool {

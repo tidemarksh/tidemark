@@ -10,6 +10,8 @@
 //!   back. Freed clusters are used again, and the file is shortened when its end is free.
 //! - It refuses, rather than guesses, what it does not implement: backing files, internal snapshots, compressed and
 //!   encrypted clusters, external data files, extended L2 entries, reference counts other than 16 bits, version 2.
+//!   Images made elsewhere are read by [`Source`] (which takes versions 2 and 3 and compressed clusters) and written
+//!   anew in this form when they are imported.
 //! - Metadata is cached in memory and written by [`Qcow2::flush`] (and when a table must leave the cache), in an
 //!   order that keeps the file consistent if writing stops at any point: reference counts are durable before a
 //!   table points at the clusters they count, a new L2 table is durable before the L1 table points at it, and a
@@ -144,6 +146,9 @@ impl From<Error> for io::Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+pub mod source;
+pub use source::Source;
 
 const MAGIC: u32 = 0x5146_49fb;
 const VERSION: u32 = 3;
@@ -843,6 +848,87 @@ impl<S: Storage> Qcow2<S> {
             }
         }
         Ok(())
+    }
+
+    /// Make the virtual disk `size` bytes (a multiple of 512, no smaller than now: the end of a disk is not cut off).
+    /// The L1 table moves to a larger place if it must; the new table is durable before the header points at it,
+    /// and the old one is given back after, so the image reads either way if this stops anywhere. Durable when it
+    /// returns.
+    pub fn grow(&mut self, size: u64) -> Result<()> {
+        if size < self.size {
+            return Err(Error::Unsupported("making a disk smaller".into()));
+        }
+        if size == self.size {
+            return Ok(());
+        }
+        if !size.is_multiple_of(512) || size > MAX_SIZE {
+            return Err(Error::Unsupported(format!(
+                "a disk of {size} bytes (a multiple of 512, at most {MAX_SIZE})"
+            )));
+        }
+        let cs = self.cluster_size;
+        let l1_size = size.div_ceil(cs * self.l2_entries);
+        if l1_size * 8 > MAX_L1_BYTES {
+            return Err(Error::Unsupported(format!(
+                "a disk of {size} bytes with clusters of {cs} bytes"
+            )));
+        }
+        // the refcount table must count every cluster the file may come to need, as `create` sizes it
+        let new_clusters = (l1_size * 8).div_ceil(cs);
+        let most_clusters = 2 * (size.div_ceil(cs) + l1_size + new_clusters + 16);
+        if most_clusters.div_ceil(self.refblock_entries) > self.refcount_table.len() as u64 {
+            return Err(Error::Unsupported(format!(
+                "growing to {size} bytes: the image's refcount table is too small for it"
+            )));
+        }
+        self.flush()?;
+        let old_clusters = (self.l1.len() as u64 * 8).div_ceil(cs);
+        let old_offset = self.l1_offset;
+        let new_offset = if new_clusters > old_clusters {
+            self.allocate_run(new_clusters)? * cs
+        } else {
+            old_offset
+        };
+        self.l1.resize(l1_size as usize, 0);
+        let mut raw: Vec<u8> = self.l1.iter().flat_map(|e| e.to_be_bytes()).collect();
+        raw.resize((new_clusters.max(old_clusters) * cs) as usize, 0);
+        self.storage.write_at(new_offset, &raw)?;
+        self.write_refcounts()?;
+        // the header's size, encryption method (none), L1 size and L1 offset, in one write
+        let mut h = [0u8; 24];
+        h[0..8].copy_from_slice(&size.to_be_bytes());
+        h[12..16].copy_from_slice(&(l1_size as u32).to_be_bytes());
+        h[16..24].copy_from_slice(&new_offset.to_be_bytes());
+        self.storage.write_at(24, &h)?;
+        self.storage.flush()?;
+        self.size = size;
+        self.l1_offset = new_offset;
+        if new_offset != old_offset {
+            self.pending_free
+                .extend(old_offset / cs..old_offset / cs + old_clusters);
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    /// `n` free clusters in a row, now counted as used: the first one's number.
+    fn allocate_run(&mut self, n: u64) -> Result<u64> {
+        let mut start = self.allocate()?;
+        let mut len = 1;
+        while len < n {
+            let c = self.allocate()?;
+            if c == start + len {
+                len += 1;
+                continue;
+            }
+            // (a hole, or a new refcount block in the way: the run starts again after it)
+            for k in start..start + len {
+                self.set_refcount(k, 0)?;
+            }
+            start = c;
+            len = 1;
+        }
+        Ok(start)
     }
 
     /// Make everything written so far durable, metadata included, in the order that keeps the file consistent if

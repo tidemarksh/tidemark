@@ -468,5 +468,189 @@ fn qemu_img_agrees() {
         theirs.as_os_str(),
     ]);
     assert!(report.contains("No errors were found"), "{report}");
+
+    // grown here (the L1 table moves with 4 KiB clusters), checked and read there
+    let grown = dir.join("grown.qcow2");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&grown)
+        .unwrap();
+    let mut q = Qcow2::create_with(file, 1 << 20, 12).unwrap();
+    q.write(4096, &pattern(11, 100_000)).unwrap();
+    q.grow(1536 << 20).unwrap();
+    q.write((1536 << 20) - 4096, &pattern(12, 4096)).unwrap();
+    q.flush().unwrap();
+    drop(q);
+    let report = run(&[
+        "check".as_ref(),
+        "-f".as_ref(),
+        "qcow2".as_ref(),
+        grown.as_os_str(),
+    ]);
+    assert!(report.contains("No errors were found"), "{report}");
+    let info = run(&[
+        "info".as_ref(),
+        "-f".as_ref(),
+        "qcow2".as_ref(),
+        grown.as_os_str(),
+    ]);
+    assert!(info.contains("1.5 GiB (1610612736 bytes)"), "{info}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Growing keeps the data, makes the new end usable, and moves the L1 table when it no longer fits.
+#[test]
+fn growing_keeps_the_data_and_moves_the_l1_table() {
+    // 4 KiB clusters: an L1 entry maps 2 MiB, an L1 cluster 512 entries (1 GiB)
+    let big: u64 = 1536 << 20;
+    let mut q = Qcow2::create_with(MemStorage::default(), 1 << 20, 12).unwrap();
+    let data = pattern(5, 300_000);
+    q.write(100_000, &data).unwrap();
+    q.flush().unwrap();
+    let l1_before = q.l1_offset;
+    assert!(q.grow(100).is_err(), "smaller");
+    q.grow(big).unwrap();
+    assert_ne!(q.l1_offset, l1_before, "the table moved");
+    assert_eq!(q.size(), big);
+    let tail = pattern(6, 70_000);
+    q.write(big - 70_000, &tail).unwrap();
+    q.flush().unwrap();
+    let mut q = Qcow2::open(q.into_storage()).unwrap();
+    assert_eq!(q.size(), big);
+    assert_eq!(q.check().unwrap(), CheckReport::default());
+    let mut back = vec![0u8; data.len()];
+    q.read(100_000, &mut back).unwrap();
+    assert_eq!(back, data);
+    let mut back = vec![0u8; tail.len()];
+    q.read(big - 70_000, &mut back).unwrap();
+    assert_eq!(back, tail);
+    // the refcount table of a tiny image with tiny clusters cannot count a large disk: refused, nothing changed
+    let mut q = Qcow2::create_with(MemStorage::default(), 1 << 20, 9).unwrap();
+    assert!(matches!(q.grow(64 << 30), Err(Error::Unsupported(_))));
+    assert_eq!(Qcow2::open(q.into_storage()).unwrap().size(), 1 << 20);
+    // a growth within the table's clusters keeps it in place
+    let mut q = Qcow2::create(MemStorage::default(), 1 << 30).unwrap();
+    let at = q.l1_offset;
+    q.grow(2 << 30).unwrap();
+    assert_eq!(q.l1_offset, at);
+    assert_eq!(Qcow2::open(q.into_storage()).unwrap().size(), 2 << 30);
+}
+
+/// Stopping anywhere in a growth leaves an image of the old size or of the new one, with the data.
+#[test]
+fn stopping_anywhere_in_a_growth_leaves_a_usable_image() {
+    let big: u64 = 1536 << 20;
+    let mut q = Qcow2::create_with(RecordingStorage::default(), 1 << 20, 12).unwrap();
+    let data = pattern(9, 200_000);
+    q.write(300_000, &data).unwrap();
+    q.flush().unwrap();
+    let start = q.storage.log.len();
+    q.grow(big).unwrap();
+    let log = q.into_storage().log;
+    let mut rng = Rng(41);
+    for cut in start..=log.len() {
+        for _ in 0..4 {
+            let file = crashed(&log, cut, &mut rng);
+            let mut q = Qcow2::open(file).unwrap_or_else(|e| panic!("cut {cut}: {e}"));
+            assert!(
+                q.size() == 1 << 20 || q.size() == big,
+                "cut {cut}: {}",
+                q.size()
+            );
+            let report = q.check().unwrap();
+            assert!(report.errors.is_empty(), "cut {cut}: {:?}", report.errors);
+            let mut back = vec![0u8; data.len()];
+            q.read(300_000, &mut back).unwrap();
+            assert_eq!(back, data, "cut {cut}");
+        }
+    }
+}
+
+/// An image of this implementation, read as one made elsewhere.
+#[test]
+fn source_reads_an_image_of_ours() {
+    let mut q = Qcow2::create(MemStorage::default(), 8 << 20).unwrap();
+    let data = pattern(3, 1_000_000);
+    q.write(2_000_000, &data).unwrap();
+    q.write_zeroes(0, 65536, false).unwrap();
+    q.flush().unwrap();
+    let mut s = Source::open(q.into_storage()).unwrap();
+    assert_eq!((s.size(), s.cluster_size()), (8 << 20, 65536));
+    let mut disk = vec![0u8; 8 << 20];
+    let mut buf = vec![0u8; 65536];
+    for c in 0..128u64 {
+        if s.read_cluster(c, &mut buf).unwrap() {
+            disk[(c * 65536) as usize..((c + 1) * 65536) as usize].copy_from_slice(&buf);
+        }
+    }
+    assert_eq!(&disk[2_000_000..3_000_000], &data[..]);
+    assert!(!s.read_cluster(0, &mut buf).unwrap(), "a zero cluster");
+}
+
+/// Images that QEMU's tool made, compressed with zlib and zstd, of version 2, with other cluster sizes: read as the
+/// raw image they came from. Runs when QEMU_IMG names qemu-img.
+#[test]
+fn source_reads_what_qemu_img_makes() {
+    let Some(qemu_img) = std::env::var_os("QEMU_IMG") else {
+        eprintln!("QEMU_IMG is not set: skipped");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("tm-qcow2-source-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // 24 MiB and a bit (not whole clusters): random runs, text (compresses), zeros
+    let size = (24 << 20) + 4096;
+    let mut raw = vec![0u8; size];
+    let mut rng = Rng(5);
+    for k in 0..60 {
+        let at = rng.below(size as u64 - 300_000) as usize;
+        let len = 1 + rng.below(300_000) as usize;
+        if k % 2 == 0 {
+            raw[at..at + len].copy_from_slice(&pattern(k, len));
+        } else {
+            for (j, b) in raw[at..at + len].iter_mut().enumerate() {
+                *b = b"cloud image text "[j % 17];
+            }
+        }
+    }
+    let raw_path = dir.join("source.raw");
+    std::fs::write(&raw_path, &raw).unwrap();
+    let cases: [&[&str]; 5] = [
+        &["-c"],
+        &["-c", "-o", "compression_type=zstd"],
+        &["-c", "-o", "compat=0.10"],
+        &["-o", "cluster_size=4096"],
+        &["-c", "-o", "cluster_size=2M"],
+    ];
+    for (n, opts) in cases.iter().enumerate() {
+        let out = dir.join(format!("case{n}.qcow2"));
+        let mut cmd = std::process::Command::new(&qemu_img);
+        cmd.args(["convert", "-f", "raw", "-O", "qcow2"])
+            .args(*opts)
+            .arg(&raw_path)
+            .arg(&out);
+        let o = cmd.output().unwrap();
+        assert!(
+            o.status.success(),
+            "{opts:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let file = std::fs::File::open(&out).unwrap();
+        let mut s = Source::open(file).unwrap_or_else(|e| panic!("{opts:?}: {e}"));
+        assert_eq!(s.size(), size as u64, "{opts:?}");
+        let cs = s.cluster_size();
+        let mut buf = vec![0u8; cs as usize];
+        let mut back = vec![0u8; size.next_multiple_of(cs as usize)];
+        for c in 0..(size as u64).div_ceil(cs) {
+            if s.read_cluster(c, &mut buf)
+                .unwrap_or_else(|e| panic!("{opts:?} cluster {c}: {e}"))
+            {
+                back[(c * cs) as usize..((c + 1) * cs) as usize].copy_from_slice(&buf);
+            }
+        }
+        assert!(back[..size] == raw[..], "{opts:?}: the contents differ");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

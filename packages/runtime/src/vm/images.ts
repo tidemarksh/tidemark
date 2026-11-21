@@ -13,7 +13,11 @@ class ImageTools {
   private next = 0;
   private readonly waiting = new Map<
     number,
-    { resolve: (value: unknown) => void; reject: (error: Error) => void; onProgress?: (bytes: number) => void }
+    {
+      resolve: (value: unknown) => void;
+      reject: (error: Error) => void;
+      onProgress?: (bytes: number, total?: number) => void;
+    }
   >();
 
   private constructor() {
@@ -22,7 +26,7 @@ class ImageTools {
       const waiter = this.waiting.get(reply.id);
       if (waiter === undefined) return;
       if ("progress" in reply) {
-        waiter.onProgress?.(reply.progress);
+        waiter.onProgress?.(reply.progress, reply.total);
         return;
       }
       this.waiting.delete(reply.id);
@@ -46,7 +50,7 @@ class ImageTools {
     return tools;
   }
 
-  ask<T>(request: Request, onProgress?: (bytes: number) => void): Promise<T> {
+  ask<T>(request: Request, onProgress?: (bytes: number, total?: number) => void): Promise<T> {
     const id = this.next++;
     return new Promise<T>((resolve, reject) => {
       this.waiting.set(id, { resolve: resolve as (value: unknown) => void, reject, onProgress });
@@ -79,20 +83,34 @@ export function createDisk(store: VmStore, wasmUrl: string, name: string, sizeBy
 }
 
 /**
- * A disk from a raw or qcow2 image the user picked. A raw image is converted (what is all zeros takes no room); a
- * qcow2 image is copied and checked. `onProgress` hears the bytes of the file read so far, and its size.
+ * A disk from a raw or qcow2 image the user picked, written anew in the format kept here: what is all zeros takes no
+ * room, compressed clusters are expanded (`design/cloudimage-ja.md` 3.1). With `growTo`, a disk smaller than that is
+ * then grown to it (a cloud image, to the machine's disk size). `onProgress` hears how far it is, of a total.
  */
 export function importDisk(
   store: VmStore,
   wasmUrl: string,
   file: File,
-  onProgress?: (bytes: number, total: number) => void,
+  onProgress?: (done: number, total: number) => void,
+  options: { name?: string; growTo?: number } = {},
 ): Promise<ImageMeta> {
-  return store.addImage("disk", file.name, { type: "file", fileName: file.name }, ({ path }) =>
-    withTools(wasmUrl, (tools) =>
-      tools.ask<number>({ op: "import", path, file }, (bytes) => onProgress?.(bytes, file.size)),
-    ),
+  const name = options.name ?? file.name;
+  return store.addImage("disk", name, { type: "file", fileName: file.name }, ({ path }) =>
+    withTools(wasmUrl, async (tools) => {
+      const size = await tools.ask<number>({ op: "import", path, file }, (done, total) =>
+        onProgress?.(done, total ?? file.size),
+      );
+      if (options.growTo === undefined || options.growTo <= size) return size;
+      await tools.ask({ op: "grow", path, size: options.growTo });
+      return options.growTo;
+    }),
   );
+}
+
+/** Make a disk `sizeBytes` large (never smaller). It fails while a machine runs on the disk. */
+export async function growDisk(store: VmStore, wasmUrl: string, id: string, sizeBytes: number): Promise<void> {
+  await withTools(wasmUrl, (tools) => tools.ask({ op: "grow", path: store.imageDataPath(id), size: sizeBytes }));
+  await store.setImageSize(id, sizeBytes);
 }
 
 /** Where a raw export is written: a file the user chose to save, written in place (what is all zeros is skipped). */
