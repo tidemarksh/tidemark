@@ -2,11 +2,14 @@
 //! development server's pages; set the page's relay URL to `ws://127.0.0.1:8765/`.
 //!
 //!     tm-relay [--listen ADDRESS:PORT] [--allow-origin ORIGIN]... [--user NAME --password PASSWORD]
-//!              [--tls-cert FILE --tls-key FILE] [--behind-tls-proxy] [--buffer PACKETS] [--quiet]
+//!              [--tls-cert FILE --tls-key FILE] [--behind-tls-proxy] [--allow-private] [--buffer PACKETS] [--quiet]
 //!
-//! Listening on any address but the machine's own (loopback) needs a user name and password, and TLS: either its own
-//! (`--tls-cert`, `--tls-key`, PEM files) or a TLS proxy in front of it (`--behind-tls-proxy`). The password may also
-//! be given in `TM_RELAY_PASSWORD`.
+//! On this machine only (a loopback address, not behind a proxy) it serves pages of the development server, or of
+//! the sites given with `--allow-origin`, and reaches this machine's own services. A relay others reach (another
+//! address, or `--behind-tls-proxy`) serves every page, or only the `--allow-origin` sites, and does not connect to
+//! addresses inside this machine and its networks unless `--allow-private`. A user name and password are optional
+//! (the password may be given in `TM_RELAY_PASSWORD`); TLS is its own (`--tls-cert`, `--tls-key`, PEM files) or a
+//! proxy's. Browsers reach a relay without TLS only from pages on their own machine.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -30,6 +33,7 @@ fn main() {
     let mut password = std::env::var("TM_RELAY_PASSWORD").ok();
     let (mut cert, mut key) = (None, None);
     let mut behind_proxy = false;
+    let mut allow_private = false;
     let mut buffer = 128;
     let mut verbose = true;
     let mut args = std::env::args().skip(1);
@@ -50,6 +54,7 @@ fn main() {
             "--tls-cert" => cert = Some(value()),
             "--tls-key" => key = Some(value()),
             "--behind-tls-proxy" => behind_proxy = true,
+            "--allow-private" => allow_private = true,
             "--buffer" => {
                 buffer = value()
                     .parse()
@@ -64,7 +69,7 @@ fn main() {
                     include_str!("main.rs")
                         .lines()
                         .skip(3)
-                        .take(4)
+                        .take(9)
                         .map(|l| l.trim_start_matches("//!").trim_start_matches(' '))
                         .collect::<Vec<_>>()
                         .join("\n")
@@ -74,9 +79,15 @@ fn main() {
             other => fail(&format!("unknown argument {other} (see --help)")),
         }
     }
-    if origins.is_empty() {
-        origins = DEFAULT_ORIGINS.iter().map(|o| o.to_string()).collect();
-    }
+    // others reach it: listening beyond this machine, or behind a proxy that takes connections from outside
+    let reached_by_others = !listen.ip().is_loopback() || behind_proxy;
+    let origins = if !origins.is_empty() {
+        Some(origins)
+    } else if reached_by_others {
+        None
+    } else {
+        Some(DEFAULT_ORIGINS.iter().map(|o| o.to_string()).collect())
+    };
     let credentials = match (user, password) {
         (Some(u), Some(p)) if !p.is_empty() => Some((u, p)),
         (None, None) => None,
@@ -100,23 +111,15 @@ fn main() {
         (None, None) => None,
         _ => fail("give both --tls-cert and --tls-key"),
     };
-    if !listen.ip().is_loopback() {
-        if credentials.is_none() {
-            fail("listening beyond this machine needs --user and --password");
-        }
-        if tls.is_none() && !behind_proxy {
-            fail(
-                "listening beyond this machine needs TLS: --tls-cert and --tls-key, or --behind-tls-proxy",
-            );
-        }
-    }
     let scheme = if tls.is_some() || behind_proxy {
         "wss"
     } else {
         "ws"
     };
+    let block_private = reached_by_others && !allow_private;
     let config = Arc::new(Config {
         origins,
+        block_private,
         credentials,
         buffer,
         verbose,
@@ -126,10 +129,10 @@ fn main() {
         let listener = tokio::net::TcpListener::bind(listen)
             .await
             .unwrap_or_else(|e| fail(&format!("{listen}: {e}")));
-        eprintln!(
-            "tm-relay: the relay URL is {scheme}://{listen}/ (pages of {})",
-            config.origins.join(", ")
-        );
+        let pages = config.origins.as_ref().map_or("every site".to_owned(), |o| o.join(", "));
+        let who = if config.credentials.is_some() { "with the user name and password" } else { "open to anyone" };
+        let inside = if config.block_private { "outside this machine's networks only" } else { "anywhere" };
+        eprintln!("tm-relay: the relay URL is {scheme}://{listen}/ ({who}; pages of {pages}; reaches {inside})");
         if let Err(e) = serve(listener, tls, config).await {
             fail(&e.to_string());
         }

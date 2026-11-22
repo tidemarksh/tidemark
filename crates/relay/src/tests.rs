@@ -7,10 +7,24 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 type Ws = tokio_tungstenite::WebSocketStream<TcpStream>;
 
 async fn relay(credentials: Option<(&str, &str)>) -> SocketAddr {
+    relay_with(
+        credentials,
+        Some(vec!["http://localhost:5173".into()]),
+        false,
+    )
+    .await
+}
+
+async fn relay_with(
+    credentials: Option<(&str, &str)>,
+    origins: Option<Vec<String>>,
+    block_private: bool,
+) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let config = Arc::new(Config {
-        origins: vec!["http://localhost:5173".into()],
+        origins,
+        block_private,
         credentials: credentials.map(|(u, p)| (u.to_owned(), p.to_owned())),
         buffer: 4,
         verbose: false,
@@ -193,6 +207,45 @@ async fn the_relay_refuses_what_it_must() {
     })
     .await;
     assert_eq!(why, Some(reason::AUTH_REQUIRED));
+}
+
+/// A relay others reach, as `tm-relay` sets it up by default: open to every page, and not to this machine.
+#[tokio::test]
+async fn a_relay_for_others_does_not_reach_inside() {
+    let (relay, echo) = (relay_with(None, None, true).await, tcp_echo().await);
+    let mut ws = open(relay, "https://any-site.example", true).await.unwrap();
+    let mut c = Client::new(None);
+    run(&mut ws, &mut c, |e| e == Event::Ready { version: 2 }).await;
+    for host in ["127.0.0.1", "localhost"] {
+        let s = c.connect(StreamKind::Tcp, host, echo.port());
+        let mut why = None;
+        run(&mut ws, &mut c, |e| match e {
+            Event::Closed { stream, reason } if stream == s => {
+                why = Some(reason);
+                true
+            }
+            _ => false,
+        })
+        .await;
+        assert_eq!(why, Some(reason::BLOCKED), "{host}");
+    }
+    let inside = [
+        "10.1.2.3",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "::1",
+        "fd00::1",
+        "fe80::1",
+        "::ffff:127.0.0.1",
+    ];
+    for a in inside {
+        assert!(is_inside(a.parse().unwrap()), "{a}");
+    }
+    for a in ["1.1.1.1", "151.101.2.132", "2a04:4e42::644"] {
+        assert!(!is_inside(a.parse().unwrap()), "{a}");
+    }
 }
 
 /// A download through the relay, as the page does it: Wisp, then TLS and HTTP in the client. Needs the internet:

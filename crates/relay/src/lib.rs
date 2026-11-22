@@ -2,11 +2,12 @@
 //! for TCP connections and UDP sockets to destinations outside; the relay makes them and carries the bytes both ways.
 //! Wisp (v1 and v2.1) is from its specification only, through `tm-relay-proto`.
 //!
-//! The relay guards itself: a browser lets any web page open a WebSocket to it (there is no CORS for WebSockets), so
-//! a handshake whose `Origin` is not one of the configured ones is refused; with a user name and password, a client
-//! must give them (Wisp v2's password extension); v1 has no authentication, so a relay with a password refuses v1.
-//! Every destination is allowed: a guest may reach the services of the machine the relay runs on, as a guest of a
-//! local hypervisor reaches its host.
+//! Who may use it is the host's choice. A relay on this machine only (loopback) refuses pages of other sites: a
+//! browser lets any web page open a WebSocket to it (there is no CORS for WebSockets), and such a relay reaches this
+//! machine's own services. A relay others reach may be open to anyone, or ask for a user name and password (Wisp v2's
+//! password extension; v1 has none, so such a relay refuses v1). By default a relay others reach does not connect to
+//! addresses inside the machine it runs on (loopback, private and link-local networks, cloud metadata): its users'
+//! guests would otherwise reach the host's own network.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -33,8 +34,10 @@ const READ_SIZE: usize = 32 * 1024;
 
 pub struct Config {
     /// the `Origin` values of the pages allowed to use the relay (a handshake without `Origin` is not from a browser
-    /// and is allowed)
-    pub origins: Vec<String>,
+    /// and is allowed); none: every page
+    pub origins: Option<Vec<String>>,
+    /// refuse destinations inside the relay's machine and its networks
+    pub block_private: bool,
     /// a user name and password every client must give
     pub credentials: Option<(String, String)>,
     /// how many TCP DATA packets of a stream the relay takes before its next CONTINUE
@@ -90,7 +93,9 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let asked_v2 = v2.clone();
     let callback =
         move |request: &Request, mut response: Response| -> Result<Response, ErrorResponse> {
-            if let Some(origin) = request.headers().get(http::header::ORIGIN) {
+            if let (Some(origins), Some(origin)) =
+                (&origins, request.headers().get(http::header::ORIGIN))
+            {
                 let origin = origin.to_str().unwrap_or("");
                 if !origins.iter().any(|allowed| allowed == origin) {
                     return Err(http::Response::builder()
@@ -248,6 +253,7 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             out: out.clone(),
                             buffer: config.buffer,
                             confirm,
+                            block_private: config.block_private,
                         };
                         let done = done.clone();
                         tokio::spawn(async move {
@@ -294,10 +300,41 @@ struct StreamJob {
     out: mpsc::Sender<Vec<u8>>,
     buffer: u32,
     confirm: bool,
+    block_private: bool,
 }
 
-/// The destination's addresses, or why there are none.
-async fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, u8> {
+/// An address inside a machine or its networks: loopback, private, link-local (cloud metadata), shared, unspecified,
+/// broadcast and multicast; IPv6's loopback, unique-local and link-local, and IPv4 addresses mapped into IPv6.
+pub fn is_inside(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(a) => {
+            let o = a.octets();
+            a.is_loopback()
+                || a.is_private()
+                || a.is_link_local()
+                || a.is_unspecified()
+                || a.is_broadcast()
+                || a.is_multicast()
+                || o[0] == 0
+                || (o[0] == 100 && o[1] & 0xc0 == 64)
+        }
+        IpAddr::V6(a) => {
+            let first = a.segments()[0];
+            a.is_loopback()
+                || a.is_unspecified()
+                || a.is_multicast()
+                || first & 0xfe00 == 0xfc00
+                || first & 0xffc0 == 0xfe80
+                || a.to_ipv4_mapped()
+                    .is_some_and(|v4| is_inside(IpAddr::V4(v4)))
+        }
+    }
+}
+
+/// The destination's addresses (those allowed), or why there are none. The check is on the addresses connected to,
+/// after the name is resolved, so a name that resolves inside is refused too.
+async fn resolve(host: &str, port: u16, block_private: bool) -> Result<Vec<SocketAddr>, u8> {
     if port == 0 || host.is_empty() {
         return Err(reason::INVALID);
     }
@@ -307,9 +344,16 @@ async fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, u8> {
         Ok(Ok(addresses)) => {
             let all: Vec<SocketAddr> = addresses.collect();
             if all.is_empty() {
-                Err(reason::UNREACHABLE)
+                return Err(reason::UNREACHABLE);
+            }
+            let allowed: Vec<SocketAddr> = all
+                .into_iter()
+                .filter(|a| !(block_private && is_inside(a.ip())))
+                .collect();
+            if allowed.is_empty() {
+                Err(reason::BLOCKED)
             } else {
-                Ok(all)
+                Ok(allowed)
             }
         }
     }
@@ -317,7 +361,7 @@ async fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, u8> {
 
 /// A TCP stream until it ends. Some(reason): the CLOSE to send; None: the client closed it.
 async fn tcp_stream(mut job: StreamJob) -> Option<u8> {
-    let addresses = match resolve(&job.host, job.port).await {
+    let addresses = match resolve(&job.host, job.port, job.block_private).await {
         Ok(a) => a,
         Err(why) => return Some(why),
     };
@@ -384,7 +428,7 @@ async fn tcp_stream(mut job: StreamJob) -> Option<u8> {
 
 /// A UDP stream: each DATA one datagram each way, until the client closes it or it is idle.
 async fn udp_stream(mut job: StreamJob) -> Option<u8> {
-    let address = match resolve(&job.host, job.port).await {
+    let address = match resolve(&job.host, job.port, job.block_private).await {
         Ok(a) => a[0],
         Err(why) => return Some(why),
     };
