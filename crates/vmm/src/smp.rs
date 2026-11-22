@@ -4,6 +4,9 @@
 //! processor (an IPI, a device interrupt routed to it, its timer) reaches that processor through a hint word and
 //! its [`Kick`]. The devices are looked at by whoever calls [`Smp::poll`] periodically (a thread of its own), so
 //! a processor that runs is never stopped only to look at them.
+//!
+//! The machine can be paused: every processor stops at its next instruction boundary and waits, and the machine's
+//! clock stands still until it is resumed, so the guest sees no time pass (as QEMU's `stop` and `cont`).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -40,11 +43,65 @@ pub struct Smp {
     boot_ns: u64,
     /// the generation of the guest-physical map the processors were last told about
     map_told: AtomicU64,
+    /// the machine is paused: the processors wait on `resumed`
+    paused: Mutex<bool>,
+    resumed: Condvar,
+    time: Arc<PausableTime>,
+}
+
+/// The machine's clock: the host's, less the time the machine spent paused; while paused, it stands still.
+struct PausableTime {
+    host: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// while paused: the time it stands at (0: running)
+    frozen: AtomicU64,
+    /// how far behind the host's clock it is (the time spent paused)
+    behind: AtomicU64,
+    /// the latest time given: no thread is given an earlier one
+    last: AtomicU64,
+}
+
+impl PausableTime {
+    fn now(&self) -> u64 {
+        let frozen = self.frozen.load(SeqCst);
+        let t = if frozen != 0 {
+            frozen
+        } else {
+            (self.host)() - self.behind.load(SeqCst)
+        };
+        self.last.fetch_max(t, SeqCst).max(t)
+    }
+
+    fn freeze(&self) {
+        let t = self.now();
+        self.frozen.store(t.max(1), SeqCst);
+    }
+
+    fn thaw(&self) {
+        let frozen = self.frozen.load(SeqCst);
+        if frozen == 0 {
+            return;
+        }
+        // (the new distance first: until `frozen` is cleared, readers still see the time it stands at)
+        self.behind.store((self.host)() - frozen, SeqCst);
+        self.frozen.store(0, SeqCst);
+    }
 }
 
 impl Smp {
-    pub fn new(pc: Pc, cpus: usize) -> Smp {
+    pub fn new(mut pc: Pc, cpus: usize) -> Smp {
+        // every reader of the machine's time (the devices, the time-stamp counter) goes through the pausable clock
+        let time = Arc::new(PausableTime {
+            host: pc.clock.clone(),
+            frozen: AtomicU64::new(0),
+            behind: AtomicU64::new(0),
+            last: AtomicU64::new(0),
+        });
+        let reader = time.clone();
+        pc.clock = Arc::new(move || reader.now());
         Smp {
+            time,
+            paused: Mutex::new(false),
+            resumed: Condvar::new(),
             clock: pc.clock.clone(),
             boot_ns: pc.boot_host_ns,
             pc: Mutex::new(pc),
@@ -134,10 +191,49 @@ impl Smp {
         for k in 0..self.cpus {
             self.notify(k);
         }
+        let _paused = self.paused.lock().unwrap();
+        self.resumed.notify_all();
     }
 
     pub fn stopped(&self) -> bool {
         self.stop.load(SeqCst)
+    }
+
+    /// Pause the machine: its clock stands still, and every processor stops at its next instruction boundary and
+    /// waits for [`Smp::resume`].
+    pub fn pause(&self) {
+        let mut paused = self.paused.lock().unwrap();
+        if *paused {
+            return;
+        }
+        *paused = true;
+        self.time.freeze();
+        for kick in self.kickers.lock().unwrap().iter().flatten() {
+            kick.kick(KickReason::Stop);
+        }
+    }
+
+    /// Resume a paused machine where it stood.
+    pub fn resume(&self) {
+        let mut paused = self.paused.lock().unwrap();
+        if !*paused {
+            return;
+        }
+        self.time.thaw();
+        *paused = false;
+        self.resumed.notify_all();
+    }
+
+    pub fn is_paused(&self) -> bool {
+        *self.paused.lock().unwrap()
+    }
+
+    /// Wait while the machine is paused (and not stopped).
+    fn wait_while_paused(&self) {
+        let mut paused = self.paused.lock().unwrap();
+        while *paused && !self.stopped() {
+            paused = self.resumed.wait_timeout(paused, MAX_IDLE).unwrap().0;
+        }
     }
 
     /// Why the run ended (once every processor's thread has returned).
@@ -192,6 +288,10 @@ impl Smp {
         let mut port = Port { smp: self, k };
         let mut waiting = vcpu.state().activity == Activity::WaitForSipi;
         while !self.stopped() {
+            if self.is_paused() {
+                self.wait_while_paused();
+                continue;
+            }
             waiting = self.take_init_sipi(k, vcpu, waiting);
             if waiting {
                 self.sleep(k, MAX_IDLE);
@@ -344,5 +444,38 @@ impl Platform for Port<'_> {
     }
     fn acknowledge_interrupt(&mut self, v: u8) {
         self.with(|pc| pc.acknowledge_interrupt(v))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// While paused the machine's clock stands still; resumed, it goes on from there, behind the host's by the pause.
+    #[test]
+    fn the_clock_stands_still_while_paused() {
+        let host_ns = Arc::new(AtomicU64::new(1_000));
+        let h = host_ns.clone();
+        let time = PausableTime {
+            host: Arc::new(move || h.load(SeqCst)),
+            frozen: AtomicU64::new(0),
+            behind: AtomicU64::new(0),
+            last: AtomicU64::new(0),
+        };
+        assert_eq!(time.now(), 1_000);
+        host_ns.store(1_500, SeqCst);
+        time.freeze();
+        host_ns.store(9_000, SeqCst);
+        assert_eq!(time.now(), 1_500, "paused: the time stands");
+        time.thaw();
+        assert_eq!(time.now(), 1_500, "resumed where it stood");
+        host_ns.store(9_250, SeqCst);
+        assert_eq!(time.now(), 1_750, "then goes on with the host's clock");
+        // a second pause adds to the first
+        time.freeze();
+        host_ns.store(20_000, SeqCst);
+        time.thaw();
+        host_ns.store(20_100, SeqCst);
+        assert_eq!(time.now(), 1_850);
     }
 }

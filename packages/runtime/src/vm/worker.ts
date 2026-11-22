@@ -175,6 +175,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
         Atomics.exchange(ctl, CTL.POWER_BUTTON, 0),
         Atomics.load(ctl, CTL.SCREEN_W),
         Atomics.load(ctl, CTL.SCREEN_H),
+        Atomics.load(ctl, CTL.PAUSED),
       );
       if (stopped !== 0) break;
       Atomics.wait(ctl, CTL.TICK, 0, 1);

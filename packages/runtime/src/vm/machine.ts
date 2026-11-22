@@ -419,12 +419,19 @@ export class VmMachine implements Machine {
     this.powerOff();
   }
 
+  /** Pause the running machine: its processors wait and its clock stands still (the guest sees no time pass). */
   pause(): void {
-    this.notImplemented("Pausing");
+    if (this.currentState !== "running" || this.ctl === undefined) return;
+    Atomics.store(this.ctl, CTL.PAUSED, 1);
+    Atomics.notify(this.ctl, CTL.TICK);
+    this.setState("paused");
   }
 
   resume(): void {
-    this.notImplemented("Resuming");
+    if (this.currentState !== "paused" || this.ctl === undefined) return;
+    Atomics.store(this.ctl, CTL.PAUSED, 0);
+    Atomics.notify(this.ctl, CTL.TICK);
+    this.setState("running");
   }
 
   suspend(): Promise<void> {

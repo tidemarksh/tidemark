@@ -16,7 +16,9 @@ export const CTL = {
   /** the screen size the page would like (the guest is told it prefers it; 0: no wish) */
   SCREEN_W: 6,
   SCREEN_H: 7,
-  WORDS: 8,
+  /** set by the page: 1 the machine stands paused, 0 it runs (the device thread passes it on each look) */
+  PAUSED: 8,
+  WORDS: 9,
 } as const;
 
 /** Input from the page for the device thread (keys, the pointer): a ring of events of 4 words each, after a read

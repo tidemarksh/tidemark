@@ -584,13 +584,23 @@ pub extern "C" fn tm_run_disk() -> i32 {
 }
 
 /// Look at the devices (timers, the console); to be called every millisecond by a thread of its own. `stop` != 0:
-/// the host wants the machine to stop; `power_button` != 0: the ACPI power button was pressed. Returns 1 once the
-/// machine has stopped.
+/// the host wants the machine to stop; `power_button` != 0: the ACPI power button was pressed; `paused` != 0: the
+/// machine is to stand paused (its processors wait, its clock stands still), 0: to run. Returns 1 once the machine
+/// has stopped.
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_poll(stop: u32, power_button: u32, screen_w: u32, screen_h: u32) -> u32 {
+pub extern "C" fn tm_poll(stop: u32, power_button: u32, screen_w: u32, screen_h: u32, paused: u32) -> u32 {
     let v = vm();
     if stop != 0 {
         v.smp.finish(End::Interrupted);
+    }
+    if (paused != 0) != v.smp.is_paused() {
+        if paused != 0 {
+            v.smp.pause();
+            log("paused");
+        } else {
+            v.smp.resume();
+            log("resumed");
+        }
     }
     if power_button != 0 {
         v.smp.with_machine(|pc| pc.power_button());
