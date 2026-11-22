@@ -5,6 +5,10 @@
 
 import {
   CTL,
+  EVENTS,
+  EVENT_KEY,
+  EVENT_POINTER,
+  EVENT_WHEEL,
   type FirstStart,
   INPUT_BYTES,
   STORE_PIECE,
@@ -145,8 +149,31 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   };
 
   if (start.role === "devices") {
-    // timers and the console, every millisecond; a stop and the power button asked for by the page are passed on
-    while (x.tm_poll(Atomics.load(ctl, CTL.STOP), Atomics.exchange(ctl, CTL.POWER_BUTTON, 0)) === 0) {
+    // timers and the console, every millisecond; a stop, the power button, the screen size and the keys and pointer
+    // from the page are passed on
+    const events = new Int32Array(start.events);
+    const takeEvents = () => {
+      let read = Atomics.load(events, EVENTS.READ);
+      const write = Atomics.load(events, EVENTS.WRITE);
+      while (read !== write) {
+        const at = EVENTS.FIRST + read * EVENTS.SIZE;
+        const [kind, a, b, c] = [events[at], events[at + 1], events[at + 2], events[at + 3]];
+        if (kind === EVENT_KEY) x.tm_key(a, b);
+        else if (kind === EVENT_POINTER) x.tm_pointer?.(a, b, c);
+        else if (kind === EVENT_WHEEL) x.tm_wheel?.(a);
+        read = (read + 1) % EVENTS.COUNT;
+      }
+      Atomics.store(events, EVENTS.READ, read);
+    };
+    for (;;) {
+      takeEvents();
+      const stopped = x.tm_poll(
+        Atomics.load(ctl, CTL.STOP),
+        Atomics.exchange(ctl, CTL.POWER_BUTTON, 0),
+        Atomics.load(ctl, CTL.SCREEN_W),
+        Atomics.load(ctl, CTL.SCREEN_H),
+      );
+      if (stopped !== 0) break;
       Atomics.wait(ctl, CTL.TICK, 0, 1);
     }
     return;
@@ -222,6 +249,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     fwCfg.length,
     o,
     oem.length,
+    first.screen ? 1 : 0,
     f,
     first.firmware.length,
     v,
@@ -250,6 +278,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     const raw = x.tm_alloc(tlsSize + tlsAlign) >>> 0;
     rooms.push({ stackTop: stack + STACK_BYTES, tls: (raw + tlsAlign - 1) & ~(tlsAlign - 1) });
   }
+  if (first.screen) post({ type: "display", at: x.tm_display() >>> 0 });
   post({ type: "threads", module, memory, rooms });
   x.tm_run_cpu(0);
   post({ type: "ended", code: x.tm_end() });

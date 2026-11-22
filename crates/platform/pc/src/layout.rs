@@ -25,6 +25,9 @@ pub struct Layout {
     /// the firmware's code and variable store (0: no firmware)
     pub code: u64,
     pub vars: u64,
+    /// the display's frame buffer (0: no display), in the store after the firmware's code; placed by the machine
+    /// where the guest puts its PCI BAR
+    pub vram: u64,
 }
 
 impl Layout {
@@ -36,7 +39,19 @@ impl Layout {
             high: ram - low,
             code,
             vars,
+            vram: 0,
         }
+    }
+
+    /// The same, with a display's frame buffer of `bytes`.
+    pub fn with_vram(mut self, bytes: u64) -> Layout {
+        self.vram = bytes;
+        self
+    }
+
+    /// Where the frame buffer is in the store.
+    pub fn vram_offset(&self) -> u64 {
+        self.ram + self.code
     }
 
     /// The firmware's code ends at 4 GiB; its variable store is right below it.
@@ -54,7 +69,7 @@ impl Layout {
 
     /// The bytes of backing store the regions use: the RAM, then the firmware's code.
     pub fn backing(&self) -> u64 {
-        self.ram + self.code
+        self.ram + self.code + self.vram
     }
 
     /// The guest-physical regions backed by memory, in address order.

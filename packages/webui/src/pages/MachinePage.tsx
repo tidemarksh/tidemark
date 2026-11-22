@@ -161,6 +161,10 @@ function MachineView(props: { vm: VmSummary }) {
         }),
       );
       running.display.attach(canvas!);
+      // (the guest is told the screen prefers the window's size: it takes it when it sets its mode)
+      if (running.display.present && stage !== undefined && stage.clientWidth > 0) {
+        running.display.requestSize(stage.clientWidth, stage.clientHeight);
+      }
       // (a machine without a screen shows only its terminal)
       if (!running.display.present) {
         setScreenPresent(false);

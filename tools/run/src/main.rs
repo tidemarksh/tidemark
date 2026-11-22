@@ -205,6 +205,7 @@ struct Args {
     append: String,
     disks: Vec<String>,
     cds: Vec<String>,
+    screen: bool,
     seed: Option<String>,
     mem_mib: u64,
     cpus: usize,
@@ -220,6 +221,7 @@ fn args() -> Args {
         append: "console=ttyS0".into(),
         disks: Vec::new(),
         cds: Vec::new(),
+        screen: false,
         seed: None,
         mem_mib: 1024,
         cpus: 1,
@@ -236,6 +238,7 @@ fn args() -> Args {
             "--append" => a.append = v(),
             "--disk" => a.disks.push(v()),
             "--cd" => a.cds.push(v()),
+            "--screen" => a.screen = true,
             "--seed" => a.seed = Some(v()),
             "--mem" => a.mem_mib = v().parse().expect("--mem MiB"),
             "--cpus" => a.cpus = v().parse().expect("--cpus N"),
@@ -251,7 +254,8 @@ fn main() {
     let read = |p: &str| std::fs::read(p).unwrap_or_else(|e| panic!("{p}: {e}"));
     let code = a.firmware.as_deref().map(read).unwrap_or_default();
     let vars = a.vars.as_deref().map(read).unwrap_or_default();
-    let layout = Layout::new(a.mem_mib << 20, code.len() as u64, vars.len() as u64);
+    let layout = Layout::new(a.mem_mib << 20, code.len() as u64, vars.len() as u64)
+        .with_vram(if a.screen { 16 << 20 } else { 0 });
     let mem = PhysMem::alloc(layout.backing(), layout.regions(), None);
     let (tx, rx) = channel();
     std::thread::spawn(move || {

@@ -38,6 +38,8 @@ pub struct Smp {
     /// the machine's clock and the time it was started at: the time-stamp counter without the machine's lock
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     boot_ns: u64,
+    /// the generation of the guest-physical map the processors were last told about
+    map_told: AtomicU64,
 }
 
 impl Smp {
@@ -56,6 +58,7 @@ impl Smp {
             end: Mutex::new(None),
             dead: AtomicU64::new(0),
             start: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
+            map_told: AtomicU64::new(0),
         }
     }
 
@@ -76,6 +79,13 @@ impl Smp {
     /// After anything was done to the machine under its lock by processor `me` (or by nobody): pass on the
     /// interrupts raised for processors, and a request to power off or reset.
     fn after(&self, pc: &mut Pc, me: Option<usize>) {
+        // the guest-physical map changed: every processor looks (its engine drops what it translated from the map)
+        let map = pc.mem.generation();
+        if self.map_told.swap(map, SeqCst) != map {
+            for kick in self.kickers.lock().unwrap().iter().flatten() {
+                kick.kick(KickReason::Interrupt);
+            }
+        }
         let woken = std::mem::take(&mut pc.lapic.woken);
         if woken != 0 {
             let kickers = self.kickers.lock().unwrap();

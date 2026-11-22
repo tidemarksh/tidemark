@@ -455,6 +455,7 @@ impl Engine for FnEngine {
             written,
             seen,
             taken_note: 0,
+            map_seen: 0,
             rt,
             units: Vec::new(),
             by_key: HashMap::new(),
@@ -520,6 +521,8 @@ pub struct FnVcpu {
     seen: Arc<AtomicU64>,
     /// the generation of code pages at which the remembered translations were last forgotten
     taken_note: u64,
+    /// the generation of the guest-physical map the TLB was filled under (`PhysMem::generation`)
+    map_seen: u64,
     rt: Box<Runtime>,
     /// by slot
     units: Vec<Option<UnitInfo>>,
@@ -1178,6 +1181,12 @@ impl Vcpu for FnVcpu {
             };
             if attn & ATTN_STOP != 0 {
                 return Exit::Stopped;
+            }
+            // the guest-physical map changed (a frame buffer moved with its BAR): the TLB's host pointers go
+            let map = self.rt.mem.generation();
+            if map != self.map_seen {
+                self.map_seen = map;
+                self.rt.tlb_flush();
             }
             self.drop_written();
             if self.rt.st.activity == Activity::Shutdown {

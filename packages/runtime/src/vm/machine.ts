@@ -15,9 +15,15 @@ import {
   type MachineInput,
   type MachineState,
 } from "../machine.ts";
+import { scanCodes } from "./keymap.ts";
 import {
   CTL,
   END,
+  EVENTS,
+  EVENTS_BYTES,
+  EVENT_KEY,
+  EVENT_POINTER,
+  EVENT_WHEEL,
   type FirstStart,
   INPUT_BYTES,
   type NetworkStart,
@@ -67,6 +73,16 @@ export class VmMachine implements Machine {
   private receive: (message: VmMessage) => void = () => {};
   /** The disk thread has the disk's file open; and how the run ended, once the processors stopped before it closed. */
   private diskOpen = false;
+  private events: Int32Array | undefined;
+  /** the module's memory and where the screen's words are in it */
+  private memory: WebAssembly.Memory | undefined;
+  private displayAt: number | undefined;
+  private canvas: HTMLCanvasElement | undefined;
+  private frame = 0;
+  private image: ImageData | undefined;
+  private wantSize: [number, number] | undefined;
+  /** the keys held down, to let go of when the page loses the keyboard */
+  private readonly down = new Set<string>();
   private endWaiting: number | undefined;
 
   /** `files`: where the VM's module and the firmware are served (`cargo xtask wasm`, `cargo xtask firmware`). */
@@ -74,7 +90,10 @@ export class VmMachine implements Machine {
     private readonly config: VmConfig,
     private readonly files: MachineFiles,
     private readonly store: VmStore,
-  ) {}
+  ) {
+    // (a machine set to the text terminal has no screen device: the serial console is its only terminal)
+    (this.display as { present: boolean }).present = config.display === "screen";
+  }
 
   get state(): MachineState {
     return this.currentState;
@@ -155,8 +174,10 @@ export class VmMachine implements Machine {
         nics: this.config.nics.map((nic) => ({ mac: nic.mac, network: nic.network })),
         networks: await this.networks(),
         vars: boot === null ? { path: this.store.vmFilePath(this.config.id, UEFI_VARS) } : null,
+        screen: this.config.display === "screen",
         ctl: new SharedArrayBuffer(CTL.WORDS * 4),
         input: new SharedArrayBuffer(INPUT_BYTES),
+        events: new SharedArrayBuffer(EVENTS_BYTES),
       });
     } catch (error) {
       this.log(`The machine could not start: ${error instanceof Error ? error.message : String(error)}`);
@@ -212,6 +233,13 @@ export class VmMachine implements Machine {
     this.runNumber++;
     this.ctl = new Int32Array(first.ctl);
     this.inputRing = new Uint8Array(first.input);
+    this.events = new Int32Array(first.events);
+    this.memory = undefined;
+    this.displayAt = undefined;
+    if (this.wantSize !== undefined) {
+      Atomics.store(this.ctl, CTL.SCREEN_W, this.wantSize[0]);
+      Atomics.store(this.ctl, CTL.SCREEN_H, this.wantSize[1]);
+    }
     this.pending = [];
     this.feeder = setInterval(() => this.feed(), 5);
     this.diskOpen = false;
@@ -226,15 +254,19 @@ export class VmMachine implements Machine {
       vars: first.vars,
       ctl: first.ctl,
       input: first.input,
+      events: first.events,
     };
     this.receive = (message) => {
       if (message.type === "console") {
         this.output.emit(message.bytes);
       } else if (message.type === "log") {
         this.log(message.text);
+      } else if (message.type === "display") {
+        this.displayAt = message.at;
       } else if (message.type === "threads") {
         // The machine is built: the other processors, the thread that looks at the devices, the files thread, the
         // network thread.
+        this.memory = message.memory;
         const files =
           first.disks.length > 0 || first.cds.some((cd) => cd !== null) || first.vars !== null || first.seed.length > 0;
         const roles: ThreadStart["role"][] = [
@@ -360,7 +392,83 @@ export class VmMachine implements Machine {
   }
 
   sendCtrlAltDel(): void {
-    this.notImplemented("A keyboard");
+    for (const [code, down] of [
+      ["ControlLeft", true],
+      ["AltLeft", true],
+      ["Delete", true],
+      ["Delete", false],
+      ["AltLeft", false],
+      ["ControlLeft", false],
+    ] as const) {
+      this.input.key(code, down);
+    }
+  }
+
+  /** An input event for the device thread (dropped when the ring is full: the guest is not reading). */
+  private event(kind: number, a: number, b: number, c: number): void {
+    const events = this.events;
+    if (events === undefined || this.workers.length === 0) return;
+    const write = Atomics.load(events, EVENTS.WRITE);
+    const next = (write + 1) % EVENTS.COUNT;
+    if (next === Atomics.load(events, EVENTS.READ)) return;
+    const at = EVENTS.FIRST + write * EVENTS.SIZE;
+    events.set([kind, a, b, c], at);
+    Atomics.store(events, EVENTS.WRITE, next);
+    if (this.ctl !== undefined) Atomics.notify(this.ctl, CTL.TICK);
+  }
+
+  /** Draw what the guest shows, once a frame: the screen's words (from the module) say the mode and where the first
+   *  pixel is; the pixels (32 bits, blue first) are copied to the canvas as they are now. */
+  private draw(): void {
+    const canvas = this.canvas;
+    if (canvas === undefined) return;
+    this.frame = requestAnimationFrame(() => this.draw());
+    const memory = this.memory;
+    const at = this.displayAt;
+    if (memory === undefined || at === undefined || this.workers.length === 0) return;
+    const words = new Uint32Array(memory.buffer, at, 8);
+    const [, on, width, height, stride, first, bpp] = words;
+    const context = canvas.getContext("2d");
+    if (context === null) return;
+    if (on === 0 || width === 0 || height === 0) {
+      context.fillStyle = "#000";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    if (this.image === undefined || this.image.width !== width || this.image.height !== height) {
+      this.image = new ImageData(width, height);
+    }
+    const out = this.image.data;
+    const bytes = Math.ceil(bpp / 8);
+    const src = new Uint8Array(memory.buffer, first, stride * (height - 1) + width * bytes);
+    for (let y = 0; y < height; y++) {
+      let s = y * stride;
+      let d = y * width * 4;
+      if (bytes >= 3) {
+        // blue, green, red (and a byte unused)
+        for (let x = 0; x < width; x++, s += bytes, d += 4) {
+          out[d] = src[s + 2];
+          out[d + 1] = src[s + 1];
+          out[d + 2] = src[s];
+          out[d + 3] = 255;
+        }
+      } else {
+        // 5-6-5 (16) or 5-5-5 (15) bits, little-endian
+        const green = bpp === 16 ? 6 : 5;
+        for (let x = 0; x < width; x++, s += 2, d += 4) {
+          const v = src[s] | (src[s + 1] << 8);
+          out[d] = (((v >> (5 + green)) & 31) * 255) / 31;
+          out[d + 1] = (((v >> 5) & ((1 << green) - 1)) * 255) / ((1 << green) - 1);
+          out[d + 2] = ((v & 31) * 255) / 31;
+          out[d + 3] = 255;
+        }
+      }
+    }
+    context.putImageData(this.image, 0, 0);
   }
 
   readonly console: MachineConsole = {
@@ -373,23 +481,56 @@ export class VmMachine implements Machine {
     resize: () => {},
   };
 
-  // (no screen device yet: the serial console is the machine's terminal)
+  // the standard VGA's screen, if the machine has one (else the serial console is its only terminal)
   readonly display: MachineDisplay = {
-    present: false,
-    attach: () => {},
-    requestSize: () => {},
-    screenshot: () => Promise.reject(new Error("this machine has no screen")),
+    present: true,
+    attach: (canvas) => {
+      this.canvas = canvas;
+      cancelAnimationFrame(this.frame);
+      this.draw();
+    },
+    // (the guest is told the screen prefers this size; it takes it when it next sets a mode)
+    requestSize: (width, height) => {
+      this.wantSize = [Math.round(width), Math.round(height)];
+      if (this.ctl !== undefined) {
+        Atomics.store(this.ctl, CTL.SCREEN_W, this.wantSize[0]);
+        Atomics.store(this.ctl, CTL.SCREEN_H, this.wantSize[1]);
+      }
+    },
+    screenshot: () =>
+      new Promise((resolve, reject) => {
+        if (this.canvas === undefined) return reject(new Error("the screen is not shown"));
+        this.canvas.toBlob((blob) => (blob === null ? reject(new Error("no picture")) : resolve(blob)), "image/png");
+      }),
   };
 
   readonly input: MachineInput = {
-    key: () => {},
-    pointer: () => {},
-    wheel: () => {},
-    releaseAll: () => {},
+    key: (code, down) => {
+      const bytes = scanCodes(code, down);
+      if (down) this.down.add(code);
+      else this.down.delete(code);
+      // (up to 4 bytes an event; Pause's 6 go in two)
+      for (let k = 0; k < bytes.length; k += 4) {
+        const part = bytes.slice(k, k + 4);
+        this.event(
+          EVENT_KEY,
+          part.reduce((v, b, i) => v | (b << (8 * i)), 0),
+          part.length,
+          0,
+        );
+      }
+    },
+    pointer: (x, y, buttons) => this.event(EVENT_POINTER, Math.round(x), Math.round(y), buttons),
+    wheel: (delta) => this.event(EVENT_WHEEL, Math.sign(delta), 0, 0),
+    releaseAll: () => {
+      for (const code of Array.from(this.down)) this.input.key(code, false);
+    },
   };
 
   dispose(): void {
     this.restart = false;
+    cancelAnimationFrame(this.frame);
+    this.canvas = undefined;
     this.stopThreads();
   }
 }

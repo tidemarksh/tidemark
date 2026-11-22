@@ -92,6 +92,12 @@ pub trait Engine {
     /// its code must be able to reach them (translated wasm code can only address its own linear memory), and it may
     /// want to choose their placement. The engine also hears, through the port it returns, of every write that others
     /// (devices, the boot loader) make to the RAM. Called once, before any vCPU is created.
+    ///
+    /// The map of guest-physical addresses to the store changes while the machine runs: the machine places, moves
+    /// and removes regions of the store (a display's frame buffer follows its PCI BAR; `PhysMem::map`, `unmap`). An
+    /// engine that keeps translations of guest-physical addresses (a TLB of host pointers) drops them when
+    /// `PhysMem::generation` changes; the machine makes every vCPU look (a kick) after a change. What was at the old
+    /// and new addresses is reported to the engine as written. Every engine keeps this promise.
     fn new_ram(&self, bytes: u64, regions: Vec<Region>) -> PhysMem;
 
     /// A vCPU in the given state, executing in `mem` (the port returned by `new_ram`).

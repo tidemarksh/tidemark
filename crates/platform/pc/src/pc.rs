@@ -24,11 +24,12 @@ use crate::smbios;
 use tm_devices::ahci::Ahci;
 use tm_devices::rtc::Rtc;
 use tm_devices::uart::Uart;
+use tm_devices::vga::StdVga;
 use tm_devices::virtio::{VirtioBlk, VirtioNet};
 use tm_devices::{Msi, Signal};
 use tm_isa_x86_64::Platform;
 use tm_isa_x86_64::sys::msr;
-use tm_memory::PhysMem;
+use tm_memory::{PhysMem, Region};
 
 pub const COM1: u16 = 0x3f8;
 pub const COM1_IRQ: u8 = 4;
@@ -91,11 +92,14 @@ fn default_bar(dev: u32) -> u64 {
     tm_devices::virtio::BAR0_DEFAULT + dev as u64 * tm_devices::virtio::BAR_SIZE
 }
 const AHCI_BAR_DEFAULT: u64 = 0xc0f0_0000;
+const VGA_MMIO_DEFAULT: u64 = 0xc0f0_1000;
+const VGA_FB_DEFAULT: u64 = 0xc100_0000;
 
 #[derive(Clone, Copy)]
 enum PciDevice {
     Disk(usize),
     Nic(usize),
+    Vga,
 }
 
 /// What the firmware tries to boot from, in order (the fw_cfg `bootorder`).
@@ -168,6 +172,8 @@ pub struct Pc {
     pub nics: Vec<VirtioNet>,
     /// the SATA controller and its CD/DVD drives, at 00:1f.2
     pub ahci: Ahci,
+    /// the display (the standard VGA), if the machine has a screen
+    pub vga: Option<StdVga>,
     pci_addr: u32,
     reset_control: u8,
     port92: u8,
@@ -256,6 +262,8 @@ impl Pc {
                 })
                 .collect(),
             ahci: Ahci::new(cds, AHCI_BAR_DEFAULT, signal.clone()),
+            vga: (layout.vram > 0)
+                .then(|| StdVga::new(layout.vram, VGA_FB_DEFAULT, VGA_MMIO_DEFAULT, 1280, 800)),
             pci_addr: 0,
             reset_control: 0,
             port92: 0,
@@ -460,11 +468,59 @@ impl Pc {
 
     /// The device at PCI device number `dev` of bus 0 (function 0).
     fn pci_device(&self, dev: u32) -> Option<PciDevice> {
+        if dev == slot::VGA && self.vga.is_some() {
+            return Some(PciDevice::Vga);
+        }
         if let Some(k) = self.disk_slots.iter().position(|&s| s == dev) {
             return Some(PciDevice::Disk(k));
         }
         let nic = dev.wrapping_sub(slot::NIC0) as usize;
         (nic < self.nics.len()).then_some(PciDevice::Nic(nic))
+    }
+
+    /// Put the display's frame buffer where the guest put its BAR (the store's bytes become RAM there), or take it
+    /// away when the guest turned decoding off.
+    fn place_frame_buffer(&mut self) {
+        let Some(vga) = self.vga.as_mut() else { return };
+        let Some(place) = vga.take_placement() else {
+            return;
+        };
+        let offset = self.layout.vram_offset();
+        match place {
+            Some(at) => {
+                let region = Region {
+                    guest: at,
+                    len: vga.vram(),
+                    offset,
+                };
+                if !self.mem.map(region) {
+                    self.host.firmware_log(&format!(
+                        "display: the frame buffer cannot be placed at {at:#x}"
+                    ));
+                }
+            }
+            None => self.mem.unmap(offset),
+        }
+    }
+
+    /// A key from the user: its scan code set 1 bytes for the PS/2 keyboard.
+    pub fn key(&mut self, bytes: &[u8]) {
+        self.kbc.key(bytes);
+        self.update_irqs();
+    }
+
+    /// The screen size the guest is told the screen prefers (it takes it when it next sets a mode).
+    pub fn prefer_screen(&mut self, width: u32, height: u32) {
+        if let Some(v) = self.vga.as_mut() {
+            v.set_preferred(width, height);
+        }
+    }
+
+    /// The display's mode and where its first pixel is in the store, if the guest shows something.
+    pub fn screen(&self) -> Option<(tm_devices::vga::Mode, u64)> {
+        let vga = self.vga.as_ref()?;
+        let mode = vga.mode()?;
+        Some((mode, self.layout.vram_offset() + mode.offset as u64))
     }
 
     /// The firmware's boot order (the fw_cfg `bootorder`, OpenFirmware paths as QEMU writes them and OVMF's
@@ -524,6 +580,7 @@ impl Pc {
                 _ if reg >= 0x100 => 0,
                 Some(PciDevice::Disk(k)) => self.blk[k].cfg_read(reg & !3),
                 Some(PciDevice::Nic(k)) => self.nics[k].cfg_read(reg & !3),
+                Some(PciDevice::Vga) => self.vga.as_ref().map_or(0, |v| v.cfg_read(reg & !3)),
                 None => u32::MAX,
             },
             _ => u32::MAX,
@@ -537,6 +594,12 @@ impl Pc {
             (0, d, 0) if reg < 0x100 => match self.pci_device(d) {
                 Some(PciDevice::Disk(k)) => self.blk[k].cfg_write(reg, size, v),
                 Some(PciDevice::Nic(k)) => self.nics[k].cfg_write(reg, size, v),
+                Some(PciDevice::Vga) => {
+                    if let Some(vga) = self.vga.as_mut() {
+                        vga.cfg_write(reg, size, v);
+                    }
+                    self.place_frame_buffer();
+                }
                 None => {}
             },
             _ => {}
@@ -635,6 +698,9 @@ impl Platform for Pc {
         if let Some(v) = self.ahci.mmio_read(pa, size) {
             return v;
         }
+        if let Some(v) = self.vga.as_mut().and_then(|g| g.mmio_read(pa, size)) {
+            return v;
+        }
         u64::MAX >> (64 - 8 * size)
     }
     fn mmio_write(&mut self, pa: u64, size: u32, v: u64) {
@@ -683,8 +749,15 @@ impl Platform for Pc {
                 return;
             }
         }
-        self.ahci
-            .mmio_write(pa, size, v, &self.mem, &mut self.lapic);
+        if self
+            .ahci
+            .mmio_write(pa, size, v, &self.mem, &mut self.lapic)
+        {
+            return;
+        }
+        if let Some(g) = self.vga.as_mut() {
+            g.mmio_write(pa, size, v);
+        }
     }
     fn io_in(&mut self, port: u16, size: u32) -> u32 {
         if let Some(pm) = self.lpc.pm_base()
@@ -734,6 +807,9 @@ impl Platform for Pc {
             0xcf8 => self.pci_addr,
             0xcf9 => byte(self.reset_control),
             0xcfc..=0xcff => self.pci_port_read((port - 0xcfc) as u32, size),
+            0x1ce..=0x1d0 | 0x3c0..=0x3df if self.vga.is_some() => {
+                self.vga.as_mut().unwrap().io_in(port).unwrap_or(u32::MAX)
+            }
             _ => {
                 self.unknown_port(port);
                 u32::MAX >> (32 - 8 * size)
@@ -815,6 +891,9 @@ impl Platform for Pc {
             }
             0xcfa | 0xcfb => {}
             0xcfc..=0xcff => self.pci_port_write((port - 0xcfc) as u32, size, v),
+            0x1ce..=0x1d0 | 0x3c0..=0x3df if self.vga.is_some() => {
+                self.vga.as_mut().unwrap().io_out(port, v);
+            }
             _ => self.unknown_port(port),
         }
     }

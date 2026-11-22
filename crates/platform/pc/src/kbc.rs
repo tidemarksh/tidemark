@@ -1,6 +1,7 @@
 //! The keyboard controller (8042, ports 0x60 and 0x64) with a PS/2 keyboard and mouse that answer the commands of
-//! the firmware's and the operating system's drivers (reset, identify, enable). Keys and mouse motion from the user
-//! come with the input design; until then the devices are present and silent.
+//! the firmware's and the operating system's drivers (reset, identify, enable). Keys from the user come as scan code
+//! set 1 bytes ([`Kbc::key`]): what the guest reads with the controller's translation on, as OVMF, Linux and Windows
+//! use it (`design/screen-ja.md` 4.2).
 //!
 //! The controller's output port also resets the machine (command 0xFE, or bit 0 of the output port).
 
@@ -33,6 +34,8 @@ pub struct Kbc {
     /// a device command that takes a data byte (keyboard: 0xED, 0xF0, 0xF3; mouse: 0xE8, 0xF3)
     kbd_arg: Option<u8>,
     aux_arg: Option<u8>,
+    /// the keyboard sends keys (enabled by its reset and 0xF4, stopped by 0xF5)
+    scanning: bool,
     /// bytes to read, and whether each is from the mouse
     out: VecDeque<(u8, bool)>,
     /// the interrupt lines (ISA 1 and 12)
@@ -54,6 +57,7 @@ impl Kbc {
             pending_cmd: None,
             kbd_arg: None,
             aux_arg: None,
+            scanning: true,
             out: VecDeque::new(),
             irq1: false,
             irq12: false,
@@ -168,10 +172,31 @@ impl Kbc {
             0xee => self.push(0xee, false),
             // reset: acknowledge, then the self-test passed
             0xff => {
+                self.scanning = true;
                 self.push(ACK, false);
                 self.push(0xaa, false);
             }
+            // enable, disable (and set defaults)
+            0xf4 => {
+                self.scanning = true;
+                self.push(ACK, false);
+            }
+            0xf5 | 0xf6 => {
+                self.scanning = v == 0xf6;
+                self.push(ACK, false);
+            }
             _ => self.push(ACK, false),
+        }
+    }
+
+    /// Bytes of a key from the user (scan code set 1), if the keyboard and its interface are on. (Dropped when the
+    /// guest does not read: a real keyboard's buffer is small too.)
+    pub fn key(&mut self, bytes: &[u8]) {
+        if !self.scanning || self.config & CFG_KBD_OFF != 0 || self.out.len() > 64 {
+            return;
+        }
+        for &b in bytes {
+            self.push(b, false);
         }
     }
 

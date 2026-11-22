@@ -11,8 +11,20 @@ export const CTL = {
   TICK: 4,
   /** set to 1 by the page: the ACPI power button is pressed (the device thread takes it) */
   POWER_BUTTON: 5,
+  /** the screen size the page would like (the guest is told it prefers it; 0: no wish) */
+  SCREEN_W: 6,
+  SCREEN_H: 7,
   WORDS: 8,
 } as const;
+
+/** Input from the page for the device thread (keys, the pointer): a ring of events of 4 words each, after a read
+ *  index and a write index. Kinds: 1 a key (scan code bytes, packed, and their count), 2 the pointer (x, y in screen
+ *  pixels, buttons), 3 the wheel (steps). */
+export const EVENTS = { READ: 0, WRITE: 1, FIRST: 4, SIZE: 4, COUNT: 512 } as const;
+export const EVENT_KEY = 1;
+export const EVENT_POINTER = 2;
+export const EVENT_WHEEL = 3;
+export const EVENTS_BYTES = (EVENTS.FIRST + EVENTS.SIZE * EVENTS.COUNT) * 4;
 
 export const INPUT_BYTES = 4096;
 
@@ -59,6 +71,7 @@ export interface Common {
   networks: NetworkStart[];
   ctl: SharedArrayBuffer;
   input: SharedArrayBuffer;
+  events: SharedArrayBuffer;
 }
 
 /** To the first thread: it builds the machine and runs processor 0. */
@@ -75,6 +88,8 @@ export interface FirstStart extends Common {
   initrd: Uint8Array;
   cmdline: string;
   ramMib: number;
+  /** the machine has a screen (the standard VGA) */
+  screen: boolean;
   /** what the firmware boots from, in order */
   bootOrder: ("disk" | "cdrom" | "network")[];
   /** the user's fw_cfg files and SMBIOS OEM strings, passed as written */
@@ -106,6 +121,8 @@ export type VmMessage =
    *  seed, then the network thread's if there are network cards) */
   | { type: "threads"; module: WebAssembly.Module; memory: WebAssembly.Memory; rooms: ThreadRoom[] }
   | { type: "ended"; code: number }
+  /** from the first thread: where the screen's words are in the module's memory (`tm_display`) */
+  | { type: "display"; at: number }
   /** from the disk thread: the disk image is flushed and closed */
   | { type: "disk-closed" }
   /** from the network thread, serving a network: its leases changed (to keep) */

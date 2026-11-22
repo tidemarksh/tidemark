@@ -10,6 +10,7 @@ pub mod fat;
 pub mod qcow2;
 pub mod rtc;
 pub mod uart;
+pub mod vga;
 pub mod virtio;
 
 /// Where a device sends a message-signalled interrupt.

@@ -9,7 +9,8 @@
 //! location is the guest's business. The port therefore copies with raw pointers and never forms a Rust reference
 //! to guest bytes.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 /// A run of guest-physical addresses backed by RAM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +61,12 @@ unsafe impl Sync for Backing {}
 
 struct Inner {
     backing: Backing,
-    regions: Vec<Region>,
+    /// The guest-physical map. Fixed RAM is placed when the port is made; device memory backed by the store (a
+    /// display's frame buffer behind a PCI BAR) is placed, moved and removed while the machine runs ([`PhysMem::map`]).
+    regions: RwLock<Vec<Region>>,
+    /// counts changes of the map: an engine that kept translations of guest-physical addresses to the store drops
+    /// them when it sees this change
+    generation: AtomicU64,
     observer: Option<Arc<dyn WriteObserver>>,
 }
 
@@ -147,28 +153,103 @@ impl PhysMem {
         PhysMem {
             inner: Arc::new(Inner {
                 backing,
-                regions,
+                regions: RwLock::new(regions),
+                generation: AtomicU64::new(0),
                 observer,
             }),
         }
     }
 
-    pub fn regions(&self) -> &[Region] {
-        &self.inner.regions
+    pub fn regions(&self) -> Vec<Region> {
+        self.inner.regions.read().unwrap().clone()
     }
 
-    /// Total bytes of RAM.
+    /// Total bytes of RAM (the regions placed now).
     pub fn ram_bytes(&self) -> u64 {
-        self.inner.regions.iter().map(|r| r.len).sum()
+        self.inner
+            .regions
+            .read()
+            .unwrap()
+            .iter()
+            .map(|r| r.len)
+            .sum()
     }
 
     /// Offset in the backing store of `addr..addr + len`, if that range lies inside one RAM region.
     pub fn locate(&self, addr: u64, len: u64) -> Option<u64> {
-        let rs = &self.inner.regions;
+        let rs = self.inner.regions.read().unwrap();
         let i = rs.partition_point(|r| r.guest <= addr).checked_sub(1)?;
         let r = rs[i];
         let rel = addr - r.guest;
         (rel <= r.len && len <= r.len - rel).then_some(r.offset + rel)
+    }
+
+    /// How many times the map changed. An engine that keeps translations of guest-physical addresses to the store
+    /// (a TLB of host pointers) drops them when this differs from what it last saw.
+    pub fn generation(&self) -> u64 {
+        self.inner.generation.load(Ordering::Acquire)
+    }
+
+    /// Place the store's bytes at `region.offset..` (a piece no other region holds) at `region.guest`, moving them
+    /// there if they were placed elsewhere. False, and nothing changes, if the place overlaps another region or the
+    /// piece is not in the store. What was at the old and the new addresses is reported written, so that an engine
+    /// drops what it translated from there.
+    pub fn map(&self, region: Region) -> bool {
+        if region.len == 0
+            || region.guest.checked_add(region.len).is_none()
+            || region
+                .offset
+                .checked_add(region.len)
+                .is_none_or(|e| e > self.inner.backing.len)
+        {
+            return false;
+        }
+        let old = {
+            let mut rs = self.inner.regions.write().unwrap();
+            let old = rs
+                .iter()
+                .position(|r| r.offset == region.offset)
+                .map(|i| rs.remove(i));
+            let end = region.guest + region.len;
+            if rs
+                .iter()
+                .any(|r| r.guest < end && region.guest < r.guest + r.len)
+            {
+                if let Some(o) = old {
+                    let at = rs.partition_point(|r| r.guest < o.guest);
+                    rs.insert(at, o);
+                }
+                return false;
+            }
+            let at = rs.partition_point(|r| r.guest < region.guest);
+            rs.insert(at, region);
+            old
+        };
+        self.inner.generation.fetch_add(1, Ordering::AcqRel);
+        if let Some(obs) = &self.inner.observer {
+            if let Some(o) = old {
+                obs.written(o.guest, o.len);
+            }
+            obs.written(region.guest, region.len);
+        }
+        true
+    }
+
+    /// Remove the region that holds the store's bytes at `offset` (placed by [`PhysMem::map`]); its addresses are
+    /// no longer RAM.
+    pub fn unmap(&self, offset: u64) {
+        let old = {
+            let mut rs = self.inner.regions.write().unwrap();
+            rs.iter()
+                .position(|r| r.offset == offset)
+                .map(|i| rs.remove(i))
+        };
+        if let Some(o) = old {
+            self.inner.generation.fetch_add(1, Ordering::AcqRel);
+            if let Some(obs) = &self.inner.observer {
+                obs.written(o.guest, o.len);
+            }
+        }
     }
 
     /// The backing store, for an engine's own fast paths. The engine is responsible for everything the port would
@@ -372,6 +453,59 @@ impl PhysMem {
 
 #[cfg(test)]
 mod tests {
+    struct Notes(Mutex<Vec<(u64, u64)>>);
+    impl WriteObserver for Notes {
+        fn written(&self, addr: u64, len: u64) {
+            self.0.lock().unwrap().push((addr, len));
+        }
+    }
+
+    /// A frame buffer behind a BAR: placed, moved, refused over RAM, removed; the engine hears of each.
+    #[test]
+    fn regions_move_while_the_machine_runs() {
+        let notes = Arc::new(Notes(Mutex::new(Vec::new())));
+        let mem = PhysMem::alloc(
+            0x3000,
+            vec![Region {
+                guest: 0,
+                len: 0x1000,
+                offset: 0,
+            }],
+            Some(notes.clone()),
+        );
+        assert_eq!(mem.generation(), 0);
+        assert!(mem.map(Region {
+            guest: 0x8000,
+            len: 0x2000,
+            offset: 0x1000
+        }));
+        mem.write(0x8010, b"pixel").unwrap();
+        assert!(mem.map(Region {
+            guest: 0xa000,
+            len: 0x2000,
+            offset: 0x1000
+        }));
+        assert!(mem.read(0x8010, &mut [0u8; 5]).is_err());
+        let mut b = [0u8; 5];
+        mem.read(0xa010, &mut b).unwrap();
+        assert_eq!(&b, b"pixel");
+        assert!(
+            !mem.map(Region {
+                guest: 0x800,
+                len: 0x2000,
+                offset: 0x1000
+            }),
+            "over RAM"
+        );
+        assert!(mem.read(0xa010, &mut b).is_ok(), "unchanged");
+        assert_eq!(mem.generation(), 2);
+        mem.unmap(0x1000);
+        assert!(mem.read(0xa010, &mut b).is_err());
+        assert_eq!(mem.generation(), 3);
+        let n = notes.0.lock().unwrap();
+        assert!(n.contains(&(0x8000, 0x2000)) && n.contains(&(0xa000, 0x2000)));
+    }
+
     use super::*;
     use std::sync::Mutex;
 

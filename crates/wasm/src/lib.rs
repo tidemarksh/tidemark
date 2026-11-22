@@ -8,6 +8,7 @@
 //! The same module, on a memory of its own, also works on disk images outside a running machine ([`image`]).
 #![cfg(target_arch = "wasm32")]
 
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::{Mutex, OnceLock};
 
 use tm_devices::Signal;
@@ -205,6 +206,8 @@ const ARENA: u64 = 512 << 20;
 /// What the module holds of the guest's RAM and the firmware's code together: they are one allocation in the 32-bit
 /// linear memory, and an allocation is smaller than 2 GiB there.
 const MAX_BACKING: u64 = (2 << 30) - 1;
+/// The display's frame buffer.
+const VRAM: u64 = 16 << 20;
 
 /// Build the machine `id` (its UUID comes from it) with `cpus` processors, `ram_mib` MiB of RAM and the disks whose
 /// sizes are the `disks_len` numbers at `disks` (served by `tm_run_disk`), and, if `seed_len` > 0, a cloud-init seed
@@ -235,6 +238,7 @@ pub unsafe extern "C" fn tm_boot(
     fw_cfg_len: usize,
     oem: *const u8,
     oem_len: usize,
+    screen: u32,
     code: *const u8,
     code_len: usize,
     vars: *const u8,
@@ -261,12 +265,16 @@ pub unsafe extern "C" fn tm_boot(
         ));
         let ram = (ram_mib as u64) << 20;
         let cpus = cpus.max(1) as usize;
-        let layout = Layout::new(ram, code.len() as u64, vars.len() as u64);
+        // (a screen: the standard VGA's 16 MiB frame buffer, in the store after the firmware)
+        let layout = Layout::new(ram, code.len() as u64, vars.len() as u64)
+            .with_vram(if screen != 0 { VRAM } else { 0 });
         if layout.backing() > MAX_BACKING {
             log(&format!(
-                "boot: {ram_mib} MiB of memory asked for; with the firmware's {} KiB, this engine holds at most {} MiB",
+                "boot: {ram_mib} MiB of memory asked for; with the firmware's {} KiB and the screen's {} MiB, this engine \
+                 holds at most {} MiB",
                 code.len() >> 10,
-                (MAX_BACKING - code.len() as u64) >> 20
+                layout.vram >> 20,
+                (MAX_BACKING - code.len() as u64 - layout.vram) >> 20
             ));
             return -1;
         }
@@ -578,7 +586,7 @@ pub extern "C" fn tm_run_disk() -> i32 {
 /// the host wants the machine to stop; `power_button` != 0: the ACPI power button was pressed. Returns 1 once the
 /// machine has stopped.
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_poll(stop: u32, power_button: u32) -> u32 {
+pub extern "C" fn tm_poll(stop: u32, power_button: u32, screen_w: u32, screen_h: u32) -> u32 {
     let v = vm();
     if stop != 0 {
         v.smp.finish(End::Interrupted);
@@ -587,7 +595,50 @@ pub extern "C" fn tm_poll(stop: u32, power_button: u32) -> u32 {
         v.smp.with_machine(|pc| pc.power_button());
     }
     v.smp.poll();
+    // the screen, for the page: what the guest shows and where; the size the page would like
+    let seen = v.smp.with_machine(|pc| {
+        let want = (screen_w, screen_h);
+        if screen_w > 0 && *PREFERRED.lock().unwrap() != want {
+            *PREFERRED.lock().unwrap() = want;
+            pc.prefer_screen(screen_w, screen_h);
+        }
+        pc.screen()
+    });
+    let host = v.mem.host_ptr() as u64;
+    let words: [u32; 6] = match seen {
+        Some((m, at)) => [1, m.width, m.height, m.stride, (host + at) as u32, m.bpp],
+        None => [0; 6],
+    };
+    if DISPLAY[1..7]
+        .iter()
+        .zip(words)
+        .any(|(d, w)| d.load(SeqCst) != w)
+    {
+        for (d, w) in DISPLAY[1..7].iter().zip(words) {
+            d.store(w, SeqCst);
+        }
+        DISPLAY[0].fetch_add(1, SeqCst);
+    }
     v.smp.stopped() as u32
+}
+
+/// What the screen shows, for the page (it reads these words): a count of changes, whether a mode is set, width,
+/// height, bytes a line, where the first pixel is (in this module's memory), bits a pixel.
+static DISPLAY: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+static PREFERRED: Mutex<(u32, u32)> = Mutex::new((0, 0));
+
+/// Where the screen's words are (see `DISPLAY`).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_display() -> *const AtomicU32 {
+    DISPLAY.as_ptr()
+}
+
+/// A key from the user: `len` (up to 4) scan code set 1 bytes, the first in the lowest byte of `bytes`.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_key(bytes: u32, len: u32) {
+    let b = bytes.to_le_bytes();
+    vm().smp
+        .with_machine(|pc| pc.key(&b[..len.min(4) as usize]));
 }
 
 /// How the run ended: 0 stopped by the host, 1 powered off, 2 reset, 3 shut down (triple fault), 4 halted for good,
