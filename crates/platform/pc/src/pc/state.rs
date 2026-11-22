@@ -260,8 +260,10 @@ mod tests {
         a.prefer_screen(1280, 800);
         a.power_button();
         a.now = 3_000_000_000;
-        let mut cpu = ArchState::default();
-        cpu.rip = 0xffff_8000_1234_5678;
+        let mut cpu = ArchState {
+            rip: 0xffff_8000_1234_5678,
+            ..Default::default()
+        };
         cpu.gpr[3] = 42;
         let cpus = [Some(cpu), None];
         let saved = a.save_state(&cpus);
