@@ -10,6 +10,8 @@ members = [
   "crates/memory",
   "crates/netstack",
   "crates/platform/pc",
+  "crates/relay",
+  "crates/relay-proto",
   "crates/vmm",
   "crates/wasm",
   "tools/run",

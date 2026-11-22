@@ -1,0 +1,9 @@
+[package]
+name = "tm-relay-proto"
+description = "The Wisp protocol (v1 and v2.1), written from its specification: packets, and a client without I/O that the page drives."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]

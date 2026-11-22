@@ -1,0 +1,196 @@
+//! The relay against the client of `tm-relay-proto`, over real WebSockets and sockets on this machine.
+
+use super::*;
+use tm_relay_proto::client::{Client, Credentials, Event};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+type Ws = tokio_tungstenite::WebSocketStream<TcpStream>;
+
+async fn relay(credentials: Option<(&str, &str)>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let config = Arc::new(Config {
+        origins: vec!["http://localhost:5173".into()],
+        credentials: credentials.map(|(u, p)| (u.to_owned(), p.to_owned())),
+        buffer: 4,
+        verbose: false,
+    });
+    tokio::spawn(serve(listener, None, config));
+    address
+}
+
+/// A TCP server that sends back what it gets.
+async fn tcp_echo() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                while let Ok(n) = s.read(&mut buf).await {
+                    if n == 0 || s.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    address
+}
+
+async fn udp_echo() -> SocketAddr {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 65536];
+        while let Ok((n, from)) = socket.recv_from(&mut buf).await {
+            let _ = socket.send_to(&buf[..n], from).await;
+        }
+    });
+    address
+}
+
+async fn open(relay: SocketAddr, origin: &str, v2: bool) -> Result<Ws, String> {
+    let mut request = format!("ws://{relay}/").into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("origin", origin.parse().unwrap());
+    if v2 {
+        request
+            .headers_mut()
+            .insert("sec-websocket-protocol", "wisp-v2".parse().unwrap());
+    }
+    let tcp = TcpStream::connect(relay).await.unwrap();
+    tokio_tungstenite::client_async(request, tcp)
+        .await
+        .map(|(ws, _)| ws)
+        .map_err(|e| e.to_string())
+}
+
+/// Carry messages both ways, handing each event to `seen`, until it returns true.
+async fn run(ws: &mut Ws, client: &mut Client, mut seen: impl FnMut(Event) -> bool) {
+    loop {
+        while let Some(m) = client.take_message() {
+            ws.send(Message::Binary(m.into())).await.unwrap();
+        }
+        while let Some(e) = client.next_event() {
+            if seen(e) {
+                return;
+            }
+        }
+        match timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("the relay answers")
+        {
+            Some(Ok(Message::Binary(b))) => client.receive(&b).unwrap(),
+            Some(Ok(_)) => {}
+            _ => client.disconnected(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_v1_client_reaches_a_tcp_server() {
+    let (relay, echo) = (relay(None).await, tcp_echo().await);
+    let mut ws = open(relay, "http://localhost:5173", false).await.unwrap();
+    let mut c = Client::new(None);
+    run(&mut ws, &mut c, |e| e == Event::Ready { version: 1 }).await;
+    let s = c.connect(StreamKind::Tcp, "127.0.0.1", echo.port());
+    // far more than the credit of 4 packets: the relay's CONTINUEs let the rest through
+    let sent: Vec<u8> = (0..300_000u32).map(|k| (k % 251) as u8).collect();
+    c.send(s, &sent);
+    let mut got = Vec::new();
+    run(&mut ws, &mut c, |e| {
+        if let Event::Data { data, .. } = e {
+            got.extend(data);
+        }
+        got.len() >= sent.len()
+    })
+    .await;
+    assert_eq!(got, sent);
+    // a port nobody listens on: the relay says it was refused
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let r = c.connect(StreamKind::Tcp, "127.0.0.1", closed.port());
+    let mut why = None;
+    run(&mut ws, &mut c, |e| match e {
+        Event::Closed { stream, reason } if stream == r => {
+            why = Some(reason);
+            true
+        }
+        _ => false,
+    })
+    .await;
+    assert_eq!(why, Some(reason::REFUSED));
+}
+
+#[tokio::test]
+async fn a_v2_client_with_the_password_reaches_udp() {
+    let (relay, echo) = (relay(Some(("alice", "s3cret"))).await, udp_echo().await);
+    let mut ws = open(relay, "http://localhost:5173", true).await.unwrap();
+    let mut c = Client::new(Some(Credentials {
+        user: "alice".into(),
+        password: "s3cret".into(),
+    }));
+    run(&mut ws, &mut c, |e| e == Event::Ready { version: 2 }).await;
+    let s = c.connect(StreamKind::Udp, "127.0.0.1", echo.port());
+    c.send(s, b"datagram one");
+    c.send(s, b"datagram two");
+    let mut got = Vec::new();
+    let mut opened = false;
+    run(&mut ws, &mut c, |e| {
+        match e {
+            Event::Opened { stream } => opened = stream == s,
+            Event::Data { data, .. } => got.push(data),
+            _ => {}
+        }
+        got.len() == 2
+    })
+    .await;
+    assert!(opened, "the open confirmation (v2)");
+    assert_eq!(got, [b"datagram one".to_vec(), b"datagram two".to_vec()]);
+}
+
+#[tokio::test]
+async fn the_relay_refuses_what_it_must() {
+    let relay = relay(Some(("alice", "s3cret"))).await;
+    // another site's page
+    assert!(
+        open(relay, "https://evil.example", true)
+            .await
+            .unwrap_err()
+            .contains("403")
+    );
+    // a wrong password
+    let mut ws = open(relay, "http://localhost:5173", true).await.unwrap();
+    let mut c = Client::new(Some(Credentials {
+        user: "alice".into(),
+        password: "guess".into(),
+    }));
+    let mut why = None;
+    run(&mut ws, &mut c, |e| match e {
+        Event::Refused { reason } => {
+            why = Some(reason);
+            true
+        }
+        _ => false,
+    })
+    .await;
+    assert_eq!(why, Some(reason::AUTH_INVALID));
+    // v1 cannot give a password
+    let mut ws = open(relay, "http://localhost:5173", false).await.unwrap();
+    let mut c = Client::new(None);
+    let mut why = None;
+    run(&mut ws, &mut c, |e| match e {
+        Event::Refused { reason } => {
+            why = Some(reason);
+            true
+        }
+        _ => false,
+    })
+    .await;
+    assert_eq!(why, Some(reason::AUTH_REQUIRED));
+}
