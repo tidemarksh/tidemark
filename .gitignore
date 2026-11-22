@@ -11,3 +11,5 @@ node_modules/
 /dsh-tui-export-*.md
 # The UEFI firmware, built by `cargo xtask firmware`
 /packages/webui/public/firmware/
+# The guest OpenGL renderer, built by `cargo xtask virgl`
+/packages/webui/public/virgl/

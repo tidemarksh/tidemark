@@ -3,10 +3,13 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+mod virgl;
+
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("wasm") => wasm(),
         Some("firmware") => firmware(),
+        Some("virgl") => virgl::virgl(),
         None | Some("help" | "-h" | "--help") => {
             print_usage();
             ExitCode::SUCCESS
@@ -25,11 +28,13 @@ fn print_usage() {
          commands:\n  \
          wasm       build the VM's wasm module (crates/wasm) into packages/webui/public/tidemark.wasm\n  \
          firmware   build the UEFI firmware (EDK2's OVMF, with the tools of firmware/x86_64) into\n             \
-         packages/webui/public/firmware/"
+         packages/webui/public/firmware/\n  \
+         virgl      build the guest's OpenGL renderer (virglrenderer, with Emscripten; both fetched) into\n             \
+         packages/webui/public/virgl/"
     );
 }
 
-fn root() -> PathBuf {
+pub(crate) fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -51,6 +56,8 @@ fn wasm() -> ExitCode {
         "-C link-arg=--export=__wasm_init_tls",
         "-C link-arg=--export=__tls_size",
         "-C link-arg=--export=__tls_align",
+        // where the allocator's first chunk ends: the page checks the guest OpenGL renderer's room is above it
+        "-C link-arg=--export=__heap_end",
         // translated code is put into the module's own function table
         "-C link-arg=--export-table",
         "-C link-arg=--growable-table",
@@ -132,7 +139,7 @@ const EDK2_DEFINES: [&str; 4] = [
     "NETWORK_HTTP_BOOT_ENABLE=FALSE",
 ];
 
-fn run(what: &str, cmd: &mut Command) -> bool {
+pub(crate) fn run(what: &str, cmd: &mut Command) -> bool {
     match cmd.status() {
         Ok(s) if s.success() => true,
         Ok(s) => {
