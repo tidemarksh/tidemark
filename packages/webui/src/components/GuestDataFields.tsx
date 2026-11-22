@@ -1,4 +1,4 @@
-// What a machine gives its guest through the firmware's interfaces (`design/cloudimage-ja.md` 3.4), as QEMU's
+// What a machine gives its guest through the firmware's interfaces, as QEMU's
 // `-fw_cfg name=…,string=…` and `-smbios type=11,value=…` do: fw_cfg items (Ignition reads `opt/com.coreos/config`,
 // systemd its credentials under `opt/io.systemd.credentials/`) and SMBIOS OEM strings (systemd reads
 // `io.systemd.credential:<name>=<value>`). They are passed as written.

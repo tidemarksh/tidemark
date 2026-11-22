@@ -1,7 +1,7 @@
 //! The keyboard controller (8042, ports 0x60 and 0x64) with a PS/2 keyboard and mouse that answer the commands of
 //! the firmware's and the operating system's drivers (reset, identify, enable). Keys from the user come as scan code
 //! set 1 bytes ([`Kbc::key`]): what the guest reads with the controller's translation on, as OVMF, Linux and Windows
-//! use it (`design/screen-ja.md` 4.2).
+//! use it.
 //!
 //! The controller's output port also resets the machine (command 0xFE, or bit 0 of the output port).
 

@@ -539,7 +539,7 @@ pub fn exec<L: LinearMem>(it: &mut Exec<L>, i: &Instruction) -> SysFlow {
             SysFlow::Next
         }
         M::Lfs | M::Lgs | M::Lss => SysFlow::Stop(format!("{} is not implemented", i)),
-        // not offered by the CPU model (design/kernel-ja.md 2), or not valid in 64-bit mode
+        // not offered by the CPU model, or not valid in 64-bit mode
         _ => SysFlow::Fault(Fault::ud()),
     }
 }

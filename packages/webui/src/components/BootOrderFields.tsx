@@ -1,4 +1,4 @@
-// The firmware's boot order (`design/screen-ja.md` 4.5): the kinds of devices it tries, in order. A kind can be moved
+// The firmware's boot order: the kinds of devices it tries, in order. A kind can be moved
 // up or down, or left out.
 
 import { For } from "solid-js";

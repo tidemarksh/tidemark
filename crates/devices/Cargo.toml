@@ -8,6 +8,6 @@ publish.workspace = true
 
 [dependencies]
 tm-memory = { path = "../memory" }
-# compressed clusters of imported qcow2 images (design/cloudimage-ja.md 3.1)
+# compressed clusters of imported qcow2 images
 miniz_oxide = "0.9"
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }

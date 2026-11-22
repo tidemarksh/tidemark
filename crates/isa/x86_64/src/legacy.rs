@@ -9,7 +9,7 @@
 //!
 //! Not modelled, and stopped with [`Step::Unsupported`]: virtual-8086 mode, hardware task switches (task gates, a
 //! CALL, JMP or IRET to a task), call gates, IRET in compatibility mode, and paging without long mode (32-bit and PAE
-//! paging). They are what 32-bit operating systems use, which are not supported yet (`design/firmware-ja.md`).
+//! paging). They are what 32-bit operating systems use, which are not supported yet.
 
 use iced_x86::{
     Code, Decoder, DecoderError, DecoderOptions, Instruction, InstructionInfoFactory, MemorySize,

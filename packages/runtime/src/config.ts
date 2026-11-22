@@ -37,7 +37,7 @@ export interface KernelBoot {
 }
 
 /**
- * What cloud-init is given at the first boot (`design/cloudimage-ja.md` 3.4): one user, with a password (kept only as
+ * What cloud-init is given at the first boot: one user, with a password (kept only as
  * its SHA-512 crypt hash) and SSH public keys.
  */
 export interface CloudInit {
@@ -89,7 +89,7 @@ export interface VmConfig {
    *  `io.systemd.credential:<name>=<value>`) give it. Passed as written. */
   fwCfg: FwCfgItem[];
   smbiosStrings: string[];
-  /** What the firmware tries to boot from, in order (the fw_cfg `bootorder`; `design/screen-ja.md` 4.5). Each kind
+  /** What the firmware tries to boot from, in order (the fw_cfg `bootorder`). Each kind
    *  once; a kind left out is not tried. */
   bootOrder: BootDevice[];
   notes: string;
@@ -115,7 +115,7 @@ export const LIMITS = {
   maxCpus: 64,
   minMemoryMib: 64,
   maxNics: 8,
-  // (the PCI slots the machine keeps for them: `design/screen-ja.md` 4.6)
+  // (the PCI slots the machine keeps for them)
   maxDisks: 6,
   maxCdroms: 6,
   // The engine will narrow this to what the browser and the engine can hold; that limit is not known yet.
@@ -360,7 +360,7 @@ function toV4(
 }
 
 /**
- * The files of the cloud-init seed disk ("NoCloud", `design/cloudimage-ja.md` 3.4). The user's own files go as they
+ * The files of the cloud-init seed disk ("NoCloud"). The user's own files go as they
  * are. Otherwise `meta-data` names the machine (its id is the instance id, so cloud-init sets the machine up once)
  * and `user-data` makes the user of the fields; `network-config` and `vendor-data` go only when the user wrote them.
  */

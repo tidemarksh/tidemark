@@ -1,4 +1,4 @@
-//! `tm-relay`: the relay for Tidemark pages (`design/relay-ja.md`). By default it listens on 127.0.0.1:8765 for the
+//! `tm-relay`: the relay for Tidemark pages. By default it listens on 127.0.0.1:8765 for the
 //! development server's pages; set the page's relay URL to `ws://127.0.0.1:8765/`.
 //!
 //!     tm-relay [--listen ADDRESS:PORT] [--allow-origin ORIGIN]... [--user NAME --password PASSWORD]

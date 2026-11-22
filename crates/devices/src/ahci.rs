@@ -1,5 +1,5 @@
 //! The SATA controller of the q35 machine (the ICH9's AHCI, 8086:2922, at 00:1f.2 as on the real chipset and in QEMU)
-//! with ATAPI CD/DVD drives on its ports (`design/screen-ja.md` 4.4). Written from the AHCI specification 1.3.1, ATA8
+//! with ATAPI CD/DVD drives on its ports. Written from the AHCI specification 1.3.1, ATA8
 //! ACS and MMC-6, and checked against what OVMF (`MdeModulePkg/Bus/Ata/AtaAtapiPassThru/AhciMode.c`) and Linux
 //! (`drivers/ata/libahci.c`) expect.
 //!

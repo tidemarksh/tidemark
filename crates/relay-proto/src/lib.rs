@@ -1,5 +1,5 @@
-//! The Wisp protocol (`MercuryWorkshop/wisp-protocol`, `protocol.md` v1 and v2.1), written from the specification alone
-//! (`design/relay-ja.md` 4.2): many TCP and UDP streams over one WebSocket, each message one packet. The packets are
+//! The Wisp protocol (`MercuryWorkshop/wisp-protocol`, `protocol.md` v1 and v2.1), written from the specification alone:
+//! many TCP and UDP streams over one WebSocket, each message one packet. The packets are
 //! here; the client (`client`) is a state machine without I/O, driven by the page (downloads, the guest's gateway);
 //! the relay server (`tm-relay`) uses the packets.
 

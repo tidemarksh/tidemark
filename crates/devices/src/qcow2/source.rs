@@ -1,4 +1,4 @@
-//! Reading a qcow2 image made elsewhere, to import it (`design/cloudimage-ja.md` 3.1): versions 2 and 3, clusters of
+//! Reading a qcow2 image made elsewhere, to import it: versions 2 and 3, clusters of
 //! 512 bytes to 2 MiB, compressed clusters (zlib and zstd), zero clusters, any reference count width (they are not
 //! read). Only the image's current state is read; internal snapshots are left out.
 //!

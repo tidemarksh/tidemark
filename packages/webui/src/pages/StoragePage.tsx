@@ -106,7 +106,7 @@ export function StoragePage() {
       .catch(() => {});
   };
 
-  /** A disk is made larger, never smaller (`design/cloudimage-ja.md` 3.2); the guest grows its partition itself. */
+  /** A disk is made larger, never smaller; the guest grows its partition itself. */
   const grow = async (image: ImageSummary) => {
     const now = image.sizeBytes / GIB;
     const answer = window.prompt(

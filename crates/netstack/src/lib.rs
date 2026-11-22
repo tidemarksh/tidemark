@@ -1,4 +1,4 @@
-//! The services of a virtual network (`design/network-ja.md`): what Tidemark answers on a network whose services are
+//! The services of a virtual network: what Tidemark answers on a network whose services are
 //! on. One tab per network runs them; frames come from and go to the network's switch.
 //!
 //! - The gateway: the subnet's first address, with a locally administered MAC address made from the network. ARP and

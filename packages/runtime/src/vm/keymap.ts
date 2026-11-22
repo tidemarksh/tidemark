@@ -1,6 +1,6 @@
 // The PS/2 keyboard's scan codes (set 1, what the guest reads through the 8042's translation) for the browser's key
 // positions (`KeyboardEvent.code`, which names where a key is, not what it types: the guest's own layout makes the
-// characters, as with a real keyboard; `design/screen-ja.md` 4.2).
+// characters, as with a real keyboard).
 
 /** Make codes; 0xe0xx: the extended ones (prefixed with 0xE0). The break code adds 0x80. */
 const MAKE: Record<string, number> = {

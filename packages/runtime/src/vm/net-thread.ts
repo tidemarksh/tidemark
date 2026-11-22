@@ -1,4 +1,4 @@
-// The machine's network thread (`design/network-ja.md`): a thread of the VM's module that never blocks, so that it
+// The machine's network thread: a thread of the VM's module that never blocks, so that it
 // hears the networks. Each network is a BroadcastChannel (`tidemark-net-<id>`) that every tab with a machine on it
 // listens to: a frame put on it reaches every other tab, and each card takes the frames for its address (and the
 // broadcasts and multicasts). One tab per network serves it (DHCP, DNS, the gateway, in the module's netstack),

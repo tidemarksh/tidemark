@@ -1,5 +1,5 @@
 //! The virtio tablet (virtio 1.2, 5.8, virtio-input): an absolute pointer with three buttons and a wheel, as QEMU's
-//! `virtio-tablet-pci` (`design/screen-ja.md` 4.3). The page's pointer is in screen pixels; the tablet reports it in
+//! `virtio-tablet-pci`. The page's pointer is in screen pixels; the tablet reports it in
 //! 0..32767 on each axis, so the guest's cursor is where the user's is, with no capture.
 //!
 //! Events go into the buffers the driver made available in the event queue (0); while there are none, a few wait,

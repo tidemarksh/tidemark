@@ -15,7 +15,7 @@ import { fileNameOf } from "./download.ts";
 import { DEFAULT_NETWORK_NAME, type NetworkConfig, NETWORK_CONFIG_VERSION, newNetworkConfig } from "./network.ts";
 
 /** An installer's ISO, a machine's disk, a file to boot directly (a kernel, an initrd), or a cloud image kept as it
- *  was downloaded: the base each new machine's disk is copied from (`design/webui-ja.md`, VM の作成). */
+ *  was downloaded: the base each new machine's disk is copied from. */
 export type ImageKind = "iso" | "disk" | "boot" | "cloud";
 /** The kinds kept as they are, copied in. */
 export type PlainImageKind = Exclude<ImageKind, "disk">;

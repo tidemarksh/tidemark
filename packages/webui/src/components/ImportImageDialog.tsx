@@ -1,5 +1,5 @@
 // Storage's "Import..." for an ISO or a cloud image: the same picker as Create VM (this device or a URL, the URL checked
-// as it is typed), for keeping one ahead of making a machine (`design/webui-ja.md`, VM の作成: not the main way in).
+// as it is typed), for keeping one ahead of making a machine (not the main way in).
 
 import { Show, createMemo, createStore, onSettled, useContext } from "solid-js";
 

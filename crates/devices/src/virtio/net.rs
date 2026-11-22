@@ -1,5 +1,5 @@
 //! The virtio network card (virtio 1.2, 5.1): one receive queue (0) and one transmit queue (1), the MAC address and
-//! the link status in its configuration (`design/network-ja.md`). Frames go out and come in whole: no checksum
+//! the link status in its configuration. Frames go out and come in whole: no checksum
 //! offload, no segmentation offload, no mergeable receive buffers.
 //!
 //! What the guest sends is kept in the card's outbox until the host takes it ([`VirtioNet::take`]); `wake` tells the

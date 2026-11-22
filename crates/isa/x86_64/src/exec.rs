@@ -10,7 +10,7 @@ use crate::ops::{Bin, Cmp, Cond, FOp, Helper, Ops, RepCond, Un, VImm, VOp};
 
 /// The interpreter on one instruction. After a fault, the rest of the instruction's semantics still runs, but no
 /// register, flag or memory write takes effect: together with the ordering rule of the semantics (every access that can
-/// fault comes before any register or flag write, `kernel-ja.md` 5), the bank keeps the state before the instruction.
+/// fault comes before any register or flag write), the bank keeps the state before the instruction.
 pub struct Exec<'a, M: LinearMem> {
     pub st: &'a mut ArchState,
     pub mem: &'a mut M,

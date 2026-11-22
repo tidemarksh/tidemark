@@ -1,6 +1,6 @@
 [package]
 name = "tm-relay"
-description = "The relay (design/relay-ja.md): a Wisp server that connects the page's streams to the outside, for downloads past CORS and the guests' internet. Runs outside the browser."
+description = "The relay: a Wisp server that connects the page's streams to the outside, for downloads past CORS and the guests' internet. Runs outside the browser."
 edition.workspace = true
 license.workspace = true
 version.workspace = true

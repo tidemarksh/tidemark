@@ -452,7 +452,7 @@ function Options(props: { vm: VmSummary }) {
   );
 }
 
-/** The machine's cloud-init seed (`design/cloudimage-ja.md`): its user, or the files written by hand. */
+/** The machine's cloud-init seed: its user, or the files written by hand. */
 function CloudInit(props: { vm: VmSummary }) {
   return (
     <SettingsEditor vm={props.vm}>
@@ -477,7 +477,7 @@ function CloudInit(props: { vm: VmSummary }) {
 }
 
 /**
- * The machine's CD/DVD drives (on its SATA controller, `design/screen-ja.md` 4.4): each holds an ISO from the storage
+ * The machine's CD/DVD drives (on its SATA controller): each holds an ISO from the storage
  * or is empty. An ISO is changed while the machine is stopped; one not in the storage yet is imported first.
  */
 function CdromEditor(props: {

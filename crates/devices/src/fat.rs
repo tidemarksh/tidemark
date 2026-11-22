@@ -1,5 +1,5 @@
 //! A FAT12 volume made in memory, with a label and a few files in its root directory, under long (VFAT) names: the
-//! cloud-init "NoCloud" seed (`design/cloudimage-ja.md` 3.4) is one, labelled `CIDATA`, holding `meta-data`,
+//! cloud-init "NoCloud" seed is one, labelled `CIDATA`, holding `meta-data`,
 //! `user-data` and, if the user wrote them, `network-config` and `vendor-data`. It is 1 MiB, or as large as its files
 //! need (larger clusters, up to about 127 MiB). Written from Microsoft's FAT specification (FAT: General Overview of On-Disk Format, 1.03). The whole
 //! disk is the volume (no partition table), as cloud-init's seed volumes usually are.

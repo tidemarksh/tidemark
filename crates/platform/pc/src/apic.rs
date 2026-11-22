@@ -293,7 +293,7 @@ impl Lapic {
 }
 
 // ------------------------------------------------------------------------------------------------------------
-// The LAPICs of all vCPUs (design/smp-ja.md 0): the running vCPU's is `cur`; interrupts are routed by destination
+// The LAPICs of all vCPUs: the running vCPU's is `cur`; interrupts are routed by destination
 
 pub struct Lapics {
     pub v: Vec<Lapic>,

@@ -1,5 +1,5 @@
 # The Rust workspace. A crate under crates/ (or tools/) joins `members` when it gets its first code; until then its
-# directory holds only a .gitkeep. Which crate may depend on which is fixed in design/repository-ja.md and checked by
+# directory holds only a .gitkeep. Which crate may depend on which is to be checked by
 # `cargo xtask check` once that exists.
 [workspace]
 members = [

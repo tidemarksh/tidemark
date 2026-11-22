@@ -1,5 +1,5 @@
 // Disk images, as the user makes and moves them: a new disk, a disk imported from a raw or qcow2 file, a disk exported
-// as a raw file. Disks are kept in the qcow2 format (`design/disk-ja.md`); the work is done by the VM's own wasm module
+// as a raw file. Disks are kept in the qcow2 format; the work is done by the VM's own wasm module
 // in a worker (one implementation of the format), on the image's file in the browser's storage.
 
 import type { ImageMeta, VmStore } from "../store.ts";
@@ -84,7 +84,7 @@ export function createDisk(store: VmStore, wasmUrl: string, name: string, sizeBy
 
 /**
  * A disk from a raw or qcow2 image the user picked, written anew in the format kept here: what is all zeros takes no
- * room, compressed clusters are expanded (`design/cloudimage-ja.md` 3.1). With `growTo`, a disk smaller than that is
+ * room, compressed clusters are expanded. With `growTo`, a disk smaller than that is
  * then grown to it (a cloud image, to the machine's disk size). `onProgress` hears how far it is, of a total.
  */
 export function importDisk(
@@ -126,7 +126,7 @@ export async function diskFromImage(
 }
 
 /**
- * The SHA-512 crypt hash of a password (what cloud-init is given, `design/cloudimage-ja.md` 3.4), with a random
+ * The SHA-512 crypt hash of a password (what cloud-init is given), with a random
  * salt. The password itself is not kept.
  */
 export function hashPassword(wasmUrl: string, password: string): Promise<string> {

@@ -1,4 +1,4 @@
-// "Create VM" (`design/webui-ja.md`, VM の作成, 2026-11-22): the one way in to making a machine. The first step asks
+// "Create VM": the one way in to making a machine. The first step asks
 // how to start: install from an ISO, from a cloud image, from an existing disk, or empty. The second asks only for what
 // has no good default (where the ISO or image comes from, how large), with every other setting under Advanced, already
 // filled in. ISOs and images are chosen here, from this device, a URL or the ones used before; they are imported when

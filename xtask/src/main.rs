@@ -89,15 +89,21 @@ fn wasm() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The EDK2 commit the firmware is built from, unmodified (`design/firmware-ja.md` 3.4): master of 2026-11-17, after
+/// The EDK2 commit the firmware is built from, unmodified: master of 2026-11-17, after
 /// edk2-stable202608, for the fix of CVE-2026-97631 (PXE, critical; edk2 PR 13302) that no stable tag has yet.
 const EDK2_COMMIT: &str = "556dcfb466e9f05affeaff881d738807f8156d3c";
 const EDK2_WHAT: &str = "master of 2026-11-17, after edk2-stable202608";
-/// The settings it is built with (`design/firmware-ja.md` 7).
+/// The settings it is built with.
 const EDK2_DEFINES: [&str; 4] = [
+    // without SMM, EDK2 with Secure Boot stops instead of using the flash that keeps the variables; Secure Boot comes
+    // with SMM (the variables' layout does not change, so stored variables stay usable)
     "SECURE_BOOT_ENABLE=FALSE",
+    // the machine has no SMM (the CPU's SMI and RSM, SMRAM seen only in SMM, the chipset's TSEG): only the guest's own
+    // Secure Boot would be weaker with it off, never the isolation from the browser and the host
     "SMM_REQUIRE=FALSE",
+    // a TPM device, once there is one, is used without rebuilding the firmware; without one OVMF does nothing
     "TPM2_ENABLE=TRUE",
+    // network boot is PXE only; HTTP boot can be turned on later by rebuilding (nothing stored depends on it)
     "NETWORK_HTTP_BOOT_ENABLE=FALSE",
 ];
 

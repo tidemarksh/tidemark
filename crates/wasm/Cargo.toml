@@ -17,5 +17,5 @@ tm-devices = { path = "../devices" }
 tm-memory = { path = "../memory" }
 tm-netstack = { path = "../netstack" }
 tm-vmm = { path = "../vmm" }
-# the cloud-init user's password, hashed in the page (design/cloudimage-ja.md 3.4)
+# the cloud-init user's password, hashed in the page
 sha-crypt = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }

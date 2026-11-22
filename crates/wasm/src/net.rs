@@ -1,4 +1,4 @@
-//! The machine's network, for the tab's network thread (`design/network-ja.md`): frames out of and into the cards,
+//! The machine's network, for the tab's network thread: frames out of and into the cards,
 //! and the services of the networks this tab serves.
 //!
 //! The network thread is a thread of this module that never blocks: it waits for the word at `tm_net_word` with

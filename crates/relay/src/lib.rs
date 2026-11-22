@@ -1,4 +1,4 @@
-//! The relay (`design/relay-ja.md` 4.2): a Wisp server. A page opens one WebSocket to it and asks, stream by stream,
+//! The relay: a Wisp server. A page opens one WebSocket to it and asks, stream by stream,
 //! for TCP connections and UDP sockets to destinations outside; the relay makes them and carries the bytes both ways.
 //! Wisp (v1 and v2.1) is from its specification only, through `tm-relay-proto`.
 //!

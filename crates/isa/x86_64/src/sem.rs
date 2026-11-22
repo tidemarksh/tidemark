@@ -518,7 +518,7 @@ pub fn exec<O: Ops>(o: &mut O, i: &Instruction) -> Flow<O::V, O::B> {
                 }
             };
             let r = masked(o, r, s);
-            // the store (which can fault) before the flags (ordering rule: kernel-ja.md 5)
+            // the store (which can fault) before the flags: a fault leaves no register or flag written
             if !matches!(i.mnemonic(), M::Cmp | M::Test) {
                 put(o, d, r);
             }

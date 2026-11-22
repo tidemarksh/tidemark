@@ -1,4 +1,4 @@
-//! The q35 machine (`design/firmware-ja.md`): the chipset (MCH and the ICH9's LPC bridge and power management),
+//! The q35 machine: the chipset (MCH and the ICH9's LPC bridge and power management),
 //! the 8259s, the 8254, the HPET, the keyboard controller, the CMOS RTC, COM1, the local APICs and the I/O APIC, PCI (port and
 //! PCI Express configuration access) with a virtio disk, fw_cfg and the firmware's flash. `Pc` is the machine side of
 //! `tm_isa_x86_64::Platform`. The local APICs are per vCPU; a vCPU reaches the machine through its port in `tm-vmm`.
@@ -68,7 +68,7 @@ pub struct DiskSpec {
 }
 
 /// Where each kind of device sits on PCI bus 0, as Proxmox VE fixes them (qemu-server's `PCI.pm`), so that adding
-/// one device never moves another (`design/screen-ja.md` 4.6).
+/// one device never moves another.
 pub mod slot {
     pub const VGA: u32 = 0x02;
     pub const TABLET: u32 = 0x03;
@@ -112,7 +112,7 @@ pub enum BootKind {
 }
 
 /// What the user gives the guest through the machine's firmware interfaces, as QEMU's `-fw_cfg name=…` and
-/// `-smbios type=11,value=…` do (`design/cloudimage-ja.md` 3.4): fw_cfg files (Ignition, systemd's credentials read
+/// `-smbios type=11,value=…` do: fw_cfg files (Ignition, systemd's credentials read
 /// them) and SMBIOS OEM strings (systemd's credentials). Tidemark does not look into them.
 #[derive(Clone, Default)]
 pub struct GuestData {

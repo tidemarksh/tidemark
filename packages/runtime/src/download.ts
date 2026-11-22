@@ -1,6 +1,6 @@
 // Whether this page can download a file from a URL. Until the relay exists, a server must allow web pages of other
 // sites to read its files (CORS); many do not (Debian's and Ubuntu's own download servers; Fedora CoreOS's do), and the
-// user is told so at once, with the way around it: download the file and drop it in (`design/webui-ja.md`, VM の作成).
+// user is told so at once, with the way around it: download the file and drop it in.
 
 export type UrlCheck =
   /** the page can read it; its size when the server says */

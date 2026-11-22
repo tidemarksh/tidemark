@@ -1,5 +1,5 @@
-// Where an ISO, a cloud image or a disk image comes from, chosen inside the dialog that needs it
-// (`design/webui-ja.md`, VM の作成): a file on this device (dropped or chosen), a URL, or one kept in the storage from
+// Where an ISO, a cloud image or a disk image comes from, chosen inside the dialog that needs it:
+// a file on this device (dropped or chosen), a URL, or one kept in the storage from
 // before. The URL is checked as it is typed: a server that does not let web pages read its files is said at once,
 // with the way around it.
 

@@ -1,4 +1,4 @@
-// The cloud-init settings of a machine (`design/cloudimage-ja.md` 3.4, 3.6): the user cloud-init makes, its password
+// The cloud-init settings of a machine: the user cloud-init makes, its password
 // (hashed at once; only the hash is kept) and its SSH keys, and any of the seed's files written by the user, which go
 // as they are instead (as Proxmox's `cicustom`). They reach the guest on a seed disk at every start, and cloud-init
 // uses them at the machine's first boot.

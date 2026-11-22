@@ -1,5 +1,5 @@
 //! QEMU's standard VGA (PCI 1234:1111, `docs/specs/standard-vga.rst`), as OVMF's `QemuVideoDxe` and Linux's bochs
-//! driver use it (`design/screen-ja.md` 6): the frame buffer behind BAR0, and in BAR2 the EDID blob (0x000), the VGA
+//! driver use it: the frame buffer behind BAR0, and in BAR2 the EDID blob (0x000), the VGA
 //! registers (0x400, ports 0x3c0-0x3df), the bochs display interface (0x500) and QEMU's extended registers (0x600).
 //! The bochs interface is also at ports 0x1ce/0x1cf.
 //!
