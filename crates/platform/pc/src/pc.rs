@@ -175,10 +175,8 @@ pub struct Pc {
     pub ahci: Ahci,
     /// the display (the standard VGA), if the machine has a screen
     pub vga: Option<StdVga>,
-    /// the pointer of a machine with a screen: a virtio tablet, and where the pointer last was (the PS/2 mouse is
-    /// moved by the difference while the guest does not use the tablet)
+    /// the pointer of a machine with a screen: a virtio tablet (the PS/2 mouse while the guest does not use it)
     pub tablet: Option<VirtioTablet>,
-    pointer_at: (i32, i32),
     pci_addr: u32,
     reset_control: u8,
     port92: u8,
@@ -270,7 +268,6 @@ impl Pc {
             vga: (layout.vram > 0)
                 .then(|| StdVga::new(layout.vram, VGA_FB_DEFAULT, VGA_MMIO_DEFAULT, 1280, 800)),
             tablet: (layout.vram > 0).then(|| VirtioTablet::new(default_bar(slot::TABLET))),
-            pointer_at: (0, 0),
             pci_addr: 0,
             reset_control: 0,
             port92: 0,
@@ -514,37 +511,38 @@ impl Pc {
     }
 
     /// A key from the user: its scan code set 1 bytes for the PS/2 keyboard.
-    pub fn key(&mut self, bytes: &[u8]) {
-        self.kbc.key(bytes);
+    /// False: the guest has not read the last key yet (offer this one again later).
+    pub fn key(&mut self, bytes: &[u8]) -> bool {
+        let taken = self.kbc.key(bytes);
+        self.update_irqs();
+        taken
+    }
+
+    /// Motion of the user's captured pointer: the PS/2 mouse.
+    pub fn mouse(&mut self, dx: i32, dy: i32, buttons: u32) {
+        self.kbc.mouse_move(dx, dy, buttons);
         self.update_irqs();
     }
 
-    /// The user's pointer at (x, y) in the screen's pixels, with these buttons: to the tablet if the guest uses it,
-    /// else to the PS/2 mouse as the motion since the last position.
+    /// The user's pointer at (x, y) in the screen's pixels, with these buttons: to the tablet, if the guest uses it.
+    /// (While it does not, the page captures the pointer and sends its motion to the PS/2 mouse: [`Pc::mouse`].)
     pub fn pointer(&mut self, x: i32, y: i32, buttons: u32) {
         let (w, h) = self
             .screen()
             .map_or((1024, 768), |(m, _)| (m.width, m.height));
-        let last = std::mem::replace(&mut self.pointer_at, (x, y));
         let Pc {
-            tablet,
-            mem,
-            lapic,
-            kbc,
-            ..
+            tablet, mem, lapic, ..
         } = self;
-        match tablet.as_mut() {
-            Some(t) if t.in_use() => t.pointer(
+        if let Some(t) = tablet.as_mut().filter(|t| t.in_use()) {
+            t.pointer(
                 x.max(0) as u32,
                 y.max(0) as u32,
                 (w, h),
                 buttons,
                 mem,
                 lapic,
-            ),
-            _ => kbc.mouse_move(x - last.0, y - last.1, buttons),
+            );
         }
-        self.update_irqs();
     }
 
     /// The wheel turned `steps` (positive: toward the user, as the page's wheel events count).

@@ -7,6 +7,7 @@ import {
   CTL,
   EVENTS,
   EVENT_KEY,
+  EVENT_MOUSE,
   EVENT_POINTER,
   EVENT_WHEEL,
   type FirstStart,
@@ -158,9 +159,11 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
       while (read !== write) {
         const at = EVENTS.FIRST + read * EVENTS.SIZE;
         const [kind, a, b, c] = [events[at], events[at + 1], events[at + 2], events[at + 3]];
-        if (kind === EVENT_KEY) x.tm_key(a, b);
-        else if (kind === EVENT_POINTER) x.tm_pointer?.(a, b, c);
+        // (a key the guest is not ready for stays in the ring, and what came after it waits behind it)
+        if (kind === EVENT_KEY && x.tm_key(a, b) === 0) break;
+        if (kind === EVENT_POINTER) x.tm_pointer?.(a, b, c);
         else if (kind === EVENT_WHEEL) x.tm_wheel?.(a);
+        else if (kind === EVENT_MOUSE) x.tm_mouse?.(a, b, c);
         read = (read + 1) % EVENTS.COUNT;
       }
       Atomics.store(events, EVENTS.READ, read);

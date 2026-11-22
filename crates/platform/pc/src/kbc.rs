@@ -205,15 +205,21 @@ impl Kbc {
         self.push(dy as u8, true);
     }
 
-    /// Bytes of a key from the user (scan code set 1), if the keyboard and its interface are on. (Dropped when the
-    /// guest does not read: a real keyboard's buffer is small too.)
-    pub fn key(&mut self, bytes: &[u8]) {
-        if !self.scanning || self.config & CFG_KBD_OFF != 0 || self.out.len() > 64 {
-            return;
+    /// Bytes of a key from the user (scan code set 1). False: the guest has not read the last key yet, or the
+    /// controller holds the keyboard's clock (its interface is off for a moment, as OVMF's driver does while it
+    /// talks to the keyboard); the caller keeps this key and offers it again, as a real keyboard keeps keys in its own
+    /// buffer. A key for a keyboard that does not scan (disabled with 0xF5) is dropped (true).
+    pub fn key(&mut self, bytes: &[u8]) -> bool {
+        if !self.scanning {
+            return true;
+        }
+        if self.config & CFG_KBD_OFF != 0 || self.out.iter().any(|&(_, aux)| !aux) {
+            return false;
         }
         for &b in bytes {
             self.push(b, false);
         }
+        true
     }
 
     fn mouse(&mut self, v: u8) {
@@ -256,6 +262,42 @@ impl Kbc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_all(k: &mut Kbc) -> Vec<u8> {
+        let mut out = Vec::new();
+        while k.read(0x64) & STATUS_OBF != 0 {
+            out.push(k.read(0x60));
+        }
+        out
+    }
+
+    /// The mouse is silent until the driver turns reporting on; then motion comes as standard 3-byte packets (y up).
+    #[test]
+    fn the_mouse_reports_motion_once_enabled() {
+        let mut k = Kbc::new();
+        k.mouse_move(5, 5, 0);
+        assert!(read_all(&mut k).is_empty());
+        k.write(0x64, 0xd4);
+        k.write(0x60, 0xf4);
+        assert_eq!(read_all(&mut k), [ACK]);
+        k.mouse_move(10, -3, 1);
+        assert_eq!(read_all(&mut k), [0x09, 10, 3]);
+        k.mouse_move(-2, 4, 0);
+        assert_eq!(read_all(&mut k), [0x08 | 0x10 | 0x20, 0xfe, 0xfc]);
+    }
+
+    /// A key waits while the guest has not read the last one, or holds the keyboard's clock.
+    #[test]
+    fn keys_wait_for_the_guest() {
+        let mut k = Kbc::new();
+        assert!(k.key(&[0x1e]));
+        assert!(!k.key(&[0x9e]), "the last key is unread");
+        assert_eq!(read_all(&mut k), [0x1e]);
+        k.write(0x64, 0xad);
+        assert!(!k.key(&[0x9e]), "the keyboard is held");
+        k.write(0x64, 0xae);
+        assert!(k.key(&[0x9e]));
+    }
 
     #[test]
     fn self_test_and_keyboard_reset() {

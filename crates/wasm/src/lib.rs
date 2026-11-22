@@ -605,16 +605,27 @@ pub extern "C" fn tm_poll(stop: u32, power_button: u32, screen_w: u32, screen_h:
         pc.screen()
     });
     let host = v.mem.host_ptr() as u64;
-    let words: [u32; 6] = match seen {
-        Some((m, at)) => [1, m.width, m.height, m.stride, (host + at) as u32, m.bpp],
-        None => [0; 6],
+    let tablet = v
+        .smp
+        .with_machine(|pc| pc.tablet.as_ref().is_some_and(|t| t.in_use())) as u32;
+    let words: [u32; 7] = match seen {
+        Some((m, at)) => [
+            1,
+            m.width,
+            m.height,
+            m.stride,
+            (host + at) as u32,
+            m.bpp,
+            tablet,
+        ],
+        None => [0, 0, 0, 0, 0, 0, tablet],
     };
-    if DISPLAY[1..7]
+    if DISPLAY[1..8]
         .iter()
         .zip(words)
         .any(|(d, w)| d.load(SeqCst) != w)
     {
-        for (d, w) in DISPLAY[1..7].iter().zip(words) {
+        for (d, w) in DISPLAY[1..8].iter().zip(words) {
             d.store(w, SeqCst);
         }
         DISPLAY[0].fetch_add(1, SeqCst);
@@ -623,7 +634,8 @@ pub extern "C" fn tm_poll(stop: u32, power_button: u32, screen_w: u32, screen_h:
 }
 
 /// What the screen shows, for the page (it reads these words): a count of changes, whether a mode is set, width,
-/// height, bytes a line, where the first pixel is (in this module's memory), bits a pixel.
+/// height, bytes a line, where the first pixel is (in this module's memory), bits a pixel, whether the guest uses the
+/// tablet (else the pointer moves the PS/2 mouse: the page captures the pointer and sends its motion).
 static DISPLAY: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
 static PREFERRED: Mutex<(u32, u32)> = Mutex::new((0, 0));
 
@@ -639,18 +651,26 @@ pub extern "C" fn tm_pointer(x: i32, y: i32, buttons: u32) {
     vm().smp.with_machine(|pc| pc.pointer(x, y, buttons));
 }
 
+/// The pointer moved by (`dx`, `dy`) screen pixels with these buttons, captured by the page: the PS/2 mouse.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_mouse(dx: i32, dy: i32, buttons: u32) {
+    vm().smp.with_machine(|pc| pc.mouse(dx, dy, buttons));
+}
+
 /// The wheel turned `steps` (positive: toward the user).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_wheel(steps: i32) {
     vm().smp.with_machine(|pc| pc.wheel(steps));
 }
 
-/// A key from the user: `len` (up to 4) scan code set 1 bytes, the first in the lowest byte of `bytes`.
+/// A key from the user: `len` (up to 4) scan code set 1 bytes, the first in the lowest byte of `bytes`. Returns 0
+/// when the guest is not ready for it (it has not read the last key, or holds the keyboard): the caller offers it
+/// again later.
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_key(bytes: u32, len: u32) {
+pub extern "C" fn tm_key(bytes: u32, len: u32) -> u32 {
     let b = bytes.to_le_bytes();
     vm().smp
-        .with_machine(|pc| pc.key(&b[..len.min(4) as usize]));
+        .with_machine(|pc| pc.key(&b[..len.min(4) as usize])) as u32
 }
 
 /// How the run ended: 0 stopped by the host, 1 powered off, 2 reset, 3 shut down (triple fault), 4 halted for good,

@@ -23,6 +23,9 @@ export interface MachineConsole {
 export interface MachineDisplay {
   /** The machine has a screen (false: only its serial console, the text terminal, shows anything). */
   readonly present: boolean;
+  /** The guest takes the pointer's position (its tablet driver runs). False: it takes only motion (a PS/2 mouse); the
+   *  page captures the pointer (Pointer Lock) and sends its motion with `MachineInput.move`. */
+  readonly absolutePointer: boolean;
   attach(canvas: HTMLCanvasElement): void;
   requestSize(width: number, height: number): void;
   screenshot(): Promise<Blob>;
@@ -33,6 +36,8 @@ export interface MachineInput {
   key(code: string, down: boolean): void;
   /** The pointer in screen pixels, with the pressed buttons as in `MouseEvent.buttons`. */
   pointer(x: number, y: number, buttons: number): void;
+  /** Motion of the captured pointer, in screen pixels, with the pressed buttons. */
+  move(dx: number, dy: number, buttons: number): void;
   wheel(delta: number): void;
   /** Release every key and button (the page lost focus). */
   releaseAll(): void;
@@ -243,6 +248,7 @@ export class FakeMachine implements Machine {
 
   readonly display: MachineDisplay = {
     present: true,
+    absolutePointer: true,
     attach: (canvas) => {
       this.canvas = canvas;
       this.draw();
@@ -269,6 +275,7 @@ export class FakeMachine implements Machine {
       this.pointerAt = { x, y, buttons };
       this.draw();
     },
+    move: () => {},
     wheel: () => {},
     releaseAll: () => {
       this.pointerAt = { ...this.pointerAt, buttons: 0 };

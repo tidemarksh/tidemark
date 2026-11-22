@@ -22,6 +22,7 @@ import {
   EVENTS,
   EVENTS_BYTES,
   EVENT_KEY,
+  EVENT_MOUSE,
   EVENT_POINTER,
   EVENT_WHEEL,
   type FirstStart,
@@ -93,6 +94,13 @@ export class VmMachine implements Machine {
   ) {
     // (a machine set to the text terminal has no screen device: the serial console is its only terminal)
     (this.display as { present: boolean }).present = config.display === "screen";
+    // (the module's screen words say whether the guest's tablet driver runs)
+    Object.defineProperty(this.display, "absolutePointer", {
+      get: () => {
+        if (this.memory === undefined || this.displayAt === undefined || this.workers.length === 0) return true;
+        return new Uint32Array(this.memory.buffer, this.displayAt, 8)[7] !== 0;
+      },
+    });
   }
 
   get state(): MachineState {
@@ -484,6 +492,7 @@ export class VmMachine implements Machine {
   // the standard VGA's screen, if the machine has one (else the serial console is its only terminal)
   readonly display: MachineDisplay = {
     present: true,
+    absolutePointer: true,
     attach: (canvas) => {
       this.canvas = canvas;
       cancelAnimationFrame(this.frame);
@@ -521,6 +530,7 @@ export class VmMachine implements Machine {
       }
     },
     pointer: (x, y, buttons) => this.event(EVENT_POINTER, Math.round(x), Math.round(y), buttons),
+    move: (dx, dy, buttons) => this.event(EVENT_MOUSE, Math.round(dx), Math.round(dy), buttons),
     wheel: (delta) => this.event(EVENT_WHEEL, Math.sign(delta), 0, 0),
     releaseAll: () => {
       for (const code of Array.from(this.down)) this.input.key(code, false);

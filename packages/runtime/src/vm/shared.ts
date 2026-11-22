@@ -19,11 +19,13 @@ export const CTL = {
 
 /** Input from the page for the device thread (keys, the pointer): a ring of events of 4 words each, after a read
  *  index and a write index. Kinds: 1 a key (scan code bytes, packed, and their count), 2 the pointer (x, y in screen
- *  pixels, buttons), 3 the wheel (steps). */
-export const EVENTS = { READ: 0, WRITE: 1, FIRST: 4, SIZE: 4, COUNT: 512 } as const;
+ *  pixels, buttons), 3 the wheel (steps), 4 motion (dx, dy, buttons). */
+export const EVENTS = { READ: 0, WRITE: 1, FIRST: 4, SIZE: 4, COUNT: 4096 } as const;
 export const EVENT_KEY = 1;
 export const EVENT_POINTER = 2;
 export const EVENT_WHEEL = 3;
+/** motion of the captured pointer (dx, dy, buttons), for the PS/2 mouse */
+export const EVENT_MOUSE = 4;
 export const EVENTS_BYTES = (EVENTS.FIRST + EVENTS.SIZE * EVENTS.COUNT) * 4;
 
 export const INPUT_BYTES = 4096;

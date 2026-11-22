@@ -226,9 +226,26 @@ function MachineView(props: { vm: VmSummary }) {
     machine?.console.write(encoder.encode(text));
   };
 
+  // (motion of the captured pointer not yet sent: what is left of a pixel after scaling to the screen)
+  let rest = { x: 0, y: 0 };
   const pointer = (event: PointerEvent) => {
     if (machine === undefined || canvas === undefined) return;
     const box = canvas.getBoundingClientRect();
+    if (document.pointerLockElement === canvas) {
+      // the guest takes motion only (a PS/2 mouse): the browser's Esc lets the pointer go
+      rest = {
+        x: rest.x + (event.movementX * canvas.width) / box.width,
+        y: rest.y + (event.movementY * canvas.height) / box.height,
+      };
+      const [dx, dy] = [Math.trunc(rest.x), Math.trunc(rest.y)];
+      rest = { x: rest.x - dx, y: rest.y - dy };
+      machine.input.move(dx, dy, event.buttons);
+      return;
+    }
+    if (!machine.display.absolutePointer) {
+      if (event.type === "pointerdown") void canvas.requestPointerLock();
+      return;
+    }
     const x = Math.round(((event.clientX - box.left) * canvas.width) / box.width);
     const y = Math.round(((event.clientY - box.top) * canvas.height) / box.height);
     machine.input.pointer(x, y, event.buttons);
