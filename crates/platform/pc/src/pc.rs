@@ -844,6 +844,12 @@ impl Platform for Pc {
             }
             0x60 | 0x64 => {
                 let v = self.kbc.read(port) as u32;
+                // reading the data lowers the lines; they rise again for the next byte (as QEMU's ps2_read_data):
+                // the edge-triggered interrupts of an operating system's driver see one rise per byte
+                if port == 0x60 {
+                    self.set_isa_irq(1, false);
+                    self.set_isa_irq(12, false);
+                }
                 self.update_irqs();
                 v
             }
