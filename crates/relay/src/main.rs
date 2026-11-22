@@ -117,12 +117,11 @@ fn main() {
         "ws"
     };
     let block_private = reached_by_others && !allow_private;
-    // (allowed, as the host may want it; but it opens the networks inside this machine to anyone who reaches it)
-    if reached_by_others && allow_private && credentials.is_none() {
+    // (the host's choice: the relay starts, and says what it means)
+    if allow_private {
         eprintln!(
-            "tm-relay: warning: others can reach this relay, it has no password, and --allow-private lets it reach \
-             the networks inside this machine: anyone who reaches it can reach them. Give --user and --password, \
-             or keep it to this machine."
+            "tm-relay: warning: --allow-private: whoever can use this relay can reach the networks inside this \
+             machine (its own services, the local network, cloud metadata)."
         );
     }
     let config = Arc::new(Config {
