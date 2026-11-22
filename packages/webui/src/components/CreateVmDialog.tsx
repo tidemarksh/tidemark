@@ -23,6 +23,8 @@ import {
   NO_CUSTOM_FILES,
   createDisk,
   diskFromImage,
+  downloadThroughRelay,
+  readRelaySettings,
   hashPassword,
   madeCloudInitFiles,
   importDisk,
@@ -44,7 +46,7 @@ import {
   ExpandedIcon,
   IsoIcon,
 } from "../icons.ts";
-import { WASM_URL } from "../wasm.ts";
+import { DOWNLOAD_WASM_URL, WASM_URL } from "../wasm.ts";
 import { CloudInitFilesEditor } from "./CloudInitFields.tsx";
 import { GuestDataFields } from "./GuestDataFields.tsx";
 import { FROM_DEVICE, KernelBootFields, NEW_KERNEL_BOOT } from "./KernelBootFields.tsx";
@@ -335,11 +337,14 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
     const chosen = snapshot(draft) as Draft;
     const kind = start();
     const from = source();
-    const keptUrlName = (() => {
+    const urlCheck = (() => {
       const which = picked();
       const state = which === undefined ? undefined : sourceState(which);
-      return state?.check?.ok ? state.check.name : undefined;
+      return state?.check?.ok ? state.check : undefined;
     })();
+    const keptUrlName = urlCheck?.name;
+    // (a URL the page cannot read comes through the relay the check went through)
+    const relay = urlCheck?.via === "relay" ? readRelaySettings() : null;
     const machineName = name().trim();
     const cards = structuredClone(snapshot(nics()));
     const store = app.store;
@@ -358,7 +363,17 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
           const imported =
             from.type === "file"
               ? await store.importImage(imageKind, { file: from.file }, copying(label))
-              : await store.importImage(imageKind, { url: from.url, name: keptUrlName }, copying(label));
+              : relay !== null
+                ? await downloadThroughRelay(
+                    store,
+                    DOWNLOAD_WASM_URL,
+                    relay,
+                    imageKind,
+                    from.url,
+                    copying(`${label} through the relay`),
+                    keptUrlName,
+                  )
+                : await store.importImage(imageKind, { url: from.url, name: keptUrlName }, copying(label));
           return imported.id;
         };
         let iso: string | null = null;

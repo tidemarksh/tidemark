@@ -8,6 +8,8 @@ export * from "./network.ts";
 export * from "./store.ts";
 export * from "./tabs.ts";
 export * from "./download.ts";
+export * from "./relay.ts";
+export { checkUrlThroughRelay, downloadThroughRelay, testRelay } from "./vm/downloads.ts";
 export {
   type RawTarget,
   createDisk,

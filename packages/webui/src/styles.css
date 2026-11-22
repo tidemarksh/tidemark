@@ -1153,6 +1153,27 @@ label.kept-item > .hint {
   justify-content: flex-start;
 }
 
+/* Text that reports a result: good, a warning, a failure. */
+.ok-text {
+  color: var(--ok);
+}
+
+.warning-text {
+  color: var(--warning);
+}
+
+.error-text {
+  color: var(--danger);
+}
+
+.relay-settings {
+  max-width: var(--field-width);
+}
+
+.relay-settings > .toolbar {
+  justify-content: flex-end;
+}
+
 /* A footer button that goes back: at the footer's start, away from the others. */
 dialog.window > footer > .footer-start {
   margin-right: auto;

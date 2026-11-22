@@ -3,13 +3,15 @@
 // user is told so at once, with the way around it: download the file and drop it in.
 
 export type UrlCheck =
-  /** the page can read it; its size when the server says */
-  | { ok: true; sizeBytes: number | undefined; name: string }
+  /** the file can be downloaded (`via` "relay": through the relay); its size when the server says */
+  | { ok: true; sizeBytes: number | undefined; name: string; via?: "direct" | "relay" }
   /** the server answered, but not with the file */
   | { ok: false; reason: "status"; status: number }
   /** the browser did not let the page see an answer: the server does not allow it (CORS), or cannot be reached */
   | { ok: false; reason: "refused" }
-  | { ok: false; reason: "invalid" };
+  | { ok: false; reason: "invalid" }
+  /** the relay could not get it (`message` says why) */
+  | { ok: false; reason: "relay"; message: string };
 
 /** The last part of a URL's path, without its query: the file's name. */
 export function fileNameOf(url: string): string {

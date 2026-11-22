@@ -5,6 +5,7 @@ import { type MachineState, type NetworkSummary, type VmSummary, parseSubnet, su
 
 import { AppContext } from "../app.tsx";
 import { NetworkDialog } from "../components/NetworkDialog.tsx";
+import { RelaySettingsPanel } from "../components/RelaySettingsPanel.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
 import { nicsText } from "../format.ts";
 import { CreateIcon, DeleteIcon, EditIcon } from "../icons.ts";
@@ -148,14 +149,7 @@ export function NetworkPage() {
         <div class="header-row">
           <h2>Relay</h2>
         </div>
-        <dl class="summary">
-          <dt>Relay</dt>
-          <dd>Not set</dd>
-          <dt>What it does</dt>
-          <dd>Carries the networks' connections out to the internet, which a browser cannot open by itself.</dd>
-          <dt>Kind</dt>
-          <dd>Not decided: a browser extension, or a server you run yourself</dd>
-        </dl>
+        <RelaySettingsPanel />
         <Show when={dialog()}>
           {(kind) => (
             <NetworkDialog

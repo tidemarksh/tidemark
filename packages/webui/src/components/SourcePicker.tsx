@@ -4,10 +4,17 @@
 // with the way around it.
 
 import { For, Show, createSignal } from "solid-js";
-import { type ImageSummary, type UrlCheck, checkUrl } from "@tidemarksh/runtime";
+import {
+  type ImageSummary,
+  type UrlCheck,
+  checkUrl,
+  checkUrlThroughRelay,
+  readRelaySettings,
+} from "@tidemarksh/runtime";
 
 import { formatBytes, formatDate } from "../format.ts";
 import { ImportFileIcon } from "../icons.ts";
+import { DOWNLOAD_WASM_URL } from "../wasm.ts";
 
 export type SourceTab = "file" | "url" | "kept";
 
@@ -57,10 +64,19 @@ export function sourceProblem(state: SourceState, what: string): { message: stri
 function urlProblem(check: Exclude<UrlCheck, { ok: true }>): string {
   if (check.reason === "invalid") return "Enter a URL that starts with https:// or http://.";
   if (check.reason === "status") return `The server answered ${check.status}: there is no file at this URL.`;
+  if (check.reason === "relay") return `Not through the relay either: ${check.message}`;
   return (
-    "This server does not let web pages download its files (CORS), or cannot be reached. Download the file " +
-    "with your browser, then drop it here."
+    "This server does not let web pages download its files (CORS), or cannot be reached. Set a relay (Network), " +
+    "or download the file with your browser and drop it here."
   );
+}
+
+/** What the check found, for the line under the URL. */
+function urlFound(check: Extract<UrlCheck, { ok: true }>, url: string): string {
+  const size = check.sizeBytes === undefined ? "" : ` (${formatBytes(check.sizeBytes)})`;
+  if (check.via !== "relay") return `This page can download ${check.name}${size}.`;
+  const plain = url.trim().startsWith("http://") ? " Not HTTPS: the relay can read and change it." : "";
+  return `${check.name}${size} will come through the relay (this server does not let web pages read it).${plain}`;
 }
 
 /** A name for the machine from the choice: the file's name, the URL's last part, or the kept image's name. */
@@ -96,12 +112,19 @@ export function SourcePicker(props: {
     if (url.trim() === "") return;
     const stop = new AbortController();
     const timer = setTimeout(() => {
-      checkUrl(url.trim(), stop.signal).then(
-        (check) => {
-          if (!stop.signal.aborted) props.onChange({ check });
-        },
-        () => {},
-      );
+      // the page itself first; when the server refuses it and a relay is set, the relay
+      checkUrl(url.trim(), stop.signal)
+        .then(async (check) => {
+          const relay = readRelaySettings();
+          if (check.ok || check.reason !== "refused" || relay === null) return check;
+          return checkUrlThroughRelay(DOWNLOAD_WASM_URL, relay, url.trim());
+        })
+        .then(
+          (check) => {
+            if (!stop.signal.aborted) props.onChange({ check });
+          },
+          () => {},
+        );
     }, 500);
     checking = { timer, stop };
   };
@@ -202,10 +225,9 @@ export function SourcePicker(props: {
             ]}
           >
             {props.state.check === null
-              ? "Checking that this page can download it..."
+              ? "Checking that the file can be downloaded..."
               : props.state.check.ok
-                ? `This page can download ${props.state.check.name}` +
-                  (props.state.check.sizeBytes === undefined ? "." : ` (${formatBytes(props.state.check.sizeBytes)}).`)
+                ? urlFound(props.state.check, props.state.url)
                 : urlProblem(props.state.check)}
           </span>
         </Show>

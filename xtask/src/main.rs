@@ -86,6 +86,31 @@ fn wasm() -> ExitCode {
         "packages/webui/public/tidemark.wasm: {} bytes",
         std::fs::metadata(&built).unwrap().len()
     );
+    // the download module (TLS and the relay's protocol), for WASI: std's clock and randomness come from the page
+    let status = Command::new("cargo")
+        .current_dir(&root)
+        .args([
+            "build",
+            "--target",
+            "wasm32-wasip1",
+            "--release",
+            "-p",
+            "tm-download-wasm",
+            "--target-dir",
+            "target/wasm",
+        ])
+        .status()
+        .expect("run cargo");
+    if !status.success() {
+        eprintln!("the download module's build failed");
+        return ExitCode::FAILURE;
+    }
+    let built = root.join("target/wasm/wasm32-wasip1/release/tm_download_wasm.wasm");
+    std::fs::copy(&built, out.join("tidemark-download.wasm")).expect("copy the download module");
+    println!(
+        "packages/webui/public/tidemark-download.wasm: {} bytes",
+        std::fs::metadata(&built).unwrap().len()
+    );
     ExitCode::SUCCESS
 }
 

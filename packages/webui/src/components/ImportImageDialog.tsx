@@ -3,12 +3,20 @@
 
 import { Show, createMemo, createStore, onSettled, useContext } from "solid-js";
 
+import { downloadThroughRelay, readRelaySettings } from "@tidemarksh/runtime";
+
 import { AppContext } from "../app.tsx";
 import { formatBytes } from "../format.ts";
 import { CancelIcon, ImportFileIcon } from "../icons.ts";
+import { DOWNLOAD_WASM_URL } from "../wasm.ts";
 import { SourcePicker, chosenSource, newSourceState, resolveSource, sourceProblem } from "./SourcePicker.tsx";
 
 const WHAT = { iso: "ISO", cloud: "cloud image" } as const;
+
+/** Progress as the task bar shows it. */
+const report =
+  (progress: (fraction: number | undefined, text: string) => void) => (bytes: number, total: number | undefined) =>
+    progress(total ? bytes / total : undefined, `${formatBytes(bytes)}${total ? ` of ${formatBytes(total)}` : ""}`);
 
 export function ImportImageDialog(props: { kind: "iso" | "cloud"; onClose: () => void }) {
   const app = useContext(AppContext);
@@ -22,18 +30,22 @@ export function ImportImageDialog(props: { kind: "iso" | "cloud"; onClose: () =>
 
   const run = async () => {
     const source = chosenSource(resolved());
-    const urlName = resolved().check?.ok ? (resolved().check as { name: string }).name : undefined;
+    const check = resolved().check;
+    const urlName = check?.ok ? check.name : undefined;
+    // (a URL the page cannot read comes through the relay the check went through)
+    const relay = check?.ok && check.via === "relay" ? readRelaySettings() : null;
     dialog?.close();
     if (source === null || source.type === "kept") return;
     const label = source.type === "file" ? source.file.name : (urlName ?? source.url);
     await app
       .runTask(`Import ${label}`, (progress) =>
-        app.store.importImage(
-          props.kind,
-          source.type === "file" ? { file: source.file } : { url: source.url, name: urlName },
-          (bytes, total) =>
-            progress(total ? bytes / total : undefined, `${formatBytes(bytes)} of ${formatBytes(total)}`),
-        ),
+        source.type === "url" && relay !== null
+          ? downloadThroughRelay(app.store, DOWNLOAD_WASM_URL, relay, props.kind, source.url, report(progress), urlName)
+          : app.store.importImage(
+              props.kind,
+              source.type === "file" ? { file: source.file } : { url: source.url, name: urlName },
+              report(progress),
+            ),
       )
       .catch(() => {});
     app.reload();
