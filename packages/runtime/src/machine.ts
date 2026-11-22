@@ -47,7 +47,9 @@ export interface Machine {
   readonly state: MachineState;
   onState(listener: (state: MachineState) => void): () => void;
   onLog(listener: (line: string) => void): () => void;
-  start(): Promise<void>;
+  /** Start a stopped machine, with `config` if it is given: the saved settings, which may have changed since the
+   *  machine was made (its tab may stay open while it is stopped). */
+  start(config?: VmConfig): Promise<void>;
   /** The ACPI power button: the guest shuts itself down. */
   powerButton(): void;
   /** Stop at once, as if the power cord were pulled. */
@@ -103,7 +105,7 @@ export class FakeMachine implements Machine {
   private lastKey = "";
   private pointerAt = { x: 0, y: 0, buttons: 0 };
 
-  constructor(private readonly config: VmConfig) {}
+  constructor(private config: VmConfig) {}
 
   get state(): MachineState {
     return this.currentState;
@@ -141,8 +143,9 @@ export class FakeMachine implements Machine {
     this.timers.clear();
   }
 
-  async start(): Promise<void> {
+  async start(config?: VmConfig): Promise<void> {
     if (this.currentState !== "stopped" && this.currentState !== "suspended") return;
+    if (config !== undefined) this.config = config;
     this.setState("starting");
     const { cpu, memoryMib, firmware, name } = this.config;
     const bootLog = [

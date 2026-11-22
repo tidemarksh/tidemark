@@ -1,4 +1,4 @@
-import { useParams } from "@solidjs/router";
+import { useNavigate, useParams } from "@solidjs/router";
 import {
   For,
   Loading,
@@ -33,11 +33,11 @@ import { GuestDataFields } from "../components/GuestDataFields.tsx";
 import { KernelBootFields, NEW_KERNEL_BOOT } from "../components/KernelBootFields.tsx";
 import { NicEditor } from "../components/NicEditor.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
+import { VmActions } from "../components/VmActions.tsx";
 import { formatBytes, formatDate, nicsText, openMachineTab } from "../format.ts";
 import {
   AddIcon,
   CloudInitIcon,
-  ConsoleIcon,
   EjectIcon,
   HardwareIcon,
   ImportFileIcon,
@@ -45,7 +45,6 @@ import {
   OptionsIcon,
   RemoveIcon,
   SaveIcon,
-  StartIcon,
   SummaryIcon,
 } from "../icons.ts";
 import { ImportImageDialog } from "../components/ImportImageDialog.tsx";
@@ -65,6 +64,7 @@ type Tab = (typeof TABS)[number];
 export function VmDetailPage() {
   const app = useContext(AppContext);
   const params = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const [tab, setTab] = createSignal<Tab>("Summary");
   const vm = createMemo(() => app.vms().find((candidate) => candidate.config.id === params.id));
 
@@ -77,10 +77,7 @@ export function VmDetailPage() {
               <div class="header-row">
                 <h1>{found().config.name}</h1>
                 <div class="toolbar">
-                  <button type="button" class="primary" onClick={() => openMachineTab(found().config.id)}>
-                    {isStopped(app.running[found().config.id]) ? <StartIcon /> : <ConsoleIcon />}
-                    {isStopped(app.running[found().config.id]) ? "Start" : "Open console"}
-                  </button>
+                  <VmActions vm={found()} onDeleted={() => navigate("/")} />
                 </div>
               </div>
               <div class="tabs" role="tablist">
@@ -198,12 +195,12 @@ function Summary(props: { vm: VmSummary }) {
         <dt>Notes</dt>
         <dd>{props.vm.config.notes || "-"}</dd>
       </dl>
-      {/* The machine's screen. A click does what the Open console button does (and starts a stopped machine). */}
+      {/* The machine's screen. A click opens its console, as the Console button does (a stopped machine stays so). */}
       <button
         type="button"
         class="screen-preview"
         style={{ height: `${factsHeight()}px`, "aspect-ratio": String(ratio()) }}
-        title={stopped() ? "Start" : "Open console"}
+        title="Open the console"
         onClick={() => openMachineTab(props.vm.config.id)}
       >
         <Switch>

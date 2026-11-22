@@ -34,8 +34,15 @@ export function machineTabName(id: string): string {
   return `tidemark-machine-${id}`;
 }
 
-export function openMachineTab(id: string): void {
-  window.open(`#/machine/${id}`, machineTabName(id));
+/** What the machine tab's address carries when it is to start the machine (it takes it away once read). */
+export const START_ASKED = "start";
+
+/**
+ * Open the machine's tab, or bring it forward: its console. The machine is not started unless `start` is asked; then
+ * the tab starts it (a tab already open sees its address change and starts it too).
+ */
+export function openMachineTab(id: string, options: { start?: boolean } = {}): void {
+  window.open(`#/machine/${id}${options.start ? `?${START_ASKED}` : ""}`, machineTabName(id));
 }
 
 export const GIB = 2 ** 30;

@@ -1,8 +1,8 @@
 // Coordination between the tabs of this browser. Each running machine lives in its own tab ("machine tab"); the
 // management tab only shows them.
 //
-// - A machine tab holds the Web Lock `tidemark-vm-<id>` while the machine runs, so no second tab runs it, and the
-//   lock is released by the browser when the tab closes or crashes.
+// - A machine tab holds the Web Lock `tidemark-vm-<id>` while it is open (the machine running or not), so no second
+//   tab opens it, and the lock is released by the browser when the tab closes or crashes.
 // - Machine tabs announce state changes on the BroadcastChannel `tidemark-vms`, and the management tab sends
 //   commands (shut down, power off, ...) to a machine tab on the same channel.
 
@@ -27,16 +27,6 @@ export async function acquireVmLock(id: string): Promise<VmLock | undefined> {
       return new Promise<void>((release) => resolve({ release: () => release() }));
     });
   });
-}
-
-/** Ids of the machines whose lock some tab holds: the machines running now. */
-export async function runningVmIds(): Promise<Set<string>> {
-  const snapshot = await navigator.locks.query();
-  const ids = new Set<string>();
-  for (const lock of snapshot.held ?? []) {
-    if (lock.name?.startsWith(LOCK_PREFIX)) ids.add(lock.name.slice(LOCK_PREFIX.length));
-  }
-  return ids;
 }
 
 export interface VmStatus {

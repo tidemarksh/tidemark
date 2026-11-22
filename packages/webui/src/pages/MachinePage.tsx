@@ -17,7 +17,7 @@ import {
 import { MACHINE_FILES } from "../wasm.ts";
 import { AppContext } from "../app.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
-import { POWER_OFF_HINT, SHUT_DOWN_HINT, nicsText } from "../format.ts";
+import { POWER_OFF_HINT, SHUT_DOWN_HINT, START_ASKED, nicsText } from "../format.ts";
 import {
   FitIcon,
   FullScreenIcon,
@@ -161,20 +161,19 @@ function MachineView(props: { vm: VmSummary }) {
         }),
       );
       running.display.attach(canvas!);
-      // (the guest is told the screen prefers the window's size: it takes it when it sets its mode)
-      if (running.display.present && stage !== undefined && stage.clientWidth > 0) {
-        running.display.requestSize(stage.clientWidth, stage.clientHeight);
-      }
-      // (a machine without a screen shows only its terminal)
-      if (!running.display.present) {
-        setScreenPresent(false);
-        setView("terminal");
-      }
+      showDisplay(running);
       running.console.resize(terminal.cols, terminal.rows);
       setState(running.state);
-      await app.store.markStarted(config.id);
-      await running.start();
+      // (opened as a console, the machine stays stopped; opened to start it, it starts)
+      if (startAsked()) await startMachine();
     })();
+
+    // A Start from another tab, when this one is already open, changes its address.
+    const onHashChange = () => {
+      if (startAsked()) void startMachine();
+    };
+    window.addEventListener("hashchange", onHashChange);
+    cleanups.push(() => window.removeEventListener("hashchange", onHashChange));
 
     // Closing the tab stops the machine at once; the browser asks first while it runs.
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -200,6 +199,33 @@ function MachineView(props: { vm: VmSummary }) {
       channel.close();
     };
   });
+
+  /** The screen as the machine has it: the guest is told the screen prefers the window's size (it takes it when it
+   *  sets its mode); a machine without a screen shows only its terminal. */
+  const showDisplay = (target: Machine) => {
+    setScreenPresent(target.display.present);
+    if (!target.display.present) setView("terminal");
+    else if (stage !== undefined && stage.clientWidth > 0)
+      target.display.requestSize(stage.clientWidth, stage.clientHeight);
+  };
+
+  /** Whether the address asks to start the machine; the asking is taken away, so a reload does not start it. */
+  const startAsked = (): boolean => {
+    const [path, query = ""] = location.hash.split("?");
+    if (!new URLSearchParams(query).has(START_ASKED)) return false;
+    history.replaceState(history.state, "", path);
+    return true;
+  };
+
+  /** Start the stopped machine with the saved settings: they may have changed while this tab stood open. */
+  const startMachine = async () => {
+    const target = machine;
+    if (target === undefined || active()) return;
+    const saved = await app.store.getVm(props.vm.config.id);
+    await app.store.markStarted(props.vm.config.id);
+    await target.start(saved?.config);
+    showDisplay(target);
+  };
 
   const power = (action: (target: Machine) => void) => {
     powerMenu?.hidePopover();
@@ -266,17 +292,7 @@ function MachineView(props: { vm: VmSummary }) {
           <MenuIcon />
         </button>
         <div id="power-menu" popover class="menu" ref={(element) => (powerMenu = element)}>
-          <button
-            type="button"
-            class="item"
-            disabled={active()}
-            onClick={() =>
-              power((target) => {
-                void app.store.markStarted(props.vm.config.id);
-                void target.start();
-              })
-            }
-          >
+          <button type="button" class="item" disabled={active()} onClick={() => power(() => void startMachine())}>
             <StartIcon />
             Start
           </button>

@@ -20,7 +20,6 @@ import {
   type VmSummary,
   VmStatusChannel,
   hostInfo,
-  runningVmIds,
 } from "@tidemarksh/runtime";
 
 import { type Theme, createTheme } from "./theme.ts";
@@ -152,11 +151,6 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
       // A start or a stop changes what the list shows (the last start time).
       if (status.state === "running" || status.state === "stopped") void refresh(vms);
     });
-    void runningVmIds().then((ids) =>
-      setRunning((draft) => {
-        for (const id of ids) draft[id] ??= "running";
-      }),
-    );
     const stopPreviews = channel.onPreview((preview) =>
       setPreviews((draft) => {
         const url = preview.image === undefined ? undefined : URL.createObjectURL(preview.image);

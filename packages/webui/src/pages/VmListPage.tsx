@@ -4,8 +4,9 @@ import type { MachineState, VmSummary } from "@tidemarksh/runtime";
 import { AppContext } from "../app.tsx";
 import { CreateVmDialog, type Start, startForFile } from "../components/CreateVmDialog.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
-import { POWER_OFF_HINT, SHUT_DOWN_HINT, formatBytes, formatDate, openMachineTab } from "../format.ts";
-import { ConsoleIcon, CreateIcon, DeleteIcon, PowerOffIcon, ShutDownIcon, StartIcon, SuspendIcon } from "../icons.ts";
+import { VmActions } from "../components/VmActions.tsx";
+import { formatBytes, formatDate, openMachineTab } from "../format.ts";
+import { CreateIcon } from "../icons.ts";
 
 export function VmListPage() {
   const app = useContext(AppContext);
@@ -16,14 +17,6 @@ export function VmListPage() {
   const selected = createMemo(() => app.vms().find((vm) => vm.config.id === selectedId()));
   const stateOf = (vm: VmSummary | undefined): MachineState =>
     vm === undefined ? "stopped" : (app.running[vm.config.id] ?? "stopped");
-  const isRunning = () => stateOf(selected()) !== "stopped" && stateOf(selected()) !== "suspended";
-
-  const remove = async (vm: VmSummary) => {
-    if (!window.confirm(`Delete "${vm.config.name}" and its disks? This cannot be undone.`)) return;
-    await app.runTask(`Delete ${vm.config.name}`, () => app.store.deleteVm(vm.config.id)).catch(() => {});
-    setSelectedId(undefined);
-    app.reload();
-  };
 
   return (
     <section
@@ -53,41 +46,7 @@ export function VmListPage() {
         <div class="header-row">
           <h1>Virtual machines</h1>
           <div class="toolbar">
-            <button type="button" disabled={selected() === undefined} onClick={() => openMachineTab(selectedId()!)}>
-              {isRunning() ? <ConsoleIcon /> : <StartIcon />}
-              {isRunning() ? "Open console" : "Start"}
-            </button>
-            <button
-              type="button"
-              title={SHUT_DOWN_HINT}
-              disabled={!isRunning()}
-              onClick={() => app.sendCommand(selectedId()!, "power-button")}
-            >
-              <ShutDownIcon />
-              Shut down
-            </button>
-            <button
-              type="button"
-              title={POWER_OFF_HINT}
-              disabled={!isRunning()}
-              onClick={() => app.sendCommand(selectedId()!, "power-off")}
-            >
-              <PowerOffIcon />
-              Power off
-            </button>
-            <button type="button" disabled={!isRunning()} onClick={() => app.sendCommand(selectedId()!, "suspend")}>
-              <SuspendIcon />
-              Suspend
-            </button>
-            <button
-              type="button"
-              class="danger"
-              disabled={selected() === undefined || isRunning()}
-              onClick={() => void remove(selected()!)}
-            >
-              <DeleteIcon />
-              Delete
-            </button>
+            <VmActions vm={selected()} onDeleted={() => setSelectedId(undefined)} />
             <span class="separator" />
             <button type="button" class="primary" onClick={() => setCreating(true)}>
               <CreateIcon />

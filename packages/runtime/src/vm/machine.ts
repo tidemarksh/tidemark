@@ -89,7 +89,7 @@ export class VmMachine implements Machine {
 
   /** `files`: where the VM's module and the firmware are served (`cargo xtask wasm`, `cargo xtask firmware`). */
   constructor(
-    private readonly config: VmConfig,
+    private config: VmConfig,
     private readonly files: MachineFiles,
     private readonly store: VmStore,
   ) {
@@ -126,8 +126,12 @@ export class VmMachine implements Machine {
     this.logs.emit(line);
   }
 
-  async start(): Promise<void> {
+  async start(config?: VmConfig): Promise<void> {
     if (this.currentState !== "stopped" && this.currentState !== "error") return;
+    if (config !== undefined) {
+      this.config = config;
+      (this.display as { present: boolean }).present = config.display === "screen";
+    }
     const boot = this.config.kernelBoot;
     if (boot === null && this.config.firmware !== "uefi") {
       this.log("BIOS is not implemented yet: start the machine through UEFI, or boot a kernel directly.");
