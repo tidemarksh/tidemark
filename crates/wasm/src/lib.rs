@@ -184,7 +184,14 @@ struct Vm {
     signal: std::sync::Arc<Signal>,
     /// the machine runs the firmware, whose variable store the files thread keeps
     firmware: bool,
+    /// the store of guest memory (RAM, the firmware, the frame buffer): its length, for the host to save and restore
+    backing: u64,
+    /// the processors' states from a saved state (`tm_restore`), taken by their threads
+    restored: Mutex<Option<Vec<Option<ArchState>>>>,
 }
+
+/// The machine's saved state, waiting for the host to take it (`tm_saved`).
+static SAVED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 static VM: OnceLock<Vm> = OnceLock::new();
 
@@ -448,6 +455,8 @@ pub unsafe extern "C" fn tm_boot(
                 cds: cd_sizes,
                 signal,
                 firmware,
+                backing: layout.backing(),
+                restored: Mutex::new(None),
             })
             .is_err()
         {
@@ -463,6 +472,18 @@ pub unsafe extern "C" fn tm_boot(
 pub extern "C" fn tm_run_cpu(k: u32) {
     let v = vm();
     let k = k as usize;
+    // a restored machine: each processor from its saved state (none: it waits for its startup IPI as at boot)
+    let restored = v
+        .restored
+        .lock()
+        .unwrap()
+        .as_mut()
+        .map(|cpus| cpus[k].take());
+    if let Some(Some(state)) = restored {
+        let mut vcpu = v.engine.new_vcpu(VcpuId(k as u32), v.mem.clone(), state);
+        v.smp.run(k, &mut vcpu);
+        return;
+    }
     if k == 0 {
         let state = v
             .first
@@ -585,8 +606,10 @@ pub extern "C" fn tm_run_disk() -> i32 {
 
 /// Look at the devices (timers, the console); to be called every millisecond by a thread of its own. `stop` != 0:
 /// the host wants the machine to stop; `power_button` != 0: the ACPI power button was pressed; `paused` != 0: the
-/// machine is to stand paused (its processors wait, its clock stands still), 0: to run. Returns 1 once the machine
-/// has stopped.
+/// machine is to stand paused (its processors wait, its clock stands still), 0: to run; `save` != 0: the paused
+/// machine's state is wanted (Suspend). Returns 1 once the machine has stopped, 2 when its state was taken (the
+/// machine is frozen; `tm_saved` gives the state), 0 otherwise. A save that is given up (`save` back to 0) unfreezes
+/// the machine.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_poll(
     stop: u32,
@@ -594,10 +617,33 @@ pub extern "C" fn tm_poll(
     screen_w: u32,
     screen_h: u32,
     paused: u32,
+    save: u32,
 ) -> u32 {
     let v = vm();
     if stop != 0 {
         v.smp.finish(End::Interrupted);
+    }
+    static SAVING: AtomicU32 = AtomicU32::new(0);
+    match (save != 0, SAVING.load(SeqCst)) {
+        // asked, not taken yet: once every processor stopped and no disk request is held
+        (true, 0) if paused != 0 && v.smp.is_paused() => {
+            if let Some(state) = v.smp.try_save() {
+                log(&format!(
+                    "saved the machine's state ({} KiB)",
+                    state.len() >> 10
+                ));
+                *SAVED.lock().unwrap() = state;
+                SAVING.store(1, SeqCst);
+                return 2;
+            }
+        }
+        (false, 1) => {
+            SAVING.store(0, SeqCst);
+            SAVED.lock().unwrap().clear();
+            v.smp.unfreeze();
+            log("the save was given up: the machine goes on");
+        }
+        _ => {}
     }
     if (paused != 0) != v.smp.is_paused() {
         if paused != 0 {
@@ -708,5 +754,61 @@ pub extern "C" fn tm_end() -> i32 {
             5
         }
         End::Disk { .. } => 6,
+    }
+}
+
+/// The machine's saved state (after `tm_poll` returned 2): its address and length written to `place` (two u32).
+///
+/// # Safety
+/// `place` points to two u32 in the module's memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_saved(place: *mut u32) {
+    let saved = SAVED.lock().unwrap();
+    unsafe {
+        *place = saved.as_ptr() as u32;
+        *place.add(1) = saved.len() as u32;
+    }
+}
+
+/// Where guest memory's store is in this module's memory and how long it is, written to `place` (two u32): the host
+/// saves it (Suspend) and fills it before `tm_restore`.
+///
+/// # Safety
+/// `place` points to two u32 in the module's memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_backing(place: *mut u32) {
+    let v = vm();
+    unsafe {
+        *place = v.mem.host_ptr() as u32;
+        *place.add(1) = v.backing as u32;
+    }
+}
+
+/// Take a saved state (`len` bytes at `ptr`) onto the machine `tm_boot` built, after the host put guest memory back
+/// and before any processor runs. 0; -1 if it cannot be used (why is logged).
+///
+/// # Safety
+/// `ptr..ptr + len` is the module's memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_restore(ptr: *const u8, len: usize) -> i32 {
+    let v = vm();
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let saved = match tm_platform_pc::SavedState::decode(bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            log(&format!("restore: {e}"));
+            return -1;
+        }
+    };
+    match v.smp.restore(saved) {
+        Ok(cpus) => {
+            log(&format!("restored the machine's state ({} KiB)", len >> 10));
+            *v.restored.lock().unwrap() = Some(cpus);
+            0
+        }
+        Err(e) => {
+            log(&format!("restore: {e}"));
+            -1
+        }
     }
 }

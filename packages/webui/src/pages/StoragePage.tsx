@@ -64,7 +64,9 @@ export function StoragePage() {
   };
 
   /** A disk a running machine uses is not exported: the copy could be half old, half new. */
-  const inUse = (image: ImageSummary) => image.usedBy.some((id) => app.running[id] !== undefined);
+  // (a suspended machine's disks are in use too: its saved state expects them as they are)
+  const inUse = (image: ImageSummary) =>
+    image.usedBy.some((id) => app.stateOf(app.vms().find((vm) => vm.config.id === id)) !== "stopped");
 
   const remove = async (image: ImageSummary) => {
     if (!window.confirm(`Delete "${image.name}"?`)) return;

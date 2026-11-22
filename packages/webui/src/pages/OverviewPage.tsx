@@ -35,7 +35,7 @@ export function OverviewPage() {
     STATE_GROUPS.map((group) => ({
       label: group.label,
       color: group.color,
-      value: app.vms().filter((vm) => group.states.includes(app.running[vm.config.id] ?? "stopped")).length,
+      value: app.vms().filter((vm) => group.states.includes(app.stateOf(vm))).length,
     })).filter((slice) => slice.value > 0 || slice.label !== "Error"),
   );
   const disks = createMemo(() => app.images().filter((image) => image.kind === "disk"));

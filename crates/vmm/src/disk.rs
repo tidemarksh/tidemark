@@ -38,13 +38,18 @@ pub fn serve(
             on_error(&e);
         }
         let (requests, reads): (Vec<Vec<virtio::Request>>, Vec<CdRead>) = smp.with_machine(|pc| {
-            let requests = pc
+            let requests: Vec<Vec<virtio::Request>> = pc
                 .blk
                 .iter_mut()
                 .take(disks.len())
                 .map(|b| b.take_requests(mem))
                 .collect();
-            (requests, pc.ahci.take_reads())
+            let reads = pc.ahci.take_reads();
+            // (held until they are completed: the machine's state is not taken meanwhile)
+            if requests.iter().any(|r| !r.is_empty()) || !reads.is_empty() {
+                smp.io_busy.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            (requests, reads)
         });
         if requests.iter().all(|r| r.is_empty()) && reads.is_empty() {
             if stopping {
@@ -99,6 +104,8 @@ pub fn serve(
             if !read.is_empty() {
                 ahci.complete(pc_mem, &read, lapic);
             }
+            smp.io_busy
+                .store(false, std::sync::atomic::Ordering::SeqCst);
         });
     }
     let mut result = Ok(());

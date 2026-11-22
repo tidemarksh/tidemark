@@ -10,10 +10,21 @@ import { ConsoleIcon, DeleteIcon, PowerOffIcon, ShutDownIcon, StartIcon, Suspend
 
 export function VmActions(props: { vm: VmSummary | undefined; onDeleted?: () => void }) {
   const app = useContext(AppContext);
-  const state = (): MachineState =>
-    props.vm === undefined ? "stopped" : (app.running[props.vm.config.id] ?? "stopped");
+  const state = (): MachineState => app.stateOf(props.vm);
   const running = () => state() !== "stopped" && state() !== "suspended";
   const id = () => props.vm!.config.id;
+
+  /** Power off a suspended machine: its saved state is discarded (it starts afresh next time). */
+  const discard = async (vm: VmSummary) => {
+    const question =
+      `Power off "${vm.config.name}" and discard its saved state? ` +
+      "Its next start boots afresh, as if the power had been cut when it was suspended.";
+    if (!window.confirm(question)) return;
+    await app
+      .runTask(`Discard the saved state of ${vm.config.name}`, () => app.store.discardSuspended(vm.config.id))
+      .catch(() => {});
+    app.reload();
+  };
 
   const remove = async (vm: VmSummary) => {
     if (!window.confirm(`Delete "${vm.config.name}" and its disks? This cannot be undone.`)) return;
@@ -52,9 +63,9 @@ export function VmActions(props: { vm: VmSummary | undefined; onDeleted?: () => 
       </button>
       <button
         type="button"
-        title={POWER_OFF_HINT}
-        disabled={!running()}
-        onClick={() => app.sendCommand(id(), "power-off")}
+        title={state() === "suspended" ? "Discard the saved state: the next start boots afresh." : POWER_OFF_HINT}
+        disabled={!running() && state() !== "suspended"}
+        onClick={() => (state() === "suspended" ? void discard(props.vm!) : app.sendCommand(id(), "power-off"))}
       >
         <PowerOffIcon />
         Power off

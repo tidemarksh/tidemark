@@ -138,6 +138,11 @@ impl VirtioBlk {
     }
 
     /// Take the requests the driver made available (under the machine's lock).
+    /// The driver made requests the thread that serves the disk has not taken.
+    pub fn has_requests(&self, mem: &PhysMem) -> bool {
+        self.t.has_available(mem, 0)
+    }
+
     pub fn take_requests(&mut self, mem: &PhysMem) -> Vec<Request> {
         let mut taken = Vec::new();
         // (at most one ring's worth: a driver that keeps the ring full is served in turns)

@@ -415,6 +415,11 @@ impl Transport {
         rd16(mem, self.queues[q].driver) & 1 == 0
     }
 
+    /// The driver made chains available in queue `q` that the device has not taken.
+    pub fn has_available(&self, mem: &PhysMem, q: usize) -> bool {
+        self.ready(q) && rd16(mem, self.queues[q].driver + 2) != self.queues[q].last_avail
+    }
+
     /// The next descriptor chain the driver made available in queue `q`: its head.
     pub fn pop(&mut self, mem: &PhysMem, q: usize) -> Option<u16> {
         if !self.ready(q) {

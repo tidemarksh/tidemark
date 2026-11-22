@@ -22,7 +22,7 @@ export function NetworkPage() {
   const [selectedId, setSelectedId] = createSignal<string>();
   const [dialog, setDialog] = createSignal<"create" | "edit">();
   const selected = createMemo(() => app.networks().find((network) => network.config.id === selectedId()));
-  const stateOf = (vm: VmSummary): MachineState => app.running[vm.config.id] ?? "stopped";
+  const stateOf = (vm: VmSummary): MachineState => app.stateOf(vm);
   const machineNames = (network: NetworkSummary) =>
     network.usedBy
       .map((id) => app.vms().find((vm) => vm.config.id === id)?.config.name ?? id)

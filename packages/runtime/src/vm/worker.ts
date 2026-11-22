@@ -18,6 +18,7 @@ import {
   type VmMessage,
 } from "./shared.ts";
 import { runNetwork } from "./net-thread.ts";
+import { readMemory, readWhole, writeMemory, writeWhole } from "./saved-state.ts";
 import { type SyncAccessHandle, openSyncHandle, storageImports } from "./storage.ts";
 
 // (the worker's global scope, typed as much as is used: the DOM types describe the page, not a worker)
@@ -170,14 +171,17 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     };
     for (;;) {
       takeEvents();
-      const stopped = x.tm_poll(
+      const polled = x.tm_poll(
         Atomics.load(ctl, CTL.STOP),
         Atomics.exchange(ctl, CTL.POWER_BUTTON, 0),
         Atomics.load(ctl, CTL.SCREEN_W),
         Atomics.load(ctl, CTL.SCREEN_H),
         Atomics.load(ctl, CTL.PAUSED),
+        Atomics.load(ctl, CTL.SAVE),
       );
-      if (stopped !== 0) break;
+      if (polled === 1) break;
+      // the machine's state was taken (it stands frozen): write it with guest memory
+      if (polled === 2) await writeSaved(x, start, memory);
       Atomics.wait(ctl, CTL.TICK, 0, 1);
     }
     return;
@@ -273,6 +277,32 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     post({ type: "ended", code: -1 });
     return;
   }
+  // a suspended machine: its guest memory and its state back before any processor runs
+  if (first.restore) {
+    try {
+      const [at, len] = backing(x, memory);
+      const file = await openSyncHandle(first.suspend.memory);
+      try {
+        readMemory(file, new Uint8Array(memory.buffer, at, len));
+      } finally {
+        file.close();
+      }
+      const stateFile = await openSyncHandle(first.suspend.state);
+      const state = readWhole(stateFile);
+      stateFile.close();
+      const ptr = x.tm_alloc(state.length) >>> 0;
+      bytes(ptr, state.length).set(state);
+      if (x.tm_restore(ptr, state.length) !== 0) {
+        post({ type: "ended", code: -1 });
+        return;
+      }
+      post({ type: "restored" });
+    } catch (error) {
+      post({ type: "log", text: `restore: ${error instanceof Error ? error.message : String(error)}` });
+      post({ type: "ended", code: -1 });
+      return;
+    }
+  }
   // room for the other processors' threads, the device thread and the disk thread
   const [tlsSize, tlsAlign] = [x.__tls_size.value as number, Math.max(x.__tls_align.value as number, 16)];
   const rooms: ThreadRoom[] = [];
@@ -306,4 +336,45 @@ function packList(pieces: Uint8Array[]): Uint8Array {
     at += 4 + piece.length;
   }
   return out;
+}
+
+/** Where guest memory's store is in the module's memory, and its length. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function backing(x: Record<string, any>, memory: WebAssembly.Memory): [number, number] {
+  const place = x.tm_alloc(8) >>> 0;
+  x.tm_backing(place);
+  const words = new Uint32Array(memory.buffer, place, 2);
+  return [words[0], words[1]];
+}
+
+/** Write the machine's state the module took (Suspend) and guest memory to the storage; the page hears how it went. */
+async function writeSaved(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  x: Record<string, any>,
+  start: ThreadStart,
+  memory: WebAssembly.Memory,
+): Promise<void> {
+  post({ type: "saving" });
+  try {
+    const [at, len] = backing(x, memory);
+    const file = await openSyncHandle(start.suspend.memory, { create: true });
+    let written: number;
+    try {
+      written = writeMemory(file, new Uint8Array(memory.buffer, at, len));
+    } finally {
+      file.close();
+    }
+    const place = x.tm_alloc(8) >>> 0;
+    x.tm_saved(place);
+    const [ptr, n] = new Uint32Array(memory.buffer, place, 2);
+    const stateFile = await openSyncHandle(start.suspend.state, { create: true });
+    try {
+      writeWhole(stateFile, new Uint8Array(memory.buffer, ptr, n).slice());
+    } finally {
+      stateFile.close();
+    }
+    post({ type: "saved", bytes: written });
+  } catch (error) {
+    post({ type: "save-failed", why: error instanceof Error ? error.message : String(error) });
+  }
 }

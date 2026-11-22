@@ -522,6 +522,11 @@ impl Pc {
         }
     }
 
+    /// A disk request or a CD/DVD read waits to be taken by the thread that serves them.
+    pub fn io_waiting(&self) -> bool {
+        self.blk.iter().any(|b| b.has_requests(&self.mem)) || !self.ahci.reads_idle()
+    }
+
     /// A key from the user: its scan code set 1 bytes for the PS/2 keyboard.
     /// False: the guest has not read the last key yet (offer this one again later).
     pub fn key(&mut self, bytes: &[u8]) -> bool {

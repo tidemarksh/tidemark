@@ -139,17 +139,33 @@ impl Pc {
     }
 
     /// Take a saved state onto this machine, built anew from the same configuration and not run yet. The machine's
-    /// time goes on from the saved one. The processors' states are the caller's (they are given to the vCPUs).
-    /// Why not, if the state does not fit this machine (its devices differ).
-    pub fn restore_state(&mut self, s: SavedState) -> Result<(), String> {
-        if s.cpus.len() != self.cpus
-            || s.blk.len() != self.blk.len()
-            || s.nics.len() != self.nics.len()
-            || s.vga.is_some() != self.vga.is_some()
-            || s.tablet.is_some() != self.tablet.is_some()
-            || s.flash.is_some() != self.flash.is_some()
-        {
-            return Err("the machine's hardware changed since its state was saved".into());
+    /// time goes on from the saved one. Returns the processors' states, for their vCPUs (none: the processor waits for
+    /// a startup IPI); why not, if the state does not fit this machine (its devices differ).
+    pub fn restore_state(&mut self, s: SavedState) -> Result<Vec<Option<ArchState>>, String> {
+        let differs = [
+            ("processors", s.cpus.len(), self.cpus),
+            ("disks", s.blk.len(), self.blk.len()),
+            ("network cards", s.nics.len(), self.nics.len()),
+            (
+                "screens",
+                s.vga.is_some() as usize,
+                self.vga.is_some() as usize,
+            ),
+            (
+                "tablets",
+                s.tablet.is_some() as usize,
+                self.tablet.is_some() as usize,
+            ),
+            (
+                "variable stores",
+                s.flash.is_some() as usize,
+                self.flash.is_some() as usize,
+            ),
+        ];
+        if let Some((what, saved, now)) = differs.iter().find(|(_, a, b)| a != b) {
+            return Err(format!(
+                "the machine's hardware changed since its state was saved ({what}: {saved} then, {now} now)"
+            ));
         }
         self.now = s.now;
         self.boot_host_ns = (self.clock)() - s.now;
@@ -183,7 +199,7 @@ impl Pc {
         self.reset_control = s.reset_control;
         self.port92 = s.port92;
         self.place_frame_buffer();
-        Ok(())
+        Ok(s.cpus)
     }
 }
 
@@ -272,8 +288,8 @@ mod tests {
         let state = SavedState::decode(&saved).unwrap();
         assert_eq!(state.cpus[0].as_ref().unwrap().rip, 0xffff_8000_1234_5678);
         assert!(state.cpus[1].is_none());
-        let cpus_back = state.cpus.clone();
-        b.restore_state(state).unwrap();
+        let cpus_back = b.restore_state(state).unwrap();
+        assert_eq!(cpus_back.len(), 2);
         assert_eq!(
             b.save_state(&cpus_back),
             saved,

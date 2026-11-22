@@ -890,6 +890,11 @@ impl Ahci {
     }
 
     /// Take the reads the guest asked for (under the machine's lock).
+    /// No read waits for the thread that serves the drives.
+    pub fn reads_idle(&self) -> bool {
+        self.pending.is_empty()
+    }
+
     pub fn take_reads(&mut self) -> Vec<CdRead> {
         std::mem::take(&mut self.pending)
     }

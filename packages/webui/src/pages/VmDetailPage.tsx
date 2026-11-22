@@ -132,7 +132,7 @@ export function VmDetailPage() {
 
 function Summary(props: { vm: VmSummary }) {
   const app = useContext(AppContext);
-  const state = () => app.running[props.vm.config.id] ?? "stopped";
+  const state = () => app.stateOf(props.vm);
   const imageName = (id: string | null) =>
     id === null ? "Empty" : (app.images().find((image) => image.id === id)?.name ?? "Missing image");
 
@@ -239,6 +239,8 @@ interface Editor {
   draft: VmConfig;
   change: (apply: (draft: VmConfig) => void) => void;
   locked: () => boolean;
+  /** the machine is suspended (what locks it) */
+  suspended: () => boolean;
   messages: () => { errors: string[]; warnings: string[] };
   save: () => Promise<void>;
   saved: () => boolean;
@@ -250,10 +252,8 @@ function useEditor(vm: () => VmSummary): Editor {
   // starts or stops, which must not throw away what the user is typing. After a save the draft equals what was saved.
   const [draft, setDraft] = createStore<VmConfig>(structuredClone(untrack(() => snapshot(vm().config))));
   const [saved, setSaved] = createSignal(false);
-  const locked = () => {
-    const state = app.running[vm().config.id];
-    return state !== undefined && state !== "suspended";
-  };
+  // (running, or suspended: a suspended machine keeps its hardware until it is started or its state discarded)
+  const locked = () => app.stateOf(vm()) !== "stopped";
   const messages = createMemo(() =>
     validateVmConfig(draft, {
       otherNames: app
@@ -278,6 +278,7 @@ function useEditor(vm: () => VmSummary): Editor {
       });
     },
     locked,
+    suspended: () => app.stateOf(vm()) === "suspended",
     messages,
     saved,
     save: async () => {
@@ -300,7 +301,11 @@ function SaveBar(props: { editor: Editor }) {
       </Show>
       <div class="toolbar">
         <Show when={props.editor.locked()}>
-          <span class="hint">Stop the machine to change its settings.</span>
+          <span class="hint">
+            {props.editor.suspended()
+              ? "The machine is suspended: start it, or power it off to discard its saved state, to change its settings."
+              : "Stop the machine to change its settings."}
+          </span>
         </Show>
         <Show when={props.editor.saved()}>
           <span class="hint">Saved.</span>

@@ -7,7 +7,7 @@
 import { type VmConfig, cloudInitFiles } from "../config.ts";
 import { parseSubnet } from "../network.ts";
 import { readRelaySettings } from "../relay.ts";
-import type { VmStore } from "../store.ts";
+import { SUSPEND_FILES, type VmStore } from "../store.ts";
 import {
   FakeMachine,
   type Machine,
@@ -41,6 +41,9 @@ const STORE_PIECES = 3;
 const DISK_CLOSE_MS = 10_000;
 
 type Listener<T> = (value: T) => void;
+
+/** How long a suspend waits for every processor to stop and the disks to be idle before it gives up. */
+const SAVE_WAIT_MS = 30_000;
 
 class Emitter<T> {
   private readonly listeners = new Set<Listener<T>>();
@@ -86,6 +89,10 @@ export class VmMachine implements Machine {
   private wantSize: [number, number] | undefined;
   /** the keys held down, to let go of when the page loses the keyboard */
   private readonly down = new Set<string>();
+  /** a suspend waits to hear how saving went */
+  private saving: ((outcome: { taken: true } | { ok: true } | { ok: false; why: string }) => void) | undefined;
+  /** the machine stops because its state was saved: it ends suspended */
+  private suspended = false;
   private link: RelayLink | null = null;
   private readonly links = new Emitter<RelayLink | null>();
   private endWaiting: number | undefined;
@@ -143,7 +150,7 @@ export class VmMachine implements Machine {
   }
 
   async start(config?: VmConfig): Promise<void> {
-    if (this.currentState !== "stopped" && this.currentState !== "error") return;
+    if (this.currentState !== "stopped" && this.currentState !== "error" && this.currentState !== "suspended") return;
     if (config !== undefined) {
       this.config = config;
       (this.display as { present: boolean }).present = config.display === "screen";
@@ -177,6 +184,9 @@ export class VmMachine implements Machine {
         if (disk === undefined) throw new Error(`the disk (${id}) is no longer in the storage`);
         return { path: this.store.imageDataPath(disk.id), bytes: disk.sizeBytes };
       });
+      // a suspended machine resumes from its saved state
+      const restore = Boolean((await this.store.getVm(this.config.id))?.record.suspendedAt);
+      if (restore) this.log("Resuming from the saved state.");
       this.run({
         role: "first",
         id: this.config.id,
@@ -208,6 +218,11 @@ export class VmMachine implements Machine {
         ctl: new SharedArrayBuffer(CTL.WORDS * 4),
         input: new SharedArrayBuffer(INPUT_BYTES),
         events: new SharedArrayBuffer(EVENTS_BYTES),
+        suspend: {
+          memory: this.store.vmFilePath(this.config.id, SUSPEND_FILES.memory),
+          state: this.store.vmFilePath(this.config.id, SUSPEND_FILES.state),
+        },
+        restore,
       });
     } catch (error) {
       this.log(`The machine could not start: ${error instanceof Error ? error.message : String(error)}`);
@@ -293,6 +308,7 @@ export class VmMachine implements Machine {
       ctl: first.ctl,
       input: first.input,
       events: first.events,
+      suspend: first.suspend,
     };
     this.receive = (message) => {
       if (message.type === "console") {
@@ -326,6 +342,17 @@ export class VmMachine implements Machine {
           } satisfies ThreadStart);
         });
         this.setState("running");
+      } else if (message.type === "saving") {
+        this.log("Saving the machine's state...");
+        this.saving?.({ taken: true });
+      } else if (message.type === "saved") {
+        this.log(`Saved the machine's state and ${Math.round(message.bytes / 2 ** 20)} MiB of its memory.`);
+        this.saving?.({ ok: true });
+      } else if (message.type === "save-failed") {
+        this.saving?.({ ok: false, why: message.why });
+      } else if (message.type === "restored") {
+        // (the saved state is used: a later start begins afresh unless it is suspended again)
+        void this.store.discardSuspended(this.config.id);
       } else if (message.type === "relay") {
         this.setLink(message.link);
       } else if (message.type === "leases") {
@@ -355,6 +382,21 @@ export class VmMachine implements Machine {
     this.endWaiting = undefined;
     this.stopThreads();
     if (this.link !== null) this.setLink(null);
+    if (this.suspended) {
+      this.suspended = false;
+      if (code === -1 || code >= 3) {
+        // (the disks may not hold what the saved state expects)
+        this.log("The machine failed while it stopped: its saved state is dropped.");
+        void this.store.discardSuspended(this.config.id);
+        this.setState("error");
+      } else {
+        void this.store.markSuspended(this.config.id).then(() => {
+          this.log("The machine is suspended: its next start resumes it.");
+          this.setState("suspended");
+        });
+      }
+      return;
+    }
     this.log(`The machine ${END[code] ?? "failed to start"}.`);
     this.setState(code === -1 || code >= 3 ? "error" : "stopped");
     if (this.restart || code === 2) {
@@ -434,9 +476,48 @@ export class VmMachine implements Machine {
     this.setState("running");
   }
 
-  suspend(): Promise<void> {
-    this.notImplemented("Suspending");
-    return Promise.resolve();
+  /**
+   * Save the machine's whole state and stop (Suspend): its next start resumes it. The machine is paused, its state
+   * taken once every processor has stopped and no disk request is held, written with its memory, and then stopped
+   * (the disks flushed). If the state cannot be saved, the machine goes on running.
+   */
+  async suspend(): Promise<void> {
+    if ((this.currentState !== "running" && this.currentState !== "paused") || this.ctl === undefined) return;
+    const ctl = this.ctl;
+    const wasPaused = this.currentState === "paused";
+    this.setState("suspending");
+    Atomics.store(ctl, CTL.PAUSED, 1);
+    Atomics.store(ctl, CTL.SAVE, 1);
+    Atomics.notify(ctl, CTL.TICK);
+    type Outcome = { taken: true } | { ok: true } | { ok: false; why: string };
+    const next = () =>
+      new Promise<Outcome>((resolve) => {
+        this.saving = resolve;
+      });
+    // the state is taken once every processor stopped (a moment), then written (as long as the memory takes)
+    let outcome = await Promise.race([
+      next(),
+      new Promise<Outcome>((resolve) =>
+        setTimeout(
+          () => resolve({ ok: false, why: "the machine did not stop for its state to be taken" }),
+          SAVE_WAIT_MS,
+        ),
+      ),
+    ]);
+    if ("taken" in outcome) outcome = await next();
+    this.saving = undefined;
+    if (!("ok" in outcome) || !outcome.ok) {
+      this.log(`The machine's state could not be saved: ${"why" in outcome ? outcome.why : "unknown"}. It goes on.`);
+      Atomics.store(ctl, CTL.SAVE, 0);
+      if (!wasPaused) Atomics.store(ctl, CTL.PAUSED, 0);
+      Atomics.notify(ctl, CTL.TICK);
+      this.setState(wasPaused ? "paused" : "running");
+      return;
+    }
+    // saved: the machine stops (the disks are flushed); `end` marks it suspended
+    this.suspended = true;
+    Atomics.store(ctl, CTL.STOP, 1);
+    Atomics.notify(ctl, CTL.TICK);
   }
 
   sendCtrlAltDel(): void {

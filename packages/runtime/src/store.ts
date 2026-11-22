@@ -42,7 +42,12 @@ export interface ImageSummary extends ImageMeta {
 export interface VmRecord {
   createdAt: string;
   lastStartedAt: string | null;
+  /** When the machine was suspended (its state saved, in `SUSPEND_FILES`): the next start resumes it. */
+  suspendedAt?: string | null;
 }
+
+/** The files of a suspended machine's saved state, in its directory: guest memory, and the machine's state. */
+export const SUSPEND_FILES = { memory: "suspend-memory", state: "suspend-state" } as const;
 
 export interface VmSummary {
   config: VmConfig;
@@ -179,13 +184,49 @@ export class VmStore {
     await writeJson(directory, RECORD, { createdAt: now(), lastStartedAt: null } satisfies VmRecord);
   }
 
-  /** Replace a machine's configuration. The caller makes sure the machine is not running. */
+  /**
+   * Replace a machine's configuration. The caller makes sure the machine is not running. A suspended machine keeps
+   * its hardware (as Proxmox locks a suspended machine): only its name and notes change.
+   */
   async updateVm(config: VmConfig): Promise<void> {
     await this.checkName(config);
     await this.checkNetworks(config);
     const directory = await (await this.vmsDirectory()).directory(config.id);
     if (directory === undefined) throw new StoreError(`No machine with id ${config.id}.`);
+    const record = await readJson<VmRecord>(directory, RECORD);
+    if (record?.suspendedAt) {
+      const before = await readJson<VmConfig>(directory, CONFIG);
+      const hardware = (c: VmConfig | undefined) => JSON.stringify({ ...c, name: "", notes: "" });
+      if (hardware(before) !== hardware(config)) {
+        throw new StoreError(
+          `"${config.name}" is suspended: start it, or power it off to discard its saved state, before changing it.`,
+        );
+      }
+    }
     await writeJson(directory, CONFIG, config);
+  }
+
+  /** The machine's state was saved (Suspend): its next start resumes it. */
+  async markSuspended(id: string): Promise<void> {
+    const directory = await (await this.vmsDirectory()).directory(id);
+    if (directory === undefined) return;
+    const record = (await readJson<VmRecord>(directory, RECORD)) ?? { createdAt: now(), lastStartedAt: null };
+    await writeJson(directory, RECORD, { ...record, suspendedAt: now() } satisfies VmRecord);
+  }
+
+  /** Drop a suspended machine's saved state (used by its resume, or discarded): it starts afresh next time. */
+  async discardSuspended(id: string): Promise<void> {
+    const directory = await (await this.vmsDirectory()).directory(id);
+    if (directory === undefined) return;
+    const record = await readJson<VmRecord>(directory, RECORD);
+    if (record?.suspendedAt) await writeJson(directory, RECORD, { ...record, suspendedAt: null } satisfies VmRecord);
+    for (const name of Object.values(SUSPEND_FILES)) {
+      try {
+        await directory.remove(name);
+      } catch {
+        // (not there)
+      }
+    }
   }
 
   async markStarted(id: string): Promise<void> {

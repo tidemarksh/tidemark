@@ -72,6 +72,8 @@ export interface AppState {
   toggleTheme(): void;
   runTask<T>(title: string, work: (progress: Progress) => Promise<T>): Promise<T>;
   sendCommand(id: string, command: VmCommandName): void;
+  /** A machine's state: as its tab says, or suspended (its state saved) or stopped when no tab runs it. */
+  stateOf(vm: VmSummary | undefined): MachineState;
 }
 
 export const AppContext = createContext<AppState>();
@@ -157,7 +159,7 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
       sample(totals(next));
       if (stopped) dropPreview(status.id);
       // A start or a stop changes what the list shows (the last start time).
-      if (status.state === "running" || status.state === "stopped") void refresh(vms);
+      if (status.state === "running" || status.state === "stopped" || status.state === "suspended") void refresh(vms);
     });
     const stopPreviews = channel.onPreview((preview) =>
       setPreviews((draft) => {
@@ -237,6 +239,8 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
     toggleTheme: theme.toggle,
     runTask,
     sendCommand: (id, command) => channel.sendCommand({ id, command }),
+    stateOf: (vm) =>
+      vm === undefined ? "stopped" : (running[vm.config.id] ?? (vm.record.suspendedAt ? "suspended" : "stopped")),
   };
 
   return <AppContext value={state}>{props.children}</AppContext>;

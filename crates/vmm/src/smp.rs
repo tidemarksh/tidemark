@@ -7,6 +7,10 @@
 //!
 //! The machine can be paused: every processor stops at its next instruction boundary and waits, and the machine's
 //! clock stands still until it is resumed, so the guest sees no time pass (as QEMU's `stop` and `cont`).
+//!
+//! A paused machine can be saved (Suspend): each processor leaves its state when it stops; once all have, and the
+//! thread that serves the disks holds no request, the machine's state is taken and the machine frozen (nothing from
+//! outside changes it until it stops). A saved state is taken onto a machine built anew before its processors run.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -16,7 +20,7 @@ use tm_engine_api::{Exit, Kick, KickReason, Vcpu};
 use tm_isa_x86_64::Platform;
 use tm_isa_x86_64::arch::{Activity, ArchState, rflags};
 use tm_platform_pc::apic::LAPIC_BASE;
-use tm_platform_pc::{Pc, PowerRequest};
+use tm_platform_pc::{Pc, PowerRequest, SavedState};
 
 use crate::End;
 
@@ -40,7 +44,12 @@ pub struct Smp {
     start: Vec<AtomicBool>,
     /// the machine's clock and the time it was started at: the time-stamp counter without the machine's lock
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
-    boot_ns: u64,
+    boot_ns: AtomicU64,
+    /// per processor, while the machine is paused: its state once it stopped (none inside: it waits for a startup
+    /// IPI); none: it has not stopped yet
+    parked: Vec<Mutex<Option<Option<ArchState>>>>,
+    /// the thread that serves the disks holds requests it took and has not completed
+    pub io_busy: AtomicBool,
     /// the generation of the guest-physical map the processors were last told about
     map_told: AtomicU64,
     /// the machine is paused: the processors wait on `resumed`
@@ -103,7 +112,9 @@ impl Smp {
             paused: Mutex::new(false),
             resumed: Condvar::new(),
             clock: pc.clock.clone(),
-            boot_ns: pc.boot_host_ns,
+            boot_ns: AtomicU64::new(pc.boot_host_ns),
+            parked: (0..cpus).map(|_| Mutex::new(None)).collect(),
+            io_busy: AtomicBool::new(false),
             pc: Mutex::new(pc),
             cpus,
             hints: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
@@ -228,6 +239,50 @@ impl Smp {
         *self.paused.lock().unwrap()
     }
 
+    /// The machine's state, if it can be taken now: it is paused, every processor has stopped and left its state,
+    /// and no disk request is held or waiting. The machine is then frozen. None: not yet (ask again).
+    pub fn try_save(&self) -> Option<Vec<u8>> {
+        if !self.is_paused() {
+            return None;
+        }
+        let mut cpus = Vec::with_capacity(self.cpus);
+        for p in &self.parked {
+            cpus.push(p.lock().unwrap().clone()?);
+        }
+        let mut pc = self.pc();
+        if self.io_busy.load(SeqCst) || pc.io_waiting() {
+            return None;
+        }
+        let saved = pc.save_state(&cpus);
+        pc.frozen = true;
+        Some(saved)
+    }
+
+    /// The saving was given up: the machine takes input again (resume it to run).
+    pub fn unfreeze(&self) {
+        self.pc().frozen = false;
+    }
+
+    /// Take a saved state onto this machine, built anew from the same configuration, before its processors run.
+    /// Returns the processors' states, for their vCPUs (none: the processor waits for a startup IPI).
+    pub fn restore(&self, saved: SavedState) -> Result<Vec<Option<ArchState>>, String> {
+        let mut pc = self.pc();
+        let cpus = pc.restore_state(saved)?;
+        self.boot_ns.store(pc.boot_host_ns, SeqCst);
+        // (every processor looks for an interrupt the restored machine holds for it)
+        for h in &self.hints {
+            h.store(true, SeqCst);
+        }
+        Ok(cpus)
+    }
+
+    /// Stop here while the machine is paused, leaving the processor's state for a save.
+    fn park(&self, k: usize, state: Option<ArchState>) {
+        *self.parked[k].lock().unwrap() = Some(state);
+        self.wait_while_paused();
+        *self.parked[k].lock().unwrap() = None;
+    }
+
     /// Wait while the machine is paused (and not stopped).
     fn wait_while_paused(&self) {
         let mut paused = self.paused.lock().unwrap();
@@ -289,7 +344,7 @@ impl Smp {
         let mut waiting = vcpu.state().activity == Activity::WaitForSipi;
         while !self.stopped() {
             if self.is_paused() {
-                self.wait_while_paused();
+                self.park(k, Some(vcpu.state()));
                 continue;
             }
             waiting = self.take_init_sipi(k, vcpu, waiting);
@@ -310,6 +365,10 @@ impl Smp {
                             });
                         }
                         while !self.stopped() && !self.start[k].load(SeqCst) {
+                            if self.is_paused() {
+                                self.park(k, Some(vcpu.state()));
+                                continue;
+                            }
                             self.sleep(k, MAX_IDLE);
                         }
                         self.dead.fetch_and(!(1 << k), SeqCst);
@@ -348,6 +407,11 @@ impl Smp {
         let state = loop {
             if self.stopped() {
                 return None;
+            }
+            if self.is_paused() {
+                // (not started: after a restore it waits for its startup IPI again)
+                self.park(k, None);
+                continue;
             }
             {
                 let mut pc = self.pc();
@@ -405,7 +469,7 @@ impl Platform for Port<'_> {
     }
     fn tsc(&mut self) -> u64 {
         // (as `Pc::tsc`, without the lock: it is read very often)
-        let ns = (self.smp.clock)() - self.smp.boot_ns;
+        let ns = (self.smp.clock)() - self.smp.boot_ns.load(SeqCst);
         (ns as u128 * tm_platform_pc::cpuid::TSC_HZ as u128 / 1_000_000_000) as u64
     }
     fn msr_read(&mut self, m: u32) -> Option<u64> {

@@ -18,7 +18,9 @@ export const CTL = {
   SCREEN_H: 7,
   /** set by the page: 1 the machine stands paused, 0 it runs (the device thread passes it on each look) */
   PAUSED: 8,
-  WORDS: 9,
+  /** set by the page: 1 the paused machine's state is wanted (Suspend); back to 0, the save is given up */
+  SAVE: 9,
+  WORDS: 10,
 } as const;
 
 /** Input from the page for the device thread (keys, the pointer): a ring of events of 4 words each, after a read
@@ -82,6 +84,8 @@ export interface Common {
   ctl: SharedArrayBuffer;
   input: SharedArrayBuffer;
   events: SharedArrayBuffer;
+  /** where a suspended machine's saved state is kept: its guest memory and the machine's state */
+  suspend: { memory: string[]; state: string[] };
 }
 
 /** To the first thread: it builds the machine and runs processor 0. */
@@ -105,6 +109,8 @@ export interface FirstStart extends Common {
   /** the user's fw_cfg files and SMBIOS OEM strings, passed as written */
   fwCfg: { name: string; text: string }[];
   smbiosStrings: string[];
+  /** the machine resumes from its saved state (`suspend`) instead of starting afresh */
+  restore: boolean;
 }
 
 /** A stack and a thread-local block in the VM's memory, for one more thread. */
@@ -138,7 +144,14 @@ export type VmMessage =
   /** from the network thread, serving a network: its leases changed (to keep) */
   | { type: "leases"; network: string; leases: Uint8Array }
   /** from the network thread: its connection to the relay changed */
-  | { type: "relay"; link: RelayLink };
+  | { type: "relay"; link: RelayLink }
+  /** from the device thread: the machine's state was taken (Suspend); it is being written */
+  | { type: "saving" }
+  /** from the device thread: the saved state is written (`bytes` of guest memory), or why it could not be */
+  | { type: "saved"; bytes: number }
+  | { type: "save-failed"; why: string }
+  /** from the first thread: the machine was resumed from its saved state */
+  | { type: "restored" };
 
 /** How a run ended, by the code `tm_end` returns. */
 export const END = [

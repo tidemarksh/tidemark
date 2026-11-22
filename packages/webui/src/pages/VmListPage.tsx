@@ -15,8 +15,7 @@ export function VmListPage() {
   const [creating, setCreating] = createSignal<false | { start: Start; file: File } | true>(false);
   const [dragging, setDragging] = createSignal(false);
   const selected = createMemo(() => app.vms().find((vm) => vm.config.id === selectedId()));
-  const stateOf = (vm: VmSummary | undefined): MachineState =>
-    vm === undefined ? "stopped" : (app.running[vm.config.id] ?? "stopped");
+  const stateOf = (vm: VmSummary | undefined): MachineState => app.stateOf(vm);
 
   return (
     <section

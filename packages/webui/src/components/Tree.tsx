@@ -36,10 +36,7 @@ export function Tree() {
                     href={`#/vms/${vm().config.id}`}
                     class={["item", "nested", { selected: current(`/vms/${vm().config.id}`) }]}
                   >
-                    <span
-                      class={["dot", app.running[vm().config.id] ?? "stopped"]}
-                      title={STATE_LABELS[app.running[vm().config.id] ?? "stopped"]}
-                    />
+                    <span class={["dot", app.stateOf(vm())]} title={STATE_LABELS[app.stateOf(vm())]} />
                     {vm().config.name}
                   </a>
                 </li>
