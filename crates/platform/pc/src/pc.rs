@@ -25,7 +25,7 @@ use tm_devices::ahci::Ahci;
 use tm_devices::rtc::Rtc;
 use tm_devices::uart::Uart;
 use tm_devices::vga::StdVga;
-use tm_devices::virtio::{VirtioBlk, VirtioNet};
+use tm_devices::virtio::{VirtioBlk, VirtioNet, VirtioTablet};
 use tm_devices::{Msi, Signal};
 use tm_isa_x86_64::Platform;
 use tm_isa_x86_64::sys::msr;
@@ -100,6 +100,7 @@ enum PciDevice {
     Disk(usize),
     Nic(usize),
     Vga,
+    Tablet,
 }
 
 /// What the firmware tries to boot from, in order (the fw_cfg `bootorder`).
@@ -174,6 +175,10 @@ pub struct Pc {
     pub ahci: Ahci,
     /// the display (the standard VGA), if the machine has a screen
     pub vga: Option<StdVga>,
+    /// the pointer of a machine with a screen: a virtio tablet, and where the pointer last was (the PS/2 mouse is
+    /// moved by the difference while the guest does not use the tablet)
+    pub tablet: Option<VirtioTablet>,
+    pointer_at: (i32, i32),
     pci_addr: u32,
     reset_control: u8,
     port92: u8,
@@ -264,6 +269,8 @@ impl Pc {
             ahci: Ahci::new(cds, AHCI_BAR_DEFAULT, signal.clone()),
             vga: (layout.vram > 0)
                 .then(|| StdVga::new(layout.vram, VGA_FB_DEFAULT, VGA_MMIO_DEFAULT, 1280, 800)),
+            tablet: (layout.vram > 0).then(|| VirtioTablet::new(default_bar(slot::TABLET))),
+            pointer_at: (0, 0),
             pci_addr: 0,
             reset_control: 0,
             port92: 0,
@@ -471,6 +478,9 @@ impl Pc {
         if dev == slot::VGA && self.vga.is_some() {
             return Some(PciDevice::Vga);
         }
+        if dev == slot::TABLET && self.tablet.is_some() {
+            return Some(PciDevice::Tablet);
+        }
         if let Some(k) = self.disk_slots.iter().position(|&s| s == dev) {
             return Some(PciDevice::Disk(k));
         }
@@ -507,6 +517,44 @@ impl Pc {
     pub fn key(&mut self, bytes: &[u8]) {
         self.kbc.key(bytes);
         self.update_irqs();
+    }
+
+    /// The user's pointer at (x, y) in the screen's pixels, with these buttons: to the tablet if the guest uses it,
+    /// else to the PS/2 mouse as the motion since the last position.
+    pub fn pointer(&mut self, x: i32, y: i32, buttons: u32) {
+        let (w, h) = self
+            .screen()
+            .map_or((1024, 768), |(m, _)| (m.width, m.height));
+        let last = std::mem::replace(&mut self.pointer_at, (x, y));
+        let Pc {
+            tablet,
+            mem,
+            lapic,
+            kbc,
+            ..
+        } = self;
+        match tablet.as_mut() {
+            Some(t) if t.in_use() => t.pointer(
+                x.max(0) as u32,
+                y.max(0) as u32,
+                (w, h),
+                buttons,
+                mem,
+                lapic,
+            ),
+            _ => kbc.mouse_move(x - last.0, y - last.1, buttons),
+        }
+        self.update_irqs();
+    }
+
+    /// The wheel turned `steps` (positive: toward the user, as the page's wheel events count).
+    pub fn wheel(&mut self, steps: i32) {
+        let Pc {
+            tablet, mem, lapic, ..
+        } = self;
+        if let Some(t) = tablet.as_mut().filter(|t| t.in_use()) {
+            t.wheel(-steps, mem, lapic);
+        }
     }
 
     /// The screen size the guest is told the screen prefers (it takes it when it next sets a mode).
@@ -581,6 +629,7 @@ impl Pc {
                 Some(PciDevice::Disk(k)) => self.blk[k].cfg_read(reg & !3),
                 Some(PciDevice::Nic(k)) => self.nics[k].cfg_read(reg & !3),
                 Some(PciDevice::Vga) => self.vga.as_ref().map_or(0, |v| v.cfg_read(reg & !3)),
+                Some(PciDevice::Tablet) => self.tablet.as_mut().map_or(0, |t| t.cfg_read(reg & !3)),
                 None => u32::MAX,
             },
             _ => u32::MAX,
@@ -599,6 +648,11 @@ impl Pc {
                         vga.cfg_write(reg, size, v);
                     }
                     self.place_frame_buffer();
+                }
+                Some(PciDevice::Tablet) => {
+                    if let Some(t) = self.tablet.as_mut() {
+                        t.cfg_write(reg, size, v);
+                    }
                 }
                 None => {}
             },
@@ -701,6 +755,9 @@ impl Platform for Pc {
         if let Some(v) = self.vga.as_mut().and_then(|g| g.mmio_read(pa, size)) {
             return v;
         }
+        if let Some(v) = self.tablet.as_mut().and_then(|t| t.mmio_read(pa, size)) {
+            return v;
+        }
         u64::MAX >> (64 - 8 * size)
     }
     fn mmio_write(&mut self, pa: u64, size: u32, v: u64) {
@@ -755,8 +812,13 @@ impl Platform for Pc {
         {
             return;
         }
-        if let Some(g) = self.vga.as_mut() {
-            g.mmio_write(pa, size, v);
+        if let Some(g) = self.vga.as_mut()
+            && g.mmio_write(pa, size, v)
+        {
+            return;
+        }
+        if let Some(t) = self.tablet.as_mut() {
+            t.mmio_write(pa, size, v, &self.mem, &mut self.lapic);
         }
     }
     fn io_in(&mut self, port: u16, size: u32) -> u32 {

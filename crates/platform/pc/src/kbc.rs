@@ -36,6 +36,8 @@ pub struct Kbc {
     aux_arg: Option<u8>,
     /// the keyboard sends keys (enabled by its reset and 0xF4, stopped by 0xF5)
     scanning: bool,
+    /// the mouse sends its motion (enabled by 0xF4; its reset and 0xF5 stop it)
+    reporting: bool,
     /// bytes to read, and whether each is from the mouse
     out: VecDeque<(u8, bool)>,
     /// the interrupt lines (ISA 1 and 12)
@@ -58,6 +60,7 @@ impl Kbc {
             kbd_arg: None,
             aux_arg: None,
             scanning: true,
+            reporting: false,
             out: VecDeque::new(),
             irq1: false,
             irq12: false,
@@ -189,6 +192,19 @@ impl Kbc {
         }
     }
 
+    /// The mouse moved by (dx, dy) (y grows downward, as on the screen) with these buttons (bit 0 left, 1 right,
+    /// 2 middle): a standard three-byte packet, if the guest turned reporting on.
+    pub fn mouse_move(&mut self, dx: i32, dy: i32, buttons: u32) {
+        if !self.reporting || self.config & CFG_AUX_OFF != 0 || self.out.len() > 64 {
+            return;
+        }
+        let (dx, dy) = (dx.clamp(-255, 255), (-dy).clamp(-255, 255));
+        let head = 0x08 | (buttons as u8 & 7) | ((dx < 0) as u8) << 4 | ((dy < 0) as u8) << 5;
+        self.push(head, true);
+        self.push(dx as u8, true);
+        self.push(dy as u8, true);
+    }
+
     /// Bytes of a key from the user (scan code set 1), if the keyboard and its interface are on. (Dropped when the
     /// guest does not read: a real keyboard's buffer is small too.)
     pub fn key(&mut self, bytes: &[u8]) {
@@ -223,9 +239,14 @@ impl Kbc {
                 self.push(100, true);
             }
             0xff => {
+                self.reporting = false;
                 self.push(ACK, true);
                 self.push(0xaa, true);
                 self.push(0x00, true);
+            }
+            0xf4..=0xf6 => {
+                self.reporting = v == 0xf4;
+                self.push(ACK, true);
             }
             _ => self.push(ACK, true),
         }

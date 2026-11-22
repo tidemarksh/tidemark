@@ -633,6 +633,18 @@ pub extern "C" fn tm_display() -> *const AtomicU32 {
     DISPLAY.as_ptr()
 }
 
+/// The user's pointer at (`x`, `y`) in the screen's pixels, with these buttons (bit 0 left, 1 right, 2 middle).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_pointer(x: i32, y: i32, buttons: u32) {
+    vm().smp.with_machine(|pc| pc.pointer(x, y, buttons));
+}
+
+/// The wheel turned `steps` (positive: toward the user).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_wheel(steps: i32) {
+    vm().smp.with_machine(|pc| pc.wheel(steps));
+}
+
 /// A key from the user: `len` (up to 4) scan code set 1 bytes, the first in the lowest byte of `bytes`.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_key(bytes: u32, len: u32) {

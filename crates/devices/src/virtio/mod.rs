@@ -1,5 +1,5 @@
 //! virtio 1.x devices on PCI (the modern interface, MSI-X, split virtqueues): the transport they share, here, and the
-//! devices: the block device ([`blk`]) and the network card ([`net`]).
+//! devices: the block device ([`blk`]), the network card ([`net`]) and the tablet ([`input`]).
 //!
 //! The transport keeps what the virtio specification (1.2, 4.1) puts in PCI configuration space and in BAR 0: the
 //! capabilities, the common configuration (features, status, the queues' setup), the notification and ISR registers,
@@ -7,9 +7,11 @@
 //! through the transport's ring operations.
 
 pub mod blk;
+pub mod input;
 pub mod net;
 
 pub use blk::{Done, Request, VirtioBlk, execute};
+pub use input::VirtioTablet;
 pub use net::VirtioNet;
 
 use crate::Msi;
@@ -213,6 +215,12 @@ impl Transport {
     }
     fn ours(&self, pa: u64) -> bool {
         self.mem_enabled() && pa >= self.bar && pa < self.bar + BAR_SIZE
+    }
+
+    /// Where a write at `pa` lands in the device's own configuration, if it does.
+    pub fn devcfg_offset(&self, pa: u64) -> Option<u64> {
+        (self.ours(pa) && (DEVCFG..NOTIFY).contains(&(pa - self.bar)))
+            .then(|| pa - self.bar - DEVCFG)
     }
 
     /// The driver set DRIVER_OK.
