@@ -1,5 +1,6 @@
-# One pinned toolchain for everything. Nightly, because the shared-memory wasm build needs -Z build-std.
+# One pinned toolchain for everything. Nightly, because the shared-memory wasm build needs -Z build-std. WASI
+# (wasm32-wasip1) is for the download module, whose TLS needs a clock and randomness from its host.
 [toolchain]
 channel = "nightly-2026-08-25"
 components = ["rust-src", "rustfmt", "clippy"]
-targets = ["wasm32-unknown-unknown"]
+targets = ["wasm32-unknown-unknown", "wasm32-wasip1"]

@@ -194,3 +194,105 @@ async fn the_relay_refuses_what_it_must() {
     .await;
     assert_eq!(why, Some(reason::AUTH_REQUIRED));
 }
+
+/// A download through the relay, as the page does it: Wisp, then TLS and HTTP in the client. Needs the internet:
+/// `cargo test -p tm-relay -- --ignored`.
+async fn fetch_through(
+    relay: SocketAddr,
+    url: &str,
+    range: Option<u64>,
+    limit: usize,
+) -> (Option<u64>, String, Vec<u8>) {
+    use tm_download::{Download, Event as Dl, tls_config};
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let mut ws = open(relay, "http://localhost:5173", true).await.unwrap();
+    let mut c = Client::new(None);
+    let mut d = Download::new(url, range, false, tls_config(now)).unwrap();
+    let (mut stream, mut total, mut final_url, mut body) = (0, None, String::new(), Vec::new());
+    loop {
+        while let Some(e) = d.next_event() {
+            match e {
+                Dl::Connect { host, port } => {
+                    if stream != 0 {
+                        c.close(stream, reason::VOLUNTARY);
+                    }
+                    stream = c.connect(StreamKind::Tcp, &host, port);
+                }
+                Dl::Started { total: t, url } => (total, final_url) = (t, url),
+                Dl::Body(b) => body.extend(b),
+                Dl::Done => return (total, final_url, body),
+                Dl::Failed(why) => panic!("{url}: {why}"),
+            }
+        }
+        if body.len() >= limit {
+            return (total, final_url, body);
+        }
+        let out = d.take_output();
+        if !out.is_empty() {
+            c.send(stream, &out);
+        }
+        while let Some(m) = c.take_message() {
+            ws.send(Message::Binary(m.into())).await.unwrap();
+        }
+        let mut fed = false;
+        while let Some(e) = c.next_event() {
+            match e {
+                Event::Data { stream: s, data } if s == stream => d.input(&data),
+                Event::Closed { stream: s, .. } if s == stream => d.closed(),
+                Event::Refused { reason } => panic!("refused: {}", reason::describe(reason)),
+                _ => continue,
+            }
+            fed = true;
+        }
+        // (what the download made of it is sent before waiting for more)
+        if fed {
+            continue;
+        }
+        match timeout(Duration::from_secs(30), ws.next())
+            .await
+            .expect("data in time")
+        {
+            Some(Ok(Message::Binary(b))) => c.receive(&b).unwrap(),
+            Some(Ok(_)) => {}
+            _ => c.disconnected(),
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the internet"]
+async fn downloads_from_servers_that_refuse_cors() {
+    let relay = relay(None).await;
+    let (total, url, body) = fetch_through(
+        relay,
+        "https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-amd64.img",
+        None,
+        1 << 20,
+    )
+    .await;
+    assert_eq!(&body[..4], b"QFI\xfb", "a qcow2 image");
+    assert!(total.unwrap() > 500 << 20);
+    assert!(url.contains("resolute"), "followed the redirect: {url}");
+    let (total, url, body) = fetch_through(
+        relay,
+        "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-13.8.0-amd64-netinst.iso",
+        Some(0x8000),
+        2048,
+    )
+    .await;
+    assert_eq!(
+        &body[1..6],
+        b"CD001",
+        "the ISO 9660 volume descriptor at 32 KiB"
+    );
+    assert_eq!(total, Some(794_820_608));
+    assert!(
+        !url.contains("cdimage.debian.org"),
+        "followed the redirect to a mirror: {url}"
+    );
+}

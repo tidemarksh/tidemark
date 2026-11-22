@@ -1,0 +1,11 @@
+[package]
+name = "tm-download"
+description = "Downloads over a byte stream the page provides (through the relay): TLS (rustls) and HTTP/1.1 without I/O."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std"] }
+webpki-roots = "1"
