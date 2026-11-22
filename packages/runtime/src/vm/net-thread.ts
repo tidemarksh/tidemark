@@ -9,6 +9,7 @@
 // connections to outside addresses end there and go over one WebSocket to the relay (Wisp), which this thread opens,
 // and reopens when it closes.
 
+import type { RelayLink } from "../machine.ts";
 import type { NetworkStart, NicStart } from "./shared.ts";
 
 /** The exports the network thread uses. */
@@ -49,6 +50,8 @@ interface NetExports {
   tm_relay_closed(): void;
   tm_relay_message(ptr: number, len: number, now: number): void;
   tm_relay_take(buf: number, cap: number): number;
+  tm_relay_status(): number;
+  tm_relay_reason(code: number, buf: number, cap: number): number;
 }
 
 /** The relay this browser uses. */
@@ -100,6 +103,7 @@ export async function runNetwork(
   relay: Relay | null,
   log: (text: string) => void,
   keep: (network: string, leases: Uint8Array) => void,
+  linked: (link: RelayLink) => void,
 ): Promise<never> {
   const bytes = (ptr: number, len: number) => new Uint8Array(memory.buffer, ptr >>> 0, len);
   const frameBuf = x.tm_alloc(FRAME_ROOM) >>> 0;
@@ -194,6 +198,7 @@ export async function runNetwork(
   const gateways = new Set<number>();
   if (outward.length > 0 && relay === null) {
     log("internet: no relay is set (Network page), so the guests cannot reach the internet");
+    linked({ state: "unset" });
   } else if (outward.length > 0 && relay !== null) {
     const text = new TextEncoder();
     const user = text.encode(relay.user);
@@ -227,6 +232,23 @@ export async function runNetwork(
     let inRoom = RELAY_ROOM;
     let socket: WebSocket | undefined;
     let failures = 0;
+    // the link as last told, so a change is told once
+    let told = "";
+    const tell = (link: RelayLink) => {
+      const said = JSON.stringify(link);
+      if (said === told) return;
+      told = said;
+      linked(link);
+    };
+    /** The Wisp session's state in the module, told when it changed. */
+    const session = () => {
+      const status = x.tm_relay_status();
+      if (status >>> 8 === 1) tell({ state: "connected", version: status & 0xff });
+      else if (status >>> 8 === 2) {
+        const n = x.tm_relay_reason(status & 0xff, relayBuf, 256);
+        tell({ state: "refused", reason: new TextDecoder().decode(bytes(relayBuf, n).slice()) });
+      }
+    };
     const flush = () => {
       if (socket?.readyState !== WebSocket.OPEN) return;
       for (;;) {
@@ -236,6 +258,7 @@ export async function runNetwork(
       }
     };
     const connect = () => {
+      if (!told.includes("refused")) tell({ state: "connecting" });
       const ws = new WebSocket(relay.url, ["wisp-v2"]);
       ws.binaryType = "arraybuffer";
       socket = ws;
@@ -254,9 +277,13 @@ export async function runNetwork(
         bytes(inBuf, data.length).set(data);
         x.tm_relay_message(inBuf, data.length, Date.now());
         flush();
+        session();
       };
       ws.onclose = () => {
+        session();
         x.tm_relay_closed();
+        // (a refusal stays what is shown while it is tried again: it is the reason)
+        if (!told.includes("refused")) tell({ state: "lost" });
         const wait = RECONNECT_MS[Math.min(failures, RECONNECT_MS.length - 1)];
         if (failures === 0) log(`internet: the relay's connection closed; trying again in ${wait / 1000} s`);
         failures++;

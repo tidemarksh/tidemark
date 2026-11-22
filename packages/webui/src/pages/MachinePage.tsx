@@ -87,7 +87,13 @@ function MachineView(props: { vm: VmSummary }) {
     const config = props.vm.config;
     const channel = new VmStatusChannel();
     const announce = (state: MachineState) =>
-      channel.post({ id: config.id, state, cpus: config.cpu.count, memoryMib: config.memoryMib });
+      channel.post({
+        id: config.id,
+        state,
+        cpus: config.cpu.count,
+        memoryMib: config.memoryMib,
+        relay: machine?.relayLink ?? null,
+      });
     // wterm keeps the terminal's rows as DOM text (selection, find, screen readers, and tests read them) and follows
     // its element's size by itself; a hidden terminal reports no size, which is not passed on to the machine.
     const terminal = new WTerm(terminalHost!, {
@@ -142,6 +148,7 @@ function MachineView(props: { vm: VmSummary }) {
           setState(next);
           announce(next);
         }),
+        running.onRelayLink(() => announce(running.state)),
         running.onLog((line) =>
           setLog((draft) => {
             draft.push(`${new Date().toLocaleTimeString()}  ${line}`);

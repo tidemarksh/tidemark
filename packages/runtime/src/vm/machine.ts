@@ -15,6 +15,7 @@ import {
   type MachineDisplay,
   type MachineInput,
   type MachineState,
+  type RelayLink,
 } from "../machine.ts";
 import { scanCodes } from "./keymap.ts";
 import {
@@ -85,6 +86,8 @@ export class VmMachine implements Machine {
   private wantSize: [number, number] | undefined;
   /** the keys held down, to let go of when the page loses the keyboard */
   private readonly down = new Set<string>();
+  private link: RelayLink | null = null;
+  private readonly links = new Emitter<RelayLink | null>();
   private endWaiting: number | undefined;
 
   /** `files`: where the VM's module and the firmware are served (`cargo xtask wasm`, `cargo xtask firmware`). */
@@ -114,6 +117,19 @@ export class VmMachine implements Machine {
 
   onLog(listener: (line: string) => void): () => void {
     return this.logs.on(listener);
+  }
+
+  get relayLink(): RelayLink | null {
+    return this.link;
+  }
+
+  onRelayLink(listener: (link: RelayLink | null) => void): () => void {
+    return this.links.on(listener);
+  }
+
+  private setLink(link: RelayLink | null): void {
+    this.link = link;
+    this.links.emit(link);
   }
 
   private setState(state: MachineState): void {
@@ -310,6 +326,8 @@ export class VmMachine implements Machine {
           } satisfies ThreadStart);
         });
         this.setState("running");
+      } else if (message.type === "relay") {
+        this.setLink(message.link);
       } else if (message.type === "leases") {
         void this.store.writeNetworkLeases(message.network, message.leases);
       } else if (message.type === "disk-closed") {
@@ -336,6 +354,7 @@ export class VmMachine implements Machine {
     if (this.workers.length === 0) return;
     this.endWaiting = undefined;
     this.stopThreads();
+    if (this.link !== null) this.setLink(null);
     this.log(`The machine ${END[code] ?? "failed to start"}.`);
     this.setState(code === -1 || code >= 3 ? "error" : "stopped");
     if (this.restart || code === 2) {

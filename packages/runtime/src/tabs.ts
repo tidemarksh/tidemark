@@ -6,7 +6,7 @@
 // - Machine tabs announce state changes on the BroadcastChannel `tidemark-vms`, and the management tab sends
 //   commands (shut down, power off, ...) to a machine tab on the same channel.
 
-import type { MachineState } from "./machine.ts";
+import type { MachineState, RelayLink } from "./machine.ts";
 
 const LOCK_PREFIX = "tidemark-vm-";
 const CHANNEL = "tidemark-vms";
@@ -35,6 +35,8 @@ export interface VmStatus {
   /** What the running machine was given, so other tabs can add up what all running machines use. */
   cpus: number;
   memoryMib: number;
+  /** its connection to the relay (null: it has no network that goes out to the internet, or it is not running) */
+  relay?: RelayLink | null;
 }
 
 export type VmCommandName = "power-button" | "power-off" | "reset" | "suspend";
@@ -84,7 +86,13 @@ export class VmStatusChannel {
   subscribe(listener: (status: VmStatus) => void): () => void {
     return this.listen((message) => {
       if (message.type === "status") {
-        listener({ id: message.id, state: message.state, cpus: message.cpus, memoryMib: message.memoryMib });
+        listener({
+          id: message.id,
+          state: message.state,
+          cpus: message.cpus,
+          memoryMib: message.memoryMib,
+          relay: message.relay,
+        });
       }
     });
   }

@@ -32,7 +32,7 @@ pub mod reason {
     pub const AUTH_SIGNATURE: u8 = 0xc1;
     pub const AUTH_REQUIRED: u8 = 0xc2;
 
-    /// In words, for logs and the page.
+    /// In words, for logs and the page (after "the relay: " or the like, so the relay is not named again).
     pub fn describe(r: u8) -> &'static str {
         match r {
             VOLUNTARY => "closed",
@@ -43,12 +43,12 @@ pub mod reason {
             TIMED_OUT => "the destination did not answer",
             REFUSED => "the destination refused the connection",
             DATA_TIMED_OUT => "the transfer timed out",
-            BLOCKED => "the destination is blocked by the relay",
-            THROTTLED => "throttled by the relay",
+            BLOCKED => "the destination is blocked",
+            THROTTLED => "throttled",
             CLIENT_ERROR => "the client failed",
             AUTH_INVALID => "the user name or password is wrong",
             AUTH_SIGNATURE => "the key signature is wrong",
-            AUTH_REQUIRED => "the relay needs a user name and password",
+            AUTH_REQUIRED => "a user name and password are needed",
             _ => "unknown reason",
         }
     }

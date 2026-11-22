@@ -15,6 +15,7 @@ import {
   type ImageSummary,
   type NetworkSummary,
   type MachineState,
+  type RelayLink,
   type VmCommandName,
   type VmStore,
   type VmSummary,
@@ -61,6 +62,8 @@ export interface AppState {
   resources: Record<string, { cpus: number; memoryMib: number }>;
   /** The latest preview of each running machine's screen, by machine id: an object URL of a picture, or text. */
   previews: Record<string, { url?: string; text?: string }>;
+  /** Each running machine's connection to the relay, as its tab announced it (absent: none). */
+  relayLinks: Record<string, RelayLink>;
   /** The totals over time, from when this tab opened: a sample at each start and stop. */
   allocation: AllocationSample[];
   tasks: Task[];
@@ -88,6 +91,7 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
   const [resources, setResources] = createStore<Record<string, { cpus: number; memoryMib: number }>>({});
   const [allocation, setAllocation] = createStore<AllocationSample[]>([]);
   const [previews, setPreviews] = createStore<Record<string, { url?: string; text?: string }>>({});
+  const [relayLinks, setRelayLinks] = createStore<Record<string, RelayLink>>({});
   const dropPreview = (id: string) =>
     setPreviews((draft) => {
       if (draft[id]?.url) URL.revokeObjectURL(draft[id].url);
@@ -133,6 +137,10 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
       setRunning((draft) => {
         if (stopped) delete draft[status.id];
         else draft[status.id] = status.state;
+      });
+      setRelayLinks((draft) => {
+        if (stopped || status.relay == null) delete draft[status.id];
+        else draft[status.id] = status.relay;
       });
       const next = { ...resources };
       if (stopped) delete next[status.id];
@@ -222,6 +230,7 @@ export const AppProvider: ParentComponent<{ store: VmStore }> = (props) => {
     running,
     resources,
     previews,
+    relayLinks,
     allocation,
     tasks,
     theme: theme.theme,

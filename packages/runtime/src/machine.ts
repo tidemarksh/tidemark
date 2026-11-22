@@ -14,6 +14,17 @@ export type MachineState =
   | "stopping"
   | "error";
 
+/** The machine's connection to the relay, for its networks that go out to the internet. */
+export type RelayLink =
+  /** no relay is set in this browser */
+  | { state: "unset" }
+  | { state: "connecting" }
+  | { state: "connected"; version: number }
+  /** the relay refused the session (`reason` in words) */
+  | { state: "refused"; reason: string }
+  /** the connection closed or could not be made; it is tried again */
+  | { state: "lost" };
+
 export interface MachineConsole {
   onOutput(listener: (bytes: Uint8Array) => void): () => void;
   write(bytes: Uint8Array): void;
@@ -47,6 +58,10 @@ export interface Machine {
   readonly state: MachineState;
   onState(listener: (state: MachineState) => void): () => void;
   onLog(listener: (line: string) => void): () => void;
+  /** The connection to the relay, while the machine runs with a network that goes out to the internet; null
+   *  otherwise. */
+  readonly relayLink: RelayLink | null;
+  onRelayLink(listener: (link: RelayLink | null) => void): () => void;
   /** Start a stopped machine, with `config` if it is given: the saved settings, which may have changed since the
    *  machine was made (its tab may stay open while it is stopped). */
   start(config?: VmConfig): Promise<void>;
@@ -117,6 +132,13 @@ export class FakeMachine implements Machine {
 
   onLog(listener: (line: string) => void): () => void {
     return this.logs.on(listener);
+  }
+
+  /** (the stand-in machine has no network) */
+  readonly relayLink = null;
+
+  onRelayLink(): () => void {
+    return () => {};
   }
 
   private setState(state: MachineState): void {

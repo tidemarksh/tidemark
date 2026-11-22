@@ -24,7 +24,16 @@ struct State {
     streams: HashMap<u32, (u32, u32)>,
     flows: HashMap<(u32, u32), u32>,
     out: Vec<Vec<u8>>,
+    /// the Wisp session, as `tm_relay_status` gives it
+    status: u32,
 }
+
+/// `tm_relay_status`: the session is being set up (or there is none)
+const SETTING_UP: u32 = 0;
+/// `tm_relay_status`: ready; the low byte is the Wisp version
+const READY: u32 = 0x100;
+/// `tm_relay_status`: the relay refused; the low byte is its close reason (`tm_relay_reason` says it in words)
+const REFUSED: u32 = 0x200;
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
@@ -67,6 +76,7 @@ pub unsafe extern "C" fn tm_gw_start(
         streams: HashMap::new(),
         flows: HashMap::new(),
         out: Vec::new(),
+        status: SETTING_UP,
     });
     let g = Gateway::new(
         base.into(),
@@ -83,6 +93,7 @@ pub unsafe extern "C" fn tm_gw_start(
 pub extern "C" fn tm_relay_open() {
     if let Some(s) = STATE.lock().unwrap().as_mut() {
         s.client = Some(Client::new(s.credentials.clone()));
+        s.status = SETTING_UP;
     }
 }
 
@@ -91,6 +102,7 @@ pub extern "C" fn tm_relay_open() {
 pub extern "C" fn tm_relay_closed() {
     if let Some(s) = STATE.lock().unwrap().as_mut() {
         s.client = None;
+        s.status = SETTING_UP;
         s.streams.clear();
         s.flows.clear();
         for g in s.gateways.values_mut() {
@@ -196,6 +208,7 @@ fn pump(s: &mut State, now: u64) -> Vec<(u32, Vec<u8>)> {
             streams,
             flows,
             out,
+            status,
             ..
         } = s;
         for (&k, g) in gateways.iter_mut() {
@@ -254,9 +267,13 @@ fn pump(s: &mut State, now: u64) -> Vec<(u32, Vec<u8>)> {
             while let Some(e) = c.next_event() {
                 moved = true;
                 match e {
-                    Event::Ready { version } => log(&format!("relay: connected (Wisp v{version})")),
+                    Event::Ready { version } => {
+                        *status = READY | version as u32;
+                        log(&format!("relay: connected (Wisp v{version})"));
+                    }
                     Event::Refused { reason: r } => {
-                        log(&format!("relay: {}", reason::describe(r)));
+                        *status = REFUSED | r as u32;
+                        log(&format!("relay: refused: {}", reason::describe(r)));
                         for g in gateways.values_mut() {
                             g.reset();
                         }
@@ -288,4 +305,26 @@ fn pump(s: &mut State, now: u64) -> Vec<(u32, Vec<u8>)> {
         }
     }
     frames
+}
+
+/// The relay's Wisp session: `SETTING_UP` (0), `READY` | version, or `REFUSED` | close reason.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_relay_status() -> u32 {
+    STATE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map_or(SETTING_UP, |s| s.status)
+}
+
+/// A Wisp close reason in words, copied to `buf` (room for `cap`): its length.
+///
+/// # Safety
+/// `buf` and `cap` are memory of this module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_relay_reason(code: u32, buf: *mut u8, cap: usize) -> usize {
+    let text = reason::describe(code as u8).as_bytes();
+    let n = text.len().min(cap);
+    unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), buf, n) };
+    n
 }

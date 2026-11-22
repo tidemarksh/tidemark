@@ -1,7 +1,14 @@
 // Virtual networks: the switches of this browser that machines plug their network cards into.
 
 import { For, Loading, Show, createMemo, createSignal, useContext } from "solid-js";
-import { type MachineState, type NetworkSummary, type VmSummary, parseSubnet, subnetPlan } from "@tidemarksh/runtime";
+import {
+  type MachineState,
+  type NetworkSummary,
+  type RelayLink,
+  type VmSummary,
+  parseSubnet,
+  subnetPlan,
+} from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
 import { NetworkDialog } from "../components/NetworkDialog.tsx";
@@ -117,6 +124,7 @@ export function NetworkPage() {
               <th>Machine</th>
               <th>State</th>
               <th>Networks</th>
+              <th>Relay</th>
             </tr>
           </thead>
           <tbody>
@@ -125,7 +133,7 @@ export function NetworkPage() {
               keyed={(vm) => vm.config.id}
               fallback={
                 <tr>
-                  <td colspan={3} class="empty">
+                  <td colspan={4} class="empty">
                     No machines yet.
                   </td>
                 </tr>
@@ -140,6 +148,9 @@ export function NetworkPage() {
                     <StateBadge state={stateOf(vm())} />
                   </td>
                   <td>{nicsText(vm().config.nics, app.networks())}</td>
+                  <td>
+                    <RelayLinkText link={app.relayLinks[vm().config.id]} />
+                  </td>
                 </tr>
               )}
             </For>
@@ -161,4 +172,18 @@ export function NetworkPage() {
       </Loading>
     </section>
   );
+}
+
+/** A running machine's connection to the relay, in words ("-": it has none, or it is not running). */
+function RelayLinkText(props: { link: RelayLink | undefined }) {
+  const text = () => {
+    const link = props.link;
+    if (link === undefined) return { text: "-" };
+    if (link.state === "unset") return { text: "No relay set", tone: "warning-text" };
+    if (link.state === "connecting") return { text: "Connecting..." };
+    if (link.state === "connected") return { text: `Connected (Wisp v${link.version})`, tone: "ok-text" };
+    if (link.state === "refused") return { text: `Refused: ${link.reason}`, tone: "error-text" };
+    return { text: "Not connected; trying again", tone: "warning-text" };
+  };
+  return <span class={text().tone}>{text().text}</span>;
 }

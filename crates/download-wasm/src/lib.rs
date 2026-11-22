@@ -99,7 +99,7 @@ impl Job {
                         }
                     }
                     Event::Refused { reason: r } => {
-                        self.fail(format!("the relay: {}", reason::describe(r)))
+                        self.fail(format!("the relay refused: {}", reason::describe(r)))
                     }
                     Event::Data { stream, data } if stream == self.stream => {
                         moved = true;

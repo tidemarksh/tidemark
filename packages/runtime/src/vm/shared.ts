@@ -1,5 +1,7 @@
 // What the threads of one running machine share, and the messages between them and the page.
 
+import type { RelayLink } from "../machine.ts";
+
 /** Indices into the control words (an Int32Array on a SharedArrayBuffer). */
 export const CTL = {
   /** set to 1 by the page: the machine stops */
@@ -132,7 +134,9 @@ export type VmMessage =
   /** from the disk thread: the disk image is flushed and closed */
   | { type: "disk-closed" }
   /** from the network thread, serving a network: its leases changed (to keep) */
-  | { type: "leases"; network: string; leases: Uint8Array };
+  | { type: "leases"; network: string; leases: Uint8Array }
+  /** from the network thread: its connection to the relay changed */
+  | { type: "relay"; link: RelayLink };
 
 /** How a run ended, by the code `tm_end` returns. */
 export const END = [
