@@ -12,6 +12,7 @@ import {
   hashPassword,
 } from "@tidemarksh/runtime";
 
+import { CollapsedIcon, ExpandedIcon } from "../icons.ts";
 import { WASM_URL } from "../wasm.ts";
 
 export const NEW_CLOUD_INIT: CloudInit = {
@@ -30,6 +31,10 @@ export function CloudInitFields(props: {
   onFile: (key: keyof CloudInitCustom, text: string | null) => void;
 }) {
   const [password, setPassword] = createSignal("");
+  // (the files written by hand are folded away, unless some are written)
+  const [ownFiles, setOwnFiles] = createSignal(
+    props.value !== null && Object.values(props.value.custom).some((text) => text !== null),
+  );
   const [hashing, setHashing] = createSignal(false);
   const setNewPassword = async () => {
     setHashing(true);
@@ -53,7 +58,7 @@ export function CloudInitFields(props: {
       </label>
       <Show when={props.value}>
         {(ci) => (
-          <>
+          <div class="nested-fields">
             <label class="field">
               <span>User</span>
               <input
@@ -64,7 +69,7 @@ export function CloudInitFields(props: {
             </label>
             <div class="field">
               <span>Password: {ci().passwordHash === null ? "none" : "set"}</span>
-              <div class="field-row">
+              <div class="control-row">
                 <input
                   type="password"
                   value={password()}
@@ -100,16 +105,29 @@ export function CloudInitFields(props: {
                 }
               />
             </label>
-            <CloudInitFilesEditor
-              value={ci().custom}
-              made={props.made ?? { userData: "", metaData: "" }}
-              onChange={props.onFile}
-            />
-            <span class="hint">
+            <button
+              type="button"
+              class="disclosure"
+              aria-expanded={ownFiles() ? "true" : "false"}
+              onClick={() => setOwnFiles((open) => !open)}
+            >
+              {ownFiles() ? <ExpandedIcon /> : <CollapsedIcon />}
+              Write the cloud-init files yourself
+            </button>
+            <Show when={ownFiles()}>
+              <div class="nested-fields">
+                <CloudInitFilesEditor
+                  value={ci().custom}
+                  made={props.made ?? { userData: "", metaData: "" }}
+                  onChange={props.onFile}
+                />
+              </div>
+            </Show>
+            <p class="hint">
               cloud-init uses these at the machine's first boot only: a change later does not reach a machine that has
               booted.
-            </span>
-          </>
+            </p>
+          </div>
         )}
       </Show>
     </fieldset>

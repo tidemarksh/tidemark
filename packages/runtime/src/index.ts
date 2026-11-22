@@ -7,5 +7,14 @@ export * from "./machine.ts";
 export * from "./network.ts";
 export * from "./store.ts";
 export * from "./tabs.ts";
-export { type RawTarget, createDisk, exportDiskRaw, growDisk, hashPassword, importDisk } from "./vm/images.ts";
+export * from "./download.ts";
+export {
+  type RawTarget,
+  createDisk,
+  diskFromImage,
+  exportDiskRaw,
+  growDisk,
+  hashPassword,
+  importDisk,
+} from "./vm/images.ts";
 export { type MachineFiles, VmMachine, createMachine } from "./vm/machine.ts";

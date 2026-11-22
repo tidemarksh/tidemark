@@ -108,6 +108,24 @@ export function importDisk(
 }
 
 /**
+ * A machine's disk made from a kept cloud image (`kind` "cloud"): the image is read from the store and written anew as
+ * the disk (as `importDisk` does), grown to `growTo`. The kept image stays as it is, for the next machine.
+ */
+export async function diskFromImage(
+  store: VmStore,
+  wasmUrl: string,
+  imageId: string,
+  name: string,
+  growTo: number,
+  onProgress?: (done: number, total: number) => void,
+): Promise<ImageMeta> {
+  const data = await store.readImage(imageId);
+  if (data === undefined) throw new Error("The cloud image is no longer in the storage.");
+  const file = data instanceof File ? data : new File([data], name);
+  return importDisk(store, wasmUrl, file, onProgress, { name, growTo });
+}
+
+/**
  * The SHA-512 crypt hash of a password (what cloud-init is given, `design/cloudimage-ja.md` 3.4), with a random
  * salt. The password itself is not kept.
  */

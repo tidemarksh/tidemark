@@ -785,6 +785,26 @@ fieldset.form {
   min-height: var(--control-height);
 }
 
+/* A field inside a field (the cloud-init user inside its fieldset) is a field, not an option's line: its name above its
+   control, both as wide as the field. */
+.field > label.field {
+  align-items: stretch;
+  flex-wrap: nowrap;
+  min-height: 0;
+}
+
+/* A control with its buttons on one line (a new password, Set, Remove). */
+.control-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.control-row > input {
+  flex: 1;
+  min-width: 0;
+}
+
 /* A field's name, then its control: the same 8px apart whether the field is a label (flex gap) or a fieldset (legend). */
 .field legend,
 .field > span:first-child {
@@ -947,6 +967,195 @@ dialog.window {
 
 .choice-title {
   font-weight: 600;
+}
+
+/* Create VM, first step: how the machine starts, a large card per way. */
+.start-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+button.start-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: var(--space-2);
+  height: auto;
+  padding: var(--space-4);
+  text-align: left;
+  white-space: normal;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+button.start-card:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+
+button.start-card > .hint {
+  line-height: 1.4;
+}
+
+button.start-card > svg {
+  width: 24px;
+  height: 24px;
+  color: var(--accent);
+}
+
+/* Where an ISO or an image comes from: tabs (this device, URL, used before) over the chosen tab's content. */
+.source-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.segmented {
+  display: flex;
+  width: fit-content;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.segmented > button {
+  border: none;
+  border-radius: 0;
+  background: var(--panel);
+}
+
+.segmented > button + button {
+  border-left: 1px solid var(--border);
+}
+
+.segmented > button.selected {
+  background: var(--selected);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.drop-zone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  min-height: 88px;
+  padding: var(--space-3);
+  border: 2px dashed var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-alt);
+}
+
+.drop-zone.dragging {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+
+.drop-zone.chosen {
+  justify-content: space-between;
+  border-style: solid;
+}
+
+.drop-file {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.url-check {
+  color: var(--muted);
+}
+
+.url-check.ok {
+  color: var(--ok);
+}
+
+.url-check.problem {
+  color: var(--danger);
+}
+
+.kept-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+label.kept-item {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  cursor: pointer;
+}
+
+label.kept-item + label.kept-item {
+  border-top: 1px solid var(--border);
+}
+
+label.kept-item.selected {
+  background: var(--selected);
+}
+
+label.kept-item > .hint {
+  grid-column: 2;
+}
+
+.kept-name {
+  overflow-wrap: anywhere;
+}
+
+/* A group of fields under a small heading (the cloud-init user). */
+.field-group {
+  margin-bottom: var(--space-4);
+  padding: var(--space-3) var(--space-4) var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.field-group > h3 {
+  margin: 0 0 var(--space-3);
+  font-size: inherit;
+}
+
+.field-group > button.disclosure {
+  margin-bottom: var(--space-3);
+}
+
+/* A machine's CD/DVD drives: a line per drive (its name, the ISO, eject, remove). */
+.cdroms {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.cdrom-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.cdrom-name {
+  min-width: 56px;
+}
+
+.cdrom-actions {
+  justify-content: flex-start;
+}
+
+/* A footer button that goes back: at the footer's start, away from the others. */
+dialog.window > footer > .footer-start {
+  margin-right: auto;
 }
 
 /* A button that shows or hides a section (Advanced). */

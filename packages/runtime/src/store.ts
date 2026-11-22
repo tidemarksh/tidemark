@@ -11,10 +11,12 @@
 
 import { type VmConfig, VM_CONFIG_VERSION, migrateVmConfig } from "./config.ts";
 import { type StoreDirectory, openOpfsRoot } from "./directory.ts";
+import { fileNameOf } from "./download.ts";
 import { DEFAULT_NETWORK_NAME, type NetworkConfig, NETWORK_CONFIG_VERSION, newNetworkConfig } from "./network.ts";
 
-/** A disk; an ISO; a file to boot a Linux kernel directly with (a kernel or an initial RAM disk). */
-export type ImageKind = "iso" | "disk" | "boot";
+/** An installer's ISO, a machine's disk, a file to boot directly (a kernel, an initrd), or a cloud image kept as it
+ *  was downloaded: the base each new machine's disk is copied from (`design/webui-ja.md`, VM の作成). */
+export type ImageKind = "iso" | "disk" | "boot" | "cloud";
 /** The kinds kept as they are, copied in. */
 export type PlainImageKind = Exclude<ImageKind, "disk">;
 
@@ -85,15 +87,6 @@ async function writeJson(directory: StoreDirectory, name: string, value: unknown
 
 function now(): string {
   return new Date().toISOString();
-}
-
-function fileNameOf(url: string): string {
-  try {
-    const last = new URL(url).pathname.split("/").filter(Boolean).pop();
-    return last === undefined ? url : decodeURIComponent(last);
-  } catch {
-    return url;
-  }
 }
 
 export class VmStore {
@@ -283,7 +276,7 @@ export class VmStore {
   }
 
   /**
-   * Copy an ISO or a boot file into the store, from a file the user picked or from a URL. `onProgress` hears the bytes
+   * Copy an ISO, a boot file or a cloud image into the store, from a file the user picked or from a URL. `onProgress` hears the bytes
    * copied so far and the total when it is known. A URL must allow this page to read it (CORS) until the relay
    * exists. (Disks are imported by `importDisk`, which converts them.)
    */

@@ -2,7 +2,7 @@ import { For, Loading, Show, createMemo, createSignal, useContext } from "solid-
 import type { MachineState, VmSummary } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
-import { CreateVmDialog } from "../components/CreateVmDialog.tsx";
+import { CreateVmDialog, type Start, startForFile } from "../components/CreateVmDialog.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
 import { POWER_OFF_HINT, SHUT_DOWN_HINT, formatBytes, formatDate, openMachineTab } from "../format.ts";
 import { ConsoleIcon, CreateIcon, DeleteIcon, PowerOffIcon, ShutDownIcon, StartIcon, SuspendIcon } from "../icons.ts";
@@ -10,7 +10,9 @@ import { ConsoleIcon, CreateIcon, DeleteIcon, PowerOffIcon, ShutDownIcon, StartI
 export function VmListPage() {
   const app = useContext(AppContext);
   const [selectedId, setSelectedId] = createSignal<string>();
-  const [creating, setCreating] = createSignal(false);
+  /** The create dialog: closed, opened by its button, or opened by a dropped file (an ISO or an image). */
+  const [creating, setCreating] = createSignal<false | { start: Start; file: File } | true>(false);
+  const [dragging, setDragging] = createSignal(false);
   const selected = createMemo(() => app.vms().find((vm) => vm.config.id === selectedId()));
   const stateOf = (vm: VmSummary | undefined): MachineState =>
     vm === undefined ? "stopped" : (app.running[vm.config.id] ?? "stopped");
@@ -24,7 +26,22 @@ export function VmListPage() {
   };
 
   return (
-    <section class="page">
+    <section
+      class={["page", { dragging: dragging() }]}
+      onDragOver={(event) => {
+        if (!event.dataTransfer?.types.includes("Files") || creating() !== false) return;
+        event.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(event) => {
+        const file = event.dataTransfer?.files[0];
+        setDragging(false);
+        if (file === undefined || creating() !== false) return;
+        event.preventDefault();
+        setCreating({ start: startForFile(file), file });
+      }}
+    >
       <Loading
         fallback={
           <>
@@ -98,7 +115,7 @@ export function VmListPage() {
               fallback={
                 <tr>
                   <td colspan={8} class="empty">
-                    No machines yet. Use "Create VM" to make one.
+                    No machines yet. Use "Create VM" to make one, or drop an ISO or a disk image here.
                   </td>
                 </tr>
               }
@@ -132,7 +149,12 @@ export function VmListPage() {
         </table>
       </Loading>
       <Show when={creating()}>
-        <CreateVmDialog onClose={() => setCreating(false)} />
+        {(opened) => (
+          <CreateVmDialog
+            initial={opened() === true ? undefined : (opened() as { start: Start; file: File })}
+            onClose={() => setCreating(false)}
+          />
+        )}
       </Show>
     </section>
   );

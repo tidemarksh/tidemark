@@ -9,8 +9,9 @@ import {
 } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
+import { ImportImageDialog } from "../components/ImportImageDialog.tsx";
 import { GIB, formatBytes, formatDate } from "../format.ts";
-import { DeleteIcon, ExportIcon, GrowIcon, ImportFileIcon, ImportUrlIcon } from "../icons.ts";
+import { DeleteIcon, ExportIcon, GrowIcon, ImportFileIcon } from "../icons.ts";
 import { WASM_URL } from "../wasm.ts";
 
 /** Files dropped on the page become ISOs by their extension and disk images otherwise. */
@@ -38,7 +39,8 @@ export function StoragePage() {
   const isos = createMemo(() => app.images().filter((image) => image.kind === "iso"));
   const disks = createMemo(() => app.images().filter((image) => image.kind === "disk"));
   const bootFiles = createMemo(() => app.images().filter((image) => image.kind === "boot"));
-  const [url, setUrl] = createSignal("");
+  const cloudImages = createMemo(() => app.images().filter((image) => image.kind === "cloud"));
+  const [importing, setImporting] = createSignal<"iso" | "cloud">();
   const [dragging, setDragging] = createSignal(false);
 
   const machineNames = (image: ImageSummary) =>
@@ -63,20 +65,6 @@ export function StoragePage() {
 
   /** A disk a running machine uses is not exported: the copy could be half old, half new. */
   const inUse = (image: ImageSummary) => image.usedBy.some((id) => app.running[id] !== undefined);
-
-  const importUrl = async () => {
-    const address = url().trim();
-    if (address === "") return;
-    setUrl("");
-    await app
-      .runTask(`Import ${address}`, (progress) =>
-        app.store.importImage("iso", { url: address }, (bytes, total) =>
-          progress(total ? bytes / total : undefined, formatBytes(bytes)),
-        ),
-      )
-      .catch(() => {});
-    app.reload();
-  };
 
   const remove = async (image: ImageSummary) => {
     if (!window.confirm(`Delete "${image.name}"?`)) return;
@@ -173,7 +161,13 @@ export function StoragePage() {
           fallback={
             <tr>
               <td colspan={6} class="empty">
-                {kind === "iso" ? "No ISOs yet." : kind === "disk" ? "No disks yet." : "No boot files yet."}
+                {kind === "iso"
+                  ? "No ISOs yet."
+                  : kind === "disk"
+                    ? "No disks yet."
+                    : kind === "cloud"
+                      ? "No cloud images yet. One is kept here when a machine is made from it."
+                      : "No boot files yet."}
               </td>
             </tr>
           }
@@ -256,28 +250,32 @@ export function StoragePage() {
       <div class="header-row">
         <h1>Storage</h1>
       </div>
-      <p class="hint">Drop files here: .iso files become ISOs, anything else a disk image (raw or qcow2).</p>
+      <p class="hint">
+        To make a machine, use Create VM: it imports what it needs. Files dropped here are kept: .iso files as ISOs,
+        anything else as a disk (raw or qcow2).
+      </p>
       <Loading fallback={<p class="muted">Loading...</p>}>
         <div class="header-row">
           <h2>ISO images</h2>
           <div class="toolbar">
-            <input
-              type="url"
-              class="url"
-              placeholder="https://..."
-              title="Until the relay exists, the server must allow this page to read the file (CORS)."
-              value={url()}
-              onInput={(event) => setUrl(event.currentTarget.value)}
-            />
-            <button type="button" disabled={url().trim() === ""} onClick={() => void importUrl()}>
-              <ImportUrlIcon />
-              Import from URL
+            <button type="button" onClick={() => setImporting("iso")}>
+              <ImportFileIcon />
+              Import ISO...
             </button>
-            <span class="separator" />
-            {filePicker("iso", "Import ISO file")}
           </div>
         </div>
         {table(isos, "iso")}
+        <div class="header-row">
+          <h2>Cloud images</h2>
+          <div class="toolbar">
+            <button type="button" onClick={() => setImporting("cloud")}>
+              <ImportFileIcon />
+              Import cloud image...
+            </button>
+          </div>
+        </div>
+        <p class="hint">Kept as they came; each machine made from one gets its own copy as its disk.</p>
+        {table(cloudImages, "cloud")}
         <div class="header-row">
           <h2>Disks</h2>
           <div class="toolbar">{filePicker("disk", "Import disk image")}</div>
@@ -290,6 +288,9 @@ export function StoragePage() {
         <p class="hint">Kernels and initial RAM disks, for machines that boot a Linux kernel directly.</p>
         {table(bootFiles, "boot")}
       </Loading>
+      <Show when={importing()}>
+        {(kind) => <ImportImageDialog kind={kind()} onClose={() => setImporting(undefined)} />}
+      </Show>
     </section>
   );
 }

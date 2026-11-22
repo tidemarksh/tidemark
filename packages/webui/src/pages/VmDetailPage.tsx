@@ -19,6 +19,7 @@ import {
   type DisplayMode,
   type Firmware,
   LIMITS,
+  type ImageSummary,
   type VmConfig,
   type VmSummary,
   validateVmConfig,
@@ -33,10 +34,30 @@ import { KernelBootFields, NEW_KERNEL_BOOT } from "../components/KernelBootField
 import { NicEditor } from "../components/NicEditor.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
 import { formatBytes, formatDate, nicsText, openMachineTab } from "../format.ts";
-import { ConsoleIcon, HardwareIcon, LogIcon, OptionsIcon, SaveIcon, StartIcon, SummaryIcon } from "../icons.ts";
+import {
+  AddIcon,
+  CloudInitIcon,
+  ConsoleIcon,
+  EjectIcon,
+  HardwareIcon,
+  ImportFileIcon,
+  LogIcon,
+  OptionsIcon,
+  RemoveIcon,
+  SaveIcon,
+  StartIcon,
+  SummaryIcon,
+} from "../icons.ts";
+import { ImportImageDialog } from "../components/ImportImageDialog.tsx";
 
-const TABS = ["Summary", "Hardware", "Options", "Log"] as const;
-const TAB_ICONS = { Summary: SummaryIcon, Hardware: HardwareIcon, Options: OptionsIcon, Log: LogIcon } as const;
+const TABS = ["Summary", "Hardware", "Options", "Cloud-Init", "Log"] as const;
+const TAB_ICONS = {
+  Summary: SummaryIcon,
+  Hardware: HardwareIcon,
+  Options: OptionsIcon,
+  "Cloud-Init": CloudInitIcon,
+  Log: LogIcon,
+} as const;
 
 const isStopped = (state: string | undefined) => state === undefined || state === "suspended";
 type Tab = (typeof TABS)[number];
@@ -90,6 +111,9 @@ export function VmDetailPage() {
                 </Match>
                 <Match when={tab() === "Options"}>
                   <Options vm={found()} />
+                </Match>
+                <Match when={tab() === "Cloud-Init"}>
+                  <CloudInit vm={found()} />
                 </Match>
                 <Match when={tab() === "Log"}>
                   <dl class="summary">
@@ -348,6 +372,14 @@ function Hardware(props: { vm: VmSummary }) {
               onRemove={(index) => editor.change((d) => void d.nics.splice(index, 1))}
             />
           </fieldset>
+          <fieldset class="field">
+            <legend>CD/DVD drives</legend>
+            <CdromEditor
+              cdroms={editor.draft.cdroms}
+              isos={app.images().filter((image) => image.kind === "iso")}
+              onChange={(apply) => editor.change((d) => apply(d.cdroms))}
+            />
+          </fieldset>
           <label class="field">
             <span>Display</span>
             <select
@@ -399,17 +431,6 @@ function Options(props: { vm: VmSummary }) {
             onToggle={(on) => editor.change((d) => void (d.kernelBoot = on ? { ...NEW_KERNEL_BOOT } : null))}
             onEdit={(change) => editor.change((d) => void Object.assign(d.kernelBoot!, change))}
           />
-          <CloudInitFields
-            value={editor.draft.cloudInit}
-            made={
-              editor.draft.cloudInit === null
-                ? null
-                : madeCloudInitFiles(editor.draft as VmConfig, editor.draft.cloudInit)
-            }
-            onFile={(key, text) => editor.change((d) => void (d.cloudInit!.custom[key] = text))}
-            onToggle={(on) => editor.change((d) => void (d.cloudInit = on ? structuredClone(NEW_CLOUD_INIT) : null))}
-            onEdit={(change) => editor.change((d) => void Object.assign(d.cloudInit!, change))}
-          />
           <GuestDataFields
             fwCfg={editor.draft.fwCfg}
             smbiosStrings={editor.draft.smbiosStrings}
@@ -428,5 +449,99 @@ function Options(props: { vm: VmSummary }) {
         </fieldset>
       )}
     </SettingsEditor>
+  );
+}
+
+/** The machine's cloud-init seed (`design/cloudimage-ja.md`): its user, or the files written by hand. */
+function CloudInit(props: { vm: VmSummary }) {
+  return (
+    <SettingsEditor vm={props.vm}>
+      {(editor) => (
+        <fieldset class="form" disabled={editor.locked()}>
+          <CloudInitFields
+            value={editor.draft.cloudInit}
+            made={
+              editor.draft.cloudInit === null
+                ? null
+                : madeCloudInitFiles(editor.draft as VmConfig, editor.draft.cloudInit)
+            }
+            onFile={(key, text) => editor.change((d) => void (d.cloudInit!.custom[key] = text))}
+            onToggle={(on) => editor.change((d) => void (d.cloudInit = on ? structuredClone(NEW_CLOUD_INIT) : null))}
+            onEdit={(change) => editor.change((d) => void Object.assign(d.cloudInit!, change))}
+          />
+          <SaveBar editor={editor} />
+        </fieldset>
+      )}
+    </SettingsEditor>
+  );
+}
+
+/**
+ * The machine's CD/DVD drives (on its SATA controller, `design/screen-ja.md` 4.4): each holds an ISO from the storage
+ * or is empty. An ISO is changed while the machine is stopped; one not in the storage yet is imported first.
+ */
+function CdromEditor(props: {
+  cdroms: (string | null)[];
+  isos: ImageSummary[];
+  onChange: (apply: (cdroms: (string | null)[]) => void) => void;
+}) {
+  const [importing, setImporting] = createSignal(false);
+  return (
+    <div class="cdroms">
+      <For each={props.cdroms} keyed={false}>
+        {(iso, index) => (
+          <div class="cdrom-row">
+            <span class="cdrom-name">Drive {index + 1}</span>
+            <select
+              value={iso() ?? ""}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                props.onChange((cdroms) => void (cdroms[index] = value === "" ? null : value));
+              }}
+            >
+              <option value="">Empty</option>
+              <For each={props.isos} keyed={(image) => image.id}>
+                {(image) => <option value={image().id}>{image().name}</option>}
+              </For>
+            </select>
+            <button
+              type="button"
+              disabled={iso() === null}
+              title="Take the ISO out (the drive stays)"
+              onClick={() => props.onChange((cdroms) => void (cdroms[index] = null))}
+            >
+              <EjectIcon />
+              Eject
+            </button>
+            <button
+              type="button"
+              title="Remove the drive"
+              onClick={() => props.onChange((cdroms) => void cdroms.splice(index, 1))}
+            >
+              <RemoveIcon />
+              Remove
+            </button>
+          </div>
+        )}
+      </For>
+      <div class="toolbar cdrom-actions">
+        <button
+          type="button"
+          disabled={props.cdroms.length >= LIMITS.maxCdroms}
+          title={props.cdroms.length >= LIMITS.maxCdroms ? `A machine has at most ${LIMITS.maxCdroms}` : undefined}
+          onClick={() => props.onChange((cdroms) => void cdroms.push(null))}
+        >
+          <AddIcon />
+          Add a drive
+        </button>
+        <button type="button" onClick={() => setImporting(true)}>
+          <ImportFileIcon />
+          Import an ISO...
+        </button>
+      </div>
+      <Show when={importing()}>
+        <ImportImageDialog kind="iso" onClose={() => setImporting(false)} />
+      </Show>
+    </div>
   );
 }

@@ -38,6 +38,13 @@ export { default as ImportUrlIcon } from "@lucide/solid/icons/link";
 export { default as ExportIcon } from "@lucide/solid/icons/download";
 export { default as GrowIcon } from "@lucide/solid/icons/maximize-2";
 export { default as KeepIcon } from "@lucide/solid/icons/shield";
+export { default as EjectIcon } from "@lucide/solid/icons/eject";
+
+// How a machine starts (the first step of Create VM)
+export { default as IsoIcon } from "@lucide/solid/icons/disc-3";
+export { default as CloudImageIcon } from "@lucide/solid/icons/cloud";
+export { default as DiskIcon } from "@lucide/solid/icons/hard-drive";
+export { default as EmptyMachineIcon } from "@lucide/solid/icons/square-dashed";
 
 // Dialogs
 export { default as CancelIcon } from "@lucide/solid/icons/x";
@@ -54,3 +61,4 @@ export { default as NetworkIcon } from "@lucide/solid/icons/network";
 export { default as SummaryIcon } from "@lucide/solid/icons/info";
 export { default as HardwareIcon } from "@lucide/solid/icons/cpu";
 export { default as OptionsIcon } from "@lucide/solid/icons/settings";
+export { default as CloudInitIcon } from "@lucide/solid/icons/cloud-cog";
