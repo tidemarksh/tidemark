@@ -2,15 +2,19 @@
 //! on. One tab per network runs them; frames come from and go to the network's switch.
 //!
 //! - The gateway: the subnet's first address, with a locally administered MAC address made from the network. ARP and
-//!   ping are answered by smoltcp (0BSD), which will also carry the guests' TCP and UDP to the relay.
+//!   ping are answered by smoltcp (0BSD). A network that goes out to the internet has a [`gateway::Gateway`] per
+//!   card, which carries the guests' TCP and UDP to the relay.
 //! - DHCP (written here with smoltcp's DHCP types): the other addresses of the subnet, the same one for the same MAC
 //!   address, for a day; with the subnet, the gateway as router and DNS server, the domain, and the name the guest
 //!   sent remembered.
 //! - DNS (UDP 53): the names of the machines that got an address here, as `<name>` and `<name>.<domain>`, and the
-//!   gateway as `gateway`. Other names do not exist (NXDOMAIN) until the relay carries DNS out.
+//!   gateway as `gateway`. Other names do not exist (NXDOMAIN), unless the network goes out to the internet: then a
+//!   card's gateway (`gateway`, in its machine's tab) takes the questions for them to a resolver first.
 //!
 //! The leases are kept outside too ([`encode_leases`], [`decode_leases`]): the tabs pass them around, so that another
 //! tab taking over the services gives the same addresses.
+
+pub mod gateway;
 
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;

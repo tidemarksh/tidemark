@@ -2,6 +2,7 @@
 
 import { For, Show, createMemo, createSignal, createStore, onSettled, snapshot, untrack, useContext } from "solid-js";
 import {
+  readRelaySettings,
   NETWORK_LIMITS,
   type NetworkConfig,
   newNetworkConfig,
@@ -110,10 +111,18 @@ export function NetworkDialog(props: {
             Tidemark serves the network
             <span class="hint">DHCP, DNS, and a gateway at the subnet's first address. Off: the guests set it up.</span>
           </label>
-          <label class="disabled">
-            <input type="checkbox" checked={draft.internet} disabled />
+          <label>
+            <input
+              type="checkbox"
+              checked={draft.internet}
+              onChange={(event) => setDraft((d) => void (d.internet = event.currentTarget.checked))}
+            />
             Out to the internet through the relay
-            <span class="hint">Not available yet: the relay is not designed.</span>
+            <span class="hint">
+              {readRelaySettings() === null
+                ? "No relay is set yet: set one below the networks on the Network page."
+                : "The guests' connections go out through this browser's relay, which sees where they go."}
+            </span>
           </label>
         </fieldset>
         <label class="field">

@@ -52,6 +52,8 @@ export interface NetworkStart {
   base: number;
   prefix: number;
   services: boolean;
+  /** out to the internet through the relay */
+  internet: boolean;
   /** the leases kept from when a tab last served it */
   leases: Uint8Array;
 }
@@ -71,6 +73,8 @@ export interface Common {
   /** the network cards, in the order the guest sees them, and their networks */
   nics: NicStart[];
   networks: NetworkStart[];
+  /** the relay this browser uses (for networks that go out to the internet), if one is set */
+  relay: { url: string; user: string; password: string } | null;
   ctl: SharedArrayBuffer;
   input: SharedArrayBuffer;
   events: SharedArrayBuffer;

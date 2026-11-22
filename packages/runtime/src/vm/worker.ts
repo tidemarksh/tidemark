@@ -198,6 +198,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
       memory,
       start.nics,
       start.networks,
+      start.relay,
       (line) => post({ type: "log", text: line }),
       (network, leases) => post({ type: "leases", network, leases }),
     );

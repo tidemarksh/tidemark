@@ -21,6 +21,7 @@ use tm_vmm::End;
 use tm_vmm::smp::Smp;
 
 mod image;
+mod internet;
 mod net;
 mod storage;
 

@@ -756,6 +756,7 @@ dependencies = [
  "tm-memory",
  "tm-netstack",
  "tm-platform-pc",
+ "tm-relay-proto",
  "tm-vmm",
 ]
 

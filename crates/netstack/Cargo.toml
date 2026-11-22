@@ -10,8 +10,10 @@ publish.workspace = true
 smoltcp = { version = "0.14", default-features = false, features = [
   "std",
   "medium-ethernet",
+  "medium-ip",
   "proto-ipv4",
   "proto-dhcpv4",
   "socket-udp",
+  "socket-tcp",
   "auto-icmp-echo-reply",
 ] }

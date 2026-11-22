@@ -6,6 +6,7 @@
 
 import { type VmConfig, cloudInitFiles } from "../config.ts";
 import { parseSubnet } from "../network.ts";
+import { readRelaySettings } from "../relay.ts";
 import type { VmStore } from "../store.ts";
 import {
   FakeMachine,
@@ -181,6 +182,7 @@ export class VmMachine implements Machine {
         seed: cloudInitFiles(this.config),
         nics: this.config.nics.map((nic) => ({ mac: nic.mac, network: nic.network })),
         networks: await this.networks(),
+        relay: readRelaySettings(),
         vars: boot === null ? { path: this.store.vmFilePath(this.config.id, UEFI_VARS) } : null,
         screen: this.config.display === "screen",
         ctl: new SharedArrayBuffer(CTL.WORDS * 4),
@@ -204,7 +206,14 @@ export class VmMachine implements Machine {
         const subnet = parseSubnet(config.subnet);
         if (subnet === undefined) throw new Error(`the network "${config.name}" has no valid subnet`);
         const leases = await this.store.readNetworkLeases(id);
-        return { id, base: subnet.base, prefix: subnet.prefix, services: config.services, leases };
+        return {
+          id,
+          base: subnet.base,
+          prefix: subnet.prefix,
+          services: config.services,
+          internet: config.internet,
+          leases,
+        };
       }),
     );
   }
@@ -259,6 +268,7 @@ export class VmMachine implements Machine {
       seed: first.seed,
       nics: first.nics,
       networks: first.networks,
+      relay: first.relay,
       vars: first.vars,
       ctl: first.ctl,
       input: first.input,

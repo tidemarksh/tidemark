@@ -4,6 +4,10 @@
 // broadcasts and multicasts). One tab per network serves it (DHCP, DNS, the gateway, in the module's netstack),
 // chosen with a Web Lock; the leases it lends are passed around, so that the next tab to serve gives the same
 // addresses. The serving tab's page also keeps them in the store, for when no tab serves the network.
+//
+// A card on a network that goes out to the internet gets a gateway in this tab (in the module): the guest's
+// connections to outside addresses end there and go over one WebSocket to the relay (Wisp), which this thread opens,
+// and reopens when it closes.
 
 import type { NetworkStart, NicStart } from "./shared.ts";
 
@@ -27,6 +31,31 @@ interface NetExports {
   tm_services_poll(net: number, now: number): void;
   tm_services_take(net: number, buf: number, cap: number): number;
   tm_services_leases(net: number, buf: number, cap: number): number;
+  tm_gw_start(
+    k: number,
+    base: number,
+    prefix: number,
+    gateway: number,
+    mac: number,
+    user: number,
+    userLen: number,
+    password: number,
+    passwordLen: number,
+    now: number,
+  ): void;
+  tm_gw_frame(k: number, ptr: number, len: number, now: number): number;
+  tm_gw_pump(now: number): void;
+  tm_relay_open(): void;
+  tm_relay_closed(): void;
+  tm_relay_message(ptr: number, len: number, now: number): void;
+  tm_relay_take(buf: number, cap: number): number;
+}
+
+/** The relay this browser uses. */
+interface Relay {
+  url: string;
+  user: string;
+  password: string;
 }
 
 /** What goes on a network's channel. */
@@ -39,6 +68,12 @@ type NetMessage =
   | { hello: true };
 
 const FRAME_ROOM = 2048;
+/** The largest message to the relay: a DATA packet of the largest payload the Wisp client makes, and its header. */
+const RELAY_ROOM = 64 << 10;
+/** How often the gateways' TCP timers are let run. */
+const GATEWAY_TICK_MS = 20;
+/** Waits before reconnecting to the relay: doubled after each failure, up to the last. */
+const RECONNECT_MS = [1000, 2000, 4000, 8000, 16000, 30000];
 const LEASES_ROOM = 64 << 10;
 /** How often the serving tab lets the services do what is due, and says its leases again. */
 const SERVICES_TICK_MS = 1000;
@@ -54,11 +89,15 @@ function takes(mac: Uint8Array, frame: Uint8Array): boolean {
   return true;
 }
 
+/** Sends what waits for the relay (set once the relay's connection exists). */
+let relayFlush: () => void = () => {};
+
 export async function runNetwork(
   x: NetExports,
   memory: WebAssembly.Memory,
   nics: NicStart[],
   networks: NetworkStart[],
+  relay: Relay | null,
   log: (text: string) => void,
   keep: (network: string, leases: Uint8Array) => void,
 ): Promise<never> {
@@ -150,6 +189,89 @@ export async function runNetwork(
   }
   log(`network: ${cards.length} card(s) on ${nets.map((net) => net.id.slice(0, 8)).join(", ")}`);
 
+  // The internet: a gateway for each card on a network that goes out, and the relay's connection.
+  const outward = cards.filter((card) => netOf(card.network).internet);
+  const gateways = new Set<number>();
+  if (outward.length > 0 && relay === null) {
+    log("internet: no relay is set (Network page), so the guests cannot reach the internet");
+  } else if (outward.length > 0 && relay !== null) {
+    const text = new TextEncoder();
+    const user = text.encode(relay.user);
+    const password = text.encode(relay.password);
+    const strings = x.tm_alloc(user.length + password.length + 1) >>> 0;
+    bytes(strings, user.length).set(user);
+    bytes(strings + user.length, password.length).set(password);
+    for (const card of outward) {
+      const net = netOf(card.network);
+      const id = text.encode(net.id);
+      bytes(frameBuf, id.length).set(id);
+      x.tm_gateway_mac(frameBuf, id.length, leasesBuf);
+      bytes(leasesBuf + 6, 6).set(card.mac);
+      x.tm_gw_start(
+        card.k,
+        net.base,
+        net.prefix,
+        leasesBuf,
+        leasesBuf + 6,
+        strings,
+        user.length,
+        strings + user.length,
+        password.length,
+        Date.now(),
+      );
+      gateways.add(card.k);
+    }
+    const relayBuf = x.tm_alloc(RELAY_ROOM) >>> 0;
+    // (a larger message from another relay: a larger buffer, kept for the next one)
+    let inBuf = relayBuf;
+    let inRoom = RELAY_ROOM;
+    let socket: WebSocket | undefined;
+    let failures = 0;
+    const flush = () => {
+      if (socket?.readyState !== WebSocket.OPEN) return;
+      for (;;) {
+        const n = x.tm_relay_take(relayBuf, RELAY_ROOM);
+        if (n < 0) break;
+        if (n > 0) socket.send(bytes(relayBuf, n).slice());
+      }
+    };
+    const connect = () => {
+      const ws = new WebSocket(relay.url, ["wisp-v2"]);
+      ws.binaryType = "arraybuffer";
+      socket = ws;
+      ws.onopen = () => {
+        failures = 0;
+        x.tm_relay_open();
+        x.tm_gw_pump(Date.now());
+        flush();
+      };
+      ws.onmessage = (event: MessageEvent<ArrayBuffer>) => {
+        const data = new Uint8Array(event.data);
+        if (data.length > inRoom) {
+          inRoom = data.length;
+          inBuf = x.tm_alloc(inRoom) >>> 0;
+        }
+        bytes(inBuf, data.length).set(data);
+        x.tm_relay_message(inBuf, data.length, Date.now());
+        flush();
+      };
+      ws.onclose = () => {
+        x.tm_relay_closed();
+        const wait = RECONNECT_MS[Math.min(failures, RECONNECT_MS.length - 1)];
+        if (failures === 0) log(`internet: the relay's connection closed; trying again in ${wait / 1000} s`);
+        failures++;
+        setTimeout(connect, wait);
+      };
+    };
+    connect();
+    log(`internet: ${outward.length} card(s) go out through the relay at ${relay.url}`);
+    setInterval(() => {
+      x.tm_gw_pump(Date.now());
+      flush();
+    }, GATEWAY_TICK_MS);
+    relayFlush = flush;
+  }
+
   // What the cards send: to the network, to this tab's other cards on it, and to the services if this tab serves it.
   type WaitAsync = (
     array: Int32Array,
@@ -166,6 +288,11 @@ export async function runNetwork(
         const n = x.tm_net_take(card.k, frameBuf, FRAME_ROOM);
         if (n < 0) break;
         if (n === 0) continue;
+        // (what goes out to the internet is the card's gateway's, not the network's)
+        if (gateways.has(card.k) && x.tm_gw_frame(card.k, frameBuf, n, Date.now()) === 1) {
+          relayFlush();
+          continue;
+        }
         const frame = bytes(frameBuf, n).slice();
         const net = netOf(card.network);
         net.channel.postMessage({ frame: frame.buffer } satisfies NetMessage);

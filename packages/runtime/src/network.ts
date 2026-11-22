@@ -1,6 +1,6 @@
 // Virtual networks: switches the user creates in this browser. Machines plug their network cards into them; machines
 // on one network reach each other, in any tab. Tidemark can serve the network (DHCP, DNS and a gateway at the first
-// address of the subnet) and, once the relay exists, carry it out to the internet.
+// address of the subnet) and carry it out to the internet through the relay.
 
 /** Version of the saved shape. Bump it when the shape changes, and migrate old saves when reading them. */
 export const NETWORK_CONFIG_VERSION = 1;
@@ -13,7 +13,8 @@ export interface NetworkConfig {
   subnet: string;
   /** Tidemark answers DHCP and DNS and is the gateway. Off: the guests configure the network themselves. */
   services: boolean;
-  /** Out to the internet through the relay. Not available until the relay exists. */
+  /** Out to the internet through the relay (the guests' TCP and UDP; DNS for outside names). Needs the services: the
+   *  guests find the gateway and the DNS server by DHCP. */
   internet: boolean;
   notes: string;
 }
@@ -140,6 +141,8 @@ export function validateNetworkConfig(
     }
   }
 
-  if (config.internet) errors.push("Internet access needs the relay, which is not available yet.");
+  if (config.internet && !config.services) {
+    errors.push("Out to the internet needs Tidemark's services: the guests find the gateway and DNS by DHCP.");
+  }
   return { errors, warnings };
 }

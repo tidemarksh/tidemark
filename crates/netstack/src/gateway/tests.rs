@@ -1,0 +1,241 @@
+//! The gateway against a guest that is a second smoltcp stack (on IP; the Ethernet header is added and taken off here).
+
+use super::*;
+use smoltcp::socket::tcp as guest_tcp;
+use smoltcp::wire::IpEndpoint;
+
+const GW_MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
+const GUEST_MAC: [u8; 6] = [0x52, 0x54, 0, 0, 0, 5];
+const GUEST: Ipv4Addr = Ipv4Addr::new(10, 0, 1, 5);
+const SITE: Ipv4Addr = Ipv4Addr::new(93, 184, 216, 34);
+
+struct Guest {
+    iface: Interface,
+    sockets: SocketSet<'static>,
+    queues: Queues,
+}
+
+impl Guest {
+    fn new() -> Guest {
+        let mut queues = Queues::default();
+        let mut iface = Interface::new(IfaceConfig::new(HardwareAddress::Ip), &mut queues, now(0));
+        iface.update_ip_addrs(|a| {
+            let _ = a.push(IpCidr::Ipv4(Ipv4Cidr::new(GUEST, 24)));
+        });
+        let _ = iface
+            .routes_mut()
+            .add_default_ipv4_route(Ipv4Addr::new(10, 0, 1, 1));
+        Guest {
+            iface,
+            sockets: SocketSet::new(Vec::new()),
+            queues,
+        }
+    }
+}
+
+/// Run both sides until nothing moves; the gateway's actions.
+fn run(g: &mut Gateway, guest: &mut Guest, t: u64) -> Vec<Action> {
+    let mut actions = Vec::new();
+    for _ in 0..50 {
+        guest
+            .iface
+            .poll(now(t), &mut guest.queues, &mut guest.sockets);
+        let mut moved = false;
+        while let Some(packet) = guest.queues.tx.pop_front() {
+            let frame = g.ethernet_to_gateway(&packet);
+            assert!(
+                g.take_frame(&frame, t),
+                "the gateway takes what goes outside"
+            );
+            moved = true;
+        }
+        g.poll(t, |_| usize::MAX);
+        while let Some(frame) = g.next_frame() {
+            let eth = EthernetFrame::new_checked(&frame[..]).unwrap();
+            assert_eq!(eth.dst_addr(), EthernetAddress(GUEST_MAC));
+            guest.queues.rx.push_back(eth.payload().to_vec());
+            moved = true;
+        }
+        actions.extend(std::iter::from_fn(|| g.next_action()));
+        if !moved {
+            break;
+        }
+    }
+    actions
+}
+
+impl Gateway {
+    /// (for the tests: a packet from the guest, as its card frames it)
+    fn ethernet_to_gateway(&self, packet: &[u8]) -> Vec<u8> {
+        let repr = EthernetRepr {
+            src_addr: EthernetAddress(self.guest_mac),
+            dst_addr: EthernetAddress(self.gateway_mac),
+            ethertype: EthernetProtocol::Ipv4,
+        };
+        let mut frame = vec![0u8; repr.buffer_len() + packet.len()];
+        let mut eth = EthernetFrame::new_unchecked(&mut frame);
+        repr.emit(&mut eth);
+        eth.payload_mut().copy_from_slice(packet);
+        frame
+    }
+}
+
+#[test]
+fn a_guest_connection_becomes_a_stream() {
+    let mut g = Gateway::new(Ipv4Addr::new(10, 0, 1, 0), 24, GW_MAC, GUEST_MAC, 0);
+    let mut guest = Guest::new();
+    let socket = guest_tcp::Socket::new(
+        guest_tcp::SocketBuffer::new(vec![0; 65536]),
+        guest_tcp::SocketBuffer::new(vec![0; 65536]),
+    );
+    let h = guest.sockets.add(socket);
+    let cx = guest.iface.context();
+    guest
+        .sockets
+        .get_mut::<guest_tcp::Socket>(h)
+        .connect(cx, IpEndpoint::new(SITE.into(), 80), 49152)
+        .unwrap();
+    let actions = run(&mut g, &mut guest, 1);
+    assert_eq!(
+        actions,
+        [Action::Open {
+            id: 1,
+            kind: Kind::Tcp,
+            host: SITE,
+            port: 80
+        }]
+    );
+    assert_eq!(
+        guest.sockets.get::<guest_tcp::Socket>(h).state(),
+        guest_tcp::State::Established
+    );
+    // the guest's request goes to the stream
+    guest
+        .sockets
+        .get_mut::<guest_tcp::Socket>(h)
+        .send_slice(b"GET / HTTP/1.1\r\n\r\n")
+        .unwrap();
+    let actions = run(&mut g, &mut guest, 2);
+    assert_eq!(
+        actions,
+        [Action::Send {
+            id: 1,
+            data: b"GET / HTTP/1.1\r\n\r\n".to_vec()
+        }]
+    );
+    // the answer, larger than a segment, then the destination's end: the guest reads it all, then sees the end
+    let answer: Vec<u8> = (0..100_000u32).map(|k| k as u8).collect();
+    g.data(1, &answer, 3);
+    g.closed(1, true);
+    let mut got = Vec::new();
+    for t in 3..40 {
+        run(&mut g, &mut guest, t);
+        let s = guest.sockets.get_mut::<guest_tcp::Socket>(h);
+        while s.can_recv() {
+            s.recv(|b| {
+                got.extend_from_slice(b);
+                (b.len(), ())
+            })
+            .unwrap();
+        }
+    }
+    assert_eq!(got, answer);
+    assert!(
+        !guest.sockets.get::<guest_tcp::Socket>(h).may_recv(),
+        "the guest saw the end (FIN)"
+    );
+}
+
+#[test]
+fn a_failed_stream_resets_the_connection() {
+    let mut g = Gateway::new(Ipv4Addr::new(10, 0, 1, 0), 24, GW_MAC, GUEST_MAC, 0);
+    let mut guest = Guest::new();
+    let h = guest.sockets.add(guest_tcp::Socket::new(
+        guest_tcp::SocketBuffer::new(vec![0; 4096]),
+        guest_tcp::SocketBuffer::new(vec![0; 4096]),
+    ));
+    let cx = guest.iface.context();
+    guest
+        .sockets
+        .get_mut::<guest_tcp::Socket>(h)
+        .connect(cx, IpEndpoint::new(SITE.into(), 22), 49153)
+        .unwrap();
+    run(&mut g, &mut guest, 1);
+    g.closed(1, false);
+    run(&mut g, &mut guest, 2);
+    assert_eq!(
+        guest.sockets.get::<guest_tcp::Socket>(h).state(),
+        guest_tcp::State::Closed,
+        "a reset"
+    );
+}
+
+/// DNS: outside names to the resolver, answered as by the gateway; the network's own names are not taken.
+#[test]
+fn dns_and_udp() {
+    let mut g = Gateway::new(Ipv4Addr::new(10, 0, 1, 0), 24, GW_MAC, GUEST_MAC, 0);
+    let query = |name: &str| {
+        let mut q = vec![0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        for label in name.split('.') {
+            q.push(label.len() as u8);
+            q.extend_from_slice(label.as_bytes());
+        }
+        q.extend_from_slice(&[0, 0, 1, 0, 1]);
+        q
+    };
+    let to_gateway = |g: &Gateway, data: &[u8]| {
+        g.ethernet_to_gateway(&udp_packet(
+            (GUEST, 40000),
+            (Ipv4Addr::new(10, 0, 1, 1), 53),
+            data,
+        ))
+    };
+    assert!(!g.take_frame(&to_gateway(&g, &query("box")), 1));
+    assert!(!g.take_frame(&to_gateway(&g, &query("box.tidemark.internal")), 1));
+    let q = query("deb.debian.org");
+    assert!(g.take_frame(&to_gateway(&g, &q), 1));
+    assert_eq!(
+        std::iter::from_fn(|| g.next_action()).collect::<Vec<_>>(),
+        [
+            Action::Open {
+                id: 1,
+                kind: Kind::Udp,
+                host: RESOLVER,
+                port: 53
+            },
+            Action::Send { id: 1, data: q }
+        ]
+    );
+    g.data(1, b"the answer", 2);
+    let frame = g.next_frame().unwrap();
+    let eth = EthernetFrame::new_checked(&frame[..]).unwrap();
+    let ip = Ipv4Packet::new_checked(eth.payload()).unwrap();
+    let udp = UdpPacket::new_checked(ip.payload()).unwrap();
+    assert_eq!(
+        (ip.src_addr(), udp.src_port(), ip.dst_addr(), udp.dst_port()),
+        (Ipv4Addr::new(10, 0, 1, 1), 53, GUEST, 40000)
+    );
+    assert!(udp.verify_checksum(&ip.src_addr().into(), &ip.dst_addr().into()));
+    assert_eq!(udp.payload(), b"the answer");
+    // other UDP goes to its destination; nothing to the network's own addresses
+    let ntp = g.ethernet_to_gateway(&udp_packet(
+        (GUEST, 123),
+        (Ipv4Addr::new(162, 159, 200, 1), 123),
+        b"ntp",
+    ));
+    assert!(g.take_frame(&ntp, 3));
+    assert!(matches!(
+        g.next_action(),
+        Some(Action::Open {
+            kind: Kind::Udp,
+            port: 123,
+            ..
+        })
+    ));
+    let neighbour = g.ethernet_to_gateway(&udp_packet(
+        (GUEST, 9),
+        (Ipv4Addr::new(10, 0, 1, 7), 9),
+        b"x",
+    ));
+    assert!(!g.take_frame(&neighbour, 3));
+}

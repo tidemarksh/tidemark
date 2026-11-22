@@ -33,6 +33,8 @@ describe("validateNetworkConfig", () => {
     expect(validateNetworkConfig({ ...config, subnet: "10.0.0.0/31" }, []).errors).toHaveLength(1);
     expect(validateNetworkConfig({ ...config, subnet: "8.8.8.0/24" }, []).warnings).toHaveLength(1);
     expect(validateNetworkConfig(config, [{ name: "Wide", subnet: "10.0.0.0/16" }]).warnings).toHaveLength(1);
-    expect(validateNetworkConfig({ ...config, internet: true }, []).errors).toHaveLength(1);
+    // out to the internet needs the services (DHCP gives the gateway and DNS)
+    expect(validateNetworkConfig({ ...config, internet: true }, []).errors).toHaveLength(0);
+    expect(validateNetworkConfig({ ...config, internet: true, services: false }, []).errors).toHaveLength(1);
   });
 });
