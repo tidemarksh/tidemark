@@ -15,7 +15,7 @@ use rustc_apfloat::{Float, FloatConvert, Round};
 /// The routines of this module take it as an argument: where it lives is the backend's choice. A backend that keeps
 /// the XMM registers elsewhere (wasm locals, for instance) fills `xmm` and `mxcsr` before the state instructions
 /// (FXSAVE, FXRSTOR, ...) and reads them back afterwards; the x87 instructions proper touch only the x87 fields.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Fpu {
     pub x87_cw: u16,
     /// status word without TOP (TOP is `x87_top`)

@@ -1,5 +1,6 @@
 //! 16550A serial port.
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Uart {
     ier: u8,
     lcr: u8,
@@ -10,10 +11,17 @@ pub struct Uart {
     fcr: u8,
     rx: std::collections::VecDeque<u8>,
     thre_pending: bool,
+    #[serde(skip)]
     pub out: Vec<u8>,
 }
 
 impl Uart {
+    /// Take a saved state (Suspend), keeping what waits to go to the console.
+    pub fn restore(&mut self, mut saved: Uart) {
+        saved.out = std::mem::take(&mut self.out);
+        *self = saved;
+    }
+
     pub fn new() -> Uart {
         Uart {
             ier: 0,

@@ -26,15 +26,28 @@ const WAITING: usize = 64;
 /// The largest frame carried (an Ethernet frame with a VLAN tag, without its checksum).
 pub const MAX_FRAME: usize = 1518;
 
+/// (a restored card's wake function, until the machine gives it its own)
+pub(crate) fn no_wake() -> Arc<dyn Fn() + Send + Sync> {
+    Arc::new(|| {})
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct VirtioNet {
     t: Transport,
     mac: [u8; 6],
     outbox: VecDeque<Vec<u8>>,
     waiting: VecDeque<Vec<u8>>,
+    #[serde(skip, default = "crate::virtio::net::no_wake")]
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl VirtioNet {
+    /// Take a saved state (Suspend), keeping this card's wake function.
+    pub fn restore(&mut self, mut saved: VirtioNet) {
+        saved.wake = self.wake.clone();
+        *self = saved;
+    }
+
     /// A card with address `mac`, its BAR at `bar` until the guest moves it; `wake` is called when the guest has sent
     /// frames.
     pub fn new(mac: [u8; 6], bar: u64, wake: Arc<dyn Fn() + Send + Sync>) -> VirtioNet {

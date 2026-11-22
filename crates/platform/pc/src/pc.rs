@@ -9,6 +9,9 @@
 
 use std::sync::Arc;
 
+mod state;
+pub use state::{STATE_FORMAT, SavedState};
+
 use crate::acpi;
 use crate::apic::{IOAPIC_BASE, Ioapic, LAPIC_BASE, Lapics};
 use crate::cpuid::{self, TSC_HZ};
@@ -188,6 +191,8 @@ pub struct Pc {
     pub power: Option<PowerRequest>,
     /// ports the guest touched that the machine does not have
     pub unknown_ports: Vec<u16>,
+    /// the machine's state was saved (Suspend): nothing from outside changes it any more (input, frames, timers)
+    pub frozen: bool,
 }
 
 /// Guest memory for fw_cfg's DMA.
@@ -276,6 +281,7 @@ impl Pc {
             boot_host_ns,
             power: None,
             unknown_ports: Vec::new(),
+            frozen: false,
         };
         match firmware {
             Some(f) => {
@@ -398,6 +404,9 @@ impl Pc {
 
     /// Timers, console input, console output. Returns the guest time (ns) at which a timer next needs attention.
     pub fn poll(&mut self) -> Option<u64> {
+        if self.frozen {
+            return None;
+        }
         self.tick();
         let mut buf = [0u8; 256];
         let n = self.host.console_in(&mut buf);
@@ -460,6 +469,9 @@ impl Pc {
 
     /// The ACPI power button was pressed.
     pub fn power_button(&mut self) {
+        if self.frozen {
+            return;
+        }
         self.pm.power_button();
         self.update_irqs();
     }
@@ -513,6 +525,9 @@ impl Pc {
     /// A key from the user: its scan code set 1 bytes for the PS/2 keyboard.
     /// False: the guest has not read the last key yet (offer this one again later).
     pub fn key(&mut self, bytes: &[u8]) -> bool {
+        if self.frozen {
+            return false;
+        }
         let taken = self.kbc.key(bytes);
         self.update_irqs();
         taken
@@ -520,6 +535,9 @@ impl Pc {
 
     /// Motion of the user's captured pointer: the PS/2 mouse.
     pub fn mouse(&mut self, dx: i32, dy: i32, buttons: u32) {
+        if self.frozen {
+            return;
+        }
         self.kbc.mouse_move(dx, dy, buttons);
         self.update_irqs();
     }
@@ -527,6 +545,9 @@ impl Pc {
     /// The user's pointer at (x, y) in the screen's pixels, with these buttons: to the tablet, if the guest uses it.
     /// (While it does not, the page captures the pointer and sends its motion to the PS/2 mouse: [`Pc::mouse`].)
     pub fn pointer(&mut self, x: i32, y: i32, buttons: u32) {
+        if self.frozen {
+            return;
+        }
         let (w, h) = self
             .screen()
             .map_or((1024, 768), |(m, _)| (m.width, m.height));
@@ -547,6 +568,9 @@ impl Pc {
 
     /// The wheel turned `steps` (positive: toward the user, as the page's wheel events count).
     pub fn wheel(&mut self, steps: i32) {
+        if self.frozen {
+            return;
+        }
         let Pc {
             tablet, mem, lapic, ..
         } = self;
@@ -557,6 +581,9 @@ impl Pc {
 
     /// The screen size the guest is told the screen prefers (it takes it when it next sets a mode).
     pub fn prefer_screen(&mut self, width: u32, height: u32) {
+        if self.frozen {
+            return;
+        }
         if let Some(v) = self.vga.as_mut() {
             v.set_preferred(width, height);
         }
@@ -602,6 +629,9 @@ impl Pc {
 
     /// A frame from the network for card `k`.
     pub fn nic_receive(&mut self, k: usize, frame: &[u8]) {
+        if self.frozen {
+            return;
+        }
         let Pc {
             nics, mem, lapic, ..
         } = self;

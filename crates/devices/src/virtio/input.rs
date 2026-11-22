@@ -35,6 +35,7 @@ const CFG_PROP_BITS: u8 = 0x10;
 const CFG_EV_BITS: u8 = 0x11;
 const CFG_ABS_INFO: u8 = 0x12;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct VirtioTablet {
     t: Transport,
     select: u8,

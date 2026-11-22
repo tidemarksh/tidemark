@@ -8,6 +8,7 @@ pub const IOAPIC_BASE: u64 = 0xfec0_0000;
 // ------------------------------------------------------------------------------------------------------------
 // local APIC (xAPIC)
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Lapic {
     pub id: u32,
     pub base_msr: u64,
@@ -295,6 +296,7 @@ impl Lapic {
 // ------------------------------------------------------------------------------------------------------------
 // The LAPICs of all vCPUs: the running vCPU's is `cur`; interrupts are routed by destination
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Lapics {
     pub v: Vec<Lapic>,
     /// the vCPU whose instructions run now (its LAPIC is the one at LAPIC_BASE, in CR8 and the APIC MSRs)
@@ -402,6 +404,7 @@ impl Lapics {
 // ------------------------------------------------------------------------------------------------------------
 // I/O APIC
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ioapic {
     sel: u32,
     id: u32,

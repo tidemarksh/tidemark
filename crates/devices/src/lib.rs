@@ -133,3 +133,58 @@ impl Signal {
         std::mem::take(&mut *raised)
     }
 }
+
+/// Helpers for saving the machine's state (serde): byte arrays longer than serde's derives take, as byte strings.
+pub mod state {
+    pub mod bytes {
+        use serde::{Deserializer, Serializer};
+
+        pub fn serialize<S: Serializer, const N: usize>(
+            v: &[u8; N],
+            s: S,
+        ) -> Result<S::Ok, S::Error> {
+            s.serialize_bytes(v)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>, const N: usize>(
+            d: D,
+        ) -> Result<[u8; N], D::Error> {
+            let v: Vec<u8> = serde_bytes_compat::deserialize(d)?;
+            v.try_into().map_err(|v: Vec<u8>| {
+                serde::de::Error::invalid_length(v.len(), &"the array's length")
+            })
+        }
+
+        /// (a byte string, or a sequence of bytes from a format that has no byte strings)
+        mod serde_bytes_compat {
+            use serde::Deserializer;
+            use serde::de::{SeqAccess, Visitor};
+            use std::fmt;
+
+            struct Bytes;
+            impl<'de> Visitor<'de> for Bytes {
+                type Value = Vec<u8>;
+                fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                    write!(f, "bytes")
+                }
+                fn visit_bytes<E>(self, v: &[u8]) -> Result<Vec<u8>, E> {
+                    Ok(v.to_vec())
+                }
+                fn visit_byte_buf<E>(self, v: Vec<u8>) -> Result<Vec<u8>, E> {
+                    Ok(v)
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<u8>, A::Error> {
+                    let mut out = Vec::new();
+                    while let Some(b) = seq.next_element::<u8>()? {
+                        out.push(b);
+                    }
+                    Ok(out)
+                }
+            }
+
+            pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+                d.deserialize_bytes(Bytes)
+            }
+        }
+    }
+}

@@ -21,11 +21,12 @@ const CFG_AUX_OFF: u8 = 1 << 5;
 const ACK: u8 = 0xfa;
 
 /// What a write to the controller asks of the machine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KbcRequest {
     Reset,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Kbc {
     config: u8,
     status_cmd: bool,

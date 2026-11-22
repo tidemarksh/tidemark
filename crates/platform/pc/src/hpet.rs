@@ -31,7 +31,7 @@ fn ns_of(ticks: u64) -> u64 {
     (ticks as u128 * PERIOD_FS as u128 / 1_000_000) as u64
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default)]
 struct Timer {
     config: u64,
     comparator: u64,
@@ -51,6 +51,7 @@ impl Timer {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Hpet {
     config: u64,
     /// level-triggered timers whose interrupt is active (write 1 to clear)
@@ -70,7 +71,7 @@ impl Default for Hpet {
 }
 
 /// An interrupt line a timer drives: the I/O APIC pin (and the ISA line, for the legacy route), its level.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Line {
     pub pin: usize,
     pub high: bool,

@@ -1,5 +1,6 @@
 //! CMOS RTC (date and time only).
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Rtc {
     index: u8,
     status_b: u8,

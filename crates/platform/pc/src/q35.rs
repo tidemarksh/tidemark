@@ -27,8 +27,11 @@ pub const PM_SIZE: u16 = 0x80;
 pub const SLP_TYP_S5: u32 = 7;
 
 /// A 256-byte PCI configuration space whose writable bits are given by a mask.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct ConfigSpace {
+    #[serde(with = "tm_devices::state::bytes")]
     bytes: [u8; 256],
+    #[serde(with = "tm_devices::state::bytes")]
     writable: [u8; 256],
 }
 
@@ -87,6 +90,7 @@ fn header(device: u16, class: u32, header_type: u8) -> ConfigSpace {
 }
 
 /// The memory controller hub, 00:00.0.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Mch {
     pub cfg: ConfigSpace,
 }
@@ -138,6 +142,7 @@ impl Mch {
 }
 
 /// The LPC bridge, 00:1f.0.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Lpc {
     pub cfg: ConfigSpace,
 }
@@ -191,12 +196,13 @@ const SCI_EN: u32 = 1 << 0;
 const SLP_EN: u32 = 1 << 13;
 
 /// What a write to the power management block asks of the machine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PmRequest {
     PowerOff,
 }
 
 /// The ICH9 power management block (at PMBASE).
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Pm {
     pub sts: u16,
     pub en: u16,

@@ -28,7 +28,7 @@ const MAX_BPP: u16 = 32;
 pub const MMIO_SIZE: u64 = 0x1000;
 
 /// What is on the screen: a mode the guest set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mode {
     pub width: u32,
     pub height: u32,
@@ -39,11 +39,14 @@ pub struct Mode {
     pub offset: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct StdVga {
+    #[serde(with = "crate::state::bytes")]
     cfg: [u8; 256],
     vram: u64,
     regs: [u16; 16],
     index: u16,
+    #[serde(with = "crate::state::bytes")]
     edid: [u8; 128],
     /// where BAR0 decodes now (none: memory decoding off)
     placed: Option<u64>,
@@ -58,6 +61,13 @@ fn put32(b: &mut [u8], o: usize, v: u32) {
 }
 
 impl StdVga {
+    /// Take a saved state (Suspend). The frame buffer is placed again where the guest put it (the machine maps it at
+    /// its next look).
+    pub fn restore(&mut self, mut saved: StdVga) {
+        saved.told = None;
+        *self = saved;
+    }
+
     /// A card with `vram` bytes of frame buffer (a power of two), its BARs at `fb` and `mmio` until the guest moves
     /// them, telling the guest (in its EDID) that the screen prefers `width` x `height`.
     pub fn new(vram: u64, fb: u64, mmio: u64, width: u32, height: u32) -> StdVga {

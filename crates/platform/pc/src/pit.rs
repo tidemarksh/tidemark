@@ -15,7 +15,7 @@ fn ns_of(ticks: u64) -> u64 {
     (ticks as u128 * 1_000_000_000 / PIT_HZ as u128) as u64
 }
 
-#[derive(Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
 struct Channel {
     mode: u8,
     /// 1: LSB only, 2: MSB only, 3: LSB then MSB
@@ -207,6 +207,7 @@ impl Channel {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Pit {
     ch: [Channel; 3],
     /// port 0x61 bit 1: the speaker's data

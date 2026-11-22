@@ -8,7 +8,7 @@
 use crate::x87::Fpu;
 
 /// A segment register: the selector and the cached descriptor.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub selector: u16,
     /// Descriptor bytes 5 and 6: type, S, DPL, P in the low byte; AVL, L, D/B, G in bits 12..16.
@@ -18,7 +18,7 @@ pub struct Segment {
 }
 
 /// GDTR or IDTR.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct DescriptorTable {
     pub base: u64,
     pub limit: u16,
@@ -106,7 +106,7 @@ pub mod efer {
 }
 
 /// System registers reached through MOV CR, MSR access and the descriptor-table instructions.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SystemState {
     pub cr0: u64,
     pub cr2: u64,
@@ -193,7 +193,7 @@ impl Default for SystemState {
 }
 
 /// Why the processor is not executing instructions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Activity {
     #[default]
     Running,
@@ -206,7 +206,7 @@ pub enum Activity {
 }
 
 /// Everything about one logical processor that the guest can observe.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ArchState {
     pub gpr: [u64; 16],
     pub rip: u64,

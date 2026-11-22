@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     ReadArray,
     ReadStatus,
@@ -21,16 +21,27 @@ const STATUS_READY: u8 = 0x80;
 const STATUS_ERASE_ERROR: u8 = 0x20;
 const STATUS_PROGRAM_ERROR: u8 = 0x10;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Flash {
     pub base: u64,
+    #[serde(skip)]
     data: Vec<u8>,
     block: usize,
     mode: Mode,
     status: u8,
+    #[serde(skip)]
     dirty: BTreeSet<usize>,
 }
 
 impl Flash {
+    /// Take a saved state (Suspend): the command state; the store's contents are this machine's (read from its file,
+    /// which was written when the machine stopped).
+    pub fn restore(&mut self, mut saved: Flash) {
+        saved.data = std::mem::take(&mut self.data);
+        saved.dirty = std::mem::take(&mut self.dirty);
+        *self = saved;
+    }
+
     /// A flash at guest-physical `base` holding `data`, erased in blocks of `block` bytes.
     pub fn new(base: u64, data: Vec<u8>, block: usize) -> Flash {
         Flash {

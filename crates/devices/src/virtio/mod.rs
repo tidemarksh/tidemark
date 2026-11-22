@@ -33,7 +33,7 @@ pub(crate) const F_VERSION_1: u64 = 1 << 32;
 /// No MSI-X vector.
 const NO_VECTOR: u16 = 0xffff;
 
-#[derive(Clone, Copy, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default)]
 pub(crate) struct Queue {
     pub size: u16,
     msix: u16,
@@ -79,7 +79,9 @@ pub(crate) fn rd16(m: &PhysMem, a: u64) -> u16 {
     u16::from_le_bytes(b)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Transport {
+    #[serde(with = "crate::state::bytes")]
     cfg: [u8; 256],
     bar: u64,
     /// what the device offers

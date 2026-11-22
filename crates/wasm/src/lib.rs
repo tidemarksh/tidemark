@@ -588,7 +588,13 @@ pub extern "C" fn tm_run_disk() -> i32 {
 /// machine is to stand paused (its processors wait, its clock stands still), 0: to run. Returns 1 once the machine
 /// has stopped.
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_poll(stop: u32, power_button: u32, screen_w: u32, screen_h: u32, paused: u32) -> u32 {
+pub extern "C" fn tm_poll(
+    stop: u32,
+    power_button: u32,
+    screen_w: u32,
+    screen_h: u32,
+    paused: u32,
+) -> u32 {
     let v = vm();
     if stop != 0 {
         v.smp.finish(End::Interrupted);

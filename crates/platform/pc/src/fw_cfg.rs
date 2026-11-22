@@ -44,10 +44,14 @@ pub trait DmaMem {
     fn write(&mut self, addr: u64, data: &[u8]) -> bool;
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct FwCfg {
+    #[serde(skip)]
     items: BTreeMap<u16, Vec<u8>>,
+    #[serde(skip)]
     files: Vec<(String, u16)>,
     /// the dynamic files' items
+    #[serde(skip)]
     dynamic: BTreeMap<u16, String>,
     selected: u16,
     offset: usize,
@@ -61,6 +65,15 @@ impl Default for FwCfg {
 }
 
 impl FwCfg {
+    /// Take a saved state (Suspend): where the guest was reading; the items are this machine's (made from its
+    /// configuration, as they were when it was saved).
+    pub fn restore(&mut self, mut saved: FwCfg) {
+        saved.items = std::mem::take(&mut self.items);
+        saved.files = std::mem::take(&mut self.files);
+        saved.dynamic = std::mem::take(&mut self.dynamic);
+        *self = saved;
+    }
+
     pub fn new() -> FwCfg {
         let mut f = FwCfg {
             items: BTreeMap::new(),

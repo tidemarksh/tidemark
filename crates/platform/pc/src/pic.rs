@@ -5,7 +5,7 @@
 //! switches to the APICs (it masks them); the interrupt they present reaches the first processor through its local
 //! APIC's LINT0, programmed as ExtINT.
 
-#[derive(Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
 struct Chip {
     irr: u8,
     isr: u8,
@@ -148,7 +148,7 @@ impl Chip {
 
 /// The two controllers. The machine raises and lowers the ISA lines (0 to 15) and asks for the interrupt the
 /// controllers present.
-#[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Pics {
     master: Chip,
     slave: Chip,

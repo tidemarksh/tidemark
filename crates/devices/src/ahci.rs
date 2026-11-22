@@ -65,7 +65,7 @@ const ERROR_ABRT: u8 = 0x04;
 const MSI_CAP: usize = 0x80;
 
 /// A sense: key, additional code, qualifier (MMC-6).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 struct Sense(u8, u8, u8);
 const NO_SENSE: Sense = Sense(0, 0, 0);
 const NO_MEDIUM: Sense = Sense(2, 0x3a, 0);
@@ -75,6 +75,7 @@ const INVALID_FIELD: Sense = Sense(5, 0x24, 0);
 const REMOVAL_PREVENTED: Sense = Sense(5, 0x53, 2);
 
 /// A CD/DVD drive and its medium.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Cd {
     /// the image's blocks; none: the drive is empty
     blocks: Option<u64>,
@@ -84,7 +85,7 @@ struct Cd {
     event: u8,
 }
 
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 struct Port {
     clb: u64,
     fb: u64,
@@ -102,6 +103,7 @@ struct Port {
 }
 
 /// A read of the image, to be run by [`execute_read`].
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct CdRead {
     pub port: usize,
     slot: u32,
@@ -123,7 +125,9 @@ pub struct CdDone {
     pio: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ahci {
+    #[serde(with = "crate::state::bytes")]
     cfg: [u8; 256],
     abar: u64,
     ghc: u32,
@@ -132,6 +136,7 @@ pub struct Ahci {
     cds: Vec<Cd>,
     /// reads asked for, not yet taken by the files thread
     pending: Vec<CdRead>,
+    #[serde(skip)]
     signal: Arc<Signal>,
 }
 
@@ -163,6 +168,12 @@ enum Outcome {
 }
 
 impl Ahci {
+    /// Take a saved state (Suspend), keeping this controller's signal to the thread that serves it.
+    pub fn restore(&mut self, mut saved: Ahci) {
+        saved.signal = self.signal.clone();
+        *self = saved;
+    }
+
     /// The controller with drives holding images of these sizes in bytes (none: an empty drive), its registers at
     /// `abar` until the guest moves them; `signal` is raised when the guest asks for reads.
     pub fn new(drives: &[Option<u64>], abar: u64, signal: Arc<Signal>) -> Ahci {

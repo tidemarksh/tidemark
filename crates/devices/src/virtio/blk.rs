@@ -39,11 +39,13 @@ const S_OK: u8 = 0;
 const S_IOERR: u8 = 1;
 const S_UNSUPP: u8 = 2;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct VirtioBlk {
     t: Transport,
     read_only: bool,
     sectors: u64,
     /// raised when the driver notifies the queue
+    #[serde(skip)]
     signal: Arc<Signal>,
 }
 
@@ -70,6 +72,12 @@ pub struct Done {
 }
 
 impl VirtioBlk {
+    /// Take a saved state (Suspend), keeping this disk's signal to the thread that serves it.
+    pub fn restore(&mut self, mut saved: VirtioBlk) {
+        saved.signal = self.signal.clone();
+        *self = saved;
+    }
+
     /// A disk of `disk_bytes`, its BAR at `bar` until the guest moves it, read only or not; `signal` is raised when
     /// the driver has requests for it.
     pub fn new(disk_bytes: u64, signal: Arc<Signal>, bar: u64, read_only: bool) -> VirtioBlk {
