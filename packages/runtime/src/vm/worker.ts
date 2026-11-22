@@ -33,7 +33,9 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   // them)
   const files: SyncAccessHandle[] = [];
   if (start.role === "disk") {
-    for (const [k, file] of [...start.disks, start.vars].entries()) {
+    // (the CD/DVD images after the disks, for the drives that hold one; then the variable store)
+    const cdFiles = start.cds.filter((cd) => cd !== null);
+    for (const [k, file] of [...start.disks, ...cdFiles, start.vars].entries()) {
       if (file === null) continue;
       try {
         files[k] = await openSyncHandle(file.path);
@@ -181,13 +183,18 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   const cmdline = new TextEncoder().encode(first.cmdline);
   const id = new TextEncoder().encode(first.id);
   const sizes = new Uint8Array(new Float64Array(first.disks.map((disk) => disk.bytes)).buffer);
+  // (an empty drive: -1)
+  const cdSizes = new Uint8Array(new Float64Array(first.cds.map((cd) => cd?.bytes ?? -1)).buffer);
+  const boot = new Uint8Array(first.bootOrder.map((kind) => ({ disk: 0, cdrom: 1, network: 2 })[kind]));
   const seed = packNamed(first.seed.map((file) => ({ name: file.name, text: file.data })));
   const fwCfg = packNamed(first.fwCfg);
   const oem = packList(first.smbiosStrings.map((text) => new TextEncoder().encode(text)));
   const macs = new Uint8Array(first.nics.flatMap((nic) => nic.mac.split(":").map((byte) => Number.parseInt(byte, 16))));
-  const [d, s, m, w, o, f, v, k, i, c, n] = [
+  const [d, s, cd, b, m, w, o, f, v, k, i, c, n] = [
     place(sizes),
     place(seed),
+    place(cdSizes),
+    place(boot),
     place(macs),
     place(fwCfg),
     place(oem),
@@ -205,6 +212,10 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     first.disks.length,
     s,
     seed.length,
+    cd,
+    first.cds.length,
+    b,
+    boot.length,
     m,
     first.nics.length,
     w,
@@ -231,7 +242,8 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   // room for the other processors' threads, the device thread and the disk thread
   const [tlsSize, tlsAlign] = [x.__tls_size.value as number, Math.max(x.__tls_align.value as number, 16)];
   const rooms: ThreadRoom[] = [];
-  const filesThread = first.disks.length > 0 || first.vars !== null || first.seed.length > 0;
+  const filesThread =
+    first.disks.length > 0 || first.cds.some((cd) => cd !== null) || first.vars !== null || first.seed.length > 0;
   const netThread = first.nics.length > 0;
   for (let n = 0; n < first.cpus + (filesThread ? 1 : 0) + (netThread ? 1 : 0); n++) {
     const stack = x.tm_alloc(STACK_BYTES) >>> 0;

@@ -15,7 +15,7 @@ use tm_devices::qcow2::Qcow2;
 use tm_engine::FnEngine;
 use tm_engine::host::CodeHost;
 use tm_engine_api::{ArchState, Engine, PhysMem, VcpuId};
-use tm_platform_pc::{DiskSpec, Firmware, GuestData, Host, Layout, NicSpec, Pc, boot};
+use tm_platform_pc::{BootKind, DiskSpec, Firmware, GuestData, Host, Layout, NicSpec, Pc, boot};
 use tm_vmm::End;
 use tm_vmm::smp::Smp;
 
@@ -177,6 +177,8 @@ struct Vm {
     /// the signal their devices raise when the guest has requests
     disks: Vec<u64>,
     seed: Option<Vec<u8>>,
+    /// the CD/DVD drives: their images' sizes (the storages after the disks', for the drives that hold one)
+    cds: Vec<Option<u64>>,
     signal: std::sync::Arc<Signal>,
     /// the machine runs the firmware, whose variable store the files thread keeps
     firmware: bool,
@@ -223,6 +225,10 @@ pub unsafe extern "C" fn tm_boot(
     disks_len: usize,
     seed: *const u8,
     seed_len: usize,
+    cds: *const u8,
+    cds_len: usize,
+    boot: *const u8,
+    boot_len: usize,
     nics: *const u8,
     nics_len: usize,
     fw_cfg: *const u8,
@@ -269,6 +275,21 @@ pub unsafe extern "C" fn tm_boot(
             .chunks_exact(8)
             .map(|b| f64::from_le_bytes(b.try_into().unwrap()) as u64)
             .collect();
+        // (a negative size: an empty drive)
+        let cd_sizes: Vec<Option<u64>> = std::slice::from_raw_parts(cds, cds_len * 8)
+            .chunks_exact(8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+            .map(|b| (b >= 0.0).then_some(b as u64))
+            .collect();
+        let boot_order: Vec<BootKind> = std::slice::from_raw_parts(boot, boot_len)
+            .iter()
+            .filter_map(|&k| match k {
+                0 => Some(BootKind::Disk),
+                1 => Some(BootKind::Cdrom),
+                2 => Some(BootKind::Network),
+                _ => None,
+            })
+            .collect();
         let seed = if seed_len == 0 {
             None
         } else {
@@ -285,12 +306,14 @@ pub unsafe extern "C" fn tm_boot(
             .map(|&bytes| DiskSpec {
                 bytes,
                 read_only: false,
+                seed: false,
             })
             .collect();
         if let Some(v) = &seed {
             specs.push(DiskSpec {
                 bytes: v.len() as u64,
                 read_only: true,
+                seed: true,
             });
         }
         // the user's fw_cfg files (packed as the seed's files) and SMBIOS OEM strings (each its length and bytes)
@@ -349,6 +372,7 @@ pub unsafe extern "C" fn tm_boot(
             }
             let fw = Firmware {
                 vars: vars.to_vec(),
+                boot_order: boot_order.clone(),
             };
             let pc = Pc::new(
                 Box::new(WasmHost),
@@ -357,6 +381,7 @@ pub unsafe extern "C" fn tm_boot(
                 cpus,
                 uuid,
                 &specs,
+                &cd_sizes,
                 signal.clone(),
                 &nic_specs,
                 guest.clone(),
@@ -375,6 +400,7 @@ pub unsafe extern "C" fn tm_boot(
                 cpus,
                 uuid,
                 &specs,
+                &cd_sizes,
                 signal.clone(),
                 &nic_specs,
                 guest.clone(),
@@ -410,6 +436,7 @@ pub unsafe extern "C" fn tm_boot(
                 first: Mutex::new(Some(state)),
                 disks: images,
                 seed,
+                cds: cd_sizes,
                 signal,
                 firmware,
             })
@@ -511,13 +538,28 @@ pub extern "C" fn tm_run_disk() -> i32 {
     if let Some(s) = seed.as_mut() {
         disks.push(s);
     }
-    let mut vars = v
-        .firmware
-        .then_some(storage::HostStorage(v.disks.len() as u32));
+    // the CD/DVD images: the storages after the disks', for the drives that hold one; the variable store after them
+    let mut next = v.disks.len() as u32;
+    let mut images_cd: Vec<Option<tm_devices::RawImage<storage::HostStorage>>> = v
+        .cds
+        .iter()
+        .map(|size| {
+            size.map(|_| {
+                next += 1;
+                tm_devices::RawImage(storage::HostStorage(next - 1))
+            })
+        })
+        .collect();
+    let cds: Vec<Option<&mut dyn tm_devices::Disk>> = images_cd
+        .iter_mut()
+        .map(|c| c.as_mut().map(|c| c as &mut dyn tm_devices::Disk))
+        .collect();
+    let mut vars = v.firmware.then_some(storage::HostStorage(next));
     let served = tm_vmm::disk::serve(
         &v.smp,
         &v.mem,
         disks,
+        cds,
         vars.as_mut()
             .map(|s| s as &mut dyn tm_devices::qcow2::Storage),
         &v.signal,

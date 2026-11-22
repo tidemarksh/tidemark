@@ -21,6 +21,7 @@ use crate::pic::Pics;
 use crate::pit::Pit;
 use crate::q35::{Lpc, Mch, PM_SIZE, Pm, PmRequest};
 use crate::smbios;
+use tm_devices::ahci::Ahci;
 use tm_devices::rtc::Rtc;
 use tm_devices::uart::Uart;
 use tm_devices::virtio::{VirtioBlk, VirtioNet};
@@ -61,6 +62,48 @@ impl Msi for Lapics {
 pub struct DiskSpec {
     pub bytes: u64,
     pub read_only: bool,
+    /// the cloud-init seed (its own PCI slot, never booted from)
+    pub seed: bool,
+}
+
+/// Where each kind of device sits on PCI bus 0, as Proxmox VE fixes them (qemu-server's `PCI.pm`), so that adding
+/// one device never moves another (`design/screen-ja.md` 4.6).
+pub mod slot {
+    pub const VGA: u32 = 0x02;
+    pub const TABLET: u32 = 0x03;
+    pub const DISK0: u32 = 0x0a;
+    pub const MAX_DISKS: usize = 6;
+    pub const SEED: u32 = 0x10;
+    pub const NIC0: u32 = 0x12;
+    pub const MAX_NICS: usize = 8;
+}
+
+/// The PCI device number of disk `k`: the seed's own, or the next of the disks'.
+fn disk_slot(disks: &[DiskSpec], k: usize) -> u32 {
+    if disks[k].seed {
+        return slot::SEED;
+    }
+    slot::DISK0 + disks[..k].iter().filter(|d| !d.seed).count() as u32
+}
+
+/// Where a device's registers are before the firmware places them (a kernel started directly finds them there).
+fn default_bar(dev: u32) -> u64 {
+    tm_devices::virtio::BAR0_DEFAULT + dev as u64 * tm_devices::virtio::BAR_SIZE
+}
+const AHCI_BAR_DEFAULT: u64 = 0xc0f0_0000;
+
+#[derive(Clone, Copy)]
+enum PciDevice {
+    Disk(usize),
+    Nic(usize),
+}
+
+/// What the firmware tries to boot from, in order (the fw_cfg `bootorder`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootKind {
+    Disk,
+    Cdrom,
+    Network,
 }
 
 /// What the user gives the guest through the machine's firmware interfaces, as QEMU's `-fw_cfg name=…` and
@@ -90,6 +133,7 @@ pub enum PowerRequest {
 /// and its variable store (flash).
 pub struct Firmware {
     pub vars: Vec<u8>,
+    pub boot_order: Vec<BootKind>,
 }
 
 pub struct Pc {
@@ -118,8 +162,12 @@ pub struct Pc {
     /// the disks, at PCI 00:01.0, 00:02.0, ...; their requests are run by the thread that serves them (see
     /// `tm_devices::virtio`)
     pub blk: Vec<VirtioBlk>,
+    /// the PCI device number of each disk
+    disk_slots: Vec<u32>,
     /// the network cards, at the PCI devices after the disks
     pub nics: Vec<VirtioNet>,
+    /// the SATA controller and its CD/DVD drives, at 00:1f.2
+    pub ahci: Ahci,
     pci_addr: u32,
     reset_control: u8,
     port92: u8,
@@ -157,6 +205,7 @@ impl Pc {
         cpus: usize,
         uuid: [u8; 16],
         disks: &[DiskSpec],
+        cds: &[Option<u64>],
         signal: Arc<Signal>,
         nics: &[NicSpec],
         guest: GuestData,
@@ -189,21 +238,24 @@ impl Pc {
                 .iter()
                 .enumerate()
                 .map(|(k, d)| {
-                    let bar =
-                        tm_devices::virtio::BAR0_DEFAULT + k as u64 * tm_devices::virtio::BAR_SIZE;
-                    VirtioBlk::new(d.bytes, signal.clone(), bar, d.read_only)
+                    VirtioBlk::new(
+                        d.bytes,
+                        signal.clone(),
+                        default_bar(disk_slot(disks, k)),
+                        d.read_only,
+                    )
                 })
                 .collect(),
+            disk_slots: (0..disks.len()).map(|k| disk_slot(disks, k)).collect(),
             nics: nics
                 .iter()
+                .take(slot::MAX_NICS)
                 .enumerate()
                 .map(|(k, n)| {
-                    let slot = (disks.len() + k) as u64;
-                    let bar =
-                        tm_devices::virtio::BAR0_DEFAULT + slot * tm_devices::virtio::BAR_SIZE;
-                    VirtioNet::new(n.mac, bar, n.wake.clone())
+                    VirtioNet::new(n.mac, default_bar(slot::NIC0 + k as u32), n.wake.clone())
                 })
                 .collect(),
+            ahci: Ahci::new(cds, AHCI_BAR_DEFAULT, signal.clone()),
             pci_addr: 0,
             reset_control: 0,
             port92: 0,
@@ -217,6 +269,8 @@ impl Pc {
             Some(f) => {
                 pc.flash = Some(Flash::new(layout.vars_base(), f.vars, FLASH_BLOCK));
                 pc.fw_cfg_items();
+                let order = pc.boot_order(&f.boot_order);
+                pc.fw_cfg.file("bootorder", Content::Bytes(order));
             }
             None => {
                 // as the firmware would leave the chipset
@@ -404,10 +458,44 @@ impl Pc {
         }
     }
 
-    /// The network card at PCI device `dev` (they follow the disks).
-    fn nic_slot(&self, dev: u32) -> Option<usize> {
-        let first = self.blk.len() as u32 + 1;
-        (dev >= first && ((dev - first) as usize) < self.nics.len()).then(|| (dev - first) as usize)
+    /// The device at PCI device number `dev` of bus 0 (function 0).
+    fn pci_device(&self, dev: u32) -> Option<PciDevice> {
+        if let Some(k) = self.disk_slots.iter().position(|&s| s == dev) {
+            return Some(PciDevice::Disk(k));
+        }
+        let nic = dev.wrapping_sub(slot::NIC0) as usize;
+        (nic < self.nics.len()).then_some(PciDevice::Nic(nic))
+    }
+
+    /// The firmware's boot order (the fw_cfg `bootorder`, OpenFirmware paths as QEMU writes them and OVMF's
+    /// `QemuBootOrderLib` reads them): the disks (not the seed), the CD/DVD drives, the network cards.
+    fn boot_order(&self, kinds: &[BootKind]) -> Vec<u8> {
+        let mut paths = Vec::new();
+        for kind in kinds {
+            match kind {
+                BootKind::Disk => {
+                    for &s in self.disk_slots.iter().filter(|&&s| s != slot::SEED) {
+                        paths.push(format!("/pci@i0cf8/scsi@{s:x}/disk@0,0"));
+                    }
+                }
+                BootKind::Cdrom => {
+                    for k in 0..self.ahci.drives() {
+                        paths.push(format!("/pci@i0cf8/pci8086,2922@1f,2/drive@{k:x}/disk@0"));
+                    }
+                }
+                BootKind::Network => {
+                    for k in 0..self.nics.len() {
+                        paths.push(format!(
+                            "/pci@i0cf8/ethernet@{:x}/ethernet-phy@0",
+                            slot::NIC0 + k as u32
+                        ));
+                    }
+                }
+            }
+        }
+        let mut out = paths.join("\n").into_bytes();
+        out.push(0);
+        out
     }
 
     /// A frame from the network for card `k`.
@@ -425,21 +513,19 @@ impl Pc {
         match (bus, dev, func) {
             (0, 0, 0) => self.mch.cfg.read(reg),
             (0, 0x1f, 0) => self.lpc.cfg.read(reg),
-            (0, d, 0) if (1..=self.blk.len() as u32).contains(&d) => {
+            (0, 0x1f, 2) => {
                 if reg < 0x100 {
-                    self.blk[d as usize - 1].cfg_read(reg & !3)
+                    self.ahci.cfg_read(reg & !3)
                 } else {
                     0
                 }
             }
-            (0, d, 0) if self.nic_slot(d).is_some() => {
-                let k = self.nic_slot(d).unwrap();
-                if reg < 0x100 {
-                    self.nics[k].cfg_read(reg & !3)
-                } else {
-                    0
-                }
-            }
+            (0, d, 0) => match self.pci_device(d) {
+                _ if reg >= 0x100 => 0,
+                Some(PciDevice::Disk(k)) => self.blk[k].cfg_read(reg & !3),
+                Some(PciDevice::Nic(k)) => self.nics[k].cfg_read(reg & !3),
+                None => u32::MAX,
+            },
             _ => u32::MAX,
         }
     }
@@ -447,13 +533,12 @@ impl Pc {
         match (bus, dev, func) {
             (0, 0, 0) => self.mch.cfg.write(reg, size, v),
             (0, 0x1f, 0) => self.lpc.cfg.write(reg, size, v),
-            (0, d, 0) if reg < 0x100 && (1..=self.blk.len() as u32).contains(&d) => {
-                self.blk[d as usize - 1].cfg_write(reg, size, v);
-            }
-            (0, d, 0) if reg < 0x100 && self.nic_slot(d).is_some() => {
-                let k = self.nic_slot(d).unwrap();
-                self.nics[k].cfg_write(reg, size, v);
-            }
+            (0, 0x1f, 2) if reg < 0x100 => self.ahci.cfg_write(reg, size, v),
+            (0, d, 0) if reg < 0x100 => match self.pci_device(d) {
+                Some(PciDevice::Disk(k)) => self.blk[k].cfg_write(reg, size, v),
+                Some(PciDevice::Nic(k)) => self.nics[k].cfg_write(reg, size, v),
+                None => {}
+            },
             _ => {}
         }
     }
@@ -547,6 +632,9 @@ impl Platform for Pc {
                 return v;
             }
         }
+        if let Some(v) = self.ahci.mmio_read(pa, size) {
+            return v;
+        }
         u64::MAX >> (64 - 8 * size)
     }
     fn mmio_write(&mut self, pa: u64, size: u32, v: u64) {
@@ -595,6 +683,8 @@ impl Platform for Pc {
                 return;
             }
         }
+        self.ahci
+            .mmio_write(pa, size, v, &self.mem, &mut self.lapic);
     }
     fn io_in(&mut self, port: u16, size: u32) -> u32 {
         if let Some(pm) = self.lpc.pm_base()

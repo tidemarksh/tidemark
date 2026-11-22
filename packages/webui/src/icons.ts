@@ -42,6 +42,8 @@ export { default as KeepIcon } from "@lucide/solid/icons/shield";
 // Dialogs
 export { default as CancelIcon } from "@lucide/solid/icons/x";
 export { default as BackIcon } from "@lucide/solid/icons/arrow-left";
+export { default as EarlierIcon } from "@lucide/solid/icons/arrow-up";
+export { default as LaterIcon } from "@lucide/solid/icons/arrow-down";
 export { default as NextIcon } from "@lucide/solid/icons/arrow-right";
 
 // Places (the navigation tree) and the parts of a machine's details

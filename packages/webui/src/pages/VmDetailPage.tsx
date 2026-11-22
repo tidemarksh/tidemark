@@ -26,6 +26,7 @@ import {
 } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
+import { BootOrderFields } from "../components/BootOrderFields.tsx";
 import { CloudInitFields, NEW_CLOUD_INIT } from "../components/CloudInitFields.tsx";
 import { GuestDataFields } from "../components/GuestDataFields.tsx";
 import { KernelBootFields, NEW_KERNEL_BOOT } from "../components/KernelBootFields.tsx";
@@ -388,6 +389,10 @@ function Options(props: { vm: VmSummary }) {
               <option value="bios">BIOS</option>
             </select>
           </label>
+          <BootOrderFields
+            order={editor.draft.bootOrder}
+            onChange={(order) => editor.change((d) => void (d.bootOrder = order))}
+          />
           <KernelBootFields
             boot={editor.draft.kernelBoot}
             bootFiles={app.images().filter((image) => image.kind === "boot")}

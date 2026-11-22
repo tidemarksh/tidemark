@@ -5,7 +5,7 @@
 // (crates/machine), which builds a machine from it; this TypeScript shape is the first version of it.
 
 /** Version of the saved shape. Bump it when the shape changes, and migrate old saves when reading them. */
-export const VM_CONFIG_VERSION = 7;
+export const VM_CONFIG_VERSION = 8;
 
 /** The CPU models a machine can present: the x86-64 microarchitecture levels. */
 export const CPU_MODELS = ["x86-64-v1", "x86-64-v2", "x86-64-v3", "x86-64-v4"] as const;
@@ -89,8 +89,16 @@ export interface VmConfig {
    *  `io.systemd.credential:<name>=<value>`) give it. Passed as written. */
   fwCfg: FwCfgItem[];
   smbiosStrings: string[];
+  /** What the firmware tries to boot from, in order (the fw_cfg `bootorder`; `design/screen-ja.md` 4.5). Each kind
+   *  once; a kind left out is not tried. */
+  bootOrder: BootDevice[];
   notes: string;
 }
+
+export const BOOT_DEVICES = ["disk", "cdrom", "network"] as const;
+export type BootDevice = (typeof BOOT_DEVICES)[number];
+/** As Proxmox VE: the disks, then the CD/DVD drives, then the network. */
+export const DEFAULT_BOOT_ORDER: BootDevice[] = ["disk", "cdrom", "network"];
 
 /** A fw_cfg file the user gives the guest: its name (QEMU keeps `opt/…` for users; at most 55 bytes) and contents. */
 export interface FwCfgItem {
@@ -107,6 +115,9 @@ export const LIMITS = {
   maxCpus: 64,
   minMemoryMib: 64,
   maxNics: 8,
+  // (the PCI slots the machine keeps for them: `design/screen-ja.md` 4.6)
+  maxDisks: 6,
+  maxCdroms: 6,
   // The engine will narrow this to what the browser and the engine can hold; that limit is not known yet.
   maxMemoryMib: 65536,
 } as const;
@@ -135,6 +146,7 @@ export function newVmConfig(id: string, name: string): VmConfig {
     cloudInit: null,
     fwCfg: [],
     smbiosStrings: [],
+    bootOrder: [...DEFAULT_BOOT_ORDER],
     notes: "",
   };
 }
@@ -223,6 +235,9 @@ export function validateVmConfig(config: VmConfig, context: ValidationContext): 
   }
 
   if (config.nics.length > LIMITS.maxNics) errors.push(`A machine has at most ${LIMITS.maxNics} network cards.`);
+  if (config.disks.length > LIMITS.maxDisks) errors.push(`A machine has at most ${LIMITS.maxDisks} disks.`);
+  if (config.cdroms.length > LIMITS.maxCdroms) errors.push(`A machine has at most ${LIMITS.maxCdroms} CD/DVD drives.`);
+  if (new Set(config.bootOrder).size !== config.bootOrder.length) errors.push("The boot order names a device twice.");
   const macs = new Set<string>();
   config.nics.forEach((nic, index) => {
     const card = `Network card ${index + 1}`;
@@ -264,8 +279,11 @@ export function newMac(taken: string[]): string {
 }
 
 /** The shape saved by version 4, before cloud-init. */
+/** The shape saved by version 7, before the boot order. */
+type VmConfigV7 = Omit<VmConfig, "version" | "bootOrder"> & { version: 7 };
+
 /** The shape saved by version 6, before fw_cfg items and SMBIOS strings. */
-type VmConfigV6 = Omit<VmConfig, "version" | "fwCfg" | "smbiosStrings"> & { version: 6 };
+type VmConfigV6 = Omit<VmConfigV7, "version" | "fwCfg" | "smbiosStrings"> & { version: 6 };
 
 /** The shape saved by version 5, whose cloud-init had no files of the user's own. */
 type VmConfigV5 = Omit<VmConfigV6, "version" | "cloudInit"> & {
@@ -296,12 +314,16 @@ type VmConfigV1 = Omit<VmConfigV2, "version" | "nics"> & { version: 1; network: 
  * its kernel and initrd are chosen anew among the boot files. Version 4 had no cloud-init.
  */
 export function migrateVmConfig(
-  saved: VmConfig | VmConfigV6 | VmConfigV5 | VmConfigV4 | VmConfigV3 | VmConfigV2 | VmConfigV1,
+  saved: VmConfig | VmConfigV7 | VmConfigV6 | VmConfigV5 | VmConfigV4 | VmConfigV3 | VmConfigV2 | VmConfigV1,
   defaultNetwork: string,
   takenMacs: string[],
 ): VmConfig {
   if (saved.version === VM_CONFIG_VERSION) return saved;
-  return { ...toV6(saved, defaultNetwork, takenMacs), version: VM_CONFIG_VERSION, fwCfg: [], smbiosStrings: [] };
+  const v7: VmConfigV7 =
+    saved.version === 7
+      ? saved
+      : { ...toV6(saved, defaultNetwork, takenMacs), version: 7, fwCfg: [], smbiosStrings: [] };
+  return { ...v7, version: VM_CONFIG_VERSION, bootOrder: [...DEFAULT_BOOT_ORDER] };
 }
 
 function toV6(

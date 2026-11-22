@@ -129,7 +129,6 @@ export class VmMachine implements Machine {
         if (disk === undefined) throw new Error(`the disk (${id}) is no longer in the storage`);
         return { path: this.store.imageDataPath(disk.id), bytes: disk.sizeBytes };
       });
-      if (this.config.cdroms.some((iso) => iso !== null)) this.log("CD/DVD drives are not attached for now.");
       this.run({
         role: "first",
         id: this.config.id,
@@ -145,6 +144,13 @@ export class VmMachine implements Machine {
         smbiosStrings: this.config.smbiosStrings,
         store: Array.from({ length: STORE_PIECES }, () => new SharedArrayBuffer(STORE_PIECE)),
         disks,
+        cds: this.config.cdroms.map((id) => {
+          if (id === null) return null;
+          const iso = images.find((image) => image.id === id);
+          if (iso === undefined) throw new Error(`the ISO image (${id}) is no longer in the storage`);
+          return { path: this.store.imageDataPath(iso.id), bytes: iso.sizeBytes };
+        }),
+        bootOrder: this.config.bootOrder,
         seed: cloudInitFiles(this.config),
         nics: this.config.nics.map((nic) => ({ mac: nic.mac, network: nic.network })),
         networks: await this.networks(),
@@ -213,6 +219,7 @@ export class VmMachine implements Machine {
     const common = {
       store: first.store,
       disks: first.disks,
+      cds: first.cds,
       seed: first.seed,
       nics: first.nics,
       networks: first.networks,
@@ -228,7 +235,8 @@ export class VmMachine implements Machine {
       } else if (message.type === "threads") {
         // The machine is built: the other processors, the thread that looks at the devices, the files thread, the
         // network thread.
-        const files = first.disks.length > 0 || first.vars !== null || first.seed.length > 0;
+        const files =
+          first.disks.length > 0 || first.cds.some((cd) => cd !== null) || first.vars !== null || first.seed.length > 0;
         const roles: ThreadStart["role"][] = [
           ...Array<"cpu">(first.cpus - 1).fill("cpu"),
           "devices",

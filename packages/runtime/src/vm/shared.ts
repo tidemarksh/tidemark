@@ -48,6 +48,8 @@ export interface Common {
   store: SharedArrayBuffer[];
   /** the disks, in the order the guest sees them */
   disks: DiskStart[];
+  /** the CD/DVD drives (on the SATA controller's ports 0, 1, ...): their ISO images, or none (an empty drive) */
+  cds: (DiskStart | null)[];
   /** the files of the cloud-init seed disk (none: no seed) */
   seed: { name: string; data: string }[];
   /** the firmware's variable store: a file of the machine, kept by the files thread */
@@ -73,6 +75,8 @@ export interface FirstStart extends Common {
   initrd: Uint8Array;
   cmdline: string;
   ramMib: number;
+  /** what the firmware boots from, in order */
+  bootOrder: ("disk" | "cdrom" | "network")[];
   /** the user's fw_cfg files and SMBIOS OEM strings, passed as written */
   fwCfg: { name: string; text: string }[];
   smbiosStrings: string[];

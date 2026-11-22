@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { NO_CUSTOM_FILES, cloudInitFiles, migrateVmConfig, newMac, newVmConfig, validateVmConfig } from "./config.ts";
+import {
+  DEFAULT_BOOT_ORDER,
+  NO_CUSTOM_FILES,
+  cloudInitFiles,
+  migrateVmConfig,
+  newMac,
+  newVmConfig,
+  validateVmConfig,
+} from "./config.ts";
 
 function bootable() {
   return { ...newVmConfig("id-1", "debian"), cdroms: ["iso-1"] };
@@ -72,7 +80,7 @@ describe("migrateVmConfig", () => {
   it("gives a version 1 machine with a network one card on the default network", () => {
     const { nics: _nics, kernelBoot: _boot, cloudInit: _ci, ...rest } = newVmConfig("vm-1", "old");
     const local = migrateVmConfig({ ...rest, version: 1, network: "local" }, "net-default", []);
-    expect(local.version).toBe(7);
+    expect(local.version).toBe(8);
     expect(local.fwCfg).toEqual([]);
     expect(local.kernelBoot).toBeNull();
     expect(local.cloudInit).toBeNull();
@@ -83,49 +91,72 @@ describe("migrateVmConfig", () => {
   });
 
   it("gives a version 2 machine no kernel boot", () => {
-    const { kernelBoot: _boot, cloudInit: _ci, fwCfg: _f, smbiosStrings: _s, ...rest } = newVmConfig("vm-2", "two");
+    const {
+      kernelBoot: _boot,
+      cloudInit: _ci,
+      fwCfg: _f,
+      smbiosStrings: _s,
+      bootOrder: _b,
+      ...rest
+    } = newVmConfig("vm-2", "two");
     expect(migrateVmConfig({ ...rest, version: 2 }, "net-default", [])).toEqual({
       ...rest,
-      version: 7,
+      version: 8,
       kernelBoot: null,
       cloudInit: null,
       fwCfg: [],
       smbiosStrings: [],
+      bootOrder: ["disk", "cdrom", "network"],
     });
   });
 
   it("gives a version 5 machine's cloud-init no files of the user's own", () => {
-    const { fwCfg: _f, smbiosStrings: _s, ...config } = newVmConfig("vm-5", "five");
+    const { fwCfg: _f, smbiosStrings: _s, bootOrder: _b, ...config } = newVmConfig("vm-5", "five");
     const cloudInit = { user: "alice", passwordHash: null, sshKeys: ["k"] };
     const migrated = migrateVmConfig({ ...config, version: 5, cloudInit }, "net-default", []);
     expect(migrated).toEqual({
       ...config,
-      version: 7,
+      version: 8,
       cloudInit: { ...cloudInit, custom: NO_CUSTOM_FILES },
       fwCfg: [],
       smbiosStrings: [],
+      bootOrder: ["disk", "cdrom", "network"],
     });
   });
 
   it("gives a version 6 machine no fw_cfg items and no SMBIOS strings", () => {
-    const { fwCfg: _f, smbiosStrings: _s, ...config } = newVmConfig("vm-6", "six");
+    const { fwCfg: _f, smbiosStrings: _s, bootOrder: _b, ...config } = newVmConfig("vm-6", "six");
     const migrated = migrateVmConfig({ ...config, version: 6 }, "net-default", []);
-    expect(migrated).toEqual({ ...config, version: 7, fwCfg: [], smbiosStrings: [] });
+    expect(migrated).toEqual({ ...config, version: 8, fwCfg: [], smbiosStrings: [], bootOrder: DEFAULT_BOOT_ORDER });
+  });
+
+  it("gives a version 7 machine the default boot order", () => {
+    const { bootOrder: _b, ...config } = newVmConfig("vm-7", "seven");
+    const migrated = migrateVmConfig({ ...config, version: 7 }, "net-default", []);
+    expect(migrated).toEqual({ ...config, version: 8, bootOrder: ["disk", "cdrom", "network"] });
   });
 
   it("gives a version 4 machine no cloud-init", () => {
-    const { cloudInit: _ci, fwCfg: _f, smbiosStrings: _s, ...rest } = newVmConfig("vm-4", "four");
+    const { cloudInit: _ci, fwCfg: _f, smbiosStrings: _s, bootOrder: _b, ...rest } = newVmConfig("vm-4", "four");
     expect(migrateVmConfig({ ...rest, version: 4 }, "net-default", [])).toEqual({
       ...rest,
-      version: 7,
+      version: 8,
       cloudInit: null,
       fwCfg: [],
       smbiosStrings: [],
+      bootOrder: ["disk", "cdrom", "network"],
     });
   });
 
   it("drops a version 3 machine's URLs: it boots through the firmware again", () => {
-    const { kernelBoot: _boot, cloudInit: _ci, fwCfg: _f, smbiosStrings: _s, ...rest } = newVmConfig("vm-3", "three");
+    const {
+      kernelBoot: _boot,
+      cloudInit: _ci,
+      fwCfg: _f,
+      smbiosStrings: _s,
+      bootOrder: _b,
+      ...rest
+    } = newVmConfig("vm-3", "three");
     const saved = {
       ...rest,
       version: 3 as const,
@@ -133,7 +164,15 @@ describe("migrateVmConfig", () => {
       kernelBoot: { kernel: "/vmlinuz", initrd: "", cmdline: "console=ttyS0" },
     };
     const migrated = migrateVmConfig(saved, "net-default", []);
-    expect(migrated).toEqual({ ...rest, version: 7, kernelBoot: null, cloudInit: null, fwCfg: [], smbiosStrings: [] });
+    expect(migrated).toEqual({
+      ...rest,
+      version: 8,
+      kernelBoot: null,
+      cloudInit: null,
+      fwCfg: [],
+      smbiosStrings: [],
+      bootOrder: DEFAULT_BOOT_ORDER,
+    });
     expect("diskUrls" in migrated).toBe(false);
   });
 });

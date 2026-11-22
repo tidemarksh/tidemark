@@ -1,11 +1,12 @@
-//! The thread that holds the machine's files: it serves the disk (takes the requests the guest made of the virtio
-//! disk, runs them against the disk image, completes them, while the processors run on) and keeps the firmware's
-//! variable store (writes what the guest wrote to the flash). One thread holds the files, so each is opened once (a
+//! The thread that holds the machine's files: it serves the disks (takes the requests the guest made of the virtio
+//! disks and the reads of the CD/DVD drives, runs them against the images, completes them, while the processors run
+//! on) and keeps the firmware's variable store (writes what the guest wrote to the flash). One thread holds the files, so each is opened once (a
 //! browser lets only one thread open a file for writing).
 
 use std::io;
 use std::time::Duration;
 
+use tm_devices::ahci::{self, CdDone, CdRead};
 use tm_devices::qcow2::Storage;
 use tm_devices::virtio::{self, Done};
 use tm_devices::{Disk, Signal};
@@ -24,6 +25,7 @@ pub fn serve(
     smp: &Smp,
     mem: &PhysMem,
     mut disks: Vec<&mut dyn Disk>,
+    mut cds: Vec<Option<&mut dyn Disk>>,
     mut vars: Option<&mut dyn Storage>,
     signal: &Signal,
     mut on_error: impl FnMut(&io::Error),
@@ -35,14 +37,16 @@ pub fn serve(
         {
             on_error(&e);
         }
-        let requests: Vec<Vec<virtio::Request>> = smp.with_machine(|pc| {
-            pc.blk
+        let (requests, reads): (Vec<Vec<virtio::Request>>, Vec<CdRead>) = smp.with_machine(|pc| {
+            let requests = pc
+                .blk
                 .iter_mut()
                 .take(disks.len())
                 .map(|b| b.take_requests(mem))
-                .collect()
+                .collect();
+            (requests, pc.ahci.take_reads())
         });
-        if requests.iter().all(|r| r.is_empty()) {
+        if requests.iter().all(|r| r.is_empty()) && reads.is_empty() {
             if stopping {
                 break;
             }
@@ -64,9 +68,25 @@ pub fn serve(
                     .collect()
             })
             .collect();
+        let read: Vec<CdDone> = reads
+            .iter()
+            .map(|r| {
+                let image = cds.get_mut(r.port).and_then(|c| c.as_deref_mut());
+                let (done, failure) = match image {
+                    Some(image) => ahci::execute_read(r, mem, image),
+                    // (a drive without an image has no medium: the read was refused before it came here)
+                    None => ahci::execute_read(r, mem, &mut tm_devices::ReadOnlyDisk(Vec::new())),
+                };
+                if let Some(e) = failure {
+                    on_error(&e);
+                }
+                done
+            })
+            .collect();
         smp.with_machine(|pc| {
             let tm_platform_pc::Pc {
                 blk,
+                ahci,
                 lapic,
                 mem: pc_mem,
                 ..
@@ -75,6 +95,9 @@ pub fn serve(
                 if !done.is_empty() {
                     b.complete(pc_mem, done, lapic);
                 }
+            }
+            if !read.is_empty() {
+                ahci.complete(pc_mem, &read, lapic);
             }
         });
     }

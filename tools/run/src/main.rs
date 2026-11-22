@@ -204,6 +204,7 @@ struct Args {
     initrd: Option<String>,
     append: String,
     disks: Vec<String>,
+    cds: Vec<String>,
     seed: Option<String>,
     mem_mib: u64,
     cpus: usize,
@@ -218,6 +219,7 @@ fn args() -> Args {
         initrd: None,
         append: "console=ttyS0".into(),
         disks: Vec::new(),
+        cds: Vec::new(),
         seed: None,
         mem_mib: 1024,
         cpus: 1,
@@ -233,6 +235,7 @@ fn args() -> Args {
             "--initrd" => a.initrd = Some(v()),
             "--append" => a.append = v(),
             "--disk" => a.disks.push(v()),
+            "--cd" => a.cds.push(v()),
             "--seed" => a.seed = Some(v()),
             "--mem" => a.mem_mib = v().parse().expect("--mem MiB"),
             "--cpus" => a.cpus = v().parse().expect("--cpus N"),
@@ -301,18 +304,45 @@ fn main() {
         .map(|q| DiskSpec {
             bytes: q.size(),
             read_only: false,
+            seed: false,
         })
         .collect();
     if let Some(s) = &seed {
         specs.push(DiskSpec {
             bytes: s.0.len() as u64,
             read_only: true,
+            seed: true,
         });
     }
+    let mut cd_images: Vec<tm_devices::RawImage<std::fs::File>> = a
+        .cds
+        .iter()
+        .map(|p| {
+            tm_devices::RawImage(std::fs::File::open(p).unwrap_or_else(|e| panic!("{p}: {e}")))
+        })
+        .collect();
+    let cd_sizes: Vec<Option<u64>> = a
+        .cds
+        .iter()
+        .map(|p| {
+            Some(
+                std::fs::metadata(p)
+                    .unwrap_or_else(|e| panic!("{p}: {e}"))
+                    .len(),
+            )
+        })
+        .collect();
     let firmware = (!code.is_empty()).then(|| {
         mem.write(layout.code_base(), &code)
             .expect("place the firmware");
-        Firmware { vars }
+        Firmware {
+            vars,
+            boot_order: vec![
+                tm_platform_pc::BootKind::Disk,
+                tm_platform_pc::BootKind::Cdrom,
+                tm_platform_pc::BootKind::Network,
+            ],
+        }
     });
     let direct = firmware.is_none();
     // (a fixed UUID: the terminal's machine is always the same one)
@@ -324,6 +354,7 @@ fn main() {
         a.cpus,
         uuid,
         &specs,
+        &cd_sizes,
         signal.clone(),
         &[],
         tm_platform_pc::GuestData::default(),
@@ -381,10 +412,11 @@ fn main() {
                 }
             });
         }
-        if !specs.is_empty() {
+        if !specs.is_empty() || !cd_images.is_empty() {
             let (smp, mem, signal) = (smp.clone(), mem.clone(), signal.clone());
             let mut seed = seed;
             let images = &mut images;
+            let cd_images = &mut cd_images;
             s.spawn(move || {
                 let mut disks: Vec<&mut dyn tm_devices::Disk> = images
                     .iter_mut()
@@ -393,7 +425,11 @@ fn main() {
                 if let Some(s) = seed.as_mut() {
                     disks.push(s);
                 }
-                let r = tm_vmm::disk::serve(&smp, &mem, disks, None, &signal, |e| {
+                let cds: Vec<Option<&mut dyn tm_devices::Disk>> = cd_images
+                    .iter_mut()
+                    .map(|c| Some(c as &mut dyn tm_devices::Disk))
+                    .collect();
+                let r = tm_vmm::disk::serve(&smp, &mem, disks, cds, None, &signal, |e| {
                     eprintln!("[disk] {e}")
                 });
                 if let Err(e) = r {

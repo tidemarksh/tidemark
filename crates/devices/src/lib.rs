@@ -5,6 +5,7 @@ use std::io;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
+pub mod ahci;
 pub mod fat;
 pub mod qcow2;
 pub mod rtc;
@@ -47,6 +48,33 @@ impl<S: qcow2::Storage + Send> Disk for qcow2::Qcow2<S> {
 }
 
 /// A disk held in memory that the guest may only read (the cloud-init seed, made when the machine starts).
+/// A raw image read from storage, never written (a CD/DVD image).
+pub struct RawImage<S: qcow2::Storage + Send>(pub S);
+
+impl<S: qcow2::Storage + Send> Disk for RawImage<S> {
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.0.read_at(offset, buf)
+    }
+    fn write(&mut self, _: u64, _: &[u8]) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the image is read only",
+        ))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn write_zeroes(&mut self, _: u64, _: u64, _: bool) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the image is read only",
+        ))
+    }
+    fn discard(&mut self, _: u64, _: u64) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 pub struct ReadOnlyDisk(pub Vec<u8>);
 
 impl Disk for ReadOnlyDisk {
