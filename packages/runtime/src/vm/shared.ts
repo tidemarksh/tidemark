@@ -20,7 +20,10 @@ export const CTL = {
   PAUSED: 8,
   /** set by the page: 1 the paused machine's state is wanted (Suspend); back to 0, the save is given up */
   SAVE: 9,
-  WORDS: 10,
+  /** the page's text terminal: columns and rows (the guest's virtio console takes them; 0: not known) */
+  COLS: 10,
+  ROWS: 11,
+  WORDS: 12,
 } as const;
 
 /** Input from the page for the device thread (keys, the pointer): a ring of events of 4 words each, after a read
@@ -102,8 +105,8 @@ export interface FirstStart extends Common {
   initrd: Uint8Array;
   cmdline: string;
   ramMib: number;
-  /** the machine has a screen (the standard VGA) */
-  screen: boolean;
+  /** the machine's display device (none: no screen, the serial console only) */
+  screen: "vga" | "virtio" | null;
   /** what the firmware boots from, in order */
   bootOrder: ("disk" | "cdrom" | "network")[];
   /** the user's fw_cfg files and SMBIOS OEM strings, passed as written */

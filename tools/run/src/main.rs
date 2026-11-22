@@ -206,6 +206,8 @@ struct Args {
     disks: Vec<String>,
     cds: Vec<String>,
     screen: bool,
+    /// the screen through a virtio GPU instead of the standard VGA
+    gpu: bool,
     seed: Option<String>,
     mem_mib: u64,
     cpus: usize,
@@ -222,6 +224,7 @@ fn args() -> Args {
         disks: Vec::new(),
         cds: Vec::new(),
         screen: false,
+        gpu: false,
         seed: None,
         mem_mib: 1024,
         cpus: 1,
@@ -239,6 +242,7 @@ fn args() -> Args {
             "--disk" => a.disks.push(v()),
             "--cd" => a.cds.push(v()),
             "--screen" => a.screen = true,
+            "--gpu" => a.gpu = true,
             "--seed" => a.seed = Some(v()),
             "--mem" => a.mem_mib = v().parse().expect("--mem MiB"),
             "--cpus" => a.cpus = v().parse().expect("--cpus N"),
@@ -255,7 +259,7 @@ fn main() {
     let code = a.firmware.as_deref().map(read).unwrap_or_default();
     let vars = a.vars.as_deref().map(read).unwrap_or_default();
     let layout = Layout::new(a.mem_mib << 20, code.len() as u64, vars.len() as u64)
-        .with_vram(if a.screen { 16 << 20 } else { 0 });
+        .with_vram(if a.screen && !a.gpu { 16 << 20 } else { 0 });
     let mem = PhysMem::alloc(layout.backing(), layout.regions(), None);
     let (tx, rx) = channel();
     std::thread::spawn(move || {
@@ -363,6 +367,11 @@ fn main() {
         &[],
         tm_platform_pc::GuestData::default(),
         firmware,
+        if a.gpu {
+            Some(tm_platform_pc::ScreenDevice::VirtioGpu)
+        } else {
+            a.screen.then_some(tm_platform_pc::ScreenDevice::Vga)
+        },
     );
     let first = if direct {
         let kernel = read(a.kernel.as_deref().expect("--firmware or --kernel"));

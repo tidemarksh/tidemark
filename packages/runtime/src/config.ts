@@ -5,7 +5,7 @@
 // (crates/machine), which builds a machine from it; this TypeScript shape is the first version of it.
 
 /** Version of the saved shape. Bump it when the shape changes, and migrate old saves when reading them. */
-export const VM_CONFIG_VERSION = 8;
+export const VM_CONFIG_VERSION = 9;
 
 /** The CPU models a machine can present: the x86-64 microarchitecture levels. */
 export const CPU_MODELS = ["x86-64-v1", "x86-64-v2", "x86-64-v3", "x86-64-v4"] as const;
@@ -24,6 +24,11 @@ export interface Nic {
 }
 /** A graphical screen, or only the text terminal. */
 export type DisplayMode = "screen" | "terminal";
+
+/** The display device of a machine with a screen, as Proxmox VE's `vga` (`std` or `virtio`): the standard VGA, or a
+ *  virtio GPU (its driver sets the screen's size to the window's by itself, and draws a cursor of its own). */
+export const SCREEN_DEVICES = ["vga", "virtio"] as const;
+export type ScreenDevice = (typeof SCREEN_DEVICES)[number];
 
 /**
  * Boot a Linux kernel directly instead of through the firmware: the kernel and the initial RAM disk (ids of boot files
@@ -80,6 +85,8 @@ export interface VmConfig {
   /** Network cards, in the order the guest sees them (eth0, eth1, ...). */
   nics: Nic[];
   display: DisplayMode;
+  /** The display device, when `display` is "screen". */
+  screenDevice: ScreenDevice;
   /** null: boot through the firmware. */
   kernelBoot: KernelBoot | null;
   /** null: no cloud-init seed disk. */
@@ -142,6 +149,7 @@ export function newVmConfig(id: string, name: string): VmConfig {
     cdroms: [null],
     nics: [],
     display: "screen",
+    screenDevice: "vga",
     kernelBoot: null,
     cloudInit: null,
     fwCfg: [],
@@ -279,8 +287,11 @@ export function newMac(taken: string[]): string {
 }
 
 /** The shape saved by version 4, before cloud-init. */
+/** The shape saved by version 8, before the display device (it had the standard VGA). */
+type VmConfigV8 = Omit<VmConfig, "version" | "screenDevice"> & { version: 8 };
+
 /** The shape saved by version 7, before the boot order. */
-type VmConfigV7 = Omit<VmConfig, "version" | "bootOrder"> & { version: 7 };
+type VmConfigV7 = Omit<VmConfigV8, "version" | "bootOrder"> & { version: 7 };
 
 /** The shape saved by version 6, before fw_cfg items and SMBIOS strings. */
 type VmConfigV6 = Omit<VmConfigV7, "version" | "fwCfg" | "smbiosStrings"> & { version: 6 };
@@ -314,16 +325,26 @@ type VmConfigV1 = Omit<VmConfigV2, "version" | "nics"> & { version: 1; network: 
  * its kernel and initrd are chosen anew among the boot files. Version 4 had no cloud-init.
  */
 export function migrateVmConfig(
-  saved: VmConfig | VmConfigV7 | VmConfigV6 | VmConfigV5 | VmConfigV4 | VmConfigV3 | VmConfigV2 | VmConfigV1,
+  saved:
+    | VmConfig
+    | VmConfigV8
+    | VmConfigV7
+    | VmConfigV6
+    | VmConfigV5
+    | VmConfigV4
+    | VmConfigV3
+    | VmConfigV2
+    | VmConfigV1,
   defaultNetwork: string,
   takenMacs: string[],
 ): VmConfig {
   if (saved.version === VM_CONFIG_VERSION) return saved;
+  if (saved.version === 8) return { ...saved, version: VM_CONFIG_VERSION, screenDevice: "vga" };
   const v7: VmConfigV7 =
     saved.version === 7
       ? saved
       : { ...toV6(saved, defaultNetwork, takenMacs), version: 7, fwCfg: [], smbiosStrings: [] };
-  return { ...v7, version: VM_CONFIG_VERSION, bootOrder: [...DEFAULT_BOOT_ORDER] };
+  return { ...v7, version: VM_CONFIG_VERSION, bootOrder: [...DEFAULT_BOOT_ORDER], screenDevice: "vga" };
 }
 
 function toV6(

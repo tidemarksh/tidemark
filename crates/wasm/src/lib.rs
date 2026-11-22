@@ -222,7 +222,8 @@ const VRAM: u64 = 16 << 20;
 /// disk with the files packed at `seed` (each: its name's length and its name, its length and its bytes; lengths are
 /// 32-bit little-endian), and `nics_len` network cards whose MAC addresses (6 bytes each) are at `nics` (their frames
 /// go through the `tm_net_*` exports), and the user's fw_cfg files at `fw_cfg` (packed as the seed's files) and
-/// SMBIOS OEM strings at `oem` (each its length and bytes). With firmware (`code_len` > 0: its code and its variable store, the files thread keeps the
+/// SMBIOS OEM strings at `oem` (each its length and bytes). `screen`: 0 no display, 1 the standard VGA, 2 a virtio
+/// GPU. With firmware (`code_len` > 0: its code and its variable store, the files thread keeps the
 /// store) the first processor starts at the reset vector; without, a Linux kernel is loaded and started directly.
 /// Returns 0, or -1 with the reason logged.
 ///
@@ -273,9 +274,15 @@ pub unsafe extern "C" fn tm_boot(
         ));
         let ram = (ram_mib as u64) << 20;
         let cpus = cpus.max(1) as usize;
-        // (a screen: the standard VGA's 16 MiB frame buffer, in the store after the firmware)
+        // (the standard VGA's 16 MiB frame buffer is in the store after the firmware; a virtio GPU's resources are in
+        // the module's own memory)
+        let screen_device = match screen {
+            1 => Some(tm_platform_pc::ScreenDevice::Vga),
+            2 => Some(tm_platform_pc::ScreenDevice::VirtioGpu),
+            _ => None,
+        };
         let layout = Layout::new(ram, code.len() as u64, vars.len() as u64)
-            .with_vram(if screen != 0 { VRAM } else { 0 });
+            .with_vram(if screen == 1 { VRAM } else { 0 });
         if layout.backing() > MAX_BACKING {
             log(&format!(
                 "boot: {ram_mib} MiB of memory asked for; with the firmware's {} KiB and the screen's {} MiB, this engine \
@@ -402,6 +409,7 @@ pub unsafe extern "C" fn tm_boot(
                 &nic_specs,
                 guest.clone(),
                 Some(fw),
+                screen_device,
             );
             log(&format!(
                 "{cpus} processors, {ram_mib} MiB, UEFI firmware of {} KiB",
@@ -421,6 +429,7 @@ pub unsafe extern "C" fn tm_boot(
                 &nic_specs,
                 guest.clone(),
                 None,
+                screen_device,
             );
             let (state, info) = match boot::load_linux(
                 &mem,
@@ -607,7 +616,7 @@ pub extern "C" fn tm_run_disk() -> i32 {
 /// Look at the devices (timers, the console); to be called every millisecond by a thread of its own. `stop` != 0:
 /// the host wants the machine to stop; `power_button` != 0: the ACPI power button was pressed; `paused` != 0: the
 /// machine is to stand paused (its processors wait, its clock stands still), 0: to run; `save` != 0: the paused
-/// machine's state is wanted (Suspend). Returns 1 once the machine has stopped, 2 when its state was taken (the
+/// machine's state is wanted (Suspend); `cols` x `rows`: the page's terminal (the virtio console's size, 0: none). Returns 1 once the machine has stopped, 2 when its state was taken (the
 /// machine is frozen; `tm_saved` gives the state), 0 otherwise. A save that is given up (`save` back to 0) unfreezes
 /// the machine.
 #[unsafe(no_mangle)]
@@ -618,8 +627,18 @@ pub extern "C" fn tm_poll(
     screen_h: u32,
     paused: u32,
     save: u32,
+    cols: u32,
+    rows: u32,
 ) -> u32 {
     let v = vm();
+    if cols > 0 && rows > 0 {
+        v.smp.with_machine(|pc| {
+            pc.console_size(
+                cols.min(u16::MAX as u32) as u16,
+                rows.min(u16::MAX as u32) as u16,
+            )
+        });
+    }
     if stop != 0 {
         v.smp.finish(End::Interrupted);
     }
@@ -667,28 +686,34 @@ pub extern "C" fn tm_poll(
         }
         pc.screen()
     });
-    let host = v.mem.host_ptr() as u64;
-    let tablet = v
-        .smp
-        .with_machine(|pc| pc.tablet.as_ref().is_some_and(|t| t.in_use())) as u32;
-    let words: [u32; 7] = match seen {
-        Some((m, at)) => [
-            1,
-            m.width,
-            m.height,
-            m.stride,
-            (host + at) as u32,
-            m.bpp,
-            tablet,
-        ],
-        None => [0, 0, 0, 0, 0, 0, tablet],
-    };
-    if DISPLAY[1..8]
+    let (tablet, cursor) = v.smp.with_machine(|pc| {
+        let tablet = pc.tablet.as_ref().is_some_and(|t| t.in_use()) as u32;
+        // the virtio GPU's cursor: its image is the device's, at a stable address while the machine runs
+        let cursor = pc.gpu.as_ref().map_or([0; 6], |g| {
+            let (c, image) = g.cursor();
+            [
+                c.shape,
+                c.visible as u32,
+                c.hot_x,
+                c.hot_y,
+                image.as_ptr() as u32,
+                1,
+            ]
+        });
+        (tablet, cursor)
+    });
+    let mut words = [0u32; DISPLAY_WORDS - 1];
+    if let Some(s) = seen {
+        words[..6].copy_from_slice(&[1, s.width, s.height, s.stride, s.at as u32, s.bpp]);
+    }
+    words[6] = tablet;
+    words[7..].copy_from_slice(&cursor);
+    if DISPLAY[1..]
         .iter()
         .zip(words)
         .any(|(d, w)| d.load(SeqCst) != w)
     {
-        for (d, w) in DISPLAY[1..8].iter().zip(words) {
+        for (d, w) in DISPLAY[1..].iter().zip(words) {
             d.store(w, SeqCst);
         }
         DISPLAY[0].fetch_add(1, SeqCst);
@@ -698,8 +723,11 @@ pub extern "C" fn tm_poll(
 
 /// What the screen shows, for the page (it reads these words): a count of changes, whether a mode is set, width,
 /// height, bytes a line, where the first pixel is (in this module's memory), bits a pixel, whether the guest uses the
-/// tablet (else the pointer moves the PS/2 mouse: the page captures the pointer and sends its motion).
-static DISPLAY: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+/// tablet (else the pointer moves the PS/2 mouse: the page captures the pointer and sends its motion); then the
+/// virtio GPU's cursor: a count of its image's changes, whether it is shown, its hot spot (x, y), where its 64 x 64
+/// B, G, R, A image is, and 1 if the display has a cursor of its own (a virtio GPU).
+const DISPLAY_WORDS: usize = 14;
+static DISPLAY: [AtomicU32; DISPLAY_WORDS] = [const { AtomicU32::new(0) }; DISPLAY_WORDS];
 static PREFERRED: Mutex<(u32, u32)> = Mutex::new((0, 0));
 
 /// Where the screen's words are (see `DISPLAY`).

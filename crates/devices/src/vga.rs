@@ -280,7 +280,7 @@ impl StdVga {
 
 /// An EDID 1.4 for a digital display whose preferred mode is `w` x `h` at 60 Hz (a detailed timing with CVT reduced
 /// blanking), named "TIDEMARK".
-fn edid(w: u32, h: u32) -> [u8; 128] {
+pub(crate) fn edid(w: u32, h: u32) -> [u8; 128] {
     let mut e = [0u8; 128];
     e[0..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
     // manufacturer "TDM" (5 bits a letter), product 1, serial 0, week 1 of 2026

@@ -18,5 +18,5 @@ pub mod smbios;
 pub use layout::Layout;
 pub use pc::{
     BootKind, DiskSpec, Firmware, GuestData, Host, NicSpec, Pc, PowerRequest, STATE_FORMAT,
-    SavedState, slot,
+    SavedState, ScreenDevice, Shown, slot,
 };

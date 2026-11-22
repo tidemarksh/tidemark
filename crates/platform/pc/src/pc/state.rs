@@ -9,7 +9,7 @@ use tm_devices::ahci::Ahci;
 use tm_devices::rtc::Rtc;
 use tm_devices::uart::Uart;
 use tm_devices::vga::StdVga;
-use tm_devices::virtio::{VirtioBlk, VirtioNet, VirtioTablet};
+use tm_devices::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioNet, VirtioTablet};
 use tm_isa_x86_64::arch::ArchState;
 
 use super::Pc;
@@ -24,7 +24,7 @@ use crate::q35::{Lpc, Mch, Pm};
 
 /// The version of the saved form: raised whenever a saved type changes, so an older state is refused instead of
 /// read wrongly.
-pub const STATE_FORMAT: u32 = 1;
+pub const STATE_FORMAT: u32 = 2;
 
 #[derive(Serialize)]
 struct Saving<'a> {
@@ -49,7 +49,9 @@ struct Saving<'a> {
     nics: &'a [VirtioNet],
     ahci: &'a Ahci,
     vga: &'a Option<StdVga>,
+    gpu: &'a Option<VirtioGpu>,
     tablet: &'a Option<VirtioTablet>,
+    console: &'a VirtioConsole,
     pci_addr: u32,
     reset_control: u8,
     port92: u8,
@@ -79,7 +81,9 @@ pub struct SavedState {
     nics: Vec<VirtioNet>,
     ahci: Ahci,
     vga: Option<StdVga>,
+    gpu: Option<VirtioGpu>,
     tablet: Option<VirtioTablet>,
+    console: VirtioConsole,
     pci_addr: u32,
     reset_control: u8,
     port92: u8,
@@ -128,7 +132,9 @@ impl Pc {
             nics: &self.nics,
             ahci: &self.ahci,
             vga: &self.vga,
+            gpu: &self.gpu,
             tablet: &self.tablet,
+            console: &self.console,
             pci_addr: self.pci_addr,
             reset_control: self.reset_control,
             port92: self.port92,
@@ -150,6 +156,11 @@ impl Pc {
                 "screens",
                 s.vga.is_some() as usize,
                 self.vga.is_some() as usize,
+            ),
+            (
+                "virtio GPUs",
+                s.gpu.is_some() as usize,
+                self.gpu.is_some() as usize,
             ),
             (
                 "tablets",
@@ -195,6 +206,12 @@ impl Pc {
             mine.restore(saved);
         }
         self.tablet = s.tablet;
+        self.console.restore(s.console);
+        if let Some(mut gpu) = s.gpu {
+            // (the resources' pixels are made again from their backings in guest memory, restored before this)
+            gpu.refill(&self.mem);
+            self.gpu = Some(gpu);
+        }
         self.pci_addr = s.pci_addr;
         self.reset_control = s.reset_control;
         self.port92 = s.port92;
@@ -262,6 +279,7 @@ mod tests {
                 vars: vec![0xff; 512 << 10],
                 boot_order: Vec::new(),
             }),
+            Some(crate::pc::ScreenDevice::Vga),
         )
     }
 

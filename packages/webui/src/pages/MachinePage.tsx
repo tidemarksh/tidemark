@@ -175,6 +175,25 @@ function MachineView(props: { vm: VmSummary }) {
       if (startAsked()) await startMachine();
     })();
 
+    // A virtio GPU's driver takes a new size at once: the screen follows the window (the standard VGA takes it only
+    // when the guest next sets a mode, so there it is the Fit to window button).
+    if (props.vm.config.screenDevice === "virtio" && stage !== undefined) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const observer = new ResizeObserver(() => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          if (stage !== undefined && stage.clientWidth > 0 && stage.clientHeight > 0) {
+            machine?.display.requestSize(stage.clientWidth, stage.clientHeight);
+          }
+        }, 300);
+      });
+      observer.observe(stage);
+      cleanups.push(() => {
+        clearTimeout(timer);
+        observer.disconnect();
+      });
+    }
+
     // A Start from another tab, when this one is already open, changes its address.
     const onHashChange = () => {
       if (startAsked()) void startMachine();

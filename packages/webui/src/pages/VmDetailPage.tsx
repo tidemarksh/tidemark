@@ -16,7 +16,6 @@ import {
 import {
   CPU_MODELS,
   type CpuModel,
-  type DisplayMode,
   type Firmware,
   LIMITS,
   type ImageSummary,
@@ -27,6 +26,7 @@ import {
 } from "@tidemarksh/runtime";
 
 import { AppContext } from "../app.tsx";
+import { DisplayField } from "../components/DisplayField.tsx";
 import { BootOrderFields } from "../components/BootOrderFields.tsx";
 import { CloudInitFields, NEW_CLOUD_INIT } from "../components/CloudInitFields.tsx";
 import { GuestDataFields } from "../components/GuestDataFields.tsx";
@@ -191,7 +191,13 @@ function Summary(props: { vm: VmSummary }) {
         <dt>Network</dt>
         <dd>{nicsText(props.vm.config.nics, app.networks())}</dd>
         <dt>Display</dt>
-        <dd>{props.vm.config.display === "screen" ? "Screen" : "Terminal only"}</dd>
+        <dd>
+          {props.vm.config.display === "terminal"
+            ? "Serial terminal only"
+            : props.vm.config.screenDevice === "virtio"
+              ? "VirtIO-GPU"
+              : "Standard VGA"}
+        </dd>
         <dt>Notes</dt>
         <dd>{props.vm.config.notes || "-"}</dd>
       </dl>
@@ -382,16 +388,16 @@ function Hardware(props: { vm: VmSummary }) {
               onChange={(apply) => editor.change((d) => apply(d.cdroms))}
             />
           </fieldset>
-          <label class="field">
-            <span>Display</span>
-            <select
-              value={editor.draft.display}
-              onChange={(event) => editor.change((d) => void (d.display = event.currentTarget.value as DisplayMode))}
-            >
-              <option value="screen">Graphical screen, keyboard and mouse</option>
-              <option value="terminal">Text terminal only</option>
-            </select>
-          </label>
+          <DisplayField
+            display={editor.draft.display}
+            screenDevice={editor.draft.screenDevice}
+            onChange={(display, screenDevice) =>
+              editor.change((d) => {
+                d.display = display;
+                d.screenDevice = screenDevice;
+              })
+            }
+          />
           <SaveBar editor={editor} />
         </fieldset>
       )}

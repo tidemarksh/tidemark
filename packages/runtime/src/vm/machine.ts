@@ -93,6 +93,10 @@ export class VmMachine implements Machine {
   private saving: ((outcome: { taken: true } | { ok: true } | { ok: false; why: string }) => void) | undefined;
   /** the machine stops because its state was saved: it ends suspended */
   private suspended = false;
+  /** the page's terminal size (columns, rows), for the guest's virtio console */
+  private terminalSize: [number, number] | undefined;
+  /** the cursor last shown (see `showCursor`) */
+  private cursorKey = "";
   private link: RelayLink | null = null;
   private readonly links = new Emitter<RelayLink | null>();
   private endWaiting: number | undefined;
@@ -214,7 +218,7 @@ export class VmMachine implements Machine {
         networks: await this.networks(),
         relay: readRelaySettings(),
         vars: boot === null ? { path: this.store.vmFilePath(this.config.id, UEFI_VARS) } : null,
-        screen: this.config.display === "screen",
+        screen: this.config.display === "screen" ? this.config.screenDevice : null,
         ctl: new SharedArrayBuffer(CTL.WORDS * 4),
         input: new SharedArrayBuffer(INPUT_BYTES),
         events: new SharedArrayBuffer(EVENTS_BYTES),
@@ -291,6 +295,10 @@ export class VmMachine implements Machine {
     if (this.wantSize !== undefined) {
       Atomics.store(this.ctl, CTL.SCREEN_W, this.wantSize[0]);
       Atomics.store(this.ctl, CTL.SCREEN_H, this.wantSize[1]);
+    }
+    if (this.terminalSize !== undefined) {
+      Atomics.store(this.ctl, CTL.COLS, this.terminalSize[0]);
+      Atomics.store(this.ctl, CTL.ROWS, this.terminalSize[1]);
     }
     this.pending = [];
     this.feeder = setInterval(() => this.feed(), 5);
@@ -555,8 +563,9 @@ export class VmMachine implements Machine {
     const memory = this.memory;
     const at = this.displayAt;
     if (memory === undefined || at === undefined || this.workers.length === 0) return;
-    const words = new Uint32Array(memory.buffer, at, 8);
+    const words = new Uint32Array(memory.buffer, at, 14);
     const [, on, width, height, stride, first, bpp] = words;
+    this.showCursor(memory, words);
     const context = canvas.getContext("2d");
     if (context === null) return;
     if (on === 0 || width === 0 || height === 0) {
@@ -600,14 +609,56 @@ export class VmMachine implements Machine {
     context.putImageData(this.image, 0, 0);
   }
 
+  /**
+   * A virtio GPU's cursor, as the screen's CSS cursor (its image and hot spot): it follows the user's pointer with no
+   * delay, as the guest's would (the tablet puts the guest's where the user's is). The guest hiding it hides it.
+   * A display without a cursor of its own keeps the page's.
+   */
+  private showCursor(memory: WebAssembly.Memory, words: Uint32Array): void {
+    const canvas = this.canvas!;
+    const [shape, visible, hotX, hotY, image, own] = words.subarray(8, 14);
+    const key = own === 0 ? "" : shape === 0 ? "-" : `${shape}:${visible}:${hotX}:${hotY}`;
+    if (key === this.cursorKey) return;
+    this.cursorKey = key;
+    if (own === 0 || shape === 0) {
+      canvas.style.cursor = "";
+      return;
+    }
+    if (visible === 0) {
+      canvas.style.cursor = "none";
+      return;
+    }
+    const side = 64;
+    const src = new Uint8Array(memory.buffer, image, side * side * 4);
+    const pixels = new ImageData(side, side);
+    for (let k = 0; k < side * side * 4; k += 4) {
+      pixels.data[k] = src[k + 2];
+      pixels.data[k + 1] = src[k + 1];
+      pixels.data[k + 2] = src[k];
+      pixels.data[k + 3] = src[k + 3];
+    }
+    const drawn = document.createElement("canvas");
+    drawn.width = side;
+    drawn.height = side;
+    drawn.getContext("2d")!.putImageData(pixels, 0, 0);
+    canvas.style.cursor = `url(${drawn.toDataURL()}) ${Math.min(hotX, side - 1)} ${Math.min(hotY, side - 1)}, default`;
+  }
+
   readonly console: MachineConsole = {
     onOutput: (listener) => this.output.on(listener),
     write: (bytes) => {
       this.pending.push(...bytes);
       this.feed();
     },
-    // (a serial port has no size: the guest learns it with stty, or not at all)
-    resize: () => {},
+    // (the guest's virtio console takes the size, and resizes its hvc0; the serial port has none)
+    resize: (columns, rows) => {
+      this.terminalSize = [columns, rows];
+      if (this.ctl !== undefined) {
+        Atomics.store(this.ctl, CTL.COLS, columns);
+        Atomics.store(this.ctl, CTL.ROWS, rows);
+        Atomics.notify(this.ctl, CTL.TICK);
+      }
+    },
   };
 
   // the standard VGA's screen, if the machine has one (else the serial console is its only terminal)

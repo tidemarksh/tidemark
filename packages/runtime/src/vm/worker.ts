@@ -178,6 +178,8 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
         Atomics.load(ctl, CTL.SCREEN_H),
         Atomics.load(ctl, CTL.PAUSED),
         Atomics.load(ctl, CTL.SAVE),
+        Atomics.load(ctl, CTL.COLS),
+        Atomics.load(ctl, CTL.ROWS),
       );
       if (polled === 1) break;
       // the machine's state was taken (it stands frozen): write it with guest memory
@@ -259,7 +261,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     fwCfg.length,
     o,
     oem.length,
-    first.screen ? 1 : 0,
+    first.screen === "vga" ? 1 : first.screen === "virtio" ? 2 : 0,
     f,
     first.firmware.length,
     v,

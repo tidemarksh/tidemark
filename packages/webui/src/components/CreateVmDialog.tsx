@@ -12,6 +12,7 @@ import {
   type CpuFeature,
   type CpuModel,
   type DisplayMode,
+  type ScreenDevice,
   type Firmware,
   type KernelBoot,
   LIMITS,
@@ -47,6 +48,7 @@ import {
   IsoIcon,
 } from "../icons.ts";
 import { DOWNLOAD_WASM_URL, WASM_URL } from "../wasm.ts";
+import { DisplayField } from "./DisplayField.tsx";
 import { CloudInitFilesEditor } from "./CloudInitFields.tsx";
 import { GuestDataFields } from "./GuestDataFields.tsx";
 import { FROM_DEVICE, KernelBootFields, NEW_KERNEL_BOOT } from "./KernelBootFields.tsx";
@@ -139,6 +141,7 @@ interface Draft {
   /** null until the first change, meaning one card on the first network. */
   nics: Nic[] | null;
   display: DisplayMode;
+  screenDevice: ScreenDevice;
   osType: OsType;
   notes: string;
   startAfter: boolean;
@@ -186,6 +189,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
     firmware: defaults.firmware,
     nics: null,
     display: defaults.display,
+    screenDevice: defaults.screenDevice,
     osType: defaults.osType,
     notes: "",
     startAfter: true,
@@ -261,6 +265,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
       cdroms: [isoId],
       nics: nics().map((nic) => ({ ...nic })),
       display: draft.display,
+      screenDevice: draft.screenDevice,
       kernelBoot: draft.kernelBoot === null ? null : { ...draft.kernelBoot },
       cloudInit: cloud()
         ? {
@@ -430,6 +435,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
           cdroms: [iso],
           nics: cards,
           display: chosen.display,
+          screenDevice: chosen.screenDevice,
           kernelBoot,
           cloudInit,
           fwCfg: chosen.fwCfg,
@@ -655,7 +661,12 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
                     ? draft.firmware.toUpperCase()
                     : "Linux kernel booted directly"}
                 , {draft.cpuModel}, {nics().length} network {nics().length === 1 ? "card" : "cards"},{" "}
-                {draft.display === "screen" ? "screen" : "terminal only"}.
+                {draft.display === "terminal"
+                  ? "terminal only"
+                  : draft.screenDevice === "virtio"
+                    ? "VirtIO-GPU screen"
+                    : "screen"}
+                .
               </p>
             </Show>
 
@@ -822,16 +833,16 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
                 </fieldset>
 
                 <div class="field-row">
-                  <label class="field">
-                    <span>Display</span>
-                    <select
-                      value={draft.display}
-                      onChange={(event) => setDraft((d) => void (d.display = event.currentTarget.value as DisplayMode))}
-                    >
-                      <option value="screen">Screen, keyboard and mouse</option>
-                      <option value="terminal">Text terminal only</option>
-                    </select>
-                  </label>
+                  <DisplayField
+                    display={draft.display}
+                    screenDevice={draft.screenDevice}
+                    onChange={(display, screenDevice) =>
+                      setDraft((d) => {
+                        d.display = display;
+                        d.screenDevice = screenDevice;
+                      })
+                    }
+                  />
                   <label class="field">
                     <span>Operating system</span>
                     <select

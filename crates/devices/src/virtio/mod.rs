@@ -7,10 +7,14 @@
 //! through the transport's ring operations.
 
 pub mod blk;
+pub mod console;
+pub mod gpu;
 pub mod input;
 pub mod net;
 
 pub use blk::{Done, Request, VirtioBlk, execute};
+pub use console::VirtioConsole;
+pub use gpu::VirtioGpu;
 pub use input::VirtioTablet;
 pub use net::VirtioNet;
 
@@ -97,6 +101,8 @@ pub(crate) struct Transport {
     msix: Vec<[u32; 4]>,
     /// counts resets: work taken before a reset is not completed after it
     pub generation: u64,
+    /// the configuration's generation (`config_generation`): moves when the device's configuration changes
+    config_gen: u8,
 }
 
 impl Transport {
@@ -159,6 +165,7 @@ impl Transport {
             isr: 0,
             msix: vec![[0, 0, 0, 1]; vectors],
             generation: 0,
+            config_gen: 0,
         }
     }
 
@@ -263,7 +270,7 @@ impl Transport {
                 put16(&mut b, 0x10, self.config_msix);
                 put16(&mut b, 0x12, self.queues.len() as u16);
                 b[0x14] = self.status;
-                b[0x15] = 0;
+                b[0x15] = self.config_gen;
                 put16(&mut b, 0x16, self.qsel);
                 if let Some(q) = self.queues.get(self.qsel as usize) {
                     put16(&mut b, 0x18, q.size);
@@ -392,6 +399,23 @@ impl Transport {
         }
         self.isr = 0;
         self.generation += 1;
+    }
+
+    /// The device's configuration changed: its generation moves, and the driver is interrupted (the ISR's
+    /// configuration bit; the configuration's MSI-X vector, if any).
+    pub fn config_changed(&mut self, lapic: &mut dyn Msi) {
+        self.config_gen = self.config_gen.wrapping_add(1);
+        self.isr |= 2;
+        if !self.driver_ok() || !self.msix_enabled() || self.cfg[0x87] & 0x40 != 0 {
+            return;
+        }
+        let Some(e) = self.msix.get(self.config_msix as usize) else {
+            return;
+        };
+        if e[3] & 1 != 0 {
+            return;
+        }
+        lapic.msi(e[0], e[2]);
     }
 
     /// Interrupt the driver for queue `q` (the ISR's queue bit; the queue's MSI-X vector, if any).

@@ -1,0 +1,38 @@
+// A machine's display, as one list (as Proxmox VE's Display): a screen through the standard VGA or a virtio GPU, or
+// the serial terminal only.
+
+import type { DisplayMode, ScreenDevice } from "@tidemarksh/runtime";
+
+type Choice = "vga" | "virtio" | "terminal";
+
+export function DisplayField(props: {
+  display: DisplayMode;
+  screenDevice: ScreenDevice;
+  onChange: (display: DisplayMode, screenDevice: ScreenDevice) => void;
+}) {
+  const value = (): Choice => (props.display === "terminal" ? "terminal" : props.screenDevice);
+  return (
+    <label class="field">
+      <span>Display</span>
+      <select
+        value={value()}
+        onChange={(event) => {
+          const choice = event.currentTarget.value as Choice;
+          if (choice === "terminal") props.onChange("terminal", props.screenDevice);
+          else props.onChange("screen", choice);
+        }}
+      >
+        <option value="vga">Standard VGA</option>
+        <option value="virtio">VirtIO-GPU</option>
+        <option value="terminal">Serial terminal only</option>
+      </select>
+      <span class="hint">
+        {value() === "virtio"
+          ? "Follows the window's size by itself; needs the guest's virtio_gpu driver (Linux has it)."
+          : value() === "vga"
+            ? "Works with every OS and firmware."
+            : "No screen: the serial console in a text terminal."}
+      </span>
+    </label>
+  );
+}

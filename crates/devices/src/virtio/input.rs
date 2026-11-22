@@ -238,7 +238,7 @@ mod tests {
         let mem = PhysMem::flat(1 << 20);
         let mut t = VirtioTablet::new(BAR);
         t.cfg_write(0x04, 2, 0x06);
-        let mut wr = |t: &mut VirtioTablet, off: u64, size: u32, v: u64| {
+        let wr = |t: &mut VirtioTablet, off: u64, size: u32, v: u64| {
             assert!(t.mmio_write(BAR + off, size, v, &mem, &mut NoMsi))
         };
         // the axes' range, and the buttons
