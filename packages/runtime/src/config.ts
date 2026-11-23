@@ -5,7 +5,11 @@
 // (crates/machine), which builds a machine from it; this TypeScript shape is the first version of it.
 
 /** Version of the saved shape. Bump it when the shape changes, and migrate old saves when reading them. */
-export const VM_CONFIG_VERSION = 9;
+export const VM_CONFIG_VERSION = 10;
+
+/** The instruction sets a machine can have: each runs on its own module (`tidemark.wasm`, `tidemark-arm64.wasm`). */
+export const ARCHES = ["x86_64", "arm64"] as const;
+export type Arch = (typeof ARCHES)[number];
 
 /** The CPU models a machine can present: the x86-64 microarchitecture levels. */
 export const CPU_MODELS = ["x86-64-v1", "x86-64-v2", "x86-64-v3", "x86-64-v4"] as const;
@@ -75,6 +79,9 @@ export interface VmConfig {
   version: typeof VM_CONFIG_VERSION;
   id: string;
   name: string;
+  /** The instruction set: x86-64 (the pc machine), or arm64 (Armv8.0-A on QEMU's virt machine, described to the
+   *  guest by a device tree; UEFI or a kernel started directly). The CPU model applies to x86-64 only. */
+  arch: Arch;
   osType: OsType;
   firmware: Firmware;
   cpu: { model: CpuModel; features: CpuFeature[]; count: number };
@@ -142,6 +149,7 @@ export function newVmConfig(id: string, name: string): VmConfig {
     version: VM_CONFIG_VERSION,
     id,
     name,
+    arch: "x86_64",
     osType: "linux",
     firmware: "uefi",
     cpu: { model: "x86-64-v2", features: [], count: 2 },
@@ -207,6 +215,18 @@ export function validateVmConfig(config: VmConfig, context: ValidationContext): 
   }
 
   const hasIso = config.cdroms.some((iso) => iso !== null);
+  if (config.arch === "arm64") {
+    if (config.firmware !== "uefi" && config.kernelBoot === null) {
+      errors.push("An arm64 machine starts through UEFI or boots a kernel directly; it has no BIOS.");
+    }
+    if (hasIso) errors.push("The arm64 machine has no CD/DVD drive yet: boot it from a disk or a kernel.");
+    if (config.display === "screen" && config.screenDevice === "vga") {
+      errors.push("An arm64 machine has no standard VGA: choose VirtIO-GPU, VirGL or the text terminal.");
+    }
+    if (config.smbiosStrings.length > 0) {
+      warnings.push("The arm64 machine has no SMBIOS: its OEM strings are not given to the guest.");
+    }
+  }
   if (config.disks.length === 0 && !hasIso && config.kernelBoot === null) {
     errors.push("The machine has nothing to boot: attach a disk or an ISO, or boot a kernel directly.");
   }
@@ -287,9 +307,11 @@ export function newMac(taken: string[]): string {
   }
 }
 
-/** The shape saved by version 4, before cloud-init. */
+/** The shape saved by version 9, before the instruction set (every machine was x86-64). */
+type VmConfigV9 = Omit<VmConfig, "version" | "arch"> & { version: 9 };
+
 /** The shape saved by version 8, before the display device (it had the standard VGA). */
-type VmConfigV8 = Omit<VmConfig, "version" | "screenDevice"> & { version: 8 };
+type VmConfigV8 = Omit<VmConfigV9, "version" | "screenDevice"> & { version: 8 };
 
 /** The shape saved by version 7, before the boot order. */
 type VmConfigV7 = Omit<VmConfigV8, "version" | "bootOrder"> & { version: 7 };
@@ -328,6 +350,7 @@ type VmConfigV1 = Omit<VmConfigV2, "version" | "nics"> & { version: 1; network: 
 export function migrateVmConfig(
   saved:
     | VmConfig
+    | VmConfigV9
     | VmConfigV8
     | VmConfigV7
     | VmConfigV6
@@ -340,12 +363,19 @@ export function migrateVmConfig(
   takenMacs: string[],
 ): VmConfig {
   if (saved.version === VM_CONFIG_VERSION) return saved;
-  if (saved.version === 8) return { ...saved, version: VM_CONFIG_VERSION, screenDevice: "vga" };
+  if (saved.version === 9) return { ...saved, version: VM_CONFIG_VERSION, arch: "x86_64" };
+  if (saved.version === 8) return { ...saved, version: VM_CONFIG_VERSION, arch: "x86_64", screenDevice: "vga" };
   const v7: VmConfigV7 =
     saved.version === 7
       ? saved
       : { ...toV6(saved, defaultNetwork, takenMacs), version: 7, fwCfg: [], smbiosStrings: [] };
-  return { ...v7, version: VM_CONFIG_VERSION, bootOrder: [...DEFAULT_BOOT_ORDER], screenDevice: "vga" };
+  return {
+    ...v7,
+    version: VM_CONFIG_VERSION,
+    arch: "x86_64",
+    bootOrder: [...DEFAULT_BOOT_ORDER],
+    screenDevice: "vga",
+  };
 }
 
 function toV6(

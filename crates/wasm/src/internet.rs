@@ -10,7 +10,7 @@ use tm_netstack::gateway::{Action, Gateway, Kind};
 use tm_relay_proto::client::{Client, Credentials, Event};
 use tm_relay_proto::{StreamKind, reason};
 
-use crate::{log, vm};
+use crate::log;
 
 /// How much of a connection's data may wait for the relay before the guest is held back.
 const WAITING: usize = 512 * 1024;
@@ -190,11 +190,8 @@ fn give(frames: Vec<(u32, Vec<u8>)>) {
     if frames.is_empty() {
         return;
     }
-    vm().smp.with_machine(|pc| {
-        for (k, f) in frames {
-            pc.nic_receive(k as usize, &f);
-        }
-    });
+    let frames: Vec<(u32, &[u8])> = frames.iter().map(|(k, f)| (*k, f.as_slice())).collect();
+    crate::machine::nics_give(&frames);
 }
 
 /// Move everything between the gateways and the relay until nothing moves; the frames for the cards.

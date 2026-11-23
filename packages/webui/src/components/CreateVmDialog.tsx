@@ -7,6 +7,7 @@
 import { useNavigate } from "@solidjs/router";
 import { For, Loading, Show, createMemo, createSignal, createStore, onSettled, snapshot, useContext } from "solid-js";
 import {
+  type Arch,
   CPU_FEATURES,
   CPU_MODELS,
   type CpuFeature,
@@ -51,7 +52,7 @@ import { DOWNLOAD_WASM_URL, WASM_URL } from "../wasm.ts";
 import { DisplayField } from "./DisplayField.tsx";
 import { CloudInitFilesEditor } from "./CloudInitFields.tsx";
 import { GuestDataFields } from "./GuestDataFields.tsx";
-import { FROM_DEVICE, KernelBootFields, NEW_KERNEL_BOOT } from "./KernelBootFields.tsx";
+import { ARM64_CONSOLE, FROM_DEVICE, KernelBootFields, NEW_KERNEL_BOOT } from "./KernelBootFields.tsx";
 import { NicEditor } from "./NicEditor.tsx";
 import {
   type Source,
@@ -135,6 +136,7 @@ interface Draft {
   kernelBoot: KernelBoot | null;
   kernelFile: File | null;
   initrdFile: File | null;
+  arch: Arch;
   cpuModel: CpuModel;
   features: CpuFeature[];
   firmware: Firmware;
@@ -184,6 +186,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
     kernelFile: null,
     initrdFile: null,
     diskSizeGib: medium.diskGib,
+    arch: defaults.arch,
     cpuModel: defaults.cpu.model,
     features: [],
     firmware: defaults.firmware,
@@ -217,6 +220,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
     return which === undefined ? null : chosenSource(sourceState(which));
   };
   const cloud = () => start() === "cloud";
+  const arm64 = () => draft.arch === "arm64";
   const newDisk = () => start() === "cloud" || ((start() === "iso" || start() === "empty") && draft.newDisk);
 
   const suggestedName = createMemo(() => {
@@ -256,9 +260,10 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
     const diskId = start() === "disk" && chosen?.type === "kept" ? chosen.id : PENDING_DISK;
     return {
       ...newVmConfig("preview", name()),
+      arch: draft.arch,
       osType: draft.osType,
-      // (a cloud image boots through UEFI: BIOS is not there yet)
-      firmware: cloud() ? "uefi" : draft.firmware,
+      // (a cloud image boots through UEFI: BIOS is not there yet; an arm64 machine has UEFI only)
+      firmware: cloud() || arm64() ? "uefi" : draft.firmware,
       cpu: { model: draft.cpuModel, features: [...draft.features], count: draft.cpuCount },
       memoryMib: draft.memoryMib,
       disks: newDisk() || (start() === "disk" && chosen !== null) ? [diskId] : [],
@@ -427,8 +432,9 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
         }
         const config: VmConfig = {
           ...newVmConfig(crypto.randomUUID(), machineName),
+          arch: chosen.arch,
           osType: chosen.osType,
-          firmware: kind === "cloud" ? "uefi" : chosen.firmware,
+          firmware: kind === "cloud" || chosen.arch === "arm64" ? "uefi" : chosen.firmware,
           cpu: { model: chosen.cpuModel, features: chosen.features, count: chosen.cpuCount },
           memoryMib: chosen.memoryMib,
           disks: diskIds,
@@ -655,12 +661,16 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
             </button>
             <Show when={!advanced()}>
               <p class="hint">
+                {arm64() ? "arm64, " : ""}
                 {cloud()
                   ? "UEFI, cloud-init"
                   : draft.kernelBoot === null
-                    ? draft.firmware.toUpperCase()
+                    ? arm64()
+                      ? "UEFI"
+                      : draft.firmware.toUpperCase()
                     : "Linux kernel booted directly"}
-                , {draft.cpuModel}, {nics().length} network {nics().length === 1 ? "card" : "cards"},{" "}
+                , {arm64() ? "Armv8.0-A" : draft.cpuModel}, {nics().length} network{" "}
+                {nics().length === 1 ? "card" : "cards"},{" "}
                 {draft.display === "terminal"
                   ? "terminal only"
                   : draft.screenDevice === "virtio"
@@ -761,7 +771,9 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
                   bootFiles={bootFiles()}
                   onToggle={(on) =>
                     setDraft((d) => {
-                      d.kernelBoot = on ? { ...NEW_KERNEL_BOOT } : null;
+                      d.kernelBoot = on
+                        ? { ...NEW_KERNEL_BOOT, cmdline: d.arch === "arm64" ? ARM64_CONSOLE : NEW_KERNEL_BOOT.cmdline }
+                        : null;
                       // the console of a machine booted this way is the serial port
                       if (on) d.display = "terminal";
                     })
@@ -777,19 +789,51 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
 
                 <div class="field-row">
                   <label class="field">
-                    <span>CPU model</span>
+                    <span>Architecture</span>
                     <select
-                      value={draft.cpuModel}
-                      onChange={(event) => setDraft((d) => void (d.cpuModel = event.currentTarget.value as CpuModel))}
+                      value={draft.arch}
+                      onChange={(event) =>
+                        setDraft((d) => {
+                          d.arch = event.currentTarget.value as Arch;
+                          // (an arm64 machine has no standard VGA; its serial console is ttyAMA0)
+                          if (d.arch === "arm64" && d.screenDevice === "vga") d.screenDevice = "virtio";
+                          const console = d.arch === "arm64" ? ARM64_CONSOLE : NEW_KERNEL_BOOT.cmdline;
+                          if (
+                            d.kernelBoot !== null &&
+                            [ARM64_CONSOLE, NEW_KERNEL_BOOT.cmdline].includes(d.kernelBoot.cmdline)
+                          ) {
+                            d.kernelBoot.cmdline = console;
+                          }
+                        })
+                      }
                     >
-                      <For each={CPU_MODELS}>{(model) => <option value={model}>{model}</option>}</For>
+                      <option value="x86_64">x86-64</option>
+                      <option value="arm64">arm64</option>
                     </select>
+                  </label>
+                  <label class="field">
+                    <span>CPU model</span>
+                    <Show
+                      when={!arm64()}
+                      fallback={
+                        <select disabled>
+                          <option>Armv8.0-A</option>
+                        </select>
+                      }
+                    >
+                      <select
+                        value={draft.cpuModel}
+                        onChange={(event) => setDraft((d) => void (d.cpuModel = event.currentTarget.value as CpuModel))}
+                      >
+                        <For each={CPU_MODELS}>{(model) => <option value={model}>{model}</option>}</For>
+                      </select>
+                    </Show>
                   </label>
                   <label class="field">
                     <span>Firmware</span>
                     <select
-                      value={cloud() ? "uefi" : draft.firmware}
-                      disabled={cloud()}
+                      value={cloud() || arm64() ? "uefi" : draft.firmware}
+                      disabled={cloud() || arm64()}
                       onChange={(event) => setDraft((d) => void (d.firmware = event.currentTarget.value as Firmware))}
                     >
                       <option value="uefi">UEFI</option>
@@ -798,7 +842,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
                   </label>
                 </div>
 
-                <fieldset class="field">
+                <fieldset class="field" hidden={arm64()}>
                   <legend>Additional CPU features</legend>
                   <div class="inline-options">
                     <For each={CPU_FEATURES}>
@@ -836,6 +880,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
 
                 <div class="field-row">
                   <DisplayField
+                    arch={draft.arch}
                     display={draft.display}
                     screenDevice={draft.screenDevice}
                     onChange={(display, screenDevice) =>

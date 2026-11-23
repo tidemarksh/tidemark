@@ -10,4 +10,10 @@ export const MACHINE_FILES: MachineFiles = {
   firmwareCode: `${import.meta.env.BASE_URL}firmware/OVMF_CODE.fd`,
   virgl: `${import.meta.env.BASE_URL}virgl/virgl.mjs`,
   firmwareVars: `${import.meta.env.BASE_URL}firmware/OVMF_VARS.fd`,
+  // (EDK2's ArmVirtQemu, built by `cargo xtask firmware` into firmware/arm64/)
+  arm64: {
+    wasm: `${import.meta.env.BASE_URL}tidemark-arm64.wasm`,
+    firmwareCode: `${import.meta.env.BASE_URL}firmware/arm64/QEMU_EFI.fd`,
+    firmwareVars: `${import.meta.env.BASE_URL}firmware/arm64/QEMU_VARS.fd`,
+  },
 };

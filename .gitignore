@@ -5,6 +5,7 @@ node_modules/
 
 # The VM module, built by `cargo xtask wasm`
 /packages/webui/public/tidemark.wasm
+/packages/webui/public/tidemark-arm64.wasm
 /packages/webui/public/tidemark-download.wasm
 
 # Session exports of the coding tool

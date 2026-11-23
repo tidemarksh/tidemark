@@ -26,7 +26,8 @@ fn print_usage() {
     eprintln!(
         "usage: cargo xtask <command>\n\n\
          commands:\n  \
-         wasm       build the VM's wasm module (crates/wasm) into packages/webui/public/tidemark.wasm\n  \
+         wasm       build the VM's wasm modules (crates/wasm) into packages/webui/public/tidemark.wasm (x86-64)\n             \
+                    and tidemark-arm64.wasm\n  \
          firmware   build the UEFI firmware (EDK2's OVMF, with the tools of firmware/x86_64) into\n             \
          packages/webui/public/firmware/\n  \
          virgl      build the guest's OpenGL renderer (virglrenderer, with Emscripten; both fetched) into\n             \
@@ -63,10 +64,16 @@ fn wasm() -> ExitCode {
         "-C link-arg=--growable-table",
     ]
     .join(" ");
-    let status = Command::new("cargo")
-        .current_dir(&root)
-        .env("RUSTFLAGS", rustflags)
-        .args([
+    // (served by the web UI as static files; built, never committed)
+    let out = root.join("packages/webui/public");
+    std::fs::create_dir_all(&out).expect("create packages/webui/public");
+    // one module per instruction set: x86-64, then arm64 (the same crate with its `arm64` feature)
+    for (features, name) in [
+        (None, "tidemark.wasm"),
+        (Some("arm64"), "tidemark-arm64.wasm"),
+    ] {
+        let mut cargo = Command::new("cargo");
+        cargo.current_dir(&root).env("RUSTFLAGS", &rustflags).args([
             "build",
             "-Z",
             "build-std=std,panic_abort",
@@ -77,22 +84,22 @@ fn wasm() -> ExitCode {
             "tm-wasm",
             "--target-dir",
             "target/wasm",
-        ])
-        .status()
-        .expect("run cargo");
-    if !status.success() {
-        eprintln!("the wasm build failed");
-        return ExitCode::FAILURE;
+        ]);
+        if let Some(f) = features {
+            cargo.args(["--features", f]);
+        }
+        let status = cargo.status().expect("run cargo");
+        if !status.success() {
+            eprintln!("the wasm build ({name}) failed");
+            return ExitCode::FAILURE;
+        }
+        let built = root.join("target/wasm/wasm32-unknown-unknown/release/tm_wasm.wasm");
+        std::fs::copy(&built, out.join(name)).expect("copy the module");
+        println!(
+            "packages/webui/public/{name}: {} bytes",
+            std::fs::metadata(&built).unwrap().len()
+        );
     }
-    let built = root.join("target/wasm/wasm32-unknown-unknown/release/tm_wasm.wasm");
-    // (served by the web UI as a static file; built, never committed)
-    let out = root.join("packages/webui/public");
-    std::fs::create_dir_all(&out).expect("create packages/webui/public");
-    std::fs::copy(&built, out.join("tidemark.wasm")).expect("copy the module");
-    println!(
-        "packages/webui/public/tidemark.wasm: {} bytes",
-        std::fs::metadata(&built).unwrap().len()
-    );
     // the download module (TLS and the relay's protocol), for WASI: std's clock and randomness come from the page
     let status = Command::new("cargo")
         .current_dir(&root)

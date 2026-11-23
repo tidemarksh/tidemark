@@ -164,8 +164,12 @@ function Summary(props: { vm: VmSummary }) {
         </dd>
         <dt>CPU</dt>
         <dd>
-          {props.vm.config.cpu.count} x {props.vm.config.cpu.model}
-          {props.vm.config.cpu.features.length > 0 ? ` + ${props.vm.config.cpu.features.join(", ").toUpperCase()}` : ""}
+          <Show when={props.vm.config.arch !== "arm64"} fallback={`${props.vm.config.cpu.count} x Armv8.0-A (arm64)`}>
+            {props.vm.config.cpu.count} x {props.vm.config.cpu.model}
+            {props.vm.config.cpu.features.length > 0
+              ? ` + ${props.vm.config.cpu.features.join(", ").toUpperCase()}`
+              : ""}
+          </Show>
         </dd>
         <dt>Memory</dt>
         <dd>{props.vm.config.memoryMib} MiB</dd>
@@ -340,12 +344,21 @@ function Hardware(props: { vm: VmSummary }) {
         <fieldset class="form" disabled={editor.locked()}>
           <label class="field">
             <span>CPU model</span>
-            <select
-              value={editor.draft.cpu.model}
-              onChange={(event) => editor.change((d) => void (d.cpu.model = event.currentTarget.value as CpuModel))}
+            <Show
+              when={editor.draft.arch !== "arm64"}
+              fallback={
+                <select disabled>
+                  <option>Armv8.0-A (arm64)</option>
+                </select>
+              }
             >
-              <For each={CPU_MODELS}>{(model) => <option value={model}>{model}</option>}</For>
-            </select>
+              <select
+                value={editor.draft.cpu.model}
+                onChange={(event) => editor.change((d) => void (d.cpu.model = event.currentTarget.value as CpuModel))}
+              >
+                <For each={CPU_MODELS}>{(model) => <option value={model}>{model}</option>}</For>
+              </select>
+            </Show>
           </label>
           <label class="field">
             <span>vCPUs</span>
@@ -391,6 +404,7 @@ function Hardware(props: { vm: VmSummary }) {
             />
           </fieldset>
           <DisplayField
+            arch={editor.draft.arch}
             display={editor.draft.display}
             screenDevice={editor.draft.screenDevice}
             onChange={(display, screenDevice) =>
@@ -425,6 +439,7 @@ function Options(props: { vm: VmSummary }) {
             <span>Firmware</span>
             <select
               value={editor.draft.firmware}
+              disabled={editor.draft.arch === "arm64"}
               onChange={(event) => editor.change((d) => void (d.firmware = event.currentTarget.value as Firmware))}
             >
               <option value="uefi">UEFI</option>

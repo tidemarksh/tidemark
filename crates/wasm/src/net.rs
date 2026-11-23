@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
 
 use tm_netstack::{Config, Services, decode_leases, encode_leases, gateway_mac};
 
-use crate::{log, vm};
+use crate::log;
 
 /// Counts the frames the guest sent: the network thread waits on it.
 static WORD: AtomicI32 = AtomicI32::new(0);
@@ -39,9 +39,7 @@ pub extern "C" fn tm_net_word() -> *const i32 {
 /// `buf` and `cap` must be memory of this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tm_net_take(k: u32, buf: *mut u8, cap: usize) -> i32 {
-    let frame = vm()
-        .smp
-        .with_machine(|pc| pc.nics.get_mut(k as usize).and_then(|n| n.take()));
+    let frame = crate::machine::nic_take(k as usize);
     match frame {
         Some(f) if f.len() <= cap => {
             unsafe { std::ptr::copy_nonoverlapping(f.as_ptr(), buf, f.len()) };
@@ -60,8 +58,7 @@ pub unsafe extern "C" fn tm_net_take(k: u32, buf: *mut u8, cap: usize) -> i32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tm_net_give(k: u32, ptr: *const u8, len: usize) {
     let frame = unsafe { std::slice::from_raw_parts(ptr, len) };
-    vm().smp
-        .with_machine(|pc| pc.nic_receive(k as usize, frame));
+    crate::machine::nics_give(&[(k, frame)]);
 }
 
 /// The services this tab runs, by the network's number in this tab.

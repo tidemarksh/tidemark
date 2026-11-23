@@ -1,0 +1,469 @@
+//! The arm64 VM (`tidemark-arm64.wasm`): the arm64 virt machine on the arm64 engine, behind the same `tm_*` exports
+//! as the x86 one. Its console is the PL011 (the guest's `ttyAMA0`); its disks and network cards are virtio devices
+//! on the PCI Express host, interrupting through INTx.
+
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use tm_devices::Signal;
+use tm_devices::qcow2::Qcow2;
+use tm_devices::virtio::{VirtioBlk, VirtioNet};
+use tm_engine_api::{Engine, PhysMem, VcpuId};
+use tm_engine_arm64::InterpEngine;
+use tm_isa_arm64::ArchState;
+use tm_platform_arm64_virt::Virt;
+use tm_platform_arm64_virt::pci::{Function, NoMsi};
+use tm_vmm::End;
+use tm_vmm::arm64::Smp;
+
+use crate::{log, net, seed_volume, storage, unpack_named};
+
+/// What an empty slot of the table of units holds (the arm64 engine translates nothing yet: never called).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_stub() -> u32 {
+    0
+}
+
+struct Vm {
+    engine: InterpEngine,
+    mem: PhysMem,
+    smp: Smp,
+    /// the state the first processor starts in (taken by its thread)
+    first: Mutex<Option<ArchState>>,
+    /// the disk images' sizes (storage 0, 1, ...) and the cloud-init seed's volume (the last disk, in memory)
+    disks: Vec<u64>,
+    seed: Option<Vec<u8>>,
+    signal: Arc<Signal>,
+    /// the machine runs the firmware, whose variable store the files thread keeps
+    firmware: bool,
+    backing: u64,
+}
+
+static VM: OnceLock<Vm> = OnceLock::new();
+
+fn vm() -> &'static Vm {
+    VM.get().expect("tm_boot has not run")
+}
+
+/// The most RAM: the store is one allocation in the 32-bit linear memory.
+const MAX_RAM: u64 = (2 << 30) - (64 << 20);
+
+/// Build the machine; the arguments are the x86 module's (see `x86::tm_boot`). The arm64 machine has no CD/DVD
+/// drives, no SMBIOS and no screen yet: those arguments are refused or ignored (logged). With firmware (`code_len` >
+/// 0) the first processor starts at address 0, in ArmVirtQemu; without, a Linux Image is started directly.
+///
+/// # Safety
+/// The (pointer, length) pairs must be memory obtained from `tm_alloc` and filled by the host.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_boot(
+    cpus: u32,
+    ram_mib: u32,
+    disks: *const u8,
+    disks_len: usize,
+    seed: *const u8,
+    seed_len: usize,
+    cds: *const u8,
+    cds_len: usize,
+    _boot: *const u8,
+    _boot_len: usize,
+    nics: *const u8,
+    nics_len: usize,
+    fw_cfg: *const u8,
+    fw_cfg_len: usize,
+    _oem: *const u8,
+    _oem_len: usize,
+    screen: u32,
+    code: *const u8,
+    code_len: usize,
+    vars: *const u8,
+    vars_len: usize,
+    kernel: *const u8,
+    kernel_len: usize,
+    initrd: *const u8,
+    initrd_len: usize,
+    cmdline: *const u8,
+    cmdline_len: usize,
+    _id: *const u8,
+    _id_len: usize,
+) -> i32 {
+    unsafe {
+        std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
+        let code = std::slice::from_raw_parts(code, code_len);
+        let vars = std::slice::from_raw_parts(vars, vars_len);
+        let kernel = std::slice::from_raw_parts(kernel, kernel_len);
+        let initrd = std::slice::from_raw_parts(initrd, initrd_len);
+        let cmdline =
+            String::from_utf8_lossy(std::slice::from_raw_parts(cmdline, cmdline_len)).into_owned();
+        let ram = (ram_mib as u64) << 20;
+        let cpus = cpus.clamp(1, 64) as usize;
+        if ram > MAX_RAM {
+            log(&format!(
+                "boot: {ram_mib} MiB of memory asked for; this engine holds at most {} MiB",
+                MAX_RAM >> 20
+            ));
+            return -1;
+        }
+        // (a negative size: an empty drive, which an arm64 machine may keep in its configuration)
+        let cd_images = std::slice::from_raw_parts(cds, cds_len * 8)
+            .chunks_exact(8)
+            .filter(|b| f64::from_le_bytes((*b).try_into().unwrap()) >= 0.0)
+            .count();
+        if cd_images > 0 {
+            log("boot: the arm64 machine has no CD/DVD drive yet");
+            return -1;
+        }
+        if screen != 0 {
+            log("boot: the arm64 machine has no screen yet: the console is the serial port");
+        }
+        let images: Vec<u64> = std::slice::from_raw_parts(disks, disks_len * 8)
+            .chunks_exact(8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()) as u64)
+            .collect();
+        let seed = if seed_len == 0 {
+            None
+        } else {
+            match seed_volume(std::slice::from_raw_parts(seed, seed_len)) {
+                Some(v) => Some(v),
+                None => {
+                    log("boot: the cloud-init settings do not fit their disk");
+                    return -1;
+                }
+            }
+        };
+        let Some(fw_cfg_files) = unpack_named(std::slice::from_raw_parts(fw_cfg, fw_cfg_len))
+        else {
+            log("boot: the fw_cfg items are not readable");
+            return -1;
+        };
+        let engine = InterpEngine;
+        let mem = engine.new_ram(
+            ram + code.len() as u64,
+            Virt::regions(ram, code.len() as u64),
+        );
+        let epoch = crate::wall_ns() / 1_000_000_000;
+        let mut virt = Virt::new(mem.clone(), ram, cpus, crate::clock(), epoch);
+        for (name, data) in fw_cfg_files {
+            virt.fw_cfg
+                .file(&name, tm_devices::fw_cfg::Content::Bytes(data.to_vec()));
+        }
+        // the disks, the seed (read only), then the network cards
+        let signal = Arc::new(Signal::default());
+        for &bytes in &images {
+            let bar = virt.pci.next_bar();
+            virt.pci.add(Function::Blk(VirtioBlk::new(
+                bytes,
+                signal.clone(),
+                bar,
+                false,
+            )));
+        }
+        if let Some(v) = &seed {
+            let bar = virt.pci.next_bar();
+            virt.pci.add(Function::Blk(VirtioBlk::new(
+                v.len() as u64,
+                signal.clone(),
+                bar,
+                true,
+            )));
+        }
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(net::wake);
+        for m in std::slice::from_raw_parts(nics, nics_len * 6).chunks_exact(6) {
+            let bar = virt.pci.next_bar();
+            virt.pci.add(Function::Net(VirtioNet::new(
+                m.try_into().unwrap(),
+                bar,
+                wake.clone(),
+            )));
+        }
+        let firmware = !code.is_empty();
+        let state = if firmware {
+            if mem
+                .write(tm_platform_arm64_virt::map::FLASH0, code)
+                .is_err()
+            {
+                log("boot: the firmware does not fit");
+                return -1;
+            }
+            match virt.boot_firmware(vars.to_vec()) {
+                Ok(st) => st,
+                Err(e) => {
+                    log(&format!("boot: {e}"));
+                    return -1;
+                }
+            }
+        } else {
+            let initrd = (!initrd.is_empty()).then_some(initrd);
+            match virt.boot_linux(kernel, initrd, &cmdline) {
+                Ok(st) => st,
+                Err(e) => {
+                    log(&format!("boot: {e}"));
+                    return -1;
+                }
+            }
+        };
+        log(&format!(
+            "arm64: {cpus} processors, {ram_mib} MiB, {}",
+            if firmware {
+                format!("UEFI firmware of {} KiB", code.len() >> 10)
+            } else {
+                format!("kernel of {} KiB started directly", kernel.len() >> 10)
+            }
+        ));
+        let smp = Smp::new(virt, cpus);
+        let built = Vm {
+            engine,
+            backing: ram + code.len() as u64,
+            mem,
+            smp,
+            first: Mutex::new(Some(state)),
+            disks: images,
+            seed,
+            signal,
+            firmware,
+        };
+        if VM.set(built).is_err() {
+            log("tm_boot was called twice");
+            return -1;
+        }
+        0
+    }
+}
+
+/// Run processor `k` on the calling thread, until the machine stops.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_run_cpu(k: u32) {
+    let v = vm();
+    let k = k as usize;
+    if k == 0 {
+        let state = v
+            .first
+            .lock()
+            .unwrap()
+            .take()
+            .expect("processor 0 runs once");
+        let mut vcpu = v.engine.new_vcpu(VcpuId(0), v.mem.clone(), state);
+        v.smp.run(0, &mut vcpu);
+    } else {
+        v.smp.run_ap(k, |state| {
+            v.engine.new_vcpu(VcpuId(k as u32), v.mem.clone(), state)
+        });
+    }
+}
+
+/// Hold the machine's files on the calling thread until the machine stops (as the x86 module's): the disk images
+/// are storage 0, 1, ..., the firmware's variable store the storage after them; the seed is in memory.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_run_disk() -> i32 {
+    let v = vm();
+    let fail = |what: String| {
+        log(&format!("disk: {what}"));
+        v.smp.finish(End::Disk { what });
+        -1
+    };
+    let mut images = Vec::new();
+    for (k, &bytes) in v.disks.iter().enumerate() {
+        match Qcow2::open(storage::HostStorage(k as u32)) {
+            Ok(image) if image.size() == bytes => images.push(image),
+            Ok(image) => {
+                return fail(format!(
+                    "disk {k} holds {} bytes, the machine was built for {bytes}",
+                    image.size()
+                ));
+            }
+            Err(e) => return fail(format!("disk {k}: {e}")),
+        }
+    }
+    let mut seed = v.seed.clone().map(tm_devices::ReadOnlyDisk);
+    let mut disks: Vec<&mut dyn tm_devices::Disk> = images
+        .iter_mut()
+        .map(|i| i as &mut dyn tm_devices::Disk)
+        .collect();
+    if let Some(s) = seed.as_mut() {
+        disks.push(s);
+    }
+    let mut vars = v
+        .firmware
+        .then_some(storage::HostStorage(v.disks.len() as u32));
+    let served = tm_vmm::disk::serve(
+        &v.smp,
+        &v.mem,
+        disks,
+        Vec::new(),
+        vars.as_mut()
+            .map(|s| s as &mut dyn tm_devices::qcow2::Storage),
+        &v.signal,
+        |e| log(&format!("disk: {e}")),
+    );
+    match served {
+        Ok(()) => 0,
+        Err(e) => {
+            log(&format!("disk: the last flush failed: {e}"));
+            -1
+        }
+    }
+}
+
+/// Look at the devices (timers, the serial port); every millisecond, by a thread of its own. The arguments and the
+/// result are the x86 module's; the arm64 machine has no power button yet (logged once), no screen, and its state is
+/// not saved yet (3).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_poll(
+    stop: u32,
+    power_button: u32,
+    _screen_w: u32,
+    _screen_h: u32,
+    paused: u32,
+    save: u32,
+    _cols: u32,
+    _rows: u32,
+) -> u32 {
+    let v = vm();
+    if stop != 0 {
+        v.smp.finish(End::Interrupted);
+    }
+    if save != 0 {
+        return 3;
+    }
+    if (paused != 0) != v.smp.is_paused() {
+        if paused != 0 {
+            v.smp.pause();
+            log("paused");
+        } else {
+            v.smp.resume();
+            log("resumed");
+        }
+    }
+    static BUTTON_SAID: AtomicU32 = AtomicU32::new(0);
+    if power_button != 0 && BUTTON_SAID.swap(1, SeqCst) == 0 {
+        log("the arm64 machine has no power button yet");
+    }
+    v.smp.poll();
+    // the serial port: the terminal's keys in, what the guest wrote out
+    let mut buf = [0u8; 256];
+    let n = crate::console_in(&mut buf);
+    let out = v.smp.with_machine(|m| {
+        if n > 0 {
+            m.uart.input(&buf[..n]);
+        }
+        std::mem::take(&mut m.uart.out)
+    });
+    if !out.is_empty() {
+        crate::console_out(&out);
+    }
+    v.smp.stopped() as u32
+}
+
+/// The screen's words (see the x86 module's `DISPLAY`): none here.
+static DISPLAY: [AtomicU32; 15] = [const { AtomicU32::new(0) }; 15];
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_display() -> *const AtomicU32 {
+    DISPLAY.as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_gpu_link() -> u32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_pointer(_x: i32, _y: i32, _buttons: u32) {}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_mouse(_dx: i32, _dy: i32, _buttons: u32) {}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_wheel(_steps: i32) {}
+
+/// A key from the user: the arm64 machine has no keyboard yet; the key is taken and dropped.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_key(_bytes: u32, _len: u32) -> u32 {
+    1
+}
+
+/// How the run ended (as the x86 module's).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_end() -> i32 {
+    match vm().smp.end() {
+        End::Interrupted => 0,
+        End::PowerOff => 1,
+        End::Reset => 2,
+        End::Shutdown => 3,
+        End::Dead { rip } => {
+            log(&format!("halted for good at {rip:#x}"));
+            4
+        }
+        End::Unsupported { rip, what } => {
+            log(&format!("unsupported at {rip:#x}: {what}"));
+            5
+        }
+        End::Disk { .. } => 6,
+    }
+}
+
+/// # Safety
+/// `place` points to two u32 in the module's memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_saved(place: *mut u32) {
+    unsafe {
+        *place = 0;
+        *place.add(1) = 0;
+    }
+}
+
+/// # Safety
+/// `place` points to two u32 in the module's memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_backing(place: *mut u32) {
+    let v = vm();
+    unsafe {
+        *place = v.mem.host_ptr() as u32;
+        *place.add(1) = v.backing as u32;
+    }
+}
+
+/// The arm64 machine's state is not saved yet: nothing to restore.
+///
+/// # Safety
+/// `ptr..ptr + len` is the module's memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_restore(_ptr: *const u8, _len: usize) -> i32 {
+    log("restore: the arm64 machine's state is not saved yet");
+    -1
+}
+
+/// The next frame card `k` sent (for the network glue, `crate::net`).
+pub(crate) fn nic_take(k: usize) -> Option<Vec<u8>> {
+    vm().smp.with_machine(|m| {
+        m.pci
+            .functions
+            .iter_mut()
+            .filter_map(|f| match f {
+                Function::Net(n) => Some(n),
+                _ => None,
+            })
+            .nth(k)
+            .and_then(|n| n.take())
+    })
+}
+
+/// Frames from the cards' networks, for the cards (by their numbers).
+pub(crate) fn nics_give(frames: &[(u32, &[u8])]) {
+    vm().smp.with_machine(|m| {
+        let mem = m.mem.clone();
+        let mut cards: Vec<&mut VirtioNet> = m
+            .pci
+            .functions
+            .iter_mut()
+            .filter_map(|f| match f {
+                Function::Net(n) => Some(n),
+                _ => None,
+            })
+            .collect();
+        for (k, f) in frames {
+            if let Some(n) = cards.get_mut(*k as usize) {
+                n.receive(f, &mem, &mut NoMsi);
+            }
+        }
+    });
+}

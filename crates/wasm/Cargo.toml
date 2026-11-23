@@ -9,6 +9,10 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+# the arm64 VM (tidemark-arm64.wasm) instead of the x86-64 one (tidemark.wasm): one module per instruction set
+arm64 = []
+
 [dependencies]
 tm-engine-api = { path = "../engine-api" }
 tm-isa-x86_64 = { path = "../isa/x86_64" }
@@ -18,6 +22,9 @@ tm-devices = { path = "../devices" }
 tm-memory = { path = "../memory" }
 tm-netstack = { path = "../netstack" }
 tm-vmm = { path = "../vmm" }
+tm-isa-arm64 = { path = "../isa/arm64" }
+tm-engine-arm64 = { path = "../engine-arm64" }
+tm-platform-arm64-virt = { path = "../platform/arm64-virt" }
 # the guests' internet: Wisp to the relay
 tm-relay-proto = { path = "../relay-proto" }
 # the cloud-init user's password, hashed in the page

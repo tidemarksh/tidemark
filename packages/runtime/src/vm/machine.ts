@@ -180,13 +180,13 @@ export class VmMachine implements Machine {
         return new Uint8Array(await blob.arrayBuffer());
       };
       const none = Promise.resolve(new Uint8Array());
+      // (each instruction set has its own module and firmware)
+      const files = this.archFiles();
       const [wasm, kernel, initrd, firmware, firmwareVars] = await Promise.all([
-        fetchBytes(this.files.wasm, "VM's module (build it with `cargo xtask wasm`)"),
+        fetchBytes(files.wasm, "VM's module (build it with `cargo xtask wasm`)"),
         boot === null ? none : bootFile(boot.kernel, "kernel"),
         boot?.initrd ? bootFile(boot.initrd, "initial RAM disk") : none,
-        boot === null
-          ? fetchBytes(this.files.firmwareCode, "UEFI firmware (build it with `cargo xtask firmware`)")
-          : none,
+        boot === null ? fetchBytes(files.firmwareCode, "UEFI firmware (build it with `cargo xtask firmware`)") : none,
         boot === null ? this.variableStore() : none,
       ]);
       const disks = this.config.disks.map((id) => {
@@ -263,9 +263,14 @@ export class VmMachine implements Machine {
     );
   }
 
+  /** The module and the firmware of the machine's instruction set. */
+  private archFiles(): ArchFiles {
+    return this.config.arch === "arm64" ? this.files.arm64 : this.files;
+  }
+
   /** The machine's UEFI variable store, made from the firmware's empty one the first time. */
   private async variableStore(): Promise<Uint8Array> {
-    const empty = await fetchBytes(this.files.firmwareVars, "UEFI firmware's variable store");
+    const empty = await fetchBytes(this.archFiles().firmwareVars, "UEFI firmware's variable store");
     const saved = await this.store.readVmFile(this.config.id, UEFI_VARS);
     if (saved === undefined) {
       await this.store.writeVmFile(this.config.id, UEFI_VARS, empty);
@@ -764,12 +769,16 @@ export class VmMachine implements Machine {
   }
 }
 
-/** Where the files a machine runs on are served. */
-export interface MachineFiles {
+/** The files of one instruction set: the VM's module, the UEFI firmware's code and its empty variable store. */
+export interface ArchFiles {
   wasm: string;
-  /** the UEFI firmware's code and its empty variable store */
   firmwareCode: string;
   firmwareVars: string;
+}
+
+/** Where the files a machine runs on are served: x86-64's at the top, arm64's in `arm64`. */
+export interface MachineFiles extends ArchFiles {
+  arm64: ArchFiles;
   /** the guest OpenGL renderer's module (a VirGL GPU's; its wasm beside it) */
   virgl: string;
 }

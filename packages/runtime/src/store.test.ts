@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { newVmConfig } from "./config.ts";
+import { VM_CONFIG_VERSION, newVmConfig } from "./config.ts";
 import { newNetworkConfig } from "./network.ts";
 import { memoryDirectory } from "./directory.ts";
 import { StoreError, VmStore } from "./store.ts";
@@ -136,11 +136,11 @@ describe("VmStore", () => {
     const directory = (await (await root.directory("vms", { create: true }))!.directory("vm-old", { create: true }))!;
     await directory.write("config.json", JSON.stringify({ ...rest, version: 1, network: "local" }));
     const [vm] = await store.listVms();
-    expect(vm.config.version).toBe(9);
+    expect(vm.config.version).toBe(VM_CONFIG_VERSION);
     expect(vm.config.nics).toHaveLength(1);
     const [network] = await store.listNetworks();
     expect(vm.config.nics[0].network).toBe(network.config.id);
     // Written back in the new shape.
-    expect(JSON.parse(await (await directory.read("config.json"))!.text()).version).toBe(9);
+    expect(JSON.parse(await (await directory.read("config.json"))!.text()).version).toBe(VM_CONFIG_VERSION);
   });
 });

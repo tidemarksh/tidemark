@@ -5,8 +5,9 @@
 import { For, Show } from "solid-js";
 import type { ImageSummary, KernelBoot } from "@tidemarksh/runtime";
 
-/** A new setting: the serial port as the console. */
+/** A new setting: the serial port as the console (an arm64 machine's is the PL011, `ttyAMA0`). */
 export const NEW_KERNEL_BOOT: KernelBoot = { kernel: "", initrd: null, cmdline: "console=ttyS0" };
+export const ARM64_CONSOLE = "console=ttyAMA0";
 
 /** The value of the choice "a file on this device" (not an image id). */
 export const FROM_DEVICE = "device";
