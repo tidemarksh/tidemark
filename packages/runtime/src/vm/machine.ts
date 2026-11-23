@@ -33,6 +33,8 @@ import {
   STORE_PIECE,
   type ThreadStart,
   type VmMessage,
+  type GpuMessage,
+  type GpuStart,
 } from "./shared.ts";
 
 /** Room for the modules the engine builds (3 GiB), in pieces. */
@@ -95,6 +97,10 @@ export class VmMachine implements Machine {
   private suspended = false;
   /** the page's terminal size (columns, rows), for the guest's virtio console */
   private terminalSize: [number, number] | undefined;
+  /** a VirGL GPU's link words (0: none), its renderer's last picture, and the one drawn */
+  private gpuLink = 0;
+  private picture: ImageBitmap | undefined;
+  private pictureShown: ImageBitmap | undefined;
   /** the cursor last shown (see `showCursor`) */
   private cursorKey = "";
   private link: RelayLink | null = null;
@@ -325,10 +331,12 @@ export class VmMachine implements Machine {
         this.log(message.text);
       } else if (message.type === "display") {
         this.displayAt = message.at;
+        this.gpuLink = message.gpu;
       } else if (message.type === "threads") {
         // The machine is built: the other processors, the thread that looks at the devices, the files thread, the
         // network thread.
         this.memory = message.memory;
+        if (this.gpuLink !== 0) this.startGpu(message.memory, this.gpuLink);
         const files =
           first.disks.length > 0 || first.cds.some((cd) => cd !== null) || first.vars !== null || first.seed.length > 0;
         const roles: ThreadStart["role"][] = [
@@ -563,9 +571,25 @@ export class VmMachine implements Machine {
     const memory = this.memory;
     const at = this.displayAt;
     if (memory === undefined || at === undefined || this.workers.length === 0) return;
-    const words = new Uint32Array(memory.buffer, at, 14);
+    const words = new Uint32Array(memory.buffer, at, 15);
     const [, on, width, height, stride, first, bpp] = words;
     this.showCursor(memory, words);
+    // a VirGL GPU's screen: the renderer worker's last picture
+    if (words[14] !== 0 && on !== 0) {
+      const picture = this.picture;
+      const context = canvas.getContext("2d");
+      if (picture === undefined || context === null) return;
+      if (canvas.width !== picture.width || canvas.height !== picture.height) {
+        canvas.width = picture.width;
+        canvas.height = picture.height;
+      }
+      if (this.pictureShown !== picture) {
+        context.drawImage(picture, 0, 0);
+        this.pictureShown = picture;
+      }
+      return;
+    }
+    this.pictureShown = undefined;
     const context = canvas.getContext("2d");
     if (context === null) return;
     if (on === 0 || width === 0 || height === 0) {
@@ -644,6 +668,28 @@ export class VmMachine implements Machine {
     canvas.style.cursor = `url(${drawn.toDataURL()}) ${Math.min(hotX, side - 1)} ${Math.min(hotY, side - 1)}, default`;
   }
 
+  /** A VirGL GPU's renderer: its own worker, on the machine's memory, with the device's link words. */
+  private startGpu(memory: WebAssembly.Memory, link: number): void {
+    const worker = new Worker(new URL("./gpu-worker.ts", import.meta.url), { type: "module" });
+    worker.onmessage = (event: MessageEvent<GpuMessage>) => {
+      const message = event.data;
+      if (message.type === "log") this.log(message.text);
+      else if (message.type === "ready") this.log("3D: the renderer runs on WebGL2");
+      else if (message.type === "frame") {
+        this.picture?.close();
+        this.picture = message.picture;
+      }
+    };
+    worker.onerror = (event) => this.log(`3D: the renderer stopped: ${event.message}`);
+    worker.postMessage({
+      memory,
+      link,
+      renderer: new URL(this.files.virgl, location.href).href,
+      debug: new URLSearchParams(location.search).get("virgl-debug"),
+    } satisfies GpuStart);
+    this.workers.push(worker);
+  }
+
   readonly console: MachineConsole = {
     onOutput: (listener) => this.output.on(listener),
     write: (bytes) => {
@@ -717,13 +763,14 @@ export class VmMachine implements Machine {
   }
 }
 
-/** The machine for a configuration: the real one for a machine that boots a kernel directly, else the stand-in. */
 /** Where the files a machine runs on are served. */
 export interface MachineFiles {
   wasm: string;
   /** the UEFI firmware's code and its empty variable store */
   firmwareCode: string;
   firmwareVars: string;
+  /** the guest OpenGL renderer's module (a VirGL GPU's; its wasm beside it) */
+  virgl: string;
 }
 
 /** A machine's file that holds its UEFI variables. */

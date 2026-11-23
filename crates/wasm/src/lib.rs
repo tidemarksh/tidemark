@@ -223,7 +223,7 @@ const VRAM: u64 = 16 << 20;
 /// 32-bit little-endian), and `nics_len` network cards whose MAC addresses (6 bytes each) are at `nics` (their frames
 /// go through the `tm_net_*` exports), and the user's fw_cfg files at `fw_cfg` (packed as the seed's files) and
 /// SMBIOS OEM strings at `oem` (each its length and bytes). `screen`: 0 no display, 1 the standard VGA, 2 a virtio
-/// GPU. With firmware (`code_len` > 0: its code and its variable store, the files thread keeps the
+/// GPU, 3 a virtio GPU with 3D (VirGL; the page runs the GPU worker, see `tm_gpu_link`). With firmware (`code_len` > 0: its code and its variable store, the files thread keeps the
 /// store) the first processor starts at the reset vector; without, a Linux kernel is loaded and started directly.
 /// Returns 0, or -1 with the reason logged.
 ///
@@ -279,6 +279,7 @@ pub unsafe extern "C" fn tm_boot(
         let screen_device = match screen {
             1 => Some(tm_platform_pc::ScreenDevice::Vga),
             2 => Some(tm_platform_pc::ScreenDevice::VirtioGpu),
+            3 => Some(tm_platform_pc::ScreenDevice::VirglGpu),
             _ => None,
         };
         let layout = Layout::new(ram, code.len() as u64, vars.len() as u64)
@@ -617,7 +618,8 @@ pub extern "C" fn tm_run_disk() -> i32 {
 /// the host wants the machine to stop; `power_button` != 0: the ACPI power button was pressed; `paused` != 0: the
 /// machine is to stand paused (its processors wait, its clock stands still), 0: to run; `save` != 0: the paused
 /// machine's state is wanted (Suspend); `cols` x `rows`: the page's terminal (the virtio console's size, 0: none). Returns 1 once the machine has stopped, 2 when its state was taken (the
-/// machine is frozen; `tm_saved` gives the state), 0 otherwise. A save that is given up (`save` back to 0) unfreezes
+/// machine is frozen; `tm_saved` gives the state), 3 when it cannot be (a VirGL GPU's renderer holds the guest's 3D,
+/// which the state does not have), 0 otherwise. A save that is given up (`save` back to 0) unfreezes
 /// the machine.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_poll(
@@ -644,6 +646,13 @@ pub extern "C" fn tm_poll(
     }
     static SAVING: AtomicU32 = AtomicU32::new(0);
     match (save != 0, SAVING.load(SeqCst)) {
+        // asked while the GPU worker's renderer holds the guest's 3D: it is not in the machine's state (refused)
+        (true, 0)
+            if v.smp
+                .with_machine(|pc| pc.gpu.as_ref().is_some_and(|g| g.renderer_in_use())) =>
+        {
+            return 3;
+        }
         // asked, not taken yet: once every processor stopped and no disk request is held
         (true, 0) if paused != 0 && v.smp.is_paused() => {
             if let Some(state) = v.smp.try_save() {
@@ -691,14 +700,7 @@ pub extern "C" fn tm_poll(
         // the virtio GPU's cursor: its image is the device's, at a stable address while the machine runs
         let cursor = pc.gpu.as_ref().map_or([0; 6], |g| {
             let (c, image) = g.cursor();
-            [
-                c.shape,
-                c.visible as u32,
-                c.hot_x,
-                c.hot_y,
-                image.as_ptr() as u32,
-                1,
-            ]
+            [c.shape, c.visible as u32, c.hot_x, c.hot_y, image as u32, 1]
         });
         (tablet, cursor)
     });
@@ -707,7 +709,8 @@ pub extern "C" fn tm_poll(
         words[..6].copy_from_slice(&[1, s.width, s.height, s.stride, s.at as u32, s.bpp]);
     }
     words[6] = tablet;
-    words[7..].copy_from_slice(&cursor);
+    words[7..13].copy_from_slice(&cursor);
+    words[13] = seen.is_some_and(|s| s.on_gpu) as u32;
     if DISPLAY[1..]
         .iter()
         .zip(words)
@@ -725,10 +728,23 @@ pub extern "C" fn tm_poll(
 /// height, bytes a line, where the first pixel is (in this module's memory), bits a pixel, whether the guest uses the
 /// tablet (else the pointer moves the PS/2 mouse: the page captures the pointer and sends its motion); then the
 /// virtio GPU's cursor: a count of its image's changes, whether it is shown, its hot spot (x, y), where its 64 x 64
-/// B, G, R, A image is, and 1 if the display has a cursor of its own (a virtio GPU).
-const DISPLAY_WORDS: usize = 14;
+/// B, G, R, A image is, and 1 if the display has a cursor of its own (a virtio GPU); then 1 if the screen is on the
+/// GPU worker's canvas (a VirGL GPU showing a resource of the renderer's).
+const DISPLAY_WORDS: usize = 15;
 static DISPLAY: [AtomicU32; DISPLAY_WORDS] = [const { AtomicU32::new(0) }; DISPLAY_WORDS];
 static PREFERRED: Mutex<(u32, u32)> = Mutex::new((0, 0));
+
+/// The words a VirGL GPU shares with the page's GPU worker (crates/devices/src/virtio/gpu/virgl.rs `link`), or 0 if
+/// the machine has none.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_gpu_link() -> u32 {
+    vm().smp.with_machine(|pc| {
+        pc.gpu
+            .as_ref()
+            .and_then(|g| g.link())
+            .map_or(0, |p| p as u32)
+    })
+}
 
 /// Where the screen's words are (see `DISPLAY`).
 #[unsafe(no_mangle)]

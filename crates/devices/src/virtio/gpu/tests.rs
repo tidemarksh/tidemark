@@ -32,7 +32,12 @@ struct Driver {
 impl Driver {
     /// Features (EDID, version 1), the two queues, the configuration's MSI-X vector 2, DRIVER_OK.
     fn new(mem: &PhysMem) -> Driver {
-        let mut g = VirtioGpu::new(BAR, 1280, 800);
+        Driver::with(mem, false)
+    }
+
+    /// The same, with 3D (a VirGL GPU, the driver taking VIRGL).
+    fn with(mem: &PhysMem, virgl: bool) -> Driver {
+        let mut g = VirtioGpu::new(BAR, 1280, 800, virgl);
         g.cfg_write(0x04, 2, 0x06);
         // MSI-X on (the capability's message control)
         g.cfg_write(0x86, 2, 0x8000);
@@ -42,7 +47,12 @@ impl Driver {
         };
         wr(&mut g, 0x14, 1, 1 | 2);
         wr(&mut g, 0x08, 4, 0);
-        wr(&mut g, 0x0c, 4, F_EDID);
+        wr(
+            &mut g,
+            0x0c,
+            4,
+            if virgl { F_EDID | F_VIRGL } else { F_EDID },
+        );
         wr(&mut g, 0x08, 4, 1);
         wr(&mut g, 0x0c, 4, 1);
         wr(&mut g, 0x14, 1, 1 | 2 | 8);
@@ -275,6 +285,7 @@ fn formats_errors_and_the_cursor() {
     }
     assert_eq!(kind(&d.command(&mem, 1, &u)), RESP_OK_NODATA);
     let (c, image) = d.gpu.cursor();
+    let image = unsafe { std::slice::from_raw_parts(image, 64 * 64 * 4) };
     assert_eq!(
         (c.visible, c.x, c.y, c.hot_x, c.hot_y, image.len()),
         (true, 100, 200, 3, 5, 64 * 64 * 4)
@@ -349,4 +360,113 @@ fn a_hostile_guest_is_refused() {
     assert_eq!(r, RESP_ERR_OUT_OF_MEMORY);
     // a request too short for its header
     assert_eq!(kind(&d.command(&mem, 0, &[1, 1, 0, 0])), RESP_ERR_UNSPEC);
+}
+
+/// The 3D mode against a worker played by the test: the capability sets wait for the worker, commands go into the
+/// ring in order, and a fenced command is answered once its fence has passed.
+#[test]
+fn three_d_commands_go_to_the_worker_in_order() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mem = PhysMem::flat(1 << 20);
+    let mut d = Driver::with(&mem, true);
+    assert_eq!(
+        d.gpu.mmio_read(BAR + 0x200c, 4),
+        Some(2),
+        "two capability sets"
+    );
+    // the display's size and EDID: the device's own, in 3D as in 2D
+    let info = d.command(&mem, 0, &request(CMD_GET_DISPLAY_INFO, &[]));
+    assert_eq!((kind(&info), le32(&info, 32)), (RESP_OK_DISPLAY_INFO, 1280));
+    assert_eq!(
+        kind(&d.command(&mem, 0, &request(CMD_GET_EDID, &[0, 0]))),
+        RESP_OK_EDID
+    );
+    // asked before the worker filled them: no answer yet
+    let info = request(CMD_GET_CAPSET_INFO, &[1, 0]);
+    let before = d.command(&mem, 0, &info);
+    assert!(before.is_empty(), "held");
+    {
+        let (words, _, caps) = d.gpu.virgl.as_ref().unwrap().test_link();
+        for (k, v) in [(0, 1u32), (1, 8), (2, 2), (3, 12)] {
+            caps[k].store(v, SeqCst);
+        }
+        for (k, c) in caps.iter().enumerate().take(9).skip(4) {
+            c.store(0x1000 + k as u32, SeqCst);
+        }
+        words[virgl::link::STATE].store(1, SeqCst);
+    }
+    d.gpu.poll(&mem, &mut d.msis);
+    // the held answer: capset 2 (VIRGL2), version 2, 12 bytes
+    let mut used = [0u8; 8];
+    mem.read(0x1_2004 + 8 * 2, &mut used).unwrap();
+    assert_eq!(
+        u32::from_le_bytes(used[4..8].try_into().unwrap()),
+        (HEADER + 16) as u32
+    );
+    let mut got = vec![0u8; HEADER + 16];
+    mem.read(RESP, &mut got).unwrap();
+    assert_eq!(
+        (kind(&got), le32(&got, 24), le32(&got, 28), le32(&got, 32)),
+        (RESP_OK_CAPSET_INFO, 2, 2, 12)
+    );
+    let set = d.command(&mem, 0, &request(CMD_GET_CAPSET, &[2, 2]));
+    assert_eq!(kind(&set), RESP_OK_CAPSET);
+    assert_eq!(
+        &set[HEADER..HEADER + 8],
+        &[0x06, 0x10, 0, 0, 0x07, 0x10, 0, 0],
+        "the VIRGL2 set: after the VIRGL set's two words"
+    );
+    // a context (ctx 5, named "glx"), then a fenced submit
+    let mut create = request(CMD_CTX_CREATE, &[3, 0]);
+    create[16] = 5;
+    create.extend_from_slice(b"glx");
+    create.resize(HEADER + 8 + 64, 0);
+    assert_eq!(kind(&d.command(&mem, 0, &create)), RESP_OK_NODATA);
+    let mut submit = request(CMD_SUBMIT_3D, &[8, 0, 0xaabb_ccdd, 0x1122_3344]);
+    submit[16] = 5;
+    submit[4] = 1;
+    submit[8..16].copy_from_slice(&7u64.to_le_bytes());
+    assert!(
+        d.command(&mem, 0, &submit).is_empty(),
+        "held until fence 7 passes"
+    );
+    {
+        let (_, ring, _) = d.gpu.virgl.as_ref().unwrap().test_link();
+        let w = |at: usize| le32(ring, at);
+        // the first record: CTX_CREATE, no fence, ctx 5, name length 3, "glx"
+        assert_eq!(
+            (w(4), w(8), w(20), w(24), &ring[28..31]),
+            (virgl::op::CTX_CREATE, 0, 5, 3, &b"glx"[..])
+        );
+        let next = w(0) as usize;
+        // the second: SUBMIT with fence 7 of ctx 5, the stream's 8 bytes
+        assert_eq!(
+            (w(next + 4), w(next + 8), w(next + 12), w(next + 16)),
+            (virgl::op::SUBMIT, 1, 7, 5)
+        );
+        assert_eq!(
+            (w(next + 20), w(next + 24), w(next + 28), w(next + 32)),
+            (5, 8, 0xaabb_ccdd, 0x1122_3344)
+        );
+    }
+    d.gpu.poll(&mem, &mut d.msis);
+    mem.read(0x1_2004 + 8 * 5, &mut used).unwrap();
+    assert_eq!(
+        u32::from_le_bytes(used[4..8].try_into().unwrap()),
+        0,
+        "not answered before its fence"
+    );
+    d.gpu.virgl.as_ref().unwrap().test_link().0[virgl::link::FENCE_DONE].store(7, SeqCst);
+    d.gpu.poll(&mem, &mut d.msis);
+    mem.read(0x1_2004 + 8 * 5, &mut used).unwrap();
+    assert_eq!(
+        u32::from_le_bytes(used[4..8].try_into().unwrap()),
+        HEADER as u32,
+        "answered once it passed"
+    );
+    // its context and the renderer's use stop Suspend; unknown contexts are refused
+    assert!(d.gpu.renderer_in_use());
+    let mut bad = request(CMD_SUBMIT_3D, &[0, 0]);
+    bad[16] = 9;
+    assert_eq!(kind(&d.command(&mem, 0, &bad)), RESP_ERR_INVALID_CONTEXT_ID);
 }

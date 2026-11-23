@@ -7,7 +7,10 @@
 #include <emscripten/console.h>
 #include <emscripten/html5.h>
 
+#include <epoxy/gl.h>
+
 #include "tm_virgl.h"
+#include "virgl_hw.h"
 #include "virglrenderer.h"
 
 /* fences that passed, not yet taken */
@@ -48,6 +51,8 @@ static struct virgl_renderer_callbacks callbacks = {
 };
 
 static EMSCRIPTEN_WEBGL_CONTEXT_HANDLE gl;
+/* our own drawing (the scanout onto the canvas) is a context of its own, as virglrenderer's are */
+static void *present_ctx;
 
 /* virglrenderer's log, to the worker's console (warnings and errors; its debug and info lines too when asked) */
 static int log_level = VIRGL_LOG_LEVEL_WARNING;
@@ -83,6 +88,8 @@ EMSCRIPTEN_KEEPALIVE int tm_virgl_init(void) {
   gl = emscripten_webgl_create_context("#canvas", &a);
   if (gl <= 0) return gl < 0 ? (int)gl : -100;
   if (emscripten_webgl_make_context_current(gl) != EMSCRIPTEN_RESULT_SUCCESS) return -2;
+  tm_vctx_init();
+  present_ctx = tm_vctx_create();
   virgl_set_log_callback(log_line, NULL, NULL);
   /* (a cookie is required; the callbacks have no use for one) */
   static int cookie;
@@ -105,4 +112,72 @@ EMSCRIPTEN_KEEPALIVE unsigned tm_virgl_take_fences(uint32_t *out, unsigned max) 
   for (unsigned k = n; k < fences_n; k++) fences[k - n] = fences[k];
   fences_n -= n;
   return n;
+}
+
+/* The program that draws a scanout: the resource's texture over the whole canvas. A B8G8R8 format is kept by the
+ * renderer on GLES as its bytes are (blue in the red channel), so it is read back in that order; the canvas has no
+ * alpha. The renderer keeps a resource marked VIRGL_RESOURCE_Y_0_TOP (a 2D one the guest fills, its first row the
+ * image's top) bottom-up, as GL's textures are, and one it renders into top row first: the latter is drawn flipped
+ * (seen on Debian's console, a Y_0_TOP dumb buffer). */
+static GLuint present_program, present_vao, present_swap, present_flip;
+
+static GLuint shader(GLenum kind, const char *text) {
+  GLuint s = glCreateShader(kind);
+  glShaderSource(s, 1, &text, NULL);
+  glCompileShader(s);
+  return s;
+}
+
+static void present_setup(void) {
+  const char *vs = "#version 300 es\n"
+                   "uniform bool flip;\n"
+                   "out vec2 uv;\n"
+                   "void main() {\n"
+                   "  vec2 p = vec2(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0);\n"
+                   "  uv = p * 0.5 + 0.5;\n"
+                   "  if (flip) uv.y = 1.0 - uv.y;\n"
+                   "  gl_Position = vec4(p, 0.0, 1.0);\n"
+                   "}\n";
+  const char *fs = "#version 300 es\n"
+                   "precision mediump float;\n"
+                   "uniform sampler2D image;\n"
+                   "uniform bool swap;\n"
+                   "in vec2 uv;\n"
+                   "out vec4 color;\n"
+                   "void main() {\n"
+                   "  vec4 c = texture(image, uv);\n"
+                   "  color = vec4(swap ? c.bgr : c.rgb, 1.0);\n"
+                   "}\n";
+  present_program = glCreateProgram();
+  glAttachShader(present_program, shader(GL_VERTEX_SHADER, vs));
+  glAttachShader(present_program, shader(GL_FRAGMENT_SHADER, fs));
+  glLinkProgram(present_program);
+  present_swap = (GLuint)glGetUniformLocation(present_program, "swap");
+  present_flip = (GLuint)glGetUniformLocation(present_program, "flip");
+  glGenVertexArrays(1, &present_vao);
+}
+
+/* Draw resource `id` (a 3D resource on the scanout) over the canvas, which the worker sized as the scanout's
+ * rectangle (`width` x `height` from (`x`, `y`) of the resource). Returns 0, or -1 if it is not a texture. */
+EMSCRIPTEN_KEEPALIVE int tm_virgl_present(uint32_t id, uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
+  struct virgl_renderer_resource_info info;
+  if (virgl_renderer_resource_get_info((int)id, &info) != 0 || info.tex_id == 0) return -1;
+  tm_vctx_make_current(present_ctx);
+  if (present_program == 0) present_setup();
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glViewport(0, 0, (GLsizei)width, (GLsizei)height);
+  glUseProgram(present_program);
+  glBindVertexArray(present_vao);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, info.tex_id);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  bool bgr = info.virgl_format == VIRGL_FORMAT_B8G8R8A8_UNORM || info.virgl_format == VIRGL_FORMAT_B8G8R8X8_UNORM;
+  glUniform1i((GLint)present_swap, bgr);
+  glUniform1i((GLint)present_flip, (info.flags & VIRGL_RESOURCE_Y_0_TOP) == 0);
+  /* (the scanout's rectangle of the resource: the texture coordinates cover the whole of it for now) */
+  (void)x;
+  (void)y;
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  return 0;
 }

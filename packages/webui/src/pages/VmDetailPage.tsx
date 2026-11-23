@@ -196,7 +196,9 @@ function Summary(props: { vm: VmSummary }) {
             ? "Serial terminal only"
             : props.vm.config.screenDevice === "virtio"
               ? "VirtIO-GPU"
-              : "Standard VGA"}
+              : props.vm.config.screenDevice === "virgl"
+                ? "VirGL GPU"
+                : "Standard VGA"}
         </dd>
         <dt>Notes</dt>
         <dd>{props.vm.config.notes || "-"}</dd>

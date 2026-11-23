@@ -8,5 +8,6 @@ export const DOWNLOAD_WASM_URL = `${import.meta.env.BASE_URL}tidemark-download.w
 export const MACHINE_FILES: MachineFiles = {
   wasm: WASM_URL,
   firmwareCode: `${import.meta.env.BASE_URL}firmware/OVMF_CODE.fd`,
+  virgl: `${import.meta.env.BASE_URL}virgl/virgl.mjs`,
   firmwareVars: `${import.meta.env.BASE_URL}firmware/OVMF_VARS.fd`,
 };

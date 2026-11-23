@@ -1,5 +1,6 @@
 // What the threads of one running machine share, and the messages between them and the page.
 
+import type { ScreenDevice } from "../config.ts";
 import type { RelayLink } from "../machine.ts";
 
 /** Indices into the control words (an Int32Array on a SharedArrayBuffer). */
@@ -106,7 +107,7 @@ export interface FirstStart extends Common {
   cmdline: string;
   ramMib: number;
   /** the machine's display device (none: no screen, the serial console only) */
-  screen: "vga" | "virtio" | null;
+  screen: ScreenDevice | null;
   /** what the firmware boots from, in order */
   bootOrder: ("disk" | "cdrom" | "network")[];
   /** the user's fw_cfg files and SMBIOS OEM strings, passed as written */
@@ -141,7 +142,8 @@ export type VmMessage =
   | { type: "threads"; module: WebAssembly.Module; memory: WebAssembly.Memory; rooms: ThreadRoom[] }
   | { type: "ended"; code: number }
   /** from the first thread: where the screen's words are in the module's memory (`tm_display`) */
-  | { type: "display"; at: number }
+  /** the screen's words; a VirGL GPU's link words for the renderer worker (0: none) */
+  | { type: "display"; at: number; gpu: number }
   /** from the disk thread: the disk image is flushed and closed */
   | { type: "disk-closed" }
   /** from the network thread, serving a network: its leases changed (to keep) */
@@ -166,3 +168,22 @@ export const END = [
   "stopped at something the engine does not implement",
   "stopped: its disk image could not be used",
 ] as const;
+
+/** What the page gives a VirGL GPU's renderer worker (gpu-worker.ts). */
+export interface GpuStart {
+  memory: WebAssembly.Memory;
+  /** where the device's link words are (`tm_gpu_link`) */
+  link: number;
+  /** the renderer's module (its wasm is beside it) */
+  renderer: string;
+  /** virglrenderer's debug flags (`VREND_DEBUG`), and its whole log; the machine tab's `virgl-debug` parameter */
+  debug: string | null;
+}
+
+/** What the renderer worker tells the page. */
+export type GpuMessage =
+  | { type: "log"; text: string }
+  /** the renderer runs: the capability sets are filled */
+  | { type: "ready" }
+  /** the scanout's picture, flushed by the guest */
+  | { type: "frame"; picture: ImageBitmap };

@@ -665,7 +665,9 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
                   ? "terminal only"
                   : draft.screenDevice === "virtio"
                     ? "VirtIO-GPU screen"
-                    : "screen"}
+                    : draft.screenDevice === "virgl"
+                      ? "VirGL GPU screen"
+                      : "screen"}
                 .
               </p>
             </Show>

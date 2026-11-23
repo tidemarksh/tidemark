@@ -3,7 +3,7 @@
 
 import type { DisplayMode, ScreenDevice } from "@tidemarksh/runtime";
 
-type Choice = "vga" | "virtio" | "terminal";
+type Choice = "vga" | "virtio" | "virgl" | "terminal";
 
 export function DisplayField(props: {
   display: DisplayMode;
@@ -24,14 +24,17 @@ export function DisplayField(props: {
       >
         <option value="vga">Standard VGA</option>
         <option value="virtio">VirtIO-GPU</option>
+        <option value="virgl">VirGL GPU</option>
         <option value="terminal">Serial terminal only</option>
       </select>
       <span class="hint">
         {value() === "virtio"
           ? "Follows the window's size by itself; needs the guest's virtio_gpu driver (Linux has it)."
-          : value() === "vga"
-            ? "Works with every OS and firmware."
-            : "No screen: the serial console in a text terminal."}
+          : value() === "virgl"
+            ? "VirtIO-GPU with OpenGL: the guest's Mesa draws through the browser's WebGL2. Suspend is refused while it is in use."
+            : value() === "vga"
+              ? "Works with every OS and firmware."
+              : "No screen: the serial console in a text terminal."}
       </span>
     </label>
   );

@@ -233,6 +233,11 @@ impl Transport {
     }
 
     /// The driver set DRIVER_OK.
+    /// The features the driver took.
+    pub fn driver_features(&self) -> u64 {
+        self.drv_features
+    }
+
     pub fn driver_ok(&self) -> bool {
         self.status & 4 != 0
     }

@@ -117,6 +117,8 @@ pub enum ScreenDevice {
     Vga,
     /// a virtio GPU in 2D (the resources in the module's own memory)
     VirtioGpu,
+    /// a virtio GPU with 3D (VirGL: the guest's OpenGL rendered by the GPU worker), Proxmox's `virtio-gl`
+    VirglGpu,
 }
 
 /// What the display shows, for the page.
@@ -129,6 +131,8 @@ pub struct Shown {
     pub stride: u32,
     /// the host address of the first shown pixel
     pub at: u64,
+    /// the screen is on the GPU worker's canvas (a VirGL GPU showing one of the renderer's resources): no pixels here
+    pub on_gpu: bool,
 }
 
 /// What the firmware tries to boot from, in order (the fw_cfg `bootorder`).
@@ -302,8 +306,18 @@ impl Pc {
             ahci: Ahci::new(cds, AHCI_BAR_DEFAULT, signal.clone()),
             vga: (screen == Some(ScreenDevice::Vga) && layout.vram > 0)
                 .then(|| StdVga::new(layout.vram, VGA_FB_DEFAULT, VGA_MMIO_DEFAULT, 1280, 800)),
-            gpu: (screen == Some(ScreenDevice::VirtioGpu))
-                .then(|| VirtioGpu::new(default_bar(slot::VGA), 1280, 800)),
+            gpu: matches!(
+                screen,
+                Some(ScreenDevice::VirtioGpu | ScreenDevice::VirglGpu)
+            )
+            .then(|| {
+                VirtioGpu::new(
+                    default_bar(slot::VGA),
+                    1280,
+                    800,
+                    screen == Some(ScreenDevice::VirglGpu),
+                )
+            }),
             tablet: screen
                 .is_some()
                 .then(|| VirtioTablet::new(default_bar(slot::TABLET))),
@@ -462,6 +476,13 @@ impl Pc {
         if !self.console.out.is_empty() {
             let o = std::mem::take(&mut self.console.out);
             self.host.console_out(&o);
+        }
+        // (a VirGL GPU: what the GPU worker finished is answered)
+        let Pc {
+            gpu, mem, lapic, ..
+        } = self;
+        if let Some(g) = gpu.as_mut() {
+            g.poll(mem, lapic);
         }
         if !self.uart.out.is_empty() {
             let o = std::mem::take(&mut self.uart.out);
@@ -664,6 +685,16 @@ impl Pc {
     /// What the display shows, if the guest shows something.
     pub fn screen(&self) -> Option<Shown> {
         if let Some(g) = self.gpu.as_ref() {
+            if let Some((width, height)) = g.screen_3d() {
+                return Some(Shown {
+                    width,
+                    height,
+                    bpp: 32,
+                    stride: width * 4,
+                    at: 0,
+                    on_gpu: true,
+                });
+            }
             let (width, height, stride, at) = g.screen()?;
             return Some(Shown {
                 width,
@@ -671,6 +702,7 @@ impl Pc {
                 bpp: 32,
                 stride,
                 at: at as u64,
+                on_gpu: false,
             });
         }
         let vga = self.vga.as_ref()?;
@@ -682,6 +714,7 @@ impl Pc {
             bpp: m.bpp,
             stride: m.stride,
             at,
+            on_gpu: false,
         })
     }
 

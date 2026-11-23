@@ -18,6 +18,7 @@ use tm_memory::PhysMem;
 const CONTROLQ: usize = 0;
 const CURSORQ: usize = 1;
 
+const F_VIRGL: u64 = 1 << 0;
 const F_EDID: u64 = 1 << 1;
 const EVENT_DISPLAY: u32 = 1;
 
@@ -29,17 +30,30 @@ const CMD_RESOURCE_FLUSH: u32 = 0x0104;
 const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
 const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
 const CMD_RESOURCE_DETACH_BACKING: u32 = 0x0107;
+const CMD_GET_CAPSET_INFO: u32 = 0x0108;
+const CMD_GET_CAPSET: u32 = 0x0109;
 const CMD_GET_EDID: u32 = 0x010a;
+const CMD_CTX_CREATE: u32 = 0x0200;
+const CMD_CTX_DESTROY: u32 = 0x0201;
+const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
+const CMD_CTX_DETACH_RESOURCE: u32 = 0x0203;
+const CMD_RESOURCE_CREATE_3D: u32 = 0x0204;
+const CMD_TRANSFER_TO_HOST_3D: u32 = 0x0205;
+const CMD_TRANSFER_FROM_HOST_3D: u32 = 0x0206;
+const CMD_SUBMIT_3D: u32 = 0x0207;
 const CMD_UPDATE_CURSOR: u32 = 0x0300;
 const CMD_MOVE_CURSOR: u32 = 0x0301;
 
 const RESP_OK_NODATA: u32 = 0x1100;
 const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
+const RESP_OK_CAPSET_INFO: u32 = 0x1102;
+const RESP_OK_CAPSET: u32 = 0x1103;
 const RESP_OK_EDID: u32 = 0x1104;
 const RESP_ERR_UNSPEC: u32 = 0x1200;
 const RESP_ERR_OUT_OF_MEMORY: u32 = 0x1201;
 const RESP_ERR_INVALID_SCANOUT_ID: u32 = 0x1202;
 const RESP_ERR_INVALID_RESOURCE_ID: u32 = 0x1203;
+const RESP_ERR_INVALID_CONTEXT_ID: u32 = 0x1204;
 const RESP_ERR_INVALID_PARAMETER: u32 = 0x1205;
 
 const FLAG_FENCE: u32 = 1;
@@ -131,6 +145,10 @@ pub struct VirtioGpu {
     cursor_image: Vec<u8>,
     /// bytes all resources' pixels take
     used: u64,
+    /// the 3D mode (a VirGL GPU): what goes to the renderer in the GPU worker. It is not saved: a machine whose
+    /// renderer holds anything is not suspended.
+    #[serde(skip)]
+    virgl: Option<Box<virgl::Virgl>>,
 }
 
 /// (the cursor's image as one byte string)
@@ -194,11 +212,13 @@ fn read_backing(mem: &PhysMem, backing: &[(u64, u32)], mut at: u64, out: &mut [u
 }
 
 impl VirtioGpu {
-    /// A GPU whose BAR is at `bar` until the guest moves it, preferring a screen of `width` x `height`.
-    pub fn new(bar: u64, width: u32, height: u32) -> VirtioGpu {
+    /// A GPU whose BAR is at `bar` until the guest moves it, preferring a screen of `width` x `height`; with `virgl`,
+    /// it offers 3D (the guest's OpenGL, rendered by the GPU worker).
+    pub fn new(bar: u64, width: u32, height: u32, virgl: bool) -> VirtioGpu {
+        let features = if virgl { F_EDID | F_VIRGL } else { F_EDID };
         VirtioGpu {
             // device type 16, display controller (0x03, "other" 0x80): not VGA compatible, as virtio-gpu-pci
-            t: Transport::new(16, 0x03, 0x80, bar, F_EDID, 2, 3),
+            t: Transport::new(16, 0x03, 0x80, bar, features, 2, 3),
             events_read: 0,
             preferred: (width, height),
             resources: BTreeMap::new(),
@@ -206,6 +226,115 @@ impl VirtioGpu {
             cursor: Cursor::default(),
             cursor_image: vec![0; 4 * 64 * 64],
             used: 0,
+            virgl: virgl.then(|| Box::new(virgl::Virgl::new())),
+        }
+    }
+
+    /// The driver took 3D: its commands go to the renderer.
+    fn in_3d(&self) -> bool {
+        self.virgl.is_some() && self.t.driver_features() & F_VIRGL != 0
+    }
+
+    /// The words shared with the GPU worker (a VirGL GPU's), for the page to hand it.
+    pub fn link(&self) -> Option<*const std::sync::atomic::AtomicU32> {
+        self.virgl.as_ref().map(|v| v.link_words())
+    }
+
+    /// The renderer holds something of the guest's (contexts or resources): the machine's state cannot be saved, as
+    /// what the renderer keeps in the browser's GPU is not part of it.
+    pub fn renderer_in_use(&self) -> bool {
+        self.virgl
+            .as_ref()
+            .is_some_and(|v| !v.contexts.is_empty() || !v.resources.is_empty())
+    }
+
+    /// The scanout shows one of the renderer's resources (the GPU worker draws it): the rectangle's size.
+    pub fn screen_3d(&self) -> Option<(u32, u32)> {
+        let v = self.virgl.as_ref()?;
+        if !self.in_3d() {
+            return None;
+        }
+        v.scanout.map(|(_, r)| (r.width, r.height))
+    }
+
+    /// Take a saved state (Suspend), keeping the link with the GPU worker (its memory is this device's).
+    pub fn restore(&mut self, mut saved: VirtioGpu, mem: &PhysMem) {
+        saved.virgl = self.virgl.take();
+        saved.refill(mem);
+        *self = saved;
+    }
+
+    /// What the GPU worker has done: answer the requests whose fences passed, and hand it what waited.
+    pub fn poll(&mut self, mem: &PhysMem, lapic: &mut dyn Msi) {
+        if self.virgl.is_some() {
+            self.pump(mem, lapic);
+        }
+    }
+
+    /// Write a response into a request's chain and give the chain back to the driver.
+    fn complete(
+        &mut self,
+        mem: &PhysMem,
+        q: usize,
+        head: u16,
+        chain: &[(u64, u32, bool)],
+        reply: &[u8],
+    ) {
+        let mut written = 0usize;
+        for &(addr, len, write) in chain {
+            if !write || written >= reply.len() {
+                continue;
+            }
+            let n = (len as usize).min(reply.len() - written);
+            let _ = mem.write(addr, &reply[written..written + n]);
+            written += n;
+        }
+        self.t.push_used(mem, q, head, written as u32);
+    }
+
+    /// The 3D mode's requests: hand the worker what can go, in order, and answer what is done.
+    fn pump(&mut self, mem: &PhysMem, lapic: &mut dyn Msi) {
+        let mut answered = false;
+        let Some(mut v) = self.virgl.take() else {
+            return;
+        };
+        if v.send_reset() {
+            while let Some(held) = v.pending.pop_front() {
+                // (the display's size and EDID are the device's own, as in 2D)
+                if matches!(le32(&held.request, 0), CMD_GET_DISPLAY_INFO | CMD_GET_EDID) {
+                    let reply = self.control(&held.request, mem);
+                    self.complete(mem, CONTROLQ, held.head, &held.chain, &reply);
+                    answered = true;
+                    continue;
+                }
+                match v.handle(&held.request, mem) {
+                    virgl::Outcome::Reply(reply) => {
+                        self.complete(mem, CONTROLQ, held.head, &held.chain, &reply);
+                        answered = true;
+                    }
+                    virgl::Outcome::Fenced(fence, reply) => {
+                        v.fenced.push_back((fence, held, reply))
+                    }
+                    virgl::Outcome::Wait => {
+                        v.pending.push_front(held);
+                        break;
+                    }
+                }
+            }
+        }
+        // the renderer's fences pass in order (32-bit ids, compared as a sequence)
+        let done = v.fence_done();
+        while let Some((fence, _, _)) = v.fenced.front() {
+            if (done.wrapping_sub(*fence) as i32) < 0 {
+                break;
+            }
+            let (_, held, reply) = v.fenced.pop_front().unwrap();
+            self.complete(mem, CONTROLQ, held.head, &held.chain, &reply);
+            answered = true;
+        }
+        self.virgl = Some(v);
+        if answered && self.t.wants_interrupt(mem, CONTROLQ) {
+            self.t.interrupt(CONTROLQ, lapic);
         }
     }
 
@@ -221,6 +350,9 @@ impl VirtioGpu {
         let mut c = [0u8; 16];
         c[0..4].copy_from_slice(&self.events_read.to_le_bytes());
         c[8..12].copy_from_slice(&1u32.to_le_bytes());
+        // the capability sets (VIRGL and VIRGL2) of a VirGL GPU
+        let capsets: u32 = if self.virgl.is_some() { 2 } else { 0 };
+        c[12..16].copy_from_slice(&capsets.to_le_bytes());
         c
     }
 
@@ -258,6 +390,10 @@ impl VirtioGpu {
                 self.cursor = Cursor::default();
                 self.used = 0;
                 self.events_read = 0;
+                if let Some(v) = self.virgl.as_mut() {
+                    v.reset();
+                }
+                self.pump(mem, lapic);
                 true
             }
             Some(Event::None) => true,
@@ -290,9 +426,17 @@ impl VirtioGpu {
         }))
     }
 
-    /// The cursor, and its image (64 x 64 B, G, R, A).
-    pub fn cursor(&self) -> (Cursor, &[u8]) {
-        (self.cursor, &self.cursor_image)
+    /// The cursor, and where its image is (64 x 64 B, G, R, A). In 3D mode the image is the one the GPU worker reads
+    /// back, and its changes count too.
+    pub fn cursor(&self) -> (Cursor, *const u8) {
+        match self.virgl.as_ref() {
+            Some(v) if self.in_3d() => {
+                let mut c = self.cursor;
+                c.shape = c.shape.wrapping_add(v.cursor_shape());
+                (c, v.cursor_image())
+            }
+            _ => (self.cursor, self.cursor_image.as_ptr()),
+        }
     }
 
     /// Run what the driver made available in queue `q`.
@@ -301,6 +445,7 @@ impl VirtioGpu {
             return;
         }
         let mut any = false;
+        let in_3d = self.in_3d();
         while let Some(head) = self.t.pop(mem, q) {
             let chain = self.t.chain(mem, q, head);
             let mut request = Vec::new();
@@ -313,26 +458,30 @@ impl VirtioGpu {
                 request.resize(start + n, 0);
                 let _ = mem.read(addr, &mut request[start..]);
             }
+            if in_3d && q == CONTROLQ {
+                // (in order, through the renderer: see pump)
+                if let Some(v) = self.virgl.as_mut() {
+                    v.pending.push_back(virgl::Held {
+                        head,
+                        chain,
+                        request,
+                    });
+                }
+                continue;
+            }
             let reply = if q == CONTROLQ {
                 self.control(&request, mem)
             } else {
                 self.cursor_command(&request)
             };
-            // the response into the chain's writable buffers
-            let mut written = 0usize;
-            for &(addr, len, write) in &chain {
-                if !write || written >= reply.len() {
-                    continue;
-                }
-                let n = (len as usize).min(reply.len() - written);
-                let _ = mem.write(addr, &reply[written..written + n]);
-                written += n;
-            }
-            self.t.push_used(mem, q, head, written as u32);
+            self.complete(mem, q, head, &chain, &reply);
             any = true;
         }
         if any && self.t.wants_interrupt(mem, q) {
             self.t.interrupt(q, lapic);
+        }
+        if in_3d && q == CONTROLQ {
+            self.pump(mem, lapic);
         }
     }
 
@@ -482,7 +631,16 @@ impl VirtioGpu {
                 self.cursor.y = y;
                 self.cursor.hot_x = le32(body, 20);
                 self.cursor.hot_y = le32(body, 24);
+                let in_3d = self.in_3d();
                 match self.resources.get(&id) {
+                    // (one of the renderer's: the worker reads its image back)
+                    _ if in_3d => {
+                        let v = self.virgl.as_mut().unwrap();
+                        self.cursor.visible = v.resources.contains(&id);
+                        if self.cursor.visible {
+                            v.cursor(id);
+                        }
+                    }
                     Some(res) if res.width == CURSOR_SIDE && res.height == CURSOR_SIDE => {
                         self.cursor_image.copy_from_slice(&res.pixels);
                         self.cursor.visible = true;
@@ -551,6 +709,8 @@ fn transfer(res: &mut Resource, r: Rect, offset: u64, mem: &PhysMem) -> bool {
     }
     true
 }
+
+mod virgl;
 
 #[cfg(test)]
 mod tests;

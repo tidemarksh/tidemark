@@ -63,8 +63,9 @@ const SOURCES: [&str; 39] = [
 const OURS: [&str; 5] = ["tm_virgl.c", "vctx.c", "epoxy.c", "heap.c", "missing.c"];
 
 /// What the GPU worker calls.
-const EXPORTS: [&str; 24] = [
+const EXPORTS: [&str; 27] = [
     "tm_virgl_init",
+    "tm_virgl_present",
     "tm_virgl_base",
     "tm_virgl_end",
     "tm_virgl_take_fences",
@@ -86,6 +87,8 @@ const EXPORTS: [&str; 24] = [
     "virgl_renderer_create_fence",
     "virgl_renderer_resource_get_info",
     "virgl_renderer_force_ctx_0",
+    "virgl_renderer_get_cursor_data",
+    "virgl_renderer_reset",
     "malloc",
     "free",
 ];

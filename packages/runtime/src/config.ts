@@ -25,9 +25,10 @@ export interface Nic {
 /** A graphical screen, or only the text terminal. */
 export type DisplayMode = "screen" | "terminal";
 
-/** The display device of a machine with a screen, as Proxmox VE's `vga` (`std` or `virtio`): the standard VGA, or a
- *  virtio GPU (its driver sets the screen's size to the window's by itself, and draws a cursor of its own). */
-export const SCREEN_DEVICES = ["vga", "virtio"] as const;
+/** The display device of a machine with a screen, as Proxmox VE's `vga` (`std`, `virtio` or `virtio-gl`): the standard
+ *  VGA, a virtio GPU (its driver sets the screen's size to the window's by itself, and draws a cursor of its own), or
+ *  a virtio GPU with 3D (VirGL: the guest's OpenGL drawn by the browser's WebGL2). */
+export const SCREEN_DEVICES = ["vga", "virtio", "virgl"] as const;
 export type ScreenDevice = (typeof SCREEN_DEVICES)[number];
 
 /**

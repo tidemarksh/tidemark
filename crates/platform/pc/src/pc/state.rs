@@ -207,10 +207,10 @@ impl Pc {
         }
         self.tablet = s.tablet;
         self.console.restore(s.console);
-        if let Some(mut gpu) = s.gpu {
-            // (the resources' pixels are made again from their backings in guest memory, restored before this)
-            gpu.refill(&self.mem);
-            self.gpu = Some(gpu);
+        if let (Some(saved), Some(gpu)) = (s.gpu, self.gpu.as_mut()) {
+            // (the resources' pixels are made again from their backings in guest memory, restored before this; a
+            // VirGL GPU keeps its link with the GPU worker)
+            gpu.restore(saved, &self.mem);
         }
         self.pci_addr = s.pci_addr;
         self.reset_control = s.reset_control;

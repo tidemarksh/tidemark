@@ -9,4 +9,6 @@ export default defineConfig({
     rules: { "vite-plus/prefer-vite-plus-imports": "error" },
     options: { typeAware: true, typeCheck: true },
   },
+  // (target/ holds fetched toolchains, Emscripten's own tests among them)
+  test: { exclude: ["**/node_modules/**", "target/**"] },
 });

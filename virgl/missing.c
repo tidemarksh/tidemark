@@ -1,5 +1,6 @@
 /* The GL functions virglrenderer names that WebGL2 (Emscripten's GL layer) does not have: those wasm-ld finds
- * undefined when virglrenderer 1.3.0 is linked with Emscripten 7.0.1 (prototypes from the Khronos headers it ships).
+ * undefined when virglrenderer 1.3.0 is linked with Emscripten 7.0.1 (prototypes from the Khronos headers it ships),
+ * but for the core functions under other names (epoxy/gl.h maps those).
  * The renderer reaches them only through features the context does not report (GLES 3.1 and 3.2, desktop GL,
  * extensions WebGL lacks), so a call is a mismatch between the reported caps and the renderer: each says so once, and
  * does nothing (or returns 0). Made again when either version changes. */
@@ -39,9 +40,6 @@ void glBeginQueryIndexed(GLenum target, GLuint index, GLuint id) {
   MISSING(glBeginQueryIndexed);
 }
 
-void glBindBufferARB(GLenum target, GLuint buffer) {
-  MISSING(glBindBufferARB);
-}
 
 void glBindFragDataLocationIndexed(GLuint program, GLuint colorNumber, GLuint index, const GLchar *name) {
   MISSING(glBindFragDataLocationIndexed);
@@ -135,9 +133,6 @@ void glDeleteProgramPipelines(GLsizei n, const GLuint *pipelines) {
   MISSING(glDeleteProgramPipelines);
 }
 
-void glDepthRangefOES(GLclampf n, GLclampf f) {
-  MISSING(glDepthRangefOES);
-}
 
 void glDepthRangeIndexed(GLuint index, GLdouble n, GLdouble f) {
   MISSING(glDepthRangeIndexed);
@@ -247,9 +242,6 @@ void glFramebufferTexture3DOES(GLenum target, GLenum attachment, GLenum textarge
   MISSING(glFramebufferTexture3DOES);
 }
 
-void glGenBuffersARB(GLsizei n, GLuint *buffers) {
-  MISSING(glGenBuffersARB);
-}
 
 void glGenProgramPipelines(GLsizei n, GLuint *pipelines) {
   MISSING(glGenProgramPipelines);

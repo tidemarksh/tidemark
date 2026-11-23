@@ -32,6 +32,10 @@ const post = (message: VmMessage) => scope.postMessage(message);
 const STACK_BYTES = 8 << 20;
 /** Pages the module asks for at the start (`--initial-memory` in `cargo xtask wasm`). */
 const INITIAL_PAGES = 1024;
+/** A VirGL GPU's machine: the memory from the start up to the end of the renderer's room. */
+const VIRGL_PAGES = 4096;
+/** The start of the renderer's room: the module's allocator must not reach it. */
+const VIRGL_BASE = 64 << 20;
 
 scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   const start = event.data;
@@ -54,7 +58,13 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   const input = new Uint8Array(start.input);
   const memory =
     start.role === "first"
-      ? new WebAssembly.Memory({ initial: INITIAL_PAGES, maximum: 65536, shared: true })
+      ? new WebAssembly.Memory({
+          // (a VirGL GPU's renderer lives in [64 MiB, 256 MiB) of this memory, which the module's allocator then never
+          // uses: design/gpu-ja.md 8.1)
+          initial: start.screen === "virgl" ? VIRGL_PAGES : INITIAL_PAGES,
+          maximum: 65536,
+          shared: true,
+        })
       : start.memory;
   const module = start.role === "first" ? new WebAssembly.Module(start.wasm as BufferSource) : start.module;
   // The buffer object changes when the memory grows: it is taken at every use. (A wasm i32 arrives signed: addresses
@@ -169,6 +179,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
       }
       Atomics.store(events, EVENTS.READ, read);
     };
+    let refused = false;
     for (;;) {
       takeEvents();
       const polled = x.tm_poll(
@@ -182,6 +193,15 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
         Atomics.load(ctl, CTL.ROWS),
       );
       if (polled === 1) break;
+      // the state cannot be taken (the GPU worker's renderer holds the guest's 3D): said once while it is asked
+      if (polled === 3 && !refused) {
+        refused = true;
+        post({
+          type: "save-failed",
+          why: "the guest uses 3D (OpenGL through the VirGL GPU), which is kept in the browser's GPU, not in the machine's state",
+        });
+      }
+      if (Atomics.load(ctl, CTL.SAVE) === 0) refused = false;
       // the machine's state was taken (it stands frozen): write it with guest memory
       if (polled === 2) await writeSaved(x, start, memory);
       Atomics.wait(ctl, CTL.TICK, 0, 1);
@@ -244,6 +264,18 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     place(cmdline),
     place(id),
   ];
+  // a VirGL GPU's renderer goes above the module's allocator's first chunk (design/gpu-ja.md 8.1)
+  if (first.screen === "virgl") {
+    const heapEnd = (x.__heap_end as WebAssembly.Global).value >>> 0;
+    if (heapEnd > VIRGL_BASE || memory.buffer.byteLength < VIRGL_PAGES * 65536) {
+      post({
+        type: "log",
+        text: `boot: the memory leaves no room for the 3D renderer (the module's heap ends at ${heapEnd})`,
+      });
+      post({ type: "ended", code: -1 });
+      return;
+    }
+  }
   const booted = x.tm_boot(
     first.cpus,
     first.ramMib,
@@ -261,7 +293,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     fwCfg.length,
     o,
     oem.length,
-    first.screen === "vga" ? 1 : first.screen === "virtio" ? 2 : 0,
+    first.screen === "vga" ? 1 : first.screen === "virtio" ? 2 : first.screen === "virgl" ? 3 : 0,
     f,
     first.firmware.length,
     v,
@@ -316,7 +348,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     const raw = x.tm_alloc(tlsSize + tlsAlign) >>> 0;
     rooms.push({ stackTop: stack + STACK_BYTES, tls: (raw + tlsAlign - 1) & ~(tlsAlign - 1) });
   }
-  if (first.screen) post({ type: "display", at: x.tm_display() >>> 0 });
+  if (first.screen) post({ type: "display", at: x.tm_display() >>> 0, gpu: x.tm_gpu_link() >>> 0 });
   post({ type: "threads", module, memory, rooms });
   x.tm_run_cpu(0);
   post({ type: "ended", code: x.tm_end() });

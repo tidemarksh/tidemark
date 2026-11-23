@@ -104,6 +104,11 @@
 #define glDebugMessageInsertKHR glDebugMessageInsert
 #define glReadnPixelsKHR glReadnPixels
 
+/* Names virglrenderer uses for functions WebGL2 has as core ones (ARB_vertex_buffer_object, OES_single_precision) */
+#define glGenBuffersARB glGenBuffers
+#define glBindBufferARB glBindBuffer
+#define glDepthRangefOES glDepthRangef
+
 #include <stdbool.h>
 
 #ifdef __cplusplus
