@@ -136,6 +136,8 @@ pub struct Virt {
     pub mpidr: Vec<u64>,
     /// processors an interrupt or a start request was raised for (bit per processor), for whoever runs them
     pub woken: u64,
+    /// counts of the accesses to the variable store's flash, by kind and offset, for diagnosis (when set)
+    pub flash_trace: Option<std::collections::BTreeMap<(bool, u64, u64), u64>>,
     /// per processor: its IRQ line as last computed, and until when that holds without a change (the next timer
     /// deadline, in counter ticks); `dirty`: something changed since
     lines: Vec<(bool, u64)>,
@@ -185,6 +187,7 @@ impl Virt {
             lines: vec![(false, 0); mpidrs.len()],
             mpidr: mpidrs,
             woken: 0,
+            flash_trace: None,
             dirty: true,
         }
     }
@@ -467,7 +470,11 @@ impl Virt {
                 self.fw_cfg.mmio_read(pa - map::FW_CFG, size)
             }
             _ if self.flash.as_ref().is_some_and(|f| f.contains(pa)) => {
-                self.flash.as_ref().unwrap().read(pa, size)
+                let v = self.flash.as_ref().unwrap().read(pa, size);
+                if let Some(t) = self.flash_trace.as_mut() {
+                    *t.entry((false, pa - map::FLASH1, v)).or_default() += 1;
+                }
+                v
             }
             _ => {
                 let _ = k;
@@ -516,6 +523,9 @@ impl Virt {
                 }
             }
             _ if self.flash.as_ref().is_some_and(|f| f.contains(pa)) => {
+                if let Some(t) = self.flash_trace.as_mut() {
+                    *t.entry((true, pa - map::FLASH1, v)).or_default() += 1;
+                }
                 self.flash.as_mut().unwrap().write(pa, size, v)
             }
             _ => {

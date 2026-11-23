@@ -188,6 +188,9 @@ fn main() {
             .boot_linux(&kernel, initrd.as_deref(), &bootargs)
             .expect("booting"),
     };
+    if std::env::var_os("TM_TRACE_FLASH").is_some() {
+        virt.flash_trace = Some(Default::default());
+    }
     if let Some(p) = std::env::var_os("TM_DUMP_DTB") {
         std::fs::write(p, virt.device_tree(&bootargs, None)).expect("writing the device tree");
     }
@@ -261,6 +264,20 @@ fn main() {
             }
             if seconds.is_some_and(|t| begun.elapsed().as_secs() >= t) {
                 eprintln!("\n[stopped after {} s]", begun.elapsed().as_secs());
+                // (paused first: every processor comes out of its vCPU and leaves its state for the diagnosis)
+                smp.pause();
+                std::thread::sleep(Duration::from_millis(200));
+                eprintln!("{}", smp.describe());
+                if let Some(t) = smp.virt().flash_trace.take() {
+                    let mut by_count: Vec<_> = t.into_iter().collect();
+                    by_count.sort_by_key(|e| std::cmp::Reverse(e.1));
+                    for ((write, off, v), n) in by_count.iter().take(30) {
+                        eprintln!(
+                            "flash {} {off:#x} {v:#x}: {n}",
+                            if *write { "write" } else { "read" }
+                        );
+                    }
+                }
                 smp.finish(tm_vmm::End::Interrupted);
             }
             std::thread::sleep(Duration::from_millis(1));

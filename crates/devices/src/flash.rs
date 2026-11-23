@@ -23,6 +23,8 @@ enum Mode {
     Buffer(usize),
     /// buffered program: the next write confirms it
     BufferConfirm,
+    /// the next write locks, unlocks or locks down a block (blocks are never locked here)
+    LockSetup,
 }
 
 const STATUS_READY: u8 = 0x80;
@@ -77,12 +79,24 @@ impl Flash {
                 | Mode::EraseSetup(_)
                 | Mode::BufferCount
                 | Mode::Buffer(_)
-                | Mode::BufferConfirm => self.status,
-                // manufacturer (Intel) at offset 0, device at offset 1
-                Mode::ReadId => match (off + k) & 1 {
-                    0 => 0x89,
-                    _ => 0x18,
-                },
+                | Mode::BufferConfirm
+                | Mode::LockSetup => self.status,
+                // as QEMU's: by word of the access's width, the manufacturer (Intel), the device, then the block's
+                // lock state (0: unlocked), each chip of a 32-bit bank (two 16-bit chips) answering for itself
+                Mode::ReadId => {
+                    let index = (off / size as usize) & 0xff;
+                    let id: u16 = match index {
+                        0 => 0x89,
+                        1 => 0x18,
+                        _ => 0,
+                    };
+                    let word = if size == 4 {
+                        id as u32 | (id as u32) << 16
+                    } else {
+                        id as u32
+                    };
+                    (word >> (8 * (k % 4))) as u8
+                }
             };
             v |= (b as u64) << (8 * k);
         }
@@ -114,6 +128,11 @@ impl Flash {
                 self.status |= STATUS_READY;
                 self.mode = Mode::ReadStatus;
             }
+            // (QEMU's: done at once, the ready bit set again even after a Clear Status)
+            Mode::LockSetup => {
+                self.status |= STATUS_READY;
+                self.mode = Mode::ReadStatus;
+            }
             Mode::EraseSetup(at) => {
                 if v as u8 == 0xd0 {
                     let start = at / self.block * self.block;
@@ -130,8 +149,14 @@ impl Flash {
                 0xff | 0x00 => self.mode = Mode::ReadArray,
                 0x10 | 0x40 => self.mode = Mode::Program,
                 0x20 => self.mode = Mode::EraseSetup(off),
-                0xe8 => self.mode = Mode::BufferCount,
-                // clear status: the read mode stays
+                // (the buffer is available at once: the ready bit says so, even after a Clear Status, as QEMU's)
+                0xe8 => {
+                    self.status |= STATUS_READY;
+                    self.mode = Mode::BufferCount;
+                }
+                0x60 => self.mode = Mode::LockSetup,
+                // clear status: the read mode stays; the ready bit too is clear until the next operation (as QEMU's,
+                // which OVMF's detection relies on)
                 0x50 => self.status = 0,
                 0x70 => self.mode = Mode::ReadStatus,
                 0x90 => self.mode = Mode::ReadId,
@@ -203,6 +228,32 @@ mod tests {
             vec![0, 0x1000]
         );
         assert!(f.take_dirty().is_empty());
+    }
+
+    /// ArmVirtQemu's VirtNorFlashDxe after an earlier Clear Status: a block's lock state (Read ID, the block's third
+    /// word) is "unlocked", and an unlock still ends with the ready bit (the firmware waits for it).
+    #[test]
+    fn lock_state_and_unlock_after_clear_status() {
+        let dual = |c: u64| c | c << 16;
+        let mut f = Flash::new(0x0400_0000, vec![0xff; 0x8_0000], 0x4_0000);
+        let block = 0x0400_0000 + 0x4_0000;
+        f.write(block, 4, dual(0x50));
+        f.write(block + 8, 4, dual(0x90));
+        assert_eq!(f.read(block, 4), 0x0089_0089, "manufacturer");
+        assert_eq!(f.read(block + 4, 4), 0x0018_0018, "device");
+        assert_eq!(f.read(block + 8, 4), 0, "not locked");
+        f.write(block, 4, dual(0x60));
+        f.write(block, 4, dual(0xd0));
+        f.write(block, 4, dual(0x70));
+        assert_eq!(f.read(block, 4) & dual(0x80), dual(0x80), "ready");
+        // a buffered program after another Clear Status: the buffer is said available
+        f.write(block, 4, dual(0x50));
+        f.write(block, 4, dual(0xe8));
+        assert_eq!(
+            f.read(block, 4) & dual(0x80),
+            dual(0x80),
+            "buffer available"
+        );
     }
 
     /// ArmVirtQemu's VirtNorFlashDxe: 32-bit commands to two chips at once, a buffered program of three words.
