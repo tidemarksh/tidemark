@@ -115,6 +115,21 @@
 extern "C" {
 #endif
 
+/* Buffer maps through our wrappers (epoxy.c): Emscripten emulates glMapBufferRange for writing only, without
+ * MAP_UNSYNCHRONIZED; virglrenderer also maps for reading */
+void *tm_map_buffer_range(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access);
+GLboolean tm_unmap_buffer(GLenum target);
+/* GL errors: virglrenderer asks after every command, and only warns (this build has no CHECK_GL_ERRORS); in WebGL each
+ * ask is a round trip to the browser's GPU process. So WebGL is asked only when the renderer's log is wanted whole
+ * (tm_virgl_log_level below warnings: the machine tab's virgl-debug); otherwise there is no error to report. */
+GLenum tm_get_error(void);
+void tm_ask_errors(bool ask);
+#ifndef TM_EPOXY_REAL_MAP
+#define glMapBufferRange tm_map_buffer_range
+#define glUnmapBuffer tm_unmap_buffer
+#define glGetError tm_get_error
+#endif
+
 bool epoxy_has_gl_extension(const char *extension);
 bool epoxy_is_desktop_gl(void);
 int epoxy_gl_version(void);

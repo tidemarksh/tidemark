@@ -68,6 +68,7 @@ static void log_line(enum virgl_log_level_flags level, const char *message, void
 
 EMSCRIPTEN_KEEPALIVE void tm_virgl_log_level(int level) {
   log_level = level;
+  tm_ask_errors(level < VIRGL_LOG_LEVEL_WARNING);
 }
 
 /* The WebGL2 context on the canvas the worker set as Module.canvas, and virglrenderer on it. Returns 0, or why not: an
