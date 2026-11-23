@@ -45,8 +45,9 @@ fn vm() -> &'static Vm {
     VM.get().expect("tm_boot has not run")
 }
 
-/// The most RAM: the store is one allocation in the 32-bit linear memory.
-const MAX_RAM: u64 = (2 << 30) - (64 << 20);
+/// The most the store of RAM and the firmware's code holds: one allocation in the 32-bit linear memory, which is
+/// smaller than 2 GiB (as the x86 module's).
+const MAX_BACKING: u64 = (2 << 30) - 1;
 
 /// Build the machine; the arguments are the x86 module's (see `x86::tm_boot`). The arm64 machine has no CD/DVD
 /// drives, no SMBIOS and no standard VGA: a CD/DVD image is refused, `screen` 1 is taken as 2 (a virtio GPU). With
@@ -97,10 +98,11 @@ pub unsafe extern "C" fn tm_boot(
             String::from_utf8_lossy(std::slice::from_raw_parts(cmdline, cmdline_len)).into_owned();
         let ram = (ram_mib as u64) << 20;
         let cpus = cpus.clamp(1, 64) as usize;
-        if ram > MAX_RAM {
+        if ram + code.len() as u64 > MAX_BACKING {
             log(&format!(
-                "boot: {ram_mib} MiB of memory asked for; this engine holds at most {} MiB",
-                MAX_RAM >> 20
+                "boot: {ram_mib} MiB of memory asked for; with the firmware's {} KiB, this engine holds at most {} MiB",
+                code.len() >> 10,
+                (MAX_BACKING - code.len() as u64) >> 20
             ));
             return -1;
         }
@@ -311,9 +313,9 @@ pub extern "C" fn tm_run_disk() -> i32 {
     }
 }
 
-/// Look at the devices (timers, the serial port); every millisecond, by a thread of its own. The arguments and the
-/// result are the x86 module's; the arm64 machine has no power button yet (logged once), no screen, and its state is
-/// not saved yet (3).
+/// Look at the devices (timers, the serial port, the screen); every millisecond, by a thread of its own. The
+/// arguments and the result are the x86 module's, but the arm64 machine's state is not saved yet: a request for it
+/// logs the machine's state for diagnosis and returns 4.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_poll(
     stop: u32,
@@ -329,9 +331,18 @@ pub extern "C" fn tm_poll(
     if stop != 0 {
         v.smp.finish(End::Interrupted);
     }
+    // (the arm64 machine's state is not saved yet: a request logs the machine's state instead, for diagnosis)
+    static SAVE_SAID: AtomicU32 = AtomicU32::new(0);
     if save != 0 {
-        return 3;
+        if SAVE_SAID.swap(1, SeqCst) == 0 {
+            log(&format!(
+                "the arm64 machine's state is not saved yet; as it stands:\n{}",
+                v.smp.describe()
+            ));
+        }
+        return 4;
     }
+    SAVE_SAID.store(0, SeqCst);
     if (paused != 0) != v.smp.is_paused() {
         if paused != 0 {
             v.smp.pause();
@@ -341,9 +352,8 @@ pub extern "C" fn tm_poll(
             log("resumed");
         }
     }
-    static BUTTON_SAID: AtomicU32 = AtomicU32::new(0);
-    if power_button != 0 && BUTTON_SAID.swap(1, SeqCst) == 0 {
-        log("the arm64 machine has no power button yet");
+    if power_button != 0 {
+        v.smp.with_machine(|m| m.power_button());
     }
     v.smp.poll();
     // the serial port: the terminal's keys in, what the guest wrote out

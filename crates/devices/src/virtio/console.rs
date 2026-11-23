@@ -48,6 +48,10 @@ impl VirtioConsole {
     pub fn intx(&self) -> bool {
         self.t.intx()
     }
+    /// The queues as they stand (see `Transport::describe`).
+    pub fn describe(&self, mem: &PhysMem) -> String {
+        self.t.describe(mem)
+    }
     pub fn cfg_write(&mut self, reg: u32, size: u32, v: u32) {
         self.t.cfg_write(reg, size, v)
     }

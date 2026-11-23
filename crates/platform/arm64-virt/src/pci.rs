@@ -64,6 +64,17 @@ impl Function {
             Function::Input(d) => d.mmio_write(pa, size, v, mem, m),
         }
     }
+    /// The function's queues as they stand, for diagnosis.
+    pub fn describe(&self, mem: &PhysMem) -> String {
+        match self {
+            Function::Blk(d) => format!("blk: {}", d.describe(mem)),
+            Function::Net(d) => format!("net: {}", d.describe(mem)),
+            Function::Console(d) => format!("console: {}", d.describe(mem)),
+            Function::Gpu(d) => format!("gpu: {}", d.describe(mem)),
+            Function::Input(d) => format!("input: {}", d.describe(mem)),
+        }
+    }
+
     pub fn intx(&self) -> bool {
         match self {
             Function::Blk(d) => d.intx(),

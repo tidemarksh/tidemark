@@ -47,6 +47,9 @@ pub struct Smp {
     paused: Mutex<bool>,
     resumed: Condvar,
     time: Arc<PausableTime>,
+    /// per processor: its state when its vCPU last came out (pc, activity, exception level, interrupt masks), for
+    /// diagnosis
+    last: Vec<Mutex<String>>,
 }
 
 impl Smp {
@@ -72,6 +75,7 @@ impl Smp {
             paused: Mutex::new(false),
             resumed: Condvar::new(),
             time,
+            last: (0..cpus).map(|_| Mutex::new(String::new())).collect(),
         }
     }
 
@@ -185,6 +189,19 @@ impl Smp {
         }
     }
 
+    /// The machine and the processors as they stand, for diagnosis.
+    pub fn describe(&self) -> String {
+        let mut s = String::new();
+        for (k, l) in self.last.iter().enumerate() {
+            s += &format!(
+                "cpu {k} last out: {}; hint {}\n",
+                l.lock().unwrap(),
+                self.hints[k].load(SeqCst)
+            );
+        }
+        s + &self.virt().describe()
+    }
+
     /// Why the run ended (once every processor's thread has returned).
     pub fn end(&self) -> End {
         self.end.lock().unwrap().clone().unwrap_or(End::Interrupted)
@@ -228,7 +245,15 @@ impl Smp {
                 self.wait_while_paused();
                 continue;
             }
-            match vcpu.run(&mut port) {
+            let exit = vcpu.run(&mut port);
+            {
+                let st = vcpu.state();
+                *self.last[k].lock().unwrap() = format!(
+                    "pc {:#x} {:?} EL{} daif {:#x} {exit:?}",
+                    st.pc, st.activity, st.pstate.el, st.pstate.daif
+                );
+            }
+            match exit {
                 Exit::Stopped => {}
                 Exit::Halted => {
                     if vcpu.state().activity == Activity::Off {

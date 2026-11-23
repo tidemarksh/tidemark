@@ -144,6 +144,28 @@ fn psci() {
     assert_eq!(v.power, Some(crate::PowerRequest::Off));
 }
 
+/// The power button as Linux's gpio-keys sets it up: line 3 an input, both edges, enabled; a press is an interrupt
+/// with the line high, released 100 ms later (another edge).
+#[test]
+fn the_power_button() {
+    let (mut v, ns) = machine(1);
+    let gpio = map::GPIO;
+    v.mmio_write(0, gpio + 0x404, 1, 0);
+    v.mmio_write(0, gpio + 0x408, 1, 1 << 3);
+    v.mmio_write(0, gpio + 0x410, 1, 1 << 3);
+    assert!(!v.gpio.irq());
+    v.power_button();
+    assert!(v.gpio.irq());
+    // the data register, its address masking line 3
+    assert_eq!(v.mmio_read(0, gpio + (1 << (3 + 2)), 1), 1 << 3);
+    v.mmio_write(0, gpio + 0x41c, 1, 1 << 3);
+    assert!(!v.gpio.irq());
+    ns.store(1_000 + crate::gpio::PRESS_NS + 1, Ordering::SeqCst);
+    v.poll();
+    assert!(v.gpio.irq(), "the release's edge");
+    assert_eq!(v.mmio_read(0, gpio + (1 << (3 + 2)), 1), 0);
+}
+
 /// The device tree's structure: the header's fields agree, every node ends, the strings are where it says.
 #[test]
 fn the_device_tree_is_well_formed() {

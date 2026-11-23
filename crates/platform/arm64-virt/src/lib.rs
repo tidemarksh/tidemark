@@ -4,6 +4,7 @@
 
 pub mod fdt;
 pub mod gic;
+pub mod gpio;
 pub mod pci;
 pub mod uart;
 
@@ -37,6 +38,7 @@ pub mod map {
     pub const RTC: u64 = 0x0901_0000;
     pub const FW_CFG: u64 = 0x0902_0000;
     pub const FW_CFG_SIZE: u64 = 0x18;
+    pub const GPIO: u64 = 0x0903_0000;
     pub const PCIE_MMIO: u64 = 0x1000_0000;
     pub const PCIE_MMIO_SIZE: u64 = 0x2eff_0000;
     pub const PCIE_PIO: u64 = 0x3eff_0000;
@@ -51,6 +53,8 @@ pub mod map {
 pub mod irq {
     pub const UART: u32 = 1;
     pub const RTC: u32 = 2;
+    /// the PL061 (the power button)
+    pub const GPIO: u32 = 7;
     /// the PCIe host's INTA..INTD
     pub const PCIE: u32 = 3;
     /// the generic timer's private interrupts: virtual, physical (non-secure EL1)
@@ -117,6 +121,8 @@ pub struct Virt {
     pub timers: Vec<Timer>,
     pub uart: Pl011,
     pub rtc: Pl031,
+    /// the GPIO controller with the power button
+    pub gpio: gpio::Pl061,
     /// the PCI Express host and its devices
     pub pci: Pcie,
     pub fw_cfg: FwCfg,
@@ -160,6 +166,7 @@ impl Virt {
             timers: vec![Timer::default(); cpus],
             uart: Pl011::default(),
             rtc: Pl031::new(epoch_secs),
+            gpio: gpio::Pl061::default(),
             pci: Pcie::default(),
             fw_cfg: {
                 let mut f = FwCfg::new();
@@ -229,6 +236,8 @@ impl Virt {
     fn update_devices(&mut self) {
         let u = self.uart.irq();
         self.gic.set_spi(irq::UART, u);
+        let g = self.gpio.irq();
+        self.gic.set_spi(irq::GPIO, g);
         for (k, level) in self.pci.lines().into_iter().enumerate() {
             self.gic.set_spi(irq::PCIE + k as u32, level);
         }
@@ -286,6 +295,13 @@ impl Virt {
         Some((w, h, stride, at as u64, false))
     }
 
+    /// The power button was pressed (the guest's `gpio-keys` reports KEY_POWER).
+    pub fn power_button(&mut self) {
+        let now = self.now();
+        self.gpio.press_power(now);
+        self.dirty = true;
+    }
+
     /// The screen size the page would like.
     pub fn prefer_screen(&mut self, width: u32, height: u32) {
         if let Some(g) = self.gpu_mut() {
@@ -333,6 +349,8 @@ impl Virt {
     /// Returns when a timer next needs attention (nanoseconds of the machine's clock), if one is armed.
     pub fn poll(&mut self) -> Option<u64> {
         self.dirty = true;
+        let now = self.now();
+        self.gpio.tick(now);
         // (a VirGL GPU: what the GPU worker finished is answered)
         let mem = self.mem.clone();
         if let Some(g) = self.gpu_mut() {
@@ -348,6 +366,31 @@ impl Virt {
             }
         }
         next
+    }
+
+    /// The machine as it stands, for diagnosis: each processor's line and timers, the GIC's view of the timer and the
+    /// PCI lines, the PCI functions' queues.
+    pub fn describe(&mut self) -> String {
+        let mut s = String::new();
+        for k in 0..self.mpidr.len() {
+            let power = self.cpus[k];
+            let line = self.describe_line(k);
+            s += &format!("cpu {k}: {power:?}; {line}\n");
+            s += &format!("  {}\n", self.gic.describe(k, irq::TIMER_VIRT));
+        }
+        for n in 0..4 {
+            s += &format!("  {}\n", self.gic.describe(0, 32 + irq::PCIE + n));
+        }
+        let mem = self.mem.clone();
+        for (k, f) in self.pci.functions.iter().enumerate() {
+            s += &format!(
+                "pci 00:{:02x}.0 intx {}: {}\n",
+                k + 1,
+                f.intx(),
+                f.describe(&mem)
+            );
+        }
+        s
     }
 
     /// Something that may change an interrupt line happened (a device's state, a GIC or timer register).
@@ -419,6 +462,7 @@ impl Virt {
             _ if (map::PCIE_ECAM..map::PCIE_ECAM + map::PCIE_ECAM_SIZE).contains(&pa) => {
                 self.pci.ecam_read(pa - map::PCIE_ECAM, size)
             }
+            _ if (map::GPIO..map::GPIO + 0x1000).contains(&pa) => self.gpio.read(pa - map::GPIO),
             _ if (map::FW_CFG..map::FW_CFG + map::FW_CFG_SIZE).contains(&pa) => {
                 self.fw_cfg.mmio_read(pa - map::FW_CFG, size)
             }
@@ -461,6 +505,9 @@ impl Virt {
             }
             _ if (map::PCIE_ECAM..map::PCIE_ECAM + map::PCIE_ECAM_SIZE).contains(&pa) => {
                 self.pci.ecam_write(pa - map::PCIE_ECAM, size, v);
+            }
+            _ if (map::GPIO..map::GPIO + 0x1000).contains(&pa) => {
+                self.gpio.write(pa - map::GPIO, v)
             }
             _ if (map::FW_CFG..map::FW_CFG + map::FW_CFG_SIZE).contains(&pa) => {
                 if let Some(addr) = self.fw_cfg.mmio_write(pa - map::FW_CFG, size, v) {
@@ -708,6 +755,27 @@ impl Virt {
         f.u32s("interrupts", &[0, irq::RTC, 4]);
         f.u32s("clocks", &[2]);
         f.strings("clock-names", &["apb_pclk"]);
+        f.end();
+
+        f.begin(&format!("pl061@{:x}", map::GPIO));
+        f.u32s("phandle", &[3]);
+        f.strings("compatible", &["arm,pl061", "arm,primecell"]);
+        f.u32s("reg", &[0, map::GPIO as u32, 0, 0x1000]);
+        f.u32s("interrupts", &[0, irq::GPIO, 4]);
+        f.empty("gpio-controller");
+        f.u32s("#gpio-cells", &[2]);
+        f.u32s("clocks", &[2]);
+        f.strings("clock-names", &["apb_pclk"]);
+        f.end();
+
+        f.begin("gpio-keys");
+        f.strings("compatible", &["gpio-keys"]);
+        f.begin("poweroff");
+        f.string("label", "GPIO Key Poweroff");
+        // KEY_POWER
+        f.u32s("linux,code", &[116]);
+        f.u32s("gpios", &[3, gpio::POWER_LINE, 0]);
+        f.end();
         f.end();
 
         self.pci.device_tree(&mut f, 1);

@@ -10,7 +10,8 @@
 //! `TM_RAM_MIB` sets the RAM (default 1024), `TM_CPUS` the processors (default 1), `TM_DISK` a raw disk image
 //! (a virtio disk; the file is written), `TM_SEED` a directory whose files make a cloud-init seed disk (read only),
 //! `TM_FIRMWARE` and `TM_VARS` the UEFI firmware and its variable store (the store is not written back),
-//! `TM_SECONDS` stops the run after that many seconds, `TM_DUMP_DTB` writes the device tree to a file.
+//! `TM_SECONDS` stops the run after that many seconds, `TM_POWER_AT` presses the power button after that many,
+//! `TM_DUMP_DTB` writes the device tree to a file.
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -116,6 +117,7 @@ fn main() {
     let ram: u64 = env::<u64>("TM_RAM_MIB").unwrap_or(1024) << 20;
     let cpus: usize = env("TM_CPUS").unwrap_or(1);
     let seconds: Option<u64> = env("TM_SECONDS");
+    let mut power_at: Option<u64> = env("TM_POWER_AT");
 
     let engine = InterpEngine::default();
     let code_len = firmware.as_ref().map_or(0, |f| f.len() as u64);
@@ -251,6 +253,11 @@ fn main() {
             if !out.is_empty() {
                 stdout.write_all(&out).unwrap();
                 stdout.flush().unwrap();
+            }
+            if power_at.is_some_and(|t| begun.elapsed().as_secs() >= t) {
+                power_at = None;
+                eprintln!("\n[the power button]");
+                smp.with_machine(|v| v.power_button());
             }
             if seconds.is_some_and(|t| begun.elapsed().as_secs() >= t) {
                 eprintln!("\n[stopped after {} s]", begun.elapsed().as_secs());

@@ -446,8 +446,37 @@ impl Transport {
         lapic.msi(e[0], e[2]);
     }
 
+    /// The queues as they stand, for diagnosis: for each, the driver's available index and flags, how far the device
+    /// took it, the used index; then the ISR and the status.
+    pub fn describe(&self, mem: &PhysMem) -> String {
+        let mut s = String::new();
+        for (k, q) in self.queues.iter().enumerate() {
+            if q.enable == 0 {
+                continue;
+            }
+            s += &format!(
+                "q{k}: avail {} (flags {}) taken {} used {} (in memory {}); ",
+                rd16(mem, q.driver + 2),
+                rd16(mem, q.driver),
+                q.last_avail,
+                q.used_idx,
+                rd16(mem, q.device + 2)
+            );
+        }
+        s + &format!(
+            "isr {} status {:#x} msix {}",
+            self.isr,
+            self.status,
+            self.msix_enabled()
+        )
+    }
+
     /// The driver wants an interrupt when queue `q`'s used ring moves (its available ring does not say otherwise).
     pub fn wants_interrupt(&self, mem: &PhysMem, q: usize) -> bool {
+        // (the used index just written must be seen before the flag is read: the driver clears the flag, then reads
+        // the used index; without a full fence on both sides, each can see the other's old value, and the driver waits
+        // for an interrupt that never comes. A guest's barrier is a full fence too.)
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
         rd16(mem, self.queues[q].driver) & 1 == 0
     }
 
