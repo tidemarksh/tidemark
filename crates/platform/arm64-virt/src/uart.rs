@@ -25,6 +25,9 @@ pub struct Pl011 {
     fbrd: u32,
     ifls: u32,
     imsc: u32,
+    /// bytes the guest sent and received in all, for diagnosis
+    pub sent: u64,
+    pub received: u64,
 }
 
 const RX_INT: u32 = 1 << 4;
@@ -46,6 +49,20 @@ impl Pl011 {
         r
     }
 
+    /// The port as it stands, for diagnosis.
+    pub fn describe(&self) -> String {
+        format!(
+            "pl011: sent {} received {} waiting out {} in {}; cr {:#x} imsc {:#x} ris {:#x}",
+            self.sent,
+            self.received,
+            self.out.len(),
+            self.rx.len(),
+            self.cr,
+            self.imsc,
+            self.ris()
+        )
+    }
+
     pub fn irq(&self) -> bool {
         self.ris() & self.imsc != 0
     }
@@ -55,7 +72,13 @@ impl Pl011 {
             return id;
         }
         (match off {
-            0x00 => self.rx.pop_front().unwrap_or(0) as u32,
+            0x00 => match self.rx.pop_front() {
+                Some(b) => {
+                    self.received += 1;
+                    b as u32
+                }
+                None => 0,
+            },
             0x04 => 0,
             // TXFE; RXFE when nothing waits
             0x18 => (1 << 7) | if self.rx.is_empty() { 1 << 4 } else { 0 },
@@ -74,7 +97,10 @@ impl Pl011 {
     pub fn write(&mut self, off: u64, v: u64) {
         let v = v as u32;
         match off {
-            0x00 => self.out.push(v as u8),
+            0x00 => {
+                self.out.push(v as u8);
+                self.sent += 1;
+            }
             0x24 => self.ibrd = v & 0xffff,
             0x28 => self.fbrd = v & 0x3f,
             0x2c => self.lcr_h = v & 0xff,

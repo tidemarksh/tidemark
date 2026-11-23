@@ -10,6 +10,7 @@
 //! `TM_RAM_MIB` sets the RAM (default 1024), `TM_CPUS` the processors (default 1), `TM_DISK` a raw disk image
 //! (a virtio disk; the file is written), `TM_SEED` a directory whose files make a cloud-init seed disk (read only),
 //! `TM_FIRMWARE` and `TM_VARS` the UEFI firmware and its variable store (the store is not written back),
+//! `TM_NIC` adds a network card on a network of its own (DHCP and DNS from tm-netstack's services, no internet),
 //! `TM_SECONDS` stops the run after that many seconds, `TM_POWER_AT` presses the power button after that many,
 //! `TM_DUMP_DTB` writes the device tree to a file.
 
@@ -18,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
-use tm_devices::virtio::VirtioBlk;
+use tm_devices::virtio::{VirtioBlk, VirtioNet};
 use tm_devices::{Disk, Signal};
 use tm_engine_api::{Engine, VcpuId};
 use tm_engine_arm64::InterpEngine;
@@ -174,6 +175,20 @@ fn main() {
         )));
         disks.push(Box::new(MemDisk(volume)));
     }
+    let mut services = std::env::var_os("TM_NIC").map(|_| {
+        let bar = virt.pci.next_bar();
+        virt.pci.add(Function::Net(VirtioNet::new(
+            [0x52, 0x54, 0, 0x12, 0x34, 0x56],
+            bar,
+            Arc::new(|| {}),
+        )));
+        let config = tm_netstack::Config {
+            subnet: std::net::Ipv4Addr::new(10, 0, 2, 0),
+            prefix: 24,
+            mac: tm_netstack::gateway_mac("native"),
+        };
+        tm_netstack::Services::new(config, Vec::new(), epoch * 1000)
+    });
     let st = match &firmware {
         Some(code) => {
             mem.write(tm_platform_arm64_virt::map::FLASH0, code)
@@ -247,9 +262,31 @@ fn main() {
         let mut stdout = std::io::stdout();
         while !smp.stopped() {
             smp.poll();
+            let now_ms = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
             let out = smp.with_machine(|v| {
                 while let Ok(b) = rx.try_recv() {
                     v.uart.input(&b);
+                }
+                // the network: the card's frames to the services, theirs to the card
+                if let Some(sv) = services.as_mut() {
+                    let mem = v.mem.clone();
+                    if let Some(Function::Net(n)) = v
+                        .pci
+                        .functions
+                        .iter_mut()
+                        .find(|f| matches!(f, Function::Net(_)))
+                    {
+                        while let Some(f) = n.take() {
+                            sv.input(&f, now_ms);
+                        }
+                        sv.poll(now_ms);
+                        while let Some(f) = sv.output() {
+                            n.receive(&f, &mem, &mut tm_platform_arm64_virt::pci::NoMsi);
+                        }
+                    }
                 }
                 std::mem::take(&mut v.uart.out)
             });

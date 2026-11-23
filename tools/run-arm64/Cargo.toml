@@ -14,3 +14,4 @@ tm-memory = { path = "../../crates/memory" }
 tm-platform-arm64-virt = { path = "../../crates/platform/arm64-virt" }
 tm-devices = { path = "../../crates/devices" }
 tm-vmm = { path = "../../crates/vmm" }
+tm-netstack = { path = "../../crates/netstack" }

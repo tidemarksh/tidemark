@@ -384,6 +384,11 @@ impl Virt {
         for n in 0..4 {
             s += &format!("  {}\n", self.gic.describe(0, 32 + irq::PCIE + n));
         }
+        s += &format!(
+            "{}\n  {}\n",
+            self.uart.describe(),
+            self.gic.describe(0, 32 + irq::UART)
+        );
         let mem = self.mem.clone();
         for (k, f) in self.pci.functions.iter().enumerate() {
             s += &format!(
