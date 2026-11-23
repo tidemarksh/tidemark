@@ -12,3 +12,5 @@ tm-platform-pc = { path = "../platform/pc" }
 tm-isa-x86_64 = { path = "../isa/x86_64" }
 tm-memory = { path = "../memory" }
 tm-devices = { path = "../devices" }
+tm-isa-arm64 = { path = "../isa/arm64" }
+tm-platform-arm64-virt = { path = "../platform/arm64-virt" }

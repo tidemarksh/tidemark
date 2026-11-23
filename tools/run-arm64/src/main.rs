@@ -1,28 +1,29 @@
-//! Boot an arm64 Linux kernel natively on the arm64 virt machine with one processor, the serial port (PL011) on
-//! the terminal:
+//! Boot an arm64 Linux kernel natively on the arm64 virt machine, the serial port (PL011) on the terminal, with
+//! the scheduler the browser uses (`tm_vmm::arm64`): a thread per processor, one that looks at the devices every
+//! millisecond, one that serves the disk.
 //!
 //! ```sh
 //! cargo run --release -p tm-run-arm64 -- <Image> [initrd] [-- bootargs...]
 //! ```
 //!
-//! Every second of the run, nothing; at the end, the instructions run and their rate on stderr. `TM_RAM_MIB` sets
-//! the RAM (default 1024), `TM_SECONDS` stops the run after that many seconds.
+//! `TM_RAM_MIB` sets the RAM (default 1024), `TM_CPUS` the processors (default 1), `TM_DISK` a raw disk image
+//! (a virtio disk, in memory; written back when `TM_DISK_WRITE` is set), `TM_SECONDS` stops the run after that
+//! many seconds, `TM_DUMP_DTB` writes the device tree to a file.
 
 use std::io::{Read, Write};
-use std::sync::Arc;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
-use tm_devices::virtio::{VirtioBlk, execute};
+use tm_devices::virtio::VirtioBlk;
 use tm_devices::{Disk, Signal};
-use tm_engine_api::{Engine, Exit, Vcpu, VcpuId};
+use tm_engine_api::{Engine, VcpuId};
 use tm_engine_arm64::InterpEngine;
-use tm_isa_arm64::Platform;
-use tm_isa_arm64::platform::{Call, CallOutcome, SysReg};
 use tm_platform_arm64_virt::Virt;
-use tm_platform_arm64_virt::pci::{Function, NoMsi};
+use tm_platform_arm64_virt::pci::Function;
+use tm_vmm::arm64::Smp;
 
-/// A disk image held in memory (written back at the end when `TM_DISK_WRITE` is set).
+/// A disk image held in memory.
 struct MemDisk(Vec<u8>);
 
 impl Disk for MemDisk {
@@ -49,38 +50,8 @@ impl Disk for MemDisk {
     }
 }
 
-/// Processor `k`'s view of the machine.
-struct Port<'a> {
-    virt: &'a mut Virt,
-    k: usize,
-}
-
-impl Platform for Port<'_> {
-    fn mmio_read(&mut self, addr: u64, size: u32) -> u64 {
-        self.virt.mmio_read(self.k, addr, size)
-    }
-    fn mmio_write(&mut self, addr: u64, size: u32, value: u64) {
-        self.virt.mmio_write(self.k, addr, size, value)
-    }
-    fn sysreg_read(&mut self, reg: SysReg) -> Option<u64> {
-        self.virt.sysreg_read(self.k, reg)
-    }
-    fn sysreg_write(&mut self, reg: SysReg, value: u64) -> Option<()> {
-        self.virt.sysreg_write(self.k, reg, value)
-    }
-    fn call(&mut self, kind: Call, imm: u16, x: &mut [u64; 31]) -> CallOutcome {
-        if kind == Call::Hvc && imm == 0 {
-            self.virt.psci(self.k, x)
-        } else {
-            CallOutcome::Undefined
-        }
-    }
-    fn irq_pending(&mut self) -> bool {
-        self.virt.irq_pending(self.k)
-    }
-    fn fiq_pending(&mut self) -> bool {
-        self.virt.fiq_pending(self.k)
-    }
+fn env<T: std::str::FromStr>(name: &str) -> Option<T> {
+    std::env::var(name).ok().and_then(|s| s.parse().ok())
 }
 
 fn main() {
@@ -100,14 +71,9 @@ fn main() {
     let initrd = files
         .get(1)
         .map(|p| std::fs::read(p).expect("reading the initrd"));
-    let ram: u64 = std::env::var("TM_RAM_MIB")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1024)
-        << 20;
-    let seconds: Option<u64> = std::env::var("TM_SECONDS")
-        .ok()
-        .and_then(|s| s.parse().ok());
+    let ram: u64 = env::<u64>("TM_RAM_MIB").unwrap_or(1024) << 20;
+    let cpus: usize = env("TM_CPUS").unwrap_or(1);
+    let seconds: Option<u64> = env("TM_SECONDS");
 
     let engine = InterpEngine;
     let mem = engine.new_ram(ram, Virt::ram_regions(ram));
@@ -118,15 +84,17 @@ fn main() {
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let mut virt = Virt::new(mem.clone(), ram, 1, clock, epoch);
-    // a virtio disk from TM_DISK, served between runs
-    let mut disk = std::env::var_os("TM_DISK")
+    let mut virt = Virt::new(mem.clone(), ram, cpus, clock, epoch);
+    let disk_path = std::env::var_os("TM_DISK");
+    let mut disk = disk_path
+        .as_ref()
         .map(|p| MemDisk(std::fs::read(p).expect("reading the disk image")));
+    let signal = Arc::new(Signal::default());
     if let Some(d) = &disk {
         let bar = virt.pci.next_bar();
         virt.pci.add(Function::Blk(VirtioBlk::new(
             d.0.len() as u64,
-            Arc::new(Signal::default()),
+            signal.clone(),
             bar,
             false,
         )));
@@ -137,7 +105,8 @@ fn main() {
     if let Some(p) = std::env::var_os("TM_DUMP_DTB") {
         std::fs::write(p, virt.device_tree(&bootargs, None)).expect("writing the device tree");
     }
-    let mut vcpu = engine.new_vcpu(VcpuId(0), mem, st);
+    let smp = Arc::new(Smp::new(virt, cpus));
+    let steps = Arc::new(AtomicU64::new(0));
 
     // the terminal's input, by a thread
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
@@ -150,104 +119,73 @@ fn main() {
             }
         }
     });
-    let mut stdout = std::io::stdout();
-    let kicker = vcpu.kicker();
-    // stop the processor every 20 ms, to show what the guest wrote and to take the terminal's input (a stop that
-    // lands while it is out only makes its next run return early)
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_millis(20));
-            kicker.kick(tm_engine_api::KickReason::Stop);
+
+    let begun = Instant::now();
+    std::thread::scope(|s| {
+        for k in 0..cpus {
+            let (smp, engine, mem, steps) = (&smp, &engine, mem.clone(), steps.clone());
+            let first = (k == 0).then(|| st.clone());
+            s.spawn(move || {
+                let n = if let Some(st) = first {
+                    let mut vcpu = engine.new_vcpu(VcpuId(0), mem, st);
+                    smp.run(0, &mut vcpu);
+                    vcpu.steps
+                } else {
+                    smp.run_ap(k, |st| engine.new_vcpu(VcpuId(k as u32), mem.clone(), st))
+                        .map_or(0, |v| v.steps)
+                };
+                steps.fetch_add(n, Ordering::SeqCst);
+            });
+        }
+        // the disk
+        if let Some(d) = disk.as_mut() {
+            let (smp, mem, signal) = (&smp, mem.clone(), signal.clone());
+            s.spawn(move || {
+                let r = tm_vmm::disk::serve(
+                    &**smp,
+                    &mem,
+                    vec![d as &mut dyn Disk],
+                    Vec::new(),
+                    None,
+                    &signal,
+                    |e| eprintln!("[disk: {e}]"),
+                );
+                if let Err(e) = r {
+                    eprintln!("[disk: {e}]");
+                }
+            });
+        }
+        // the devices: every millisecond
+        let mut stdout = std::io::stdout();
+        while !smp.stopped() {
+            smp.poll();
+            let out = smp.with_machine(|v| {
+                while let Ok(b) = rx.try_recv() {
+                    v.uart.input(&b);
+                }
+                std::mem::take(&mut v.uart.out)
+            });
+            if !out.is_empty() {
+                stdout.write_all(&out).unwrap();
+                stdout.flush().unwrap();
+            }
+            if seconds.is_some_and(|t| begun.elapsed().as_secs() >= t) {
+                eprintln!("\n[stopped after {} s]", begun.elapsed().as_secs());
+                smp.finish(tm_vmm::End::Interrupted);
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
     });
-    let begun = Instant::now();
-    let mut running = Duration::ZERO;
-    loop {
-        let t0 = Instant::now();
-        let exit = vcpu.run(&mut Port {
-            virt: &mut virt,
-            k: 0,
-        });
-        running += t0.elapsed();
-        if let Some(d) = disk.as_mut() {
-            let m = virt.mem.clone();
-            for f in virt.pci.functions.iter_mut() {
-                if let Function::Blk(b) = f {
-                    let reqs = b.take_requests(&m);
-                    if !reqs.is_empty() {
-                        let done: Vec<_> = reqs.iter().map(|r| execute(r, &m, d).0).collect();
-                        b.complete(&m, &done, &mut NoMsi);
-                    }
-                }
-            }
-            virt.changed();
-        }
-        if !virt.uart.out.is_empty() {
-            stdout.write_all(&virt.uart.out).unwrap();
-            stdout.flush().unwrap();
-            virt.uart.out.clear();
-        }
-        while let Ok(b) = rx.try_recv() {
-            virt.uart.input(&b);
-            virt.changed();
-            if std::env::var_os("TM_DEBUG").is_some() {
-                eprintln!(
-                    "[input {} bytes; uart irq {}; line {}]",
-                    b.len(),
-                    virt.uart.irq(),
-                    virt.irq_pending(0)
-                );
-            }
-        }
-        match exit {
-            Exit::Stopped => {}
-            Exit::Halted => {
-                // waiting for an interrupt: sleep until the next timer (or a moment, for the terminal)
-                let now = virt.now();
-                let until = virt.next_timer_ns(0).unwrap_or(now + 10_000_000);
-                let ns = until.saturating_sub(now).min(10_000_000);
-                std::thread::sleep(Duration::from_nanos(ns));
-            }
-            Exit::Shutdown => {
-                eprintln!("\n[shutdown]");
-                break;
-            }
-            Exit::Unsupported { rip, what } => {
-                let st = vcpu.state();
-                eprintln!("\n[unsupported at {rip:#x}: {what}]\n{st:x?}");
-                break;
-            }
-        }
-        if virt.power.is_some() {
-            eprintln!("\n[power: {:?}]", virt.power);
-            break;
-        }
-        if seconds.is_some_and(|s| begun.elapsed().as_secs() >= s) {
-            eprintln!("\n[stopped after {} s]", begun.elapsed().as_secs());
-            break;
-        }
-    }
-    if std::env::var_os("TM_DEBUG").is_some() {
-        let st = vcpu.state();
-        eprintln!(
-            "[{}]",
-            virt.gic.describe(0, 32 + tm_platform_arm64_virt::irq::UART)
-        );
-        eprintln!("[{}]", virt.describe_line(0));
-        eprintln!(
-            "[uart irq {}; daif {:#x}; pc {:#x}; activity {:?}]",
-            virt.uart.irq(),
-            st.pstate.daif,
-            st.pc,
-            st.activity
-        );
-    }
+    eprintln!("\n[end: {:?}]", smp.end());
     let secs = begun.elapsed().as_secs_f64();
+    let n = steps.load(Ordering::SeqCst);
     eprintln!(
-        "[{} instructions in {:.1} s, {:.1} s of it running: {:.1} million a second while running]",
-        vcpu.steps,
-        secs,
-        running.as_secs_f64(),
-        vcpu.steps as f64 / running.as_secs_f64() / 1e6
+        "[{n} instructions in {secs:.1} s: {:.1} million a second]",
+        n as f64 / secs / 1e6
     );
+    if let (Some(d), Some(p)) = (&disk, &disk_path)
+        && std::env::var_os("TM_DISK_WRITE").is_some()
+    {
+        std::fs::write(p, &d.0).expect("writing the disk image back");
+    }
 }

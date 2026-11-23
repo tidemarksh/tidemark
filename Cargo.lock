@@ -850,6 +850,7 @@ dependencies = [
  "tm-isa-arm64",
  "tm-memory",
  "tm-platform-arm64-virt",
+ "tm-vmm",
 ]
 
 [[package]]
@@ -858,8 +859,10 @@ version = "0.1.0"
 dependencies = [
  "tm-devices",
  "tm-engine-api",
+ "tm-isa-arm64",
  "tm-isa-x86_64",
  "tm-memory",
+ "tm-platform-arm64-virt",
  "tm-platform-pc",
 ]
 

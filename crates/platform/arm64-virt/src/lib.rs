@@ -248,6 +248,22 @@ impl Virt {
         )
     }
 
+    /// Look at every processor's timers and interrupt line: a processor whose line is up is woken (`woken`).
+    /// Returns when a timer next needs attention (nanoseconds of the machine's clock), if one is armed.
+    pub fn poll(&mut self) -> Option<u64> {
+        self.dirty = true;
+        let mut next: Option<u64> = None;
+        for k in 0..self.mpidr.len() {
+            if self.irq_pending(k) {
+                self.woken |= 1 << k;
+            }
+            if let Some(n) = self.next_timer_ns(k) {
+                next = Some(next.map_or(n, |m| m.min(n)));
+            }
+        }
+        next
+    }
+
     /// Something that may change an interrupt line happened (a device's state, a GIC or timer register).
     pub fn changed(&mut self) {
         self.dirty = true;
@@ -281,10 +297,11 @@ impl Virt {
         self.gic.signal(k, false)
     }
 
-    /// When processor `k`'s next timer fires (nanoseconds of the machine's clock), if one is armed.
+    /// When processor `k`'s next timer fires (nanoseconds of the machine's clock), if one is armed and not due yet.
     pub fn next_timer_ns(&self, k: usize) -> Option<u64> {
         let t = self.timers[k];
-        let at = |ctl: u64, cval: u64| (ctl & 3 == 1).then_some(cval);
+        let c = self.count();
+        let at = |ctl: u64, cval: u64| (ctl & 3 == 1 && cval > c).then_some(cval);
         let cval = [at(t.v_ctl, t.v_cval), at(t.p_ctl, t.p_cval)]
             .into_iter()
             .flatten()

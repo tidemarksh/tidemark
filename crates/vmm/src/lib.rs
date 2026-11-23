@@ -1,5 +1,7 @@
-//! Running vCPUs against the machine (see [`smp`]), and the thread that serves the disk ([`disk`]).
+//! Running vCPUs against the machine (see [`smp`] for x86's pc, [`arm64`] for the arm64 virt machine), and the
+//! thread that serves the disk ([`disk`]).
 
+pub mod arm64;
 pub mod disk;
 pub mod smp;
 

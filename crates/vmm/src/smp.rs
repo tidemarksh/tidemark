@@ -58,8 +58,9 @@ pub struct Smp {
     time: Arc<PausableTime>,
 }
 
-/// The machine's clock: the host's, less the time the machine spent paused; while paused, it stands still.
-struct PausableTime {
+/// The machine's clock: the host's, less the time the machine spent paused; while paused, it stands still. (The
+/// arm64 machine's scheduler, `crate::arm64`, uses it too.)
+pub(crate) struct PausableTime {
     host: Arc<dyn Fn() -> u64 + Send + Sync>,
     /// while paused: the time it stands at (0: running)
     frozen: AtomicU64,
@@ -70,7 +71,16 @@ struct PausableTime {
 }
 
 impl PausableTime {
-    fn now(&self) -> u64 {
+    pub(crate) fn new(host: Arc<dyn Fn() -> u64 + Send + Sync>) -> PausableTime {
+        PausableTime {
+            host,
+            frozen: AtomicU64::new(0),
+            behind: AtomicU64::new(0),
+            last: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn now(&self) -> u64 {
         let frozen = self.frozen.load(SeqCst);
         let t = if frozen != 0 {
             frozen
@@ -80,12 +90,12 @@ impl PausableTime {
         self.last.fetch_max(t, SeqCst).max(t)
     }
 
-    fn freeze(&self) {
+    pub(crate) fn freeze(&self) {
         let t = self.now();
         self.frozen.store(t.max(1), SeqCst);
     }
 
-    fn thaw(&self) {
+    pub(crate) fn thaw(&self) {
         let frozen = self.frozen.load(SeqCst);
         if frozen == 0 {
             return;

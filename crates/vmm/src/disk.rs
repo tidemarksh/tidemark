@@ -14,6 +14,80 @@ use tm_memory::PhysMem;
 
 use crate::smp::Smp;
 
+/// The machine as the files thread sees it: the requests its disks and CD/DVD drives hold, their completion, and
+/// what the guest wrote to the firmware's variable store. (Each machine kind's: `tm_platform_pc::Pc`, the arm64
+/// virt machine.)
+pub trait Files {
+    /// The requests the guest made of the first `disks` disks, taken (held until completed).
+    fn take_disk_requests(&mut self, disks: usize) -> Vec<Vec<virtio::Request>>;
+    /// The reads of the CD/DVD drives, taken.
+    fn take_cd_reads(&mut self) -> Vec<CdRead>;
+    /// Requests that were run: put into the used rings, the guest interrupted.
+    fn complete(&mut self, disks: &[Vec<Done>], cds: &[CdDone]);
+    /// The blocks of the variable store the guest changed since this was last asked.
+    fn take_vars_dirty(&mut self) -> Vec<(usize, Vec<u8>)>;
+}
+
+/// A running machine as the files thread sees it.
+pub trait Running {
+    type Machine: Files;
+    /// Do something to the machine (under its lock), then pass on the interrupts it raised.
+    fn with_files<R>(&self, f: impl FnOnce(&mut Self::Machine) -> R) -> R;
+    fn stopped(&self) -> bool;
+    /// Set while the thread holds requests it took and has not completed: the machine's state is not taken meanwhile.
+    fn io_busy(&self) -> &std::sync::atomic::AtomicBool;
+}
+
+impl Files for tm_platform_pc::Pc {
+    fn take_disk_requests(&mut self, disks: usize) -> Vec<Vec<virtio::Request>> {
+        let mem = self.mem.clone();
+        self.blk
+            .iter_mut()
+            .take(disks)
+            .map(|b| b.take_requests(&mem))
+            .collect()
+    }
+    fn take_cd_reads(&mut self) -> Vec<CdRead> {
+        self.ahci.take_reads()
+    }
+    fn complete(&mut self, done: &[Vec<Done>], read: &[CdDone]) {
+        let tm_platform_pc::Pc {
+            blk,
+            ahci,
+            lapic,
+            mem: pc_mem,
+            ..
+        } = self;
+        for (b, done) in blk.iter_mut().zip(done) {
+            if !done.is_empty() {
+                b.complete(pc_mem, done, lapic);
+            }
+        }
+        if !read.is_empty() {
+            ahci.complete(pc_mem, read, lapic);
+        }
+    }
+    fn take_vars_dirty(&mut self) -> Vec<(usize, Vec<u8>)> {
+        self.flash
+            .as_mut()
+            .map(|f| f.take_dirty())
+            .unwrap_or_default()
+    }
+}
+
+impl Running for Smp {
+    type Machine = tm_platform_pc::Pc;
+    fn with_files<R>(&self, f: impl FnOnce(&mut tm_platform_pc::Pc) -> R) -> R {
+        self.with_machine(f)
+    }
+    fn stopped(&self) -> bool {
+        Smp::stopped(self)
+    }
+    fn io_busy(&self) -> &std::sync::atomic::AtomicBool {
+        &self.io_busy
+    }
+}
+
 /// How long the thread sleeps at most between two looks (a disk notification wakes it at once; the variable store
 /// is looked at this often).
 const IDLE: Duration = Duration::from_millis(50);
@@ -21,8 +95,8 @@ const IDLE: Duration = Duration::from_millis(50);
 /// Serve the disks (in the order of the machine's devices) and keep the variable store until the machine stops; then
 /// flush them. `on_error` hears the errors of the files (the guest sees an I/O error for a disk request); the returned
 /// error is the final flushes'.
-pub fn serve(
-    smp: &Smp,
+pub fn serve<S: Running>(
+    smp: &S,
     mem: &PhysMem,
     mut disks: Vec<&mut dyn Disk>,
     mut cds: Vec<Option<&mut dyn Disk>>,
@@ -37,17 +111,13 @@ pub fn serve(
         {
             on_error(&e);
         }
-        let (requests, reads): (Vec<Vec<virtio::Request>>, Vec<CdRead>) = smp.with_machine(|pc| {
-            let requests: Vec<Vec<virtio::Request>> = pc
-                .blk
-                .iter_mut()
-                .take(disks.len())
-                .map(|b| b.take_requests(mem))
-                .collect();
-            let reads = pc.ahci.take_reads();
+        let (requests, reads): (Vec<Vec<virtio::Request>>, Vec<CdRead>) = smp.with_files(|m| {
+            let requests = m.take_disk_requests(disks.len());
+            let reads = m.take_cd_reads();
             // (held until they are completed: the machine's state is not taken meanwhile)
             if requests.iter().any(|r| !r.is_empty()) || !reads.is_empty() {
-                smp.io_busy.store(true, std::sync::atomic::Ordering::SeqCst);
+                smp.io_busy()
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
             }
             (requests, reads)
         });
@@ -88,23 +158,9 @@ pub fn serve(
                 done
             })
             .collect();
-        smp.with_machine(|pc| {
-            let tm_platform_pc::Pc {
-                blk,
-                ahci,
-                lapic,
-                mem: pc_mem,
-                ..
-            } = pc;
-            for (b, done) in blk.iter_mut().zip(&done) {
-                if !done.is_empty() {
-                    b.complete(pc_mem, done, lapic);
-                }
-            }
-            if !read.is_empty() {
-                ahci.complete(pc_mem, &read, lapic);
-            }
-            smp.io_busy
+        smp.with_files(|m| {
+            m.complete(&done, &read);
+            smp.io_busy()
                 .store(false, std::sync::atomic::Ordering::SeqCst);
         });
     }
@@ -119,13 +175,8 @@ pub fn serve(
 }
 
 /// Write the blocks of the variable store the guest changed, and make them durable.
-fn save_vars(smp: &Smp, vars: &mut dyn Storage) -> io::Result<()> {
-    let dirty = smp.with_machine(|pc| {
-        pc.flash
-            .as_mut()
-            .map(|f| f.take_dirty())
-            .unwrap_or_default()
-    });
+fn save_vars<S: Running>(smp: &S, vars: &mut dyn Storage) -> io::Result<()> {
+    let dirty = smp.with_files(|m| m.take_vars_dirty());
     if dirty.is_empty() {
         return Ok(());
     }

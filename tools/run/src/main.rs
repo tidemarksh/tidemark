@@ -444,7 +444,7 @@ fn main() {
                     .iter_mut()
                     .map(|c| Some(c as &mut dyn tm_devices::Disk))
                     .collect();
-                let r = tm_vmm::disk::serve(&smp, &mem, disks, cds, None, &signal, |e| {
+                let r = tm_vmm::disk::serve(&*smp, &mem, disks, cds, None, &signal, |e| {
                     eprintln!("[disk] {e}")
                 });
                 if let Err(e) = r {
