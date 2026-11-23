@@ -57,6 +57,10 @@ const OP = {
 /** A record's header: length, op, fenced, fence, the fence's context; the op's words follow. */
 const RECORD = 20;
 
+/** The shortest time between two pictures sent to the page (it shows them at the display's rate): a scanout flushed
+ *  sooner waits, and the last one is always sent. */
+const PRESENT_MS = 8;
+
 /** The renderer's functions this worker calls (its exports, an underscore before each name). */
 interface Renderer {
   _tm_virgl_init(): number;
@@ -177,7 +181,7 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
   const backings = new Map<number, number>();
   let scanout: { id: number; x: number; y: number; width: number; height: number } | undefined;
   let present = false;
-  let fencesOut = 0;
+  let presentedAt = -Infinity;
   // the timings (virgl-stats): sums in ms and counts over the last period
   const stats = {
     since: performance.now(),
@@ -191,9 +195,12 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
     fenceMaxMs: 0,
     presents: 0,
     presentMs: 0,
+    outSum: 0,
+    outMax: 0,
   };
-  /** when each fence out was made */
-  const fenceMade: number[] = [];
+  /** the fences out, in the order made: their ids and when they were made. The renderer's fences are mergeable: when
+   *  several pass together it reports the last only, which stands for every fence made before it. */
+  const fenceMade: { id: number; at: number }[] = [];
 
   const dropBacking = (id: number) => {
     const iov = backings.get(id);
@@ -293,8 +300,7 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
     // a fenced command: its fence follows it (fences pass in order)
     if (ring[at / 4 + 2] !== 0) {
       r._virgl_renderer_create_fence(ring[at / 4 + 3], ring[at / 4 + 4]);
-      fencesOut++;
-      fenceMade.push(performance.now());
+      fenceMade.push({ id: ring[at / 4 + 3], at: performance.now() });
     }
     stats.records++;
   };
@@ -320,17 +326,21 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
     r._virgl_renderer_poll();
     const n = r._tm_virgl_take_fences(fences, 256);
     if (n > 0) {
-      Atomics.store(words, LINK.FENCE_DONE, new Int32Array(memory.buffer, fences, n)[n - 1]);
-      fencesOut = Math.max(0, fencesOut - n);
+      const passed = new Uint32Array(memory.buffer, fences, n);
+      Atomics.store(words, LINK.FENCE_DONE, passed[n - 1] | 0);
       const now = performance.now();
-      for (const made of fenceMade.splice(0, n)) {
-        stats.fences++;
-        stats.fenceMs += now - made;
-        stats.fenceMaxMs = Math.max(stats.fenceMaxMs, now - made);
+      for (const id of passed) {
+        const k = fenceMade.findIndex((f) => f.id === id);
+        for (const f of fenceMade.splice(0, k + 1)) {
+          stats.fences++;
+          stats.fenceMs += now - f.at;
+          stats.fenceMaxMs = Math.max(stats.fenceMaxMs, now - f.at);
+        }
       }
     }
-    if (present && scanout !== undefined) {
+    if (present && scanout !== undefined && performance.now() - presentedAt >= PRESENT_MS) {
       present = false;
+      presentedAt = performance.now();
       if (canvas.width !== scanout.width || canvas.height !== scanout.height) {
         canvas.width = scanout.width;
         canvas.height = scanout.height;
@@ -344,6 +354,8 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
       stats.presentMs += performance.now() - t;
     }
     stats.turns++;
+    stats.outSum += fenceMade.length;
+    stats.outMax = Math.max(stats.outMax, fenceMade.length);
     if (start.stats && performance.now() - stats.since >= 2000) {
       const s = stats;
       const avg = (sum: number, n: number) => (n === 0 ? "-" : (sum / n).toFixed(2));
@@ -352,7 +364,8 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
       log(
         `3D stats (2 s): ${s.turns} turns, waited ${avg(s.waitMs, s.turns)} ms a turn; ${s.records} records, ` +
           `${s.submits} submits ${avg(s.submitMs, s.submits)} ms each; ${s.fences} fences passed ` +
-          `${avg(s.fenceMs, s.fences)} ms after made (max ${s.fenceMaxMs.toFixed(1)}); ${s.presents} presents ` +
+          `${avg(s.fenceMs, s.fences)} ms after made (max ${s.fenceMaxMs.toFixed(1)}), ${avg(s.outSum, s.turns)} out ` +
+          `(max ${s.outMax}); ${s.presents} presents ` +
           `${avg(s.presentMs, s.presents)} ms each; ${switches} context switches ` +
           `${avg(switchUs / 1000, switches)} ms each (saving ${avg(saveUs / 1000, switches)})`,
       );
@@ -368,19 +381,25 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
         fenceMaxMs: 0,
         presents: 0,
         presentMs: 0,
+        outSum: 0,
+        outMax: 0,
       });
     }
     // wait for the device's doorbell (WebGL's fences pass only between tasks: while some are out, look again soon)
     const bell = Atomics.load(words, LINK.DOORBELL);
     const waitFrom = performance.now();
     if (word(LINK.HEAD) === word(LINK.TAIL)) {
-      const timeout = fencesOut > 0 ? 1 : 100;
+      // (fences out are looked at again in a millisecond, or sooner if the device rings; a picture waiting to be
+      // sent is sent when its time comes)
+      const timeout =
+        fenceMade.length > 0 ? 1 : present ? Math.max(1, PRESENT_MS - (performance.now() - presentedAt)) : 100;
       if (waitAsync !== undefined) {
         const wait = waitAsync(words, LINK.DOORBELL, bell, timeout);
-        if (wait.async) await wait.value;
+        // (the bell rang meanwhile: still a turn of the event loop, where WebGL's fences change)
+        await (wait.async ? wait.value : new Promise((resolve) => setTimeout(resolve, 0)));
       } else {
         // (a browser without Atomics.waitAsync: a look every few milliseconds)
-        await new Promise((resolve) => setTimeout(resolve, fencesOut > 0 ? 1 : 4));
+        await new Promise((resolve) => setTimeout(resolve, fenceMade.length > 0 ? 1 : 4));
       }
     } else {
       await new Promise((resolve) => setTimeout(resolve, 0));
