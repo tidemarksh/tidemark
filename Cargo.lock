@@ -751,6 +751,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tm-isa-arm64"
+version = "0.1.0"
+dependencies = [
+ "rustc_apfloat",
+ "serde",
+ "tm-engine-api",
+ "tm-memory",
+]
+
+[[package]]
 name = "tm-isa-x86_64"
 version = "0.1.0"
 dependencies = [
