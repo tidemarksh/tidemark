@@ -795,6 +795,7 @@ dependencies = [
 name = "tm-platform-arm64-virt"
 version = "0.1.0"
 dependencies = [
+ "tm-devices",
  "tm-isa-arm64",
  "tm-memory",
 ]
@@ -843,6 +844,7 @@ dependencies = [
 name = "tm-run-arm64"
 version = "0.1.0"
 dependencies = [
+ "tm-devices",
  "tm-engine-api",
  "tm-engine-arm64",
  "tm-isa-arm64",

@@ -2,8 +2,10 @@
 //! the number of processors, the ACPI tables, the boot order), as QEMU defines it (`docs/specs/fw_cfg.rst` in QEMU's
 //! sources; written from the specification, not from QEMU's code).
 //!
-//! Ports: the selector at 0x510 (16 bits), the data at 0x511 (8 bits, sequential), and the DMA address at 0x514
-//! (64 bits, big-endian, written as two 32-bit halves; the write of the low half starts the transfer).
+//! On a pc, ports: the selector at 0x510 (16 bits), the data at 0x511 (8 bits, sequential), and the DMA address at
+//! 0x514 (64 bits, big-endian, written as two 32-bit halves; the write of the low half starts the transfer). On the
+//! arm64 virt machine, the same registers in memory ([`mmio_read`] and [`mmio_write`]): data at 0 (up to 8 bytes at
+//! once), the selector at 8 (16 bits, big-endian), the DMA address at 16 (64 bits, big-endian).
 //!
 //! Items are numbered; files are items named in the file directory (item 0x19). A file may be dynamic
 //! (`Content::Dynamic`): the machine makes it again whenever the firmware selects it, from its state at that moment
@@ -199,6 +201,42 @@ impl FwCfg {
         }
     }
 
+    /// A read of the memory-mapped registers at `off`: the data (0..8, `size` bytes of the item in order), the
+    /// selector (8, big-endian).
+    pub fn mmio_read(&mut self, off: u64, size: u32) -> u64 {
+        match off {
+            0..=7 => {
+                let mut v = 0u64;
+                for k in 0..size.min(8) {
+                    v |= (self.read_data() as u64) << (8 * k);
+                }
+                v
+            }
+            8 if size == 2 => self.selected.swap_bytes() as u64,
+            _ => 0,
+        }
+    }
+
+    /// A write of the memory-mapped registers at `off`: the selector (8, 16 bits big-endian), the DMA address
+    /// (16, 64 bits big-endian, or two 32-bit halves of which the low one at 20 starts the transfer). Returns the
+    /// address of a transfer to run. A selected item that is made dynamically is not made here: the arm64 machine
+    /// has none.
+    pub fn mmio_write(&mut self, off: u64, size: u32, v: u64) -> Option<u64> {
+        match (off, size) {
+            (8, 2) => {
+                self.select(u16::from_be(v as u16));
+                None
+            }
+            (16, 8) => {
+                self.dma_high = 0;
+                Some(u64::from_be(v))
+            }
+            (16, 4) => self.dma_port(false, v as u32),
+            (20, 4) => self.dma_port(true, v as u32),
+            _ => None,
+        }
+    }
+
     /// Run the DMA transfer described at `addr` in guest memory. `make` makes dynamic files on the way.
     pub fn dma(&mut self, addr: u64, mem: &mut dyn DmaMem, make: &mut dyn FnMut(&mut FwCfg, &str)) {
         let mut desc = [0u8; 16];
@@ -329,5 +367,24 @@ mod tests {
         assert_eq!(&e[8..23], b"etc/acpi/tables");
         assert_eq!(u32::from_be_bytes(e[64..68].try_into().unwrap()), 4);
         assert_eq!(f.file_bytes("etc/acpi/tables").map(|b| b.len()), Some(40));
+    }
+
+    /// The memory-mapped registers as EDK2's ArmVirtPkg and Linux use them: a big-endian selector, an 8-byte data
+    /// read, a DMA address as one 64-bit big-endian write or as two halves.
+    #[test]
+    fn memory_mapped_registers() {
+        let mut f = FwCfg::new();
+        f.file("bootorder", Content::Bytes(b"/pci@i0cf8/x".to_vec()));
+        assert_eq!(f.mmio_write(8, 2, (SIGNATURE).swap_bytes() as u64), None);
+        assert_eq!(f.mmio_read(0, 4), u32::from_le_bytes(*b"QEMU") as u64);
+        assert_eq!(f.mmio_read(8, 2), 0);
+        f.mmio_write(8, 2, ID.swap_bytes() as u64);
+        assert_eq!(f.mmio_read(0, 1), 3, "DMA offered");
+        assert_eq!(f.mmio_write(16, 8, 0x1234u64.swap_bytes()), Some(0x1234));
+        assert_eq!(f.mmio_write(16, 4, 0x1u32.swap_bytes() as u64), None);
+        assert_eq!(
+            f.mmio_write(20, 4, 0x80u32.swap_bytes() as u64),
+            Some(0x1_0000_0080)
+        );
     }
 }

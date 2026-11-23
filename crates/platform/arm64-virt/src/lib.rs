@@ -4,6 +4,7 @@
 
 pub mod fdt;
 pub mod gic;
+pub mod pci;
 pub mod uart;
 
 #[cfg(test)]
@@ -11,15 +12,22 @@ mod tests;
 
 use std::sync::Arc;
 
+use tm_devices::flash::Flash;
+use tm_devices::fw_cfg::{self, DmaMem, FwCfg};
 use tm_isa_arm64::arch::{ArchState, daif};
 use tm_isa_arm64::platform::{CallOutcome, SysReg};
 use tm_memory::{PhysMem, Region};
 
 use crate::gic::Gic;
+use crate::pci::Pcie;
 use crate::uart::{Pl011, Pl031};
 
 /// The physical address map (QEMU's virt with `highmem`).
 pub mod map {
+    /// the two flash banks: the firmware's code (read only), its variable store
+    pub const FLASH0: u64 = 0x0000_0000;
+    pub const FLASH1: u64 = 0x0400_0000;
+    pub const FLASH_SIZE: u64 = 0x0400_0000;
     pub const GICD: u64 = 0x0800_0000;
     pub const GICR: u64 = 0x080a_0000;
     /// each processor's redistributor: the RD frame and the SGI frame
@@ -27,6 +35,7 @@ pub mod map {
     pub const UART: u64 = 0x0900_0000;
     pub const RTC: u64 = 0x0901_0000;
     pub const FW_CFG: u64 = 0x0902_0000;
+    pub const FW_CFG_SIZE: u64 = 0x18;
     pub const PCIE_MMIO: u64 = 0x1000_0000;
     pub const PCIE_MMIO_SIZE: u64 = 0x2eff_0000;
     pub const PCIE_PIO: u64 = 0x3eff_0000;
@@ -46,6 +55,21 @@ pub mod irq {
     /// the generic timer's private interrupts: virtual, physical (non-secure EL1)
     pub const TIMER_VIRT: u32 = 27;
     pub const TIMER_PHYS: u32 = 30;
+}
+
+/// The variable store's erase block (QEMU's virt flash: 256 KiB sectors).
+pub const FLASH_BLOCK: usize = 0x4_0000;
+
+/// Guest memory for fw_cfg's DMA.
+struct Dma<'a>(&'a PhysMem);
+
+impl DmaMem for Dma<'_> {
+    fn read(&mut self, addr: u64, out: &mut [u8]) -> bool {
+        self.0.read(addr, out).is_ok()
+    }
+    fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+        self.0.write(addr, data).is_ok()
+    }
 }
 
 /// The generic timer's counter frequency (QEMU's).
@@ -92,6 +116,11 @@ pub struct Virt {
     pub timers: Vec<Timer>,
     pub uart: Pl011,
     pub rtc: Pl031,
+    /// the PCI Express host and its devices
+    pub pci: Pcie,
+    pub fw_cfg: FwCfg,
+    /// the firmware's variable store (none when a kernel is started directly)
+    pub flash: Option<Flash>,
     /// the machine's clock (nanoseconds) and its reading at the start
     pub clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     pub boot_ns: u64,
@@ -130,6 +159,15 @@ impl Virt {
             timers: vec![Timer::default(); cpus],
             uart: Pl011::default(),
             rtc: Pl031::new(epoch_secs),
+            pci: Pcie::default(),
+            fw_cfg: {
+                let mut f = FwCfg::new();
+                f.set(fw_cfg::NB_CPUS, (cpus as u16).to_le_bytes().to_vec());
+                f.set(fw_cfg::MAX_CPUS, (cpus as u16).to_le_bytes().to_vec());
+                f.set(fw_cfg::RAM_SIZE, ram.to_le_bytes().to_vec());
+                f
+            },
+            flash: None,
             clock,
             boot_ns,
             power: None,
@@ -145,11 +183,25 @@ impl Virt {
 
     /// The guest-physical regions of RAM (for the engine's `new_ram`).
     pub fn ram_regions(ram: u64) -> Vec<Region> {
-        vec![Region {
+        Self::regions(ram, 0)
+    }
+
+    /// The regions of the backing store: RAM, then the firmware's code (`code` bytes, mapped at flash bank 0).
+    pub fn regions(ram: u64, code: u64) -> Vec<Region> {
+        let mut r = Vec::new();
+        if code > 0 {
+            r.push(Region {
+                guest: map::FLASH0,
+                len: code,
+                offset: ram,
+            });
+        }
+        r.push(Region {
             guest: map::RAM,
             len: ram,
             offset: 0,
-        }]
+        });
+        r
     }
 
     pub fn now(&self) -> u64 {
@@ -176,6 +228,9 @@ impl Virt {
     fn update_devices(&mut self) {
         let u = self.uart.irq();
         self.gic.set_spi(irq::UART, u);
+        for (k, level) in self.pci.lines().into_iter().enumerate() {
+            self.gic.set_spi(irq::PCIE + k as u32, level);
+        }
     }
 
     /// The cached IRQ line of processor `k`, whether it is dirty, the counter, and the line computed afresh (for
@@ -258,10 +313,21 @@ impl Virt {
                 let elapsed = self.now().saturating_sub(self.boot_ns) / 1_000_000_000;
                 self.rtc.read(pa - map::RTC, elapsed)
             }
+            _ if (map::PCIE_ECAM..map::PCIE_ECAM + map::PCIE_ECAM_SIZE).contains(&pa) => {
+                self.pci.ecam_read(pa - map::PCIE_ECAM, size)
+            }
+            _ if (map::FW_CFG..map::FW_CFG + map::FW_CFG_SIZE).contains(&pa) => {
+                self.fw_cfg.mmio_read(pa - map::FW_CFG, size)
+            }
+            _ if self.flash.as_ref().is_some_and(|f| f.contains(pa)) => {
+                self.flash.as_ref().unwrap().read(pa, size)
+            }
             _ => {
                 let _ = k;
-                // nothing answers: all ones, as an open bus
-                u64::MAX >> (64 - 8 * size)
+                // a device's BAR, or nothing: all ones, as an open bus
+                self.pci
+                    .mmio_read(pa, size)
+                    .unwrap_or(u64::MAX >> (64 - 8 * size))
             }
         }
     }
@@ -290,7 +356,21 @@ impl Virt {
                 let elapsed = self.now().saturating_sub(self.boot_ns) / 1_000_000_000;
                 self.rtc.write(pa - map::RTC, v, elapsed);
             }
-            _ => {}
+            _ if (map::PCIE_ECAM..map::PCIE_ECAM + map::PCIE_ECAM_SIZE).contains(&pa) => {
+                self.pci.ecam_write(pa - map::PCIE_ECAM, size, v);
+            }
+            _ if (map::FW_CFG..map::FW_CFG + map::FW_CFG_SIZE).contains(&pa) => {
+                if let Some(addr) = self.fw_cfg.mmio_write(pa - map::FW_CFG, size, v) {
+                    let mem = self.mem.clone();
+                    self.fw_cfg.dma(addr, &mut Dma(&mem), &mut |_, _| {});
+                }
+            }
+            _ if self.flash.as_ref().is_some_and(|f| f.contains(pa)) => {
+                self.flash.as_mut().unwrap().write(pa, size, v)
+            }
+            _ => {
+                self.pci.mmio_write(pa, size, v, &self.mem);
+            }
         }
     }
 
@@ -431,7 +511,9 @@ impl Virt {
         f.string("model", "tidemark arm64 virt");
 
         f.begin("chosen");
-        f.string("bootargs", bootargs);
+        if !bootargs.is_empty() {
+            f.string("bootargs", bootargs);
+        }
         f.string("stdout-path", "/pl011@9000000");
         if let Some((start, end)) = initrd {
             f.u64("linux,initrd-start", start);
@@ -479,6 +561,10 @@ impl Virt {
         f.u32s("phandle", &[1]);
         f.strings("compatible", &["arm,gic-v3"]);
         f.u32s("#interrupt-cells", &[3]);
+        // (two address cells: the PCI host's interrupt-map names the GIC with a unit address of two cells)
+        f.u32s("#address-cells", &[2]);
+        f.u32s("#size-cells", &[2]);
+        f.empty("ranges");
         f.empty("interrupt-controller");
         f.u32s("#redistributor-regions", &[1]);
         let rsize = map::GICR_STRIDE * self.mpidr.len() as u64;
@@ -521,8 +607,46 @@ impl Virt {
         f.strings("clock-names", &["apb_pclk"]);
         f.end();
 
+        self.pci.device_tree(&mut f, 1);
+
+        f.begin(&format!("fw-cfg@{:x}", map::FW_CFG));
+        f.strings("compatible", &["qemu,fw-cfg-mmio"]);
+        f.u32s("reg", &[0, map::FW_CFG as u32, 0, map::FW_CFG_SIZE as u32]);
+        f.empty("dma-coherent");
+        f.end();
+
+        if let Some(fl) = &self.flash {
+            let _ = fl;
+            f.begin("flash@0");
+            f.strings("compatible", &["cfi-flash"]);
+            f.u32s("bank-width", &[4]);
+            let z = map::FLASH_SIZE as u32;
+            f.u32s(
+                "reg",
+                &[0, map::FLASH0 as u32, 0, z, 0, map::FLASH1 as u32, 0, z],
+            );
+            f.end();
+        }
+
         f.end();
         f.finish()
+    }
+
+    /// Start the firmware: its code is at flash bank 0 (in `mem` already, as [`Virt::regions`] maps it), its
+    /// variable store `vars` in flash bank 1; the device tree at the start of RAM, where ArmVirtQemu looks for it
+    /// (as QEMU puts it); the first processor at address 0.
+    pub fn boot_firmware(&mut self, vars: Vec<u8>) -> Result<ArchState, String> {
+        if vars.len() as u64 > map::FLASH_SIZE {
+            return Err("the variable store is larger than its flash bank".into());
+        }
+        self.flash = Some(Flash::new(map::FLASH1, vars, FLASH_BLOCK));
+        let dtb = self.device_tree("", None);
+        self.mem
+            .write(map::RAM, &dtb)
+            .map_err(|_| "cannot write the device tree".to_string())?;
+        let mut st = self.start_state(0, map::FLASH0, map::RAM);
+        st.x[0] = map::RAM;
+        Ok(st)
     }
 
     /// Linux's arm64 boot protocol (`Documentation/arch/arm64/booting.rst`): the Image `text_offset` from the start

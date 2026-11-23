@@ -98,6 +98,10 @@ impl VirtioBlk {
     pub fn cfg_read(&mut self, reg: u32) -> u32 {
         self.t.cfg_read(reg)
     }
+    /// The INTA pin's level (see `Transport::intx`).
+    pub fn intx(&self) -> bool {
+        self.t.intx()
+    }
     pub fn cfg_write(&mut self, reg: u32, size: u32, v: u32) {
         self.t.cfg_write(reg, size, v)
     }
@@ -408,5 +412,17 @@ mod tests {
         assert_eq!(b[0], S_OK);
         mem.read(0x5000, &mut b).unwrap();
         assert_eq!(b, [0x5a, 0x5a]);
+        // without MSI-X, the completion raised INTA; reading the ISR takes it down
+        assert!(d.intx());
+        assert_eq!(d.mmio_read(bar + 0x1000, 1), Some(1));
+        assert!(!d.intx());
+        // INTx disabled in the command register: the line stays down
+        d.cfg_write(0x04, 2, 0x406);
+        put(avail + 4 + 2, &0u16.to_le_bytes());
+        put(avail + 2, &2u16.to_le_bytes());
+        let reqs = d.take_requests(&mem);
+        let (done, _) = execute(&reqs[0], &mem, &mut Zero);
+        d.complete(&mem, &[done], &mut NoMsi);
+        assert!(!d.intx());
     }
 }

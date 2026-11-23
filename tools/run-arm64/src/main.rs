@@ -13,11 +13,41 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
+use tm_devices::virtio::{VirtioBlk, execute};
+use tm_devices::{Disk, Signal};
 use tm_engine_api::{Engine, Exit, Vcpu, VcpuId};
 use tm_engine_arm64::InterpEngine;
 use tm_isa_arm64::Platform;
 use tm_isa_arm64::platform::{Call, CallOutcome, SysReg};
 use tm_platform_arm64_virt::Virt;
+use tm_platform_arm64_virt::pci::{Function, NoMsi};
+
+/// A disk image held in memory (written back at the end when `TM_DISK_WRITE` is set).
+struct MemDisk(Vec<u8>);
+
+impl Disk for MemDisk {
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        let o = offset as usize;
+        buf.copy_from_slice(&self.0[o..o + buf.len()]);
+        Ok(())
+    }
+    fn write(&mut self, offset: u64, data: &[u8]) -> std::io::Result<()> {
+        let o = offset as usize;
+        self.0[o..o + data.len()].copy_from_slice(data);
+        Ok(())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn write_zeroes(&mut self, offset: u64, len: u64, _unmap: bool) -> std::io::Result<()> {
+        let o = offset as usize;
+        self.0[o..o + len as usize].fill(0);
+        Ok(())
+    }
+    fn discard(&mut self, _offset: u64, _len: u64) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// Processor `k`'s view of the machine.
 struct Port<'a> {
@@ -89,9 +119,24 @@ fn main() {
         .unwrap()
         .as_secs();
     let mut virt = Virt::new(mem.clone(), ram, 1, clock, epoch);
+    // a virtio disk from TM_DISK, served between runs
+    let mut disk = std::env::var_os("TM_DISK")
+        .map(|p| MemDisk(std::fs::read(p).expect("reading the disk image")));
+    if let Some(d) = &disk {
+        let bar = virt.pci.next_bar();
+        virt.pci.add(Function::Blk(VirtioBlk::new(
+            d.0.len() as u64,
+            Arc::new(Signal::default()),
+            bar,
+            false,
+        )));
+    }
     let st = virt
         .boot_linux(&kernel, initrd.as_deref(), &bootargs)
         .expect("booting");
+    if let Some(p) = std::env::var_os("TM_DUMP_DTB") {
+        std::fs::write(p, virt.device_tree(&bootargs, None)).expect("writing the device tree");
+    }
     let mut vcpu = engine.new_vcpu(VcpuId(0), mem, st);
 
     // the terminal's input, by a thread
@@ -124,6 +169,19 @@ fn main() {
             k: 0,
         });
         running += t0.elapsed();
+        if let Some(d) = disk.as_mut() {
+            let m = virt.mem.clone();
+            for f in virt.pci.functions.iter_mut() {
+                if let Function::Blk(b) = f {
+                    let reqs = b.take_requests(&m);
+                    if !reqs.is_empty() {
+                        let done: Vec<_> = reqs.iter().map(|r| execute(r, &m, d).0).collect();
+                        b.complete(&m, &done, &mut NoMsi);
+                    }
+                }
+            }
+            virt.changed();
+        }
         if !virt.uart.out.is_empty() {
             stdout.write_all(&virt.uart.out).unwrap();
             stdout.flush().unwrap();

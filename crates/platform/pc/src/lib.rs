@@ -4,8 +4,6 @@ pub mod acpi;
 pub mod apic;
 pub mod boot;
 pub mod cpuid;
-pub mod flash;
-pub mod fw_cfg;
 pub mod hpet;
 pub mod kbc;
 pub mod layout;
@@ -20,3 +18,5 @@ pub use pc::{
     BootKind, DiskSpec, Firmware, GuestData, Host, NicSpec, Pc, PowerRequest, STATE_FORMAT,
     SavedState, ScreenDevice, Shown, slot,
 };
+/// (shared with the arm64 machine: in `tm_devices`)
+pub use tm_devices::{flash, fw_cfg};

@@ -1,6 +1,8 @@
-//! The flash that holds the UEFI variables (the variable store of OVMF), with the Intel command set of CFI flash
-//! (read array, program, block erase, status), as EDK2's OVMF (`OvmfPkg/QemuFlashFvbServicesRuntimeDxe/QemuFlash.c`,
-//! BSD) uses it. The firmware's code is not here: it is read-only memory mapped next to it.
+//! The flash that holds the UEFI variables (the variable store of OVMF and of ArmVirtQemu), with the Intel command
+//! set of CFI flash (read array, program, buffered program, block erase, status), as EDK2 uses it: OVMF byte by byte
+//! (`OvmfPkg/QemuFlashFvbServicesRuntimeDxe/QemuFlash.c`), ArmVirtQemu in 32-bit words on a bank of two 16-bit chips
+//! side by side, each command written to both (`OvmfPkg/VirtNorFlashDxe`). A command is recognised by its low byte,
+//! so both forms work. The firmware's code is not here: it is read-only memory mapped next to it.
 //!
 //! What is written is noted by block, for whoever keeps the store (the thread that holds the machine's files).
 
@@ -15,6 +17,12 @@ enum Mode {
     Program,
     /// the next write confirms the erase of the block at this offset
     EraseSetup(usize),
+    /// buffered program: the next write is the number of writes to come, less one
+    BufferCount,
+    /// buffered program: this many data writes remain
+    Buffer(usize),
+    /// buffered program: the next write confirms it
+    BufferConfirm,
 }
 
 const STATUS_READY: u8 = 0x80;
@@ -64,7 +72,12 @@ impl Flash {
         for k in 0..size as usize {
             let b = match self.mode {
                 Mode::ReadArray => self.data.get(off + k).copied().unwrap_or(0xff),
-                Mode::ReadStatus | Mode::Program | Mode::EraseSetup(_) => self.status,
+                Mode::ReadStatus
+                | Mode::Program
+                | Mode::EraseSetup(_)
+                | Mode::BufferCount
+                | Mode::Buffer(_)
+                | Mode::BufferConfirm => self.status,
                 // manufacturer (Intel) at offset 0, device at offset 1
                 Mode::ReadId => match (off + k) & 1 {
                     0 => 0x89,
@@ -80,16 +93,25 @@ impl Flash {
         let off = (pa - self.base) as usize;
         match self.mode {
             Mode::Program => {
-                for k in 0..size as usize {
-                    if let Some(b) = self.data.get_mut(off + k) {
-                        *b = (v >> (8 * k)) as u8;
-                    }
-                }
-                self.dirty.insert(off / self.block);
-                if (off + size as usize - 1) / self.block != off / self.block {
-                    self.dirty.insert((off + size as usize - 1) / self.block);
-                }
+                self.program(off, size, v);
                 self.status = STATUS_READY;
+                self.mode = Mode::ReadStatus;
+            }
+            // (the count is per chip: the low 16 bits)
+            Mode::BufferCount => self.mode = Mode::Buffer((v & 0xffff) as usize + 1),
+            Mode::Buffer(n) => {
+                self.program(off, size, v);
+                self.mode = if n > 1 {
+                    Mode::Buffer(n - 1)
+                } else {
+                    Mode::BufferConfirm
+                };
+            }
+            Mode::BufferConfirm => {
+                if v as u8 != 0xd0 {
+                    self.status |= STATUS_PROGRAM_ERROR;
+                }
+                self.status |= STATUS_READY;
                 self.mode = Mode::ReadStatus;
             }
             Mode::EraseSetup(at) => {
@@ -108,12 +130,25 @@ impl Flash {
                 0xff | 0x00 => self.mode = Mode::ReadArray,
                 0x10 | 0x40 => self.mode = Mode::Program,
                 0x20 => self.mode = Mode::EraseSetup(off),
+                0xe8 => self.mode = Mode::BufferCount,
                 // clear status: the read mode stays
                 0x50 => self.status = 0,
                 0x70 => self.mode = Mode::ReadStatus,
                 0x90 => self.mode = Mode::ReadId,
                 _ => {}
             },
+        }
+    }
+
+    fn program(&mut self, off: usize, size: u32, v: u64) {
+        for k in 0..size as usize {
+            if let Some(b) = self.data.get_mut(off + k) {
+                *b = (v >> (8 * k)) as u8;
+            }
+        }
+        self.dirty.insert(off / self.block);
+        if (off + size as usize - 1) / self.block != off / self.block {
+            self.dirty.insert((off + size as usize - 1) / self.block);
         }
     }
 
@@ -168,5 +203,35 @@ mod tests {
             vec![0, 0x1000]
         );
         assert!(f.take_dirty().is_empty());
+    }
+
+    /// ArmVirtQemu's VirtNorFlashDxe: 32-bit commands to two chips at once, a buffered program of three words.
+    #[test]
+    fn buffered_program_on_a_bank_of_two_chips() {
+        let dual = |c: u64| c | c << 16;
+        let mut f = Flash::new(0x0400_0000, vec![0xff; 0x8_0000], 0x4_0000);
+        let p = 0x0400_0000 + 0x4_0000 + 0x100;
+        f.write(p, 4, dual(0xe8));
+        assert_eq!(
+            f.read(p, 4) & dual(0x80),
+            dual(0x80),
+            "ready for the buffer"
+        );
+        f.write(p, 4, dual(2));
+        for (k, w) in [0x1111_2222u64, 0x3333_4444, 0x5555_6666]
+            .into_iter()
+            .enumerate()
+        {
+            f.write(p + 4 * k as u64, 4, w);
+        }
+        f.write(p, 4, dual(0xd0));
+        assert_eq!(f.read(p, 4) & dual(0xb0), dual(0x80), "ready, no error");
+        f.write(p, 4, dual(0xff));
+        assert_eq!(f.read(p + 4, 4), 0x3333_4444);
+        assert_eq!(f.read(p + 12, 4), 0xffff_ffff);
+        assert_eq!(
+            f.take_dirty().iter().map(|d| d.0).collect::<Vec<_>>(),
+            vec![0x4_0000]
+        );
     }
 }

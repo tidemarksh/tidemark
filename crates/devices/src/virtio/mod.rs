@@ -219,6 +219,13 @@ impl Transport {
     fn mem_enabled(&self) -> bool {
         self.cfg[4] & 2 != 0
     }
+
+    /// The level of the device's INTA pin (PCI 3.0, 6.8; virtio 1.2, 4.1.4.5): up while the ISR holds a bit, when
+    /// MSI-X is off and the command register does not disable INTx. Reading the ISR clears it, which takes the line
+    /// down. (A machine without MSI, as the arm64 one without an ITS, wires these lines to its interrupt controller.)
+    pub fn intx(&self) -> bool {
+        self.isr != 0 && !self.msix_enabled() && self.cfg[5] & 0x04 == 0
+    }
     fn msix_enabled(&self) -> bool {
         self.cfg[0x87] & 0x80 != 0
     }

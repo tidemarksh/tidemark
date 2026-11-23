@@ -9,6 +9,8 @@ use std::time::Duration;
 
 pub mod ahci;
 pub mod fat;
+pub mod flash;
+pub mod fw_cfg;
 pub mod qcow2;
 pub mod rtc;
 pub mod uart;

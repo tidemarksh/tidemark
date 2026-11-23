@@ -67,6 +67,10 @@ impl VirtioNet {
     pub fn cfg_read(&mut self, reg: u32) -> u32 {
         self.t.cfg_read(reg)
     }
+    /// The INTA pin's level (see `Transport::intx`).
+    pub fn intx(&self) -> bool {
+        self.t.intx()
+    }
     pub fn cfg_write(&mut self, reg: u32, size: u32, v: u32) {
         self.t.cfg_write(reg, size, v)
     }
