@@ -19,8 +19,9 @@ use tm_isa_arm64::platform::{CallOutcome, SysReg};
 use tm_memory::{PhysMem, Region};
 
 use crate::gic::Gic;
-use crate::pci::Pcie;
+use crate::pci::{Function, NoMsi, Pcie};
 use crate::uart::{Pl011, Pl031};
+use tm_devices::virtio::{InputKind, VirtioGpu, VirtioInput};
 
 /// The physical address map (QEMU's virt with `highmem`).
 pub mod map {
@@ -248,10 +249,95 @@ impl Virt {
         )
     }
 
+    pub fn gpu(&self) -> Option<&VirtioGpu> {
+        self.pci.functions.iter().find_map(|f| match f {
+            Function::Gpu(g) => Some(g),
+            _ => None,
+        })
+    }
+
+    fn gpu_mut(&mut self) -> Option<&mut VirtioGpu> {
+        self.pci.functions.iter_mut().find_map(|f| match f {
+            Function::Gpu(g) => Some(g),
+            _ => None,
+        })
+    }
+
+    fn input(&mut self, kind: InputKind) -> Option<&mut VirtioInput> {
+        self.pci.functions.iter_mut().find_map(|f| match f {
+            Function::Input(i) if i.kind() == kind => Some(i),
+            _ => None,
+        })
+    }
+
+    /// The tablet's driver runs (the guest takes absolute pointer positions).
+    pub fn tablet_in_use(&mut self) -> bool {
+        self.input(InputKind::Tablet).is_some_and(|t| t.in_use())
+    }
+
+    /// What the GPU's scanout shows: (width, height, bytes a line, where its first pixel is, on the GPU worker's
+    /// canvas).
+    pub fn screen(&self) -> Option<(u32, u32, u32, u64, bool)> {
+        let g = self.gpu()?;
+        if let Some((w, h)) = g.screen_3d() {
+            return Some((w, h, w * 4, 0, true));
+        }
+        let (w, h, stride, at) = g.screen()?;
+        Some((w, h, stride, at as u64, false))
+    }
+
+    /// The screen size the page would like.
+    pub fn prefer_screen(&mut self, width: u32, height: u32) {
+        if let Some(g) = self.gpu_mut() {
+            g.set_preferred(width, height, &mut NoMsi);
+        }
+        self.dirty = true;
+    }
+
+    /// The user's pointer at (x, y) in the screen's pixels, with these buttons: to the tablet.
+    pub fn pointer(&mut self, x: i32, y: i32, buttons: u32) {
+        let (w, h) = self.screen().map_or((1024, 768), |s| (s.0, s.1));
+        let mem = self.mem.clone();
+        if let Some(t) = self.input(InputKind::Tablet).filter(|t| t.in_use()) {
+            t.pointer(
+                x.max(0) as u32,
+                y.max(0) as u32,
+                (w, h),
+                buttons,
+                &mem,
+                &mut NoMsi,
+            );
+        }
+        self.dirty = true;
+    }
+
+    /// The wheel turned `steps` (positive: toward the user).
+    pub fn wheel(&mut self, steps: i32) {
+        let mem = self.mem.clone();
+        if let Some(t) = self.input(InputKind::Tablet).filter(|t| t.in_use()) {
+            t.wheel(-steps, &mem, &mut NoMsi);
+        }
+        self.dirty = true;
+    }
+
+    /// A key from the user (scan code set 1 bytes): to the keyboard.
+    pub fn key(&mut self, bytes: &[u8]) {
+        let mem = self.mem.clone();
+        if let Some(k) = self.input(InputKind::Keyboard) {
+            k.key(bytes, &mem, &mut NoMsi);
+        }
+        self.dirty = true;
+    }
+
     /// Look at every processor's timers and interrupt line: a processor whose line is up is woken (`woken`).
     /// Returns when a timer next needs attention (nanoseconds of the machine's clock), if one is armed.
     pub fn poll(&mut self) -> Option<u64> {
         self.dirty = true;
+        // (a VirGL GPU: what the GPU worker finished is answered)
+        let mem = self.mem.clone();
+        if let Some(g) = self.gpu_mut() {
+            g.poll(&mem, &mut NoMsi);
+        }
         let mut next: Option<u64> = None;
         for k in 0..self.mpidr.len() {
             if self.irq_pending(k) {

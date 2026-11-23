@@ -8,7 +8,8 @@ use tm_isa_arm64::mmu::{Access, translate, untag};
 use tm_isa_arm64::platform::Platform;
 use tm_memory::PhysMem;
 
-const ENTRIES: usize = 4096;
+/// (small enough to stay in the host's L2 cache: a larger one was slower)
+const ENTRIES: usize = 512;
 /// read, write, fetch, each at EL1 and at EL0
 const KINDS: usize = 6;
 
@@ -16,6 +17,8 @@ const KINDS: usize = 6;
 struct Entry {
     /// the virtual page + 1 (0: empty)
     tag: u64,
+    /// the TLB's generation when it was made: older ones are forgotten
+    generation: u64,
     pa_page: u64,
     device: bool,
     /// where the page is in the backing store (`NOT_RAM`: not RAM)
@@ -26,6 +29,7 @@ const NOT_RAM: u64 = u64::MAX;
 
 const EMPTY: Entry = Entry {
     tag: 0,
+    generation: 0,
     pa_page: 0,
     device: false,
     ram: NOT_RAM,
@@ -41,19 +45,26 @@ struct Hit {
 
 pub struct Tlb {
     entries: Vec<Entry>,
+    /// forgetting every entry is a new generation (not a pass over the entries)
+    generation: u64,
+    /// the page instructions were last fetched from: (virtual page + 1, whether EL0's, the generation, its place in
+    /// the backing store)
+    fetch_page: (u64, bool, u64, u64),
 }
 
 impl Default for Tlb {
     fn default() -> Tlb {
         Tlb {
             entries: vec![EMPTY; ENTRIES * KINDS],
+            generation: 1,
+            fetch_page: (0, false, 0, 0),
         }
     }
 }
 
 impl Tlb {
     pub fn flush(&mut self) {
-        self.entries.fill(EMPTY);
+        self.generation += 1;
     }
 
     fn slot(kind: usize, va: u64) -> usize {
@@ -67,7 +78,7 @@ impl Tlb {
         let e = self.entries[i];
         let page = va >> 12;
         let low = va & 0xfff;
-        if e.tag == page + 1 {
+        if e.tag == page + 1 && e.generation == self.generation {
             return Ok(Hit {
                 pa: e.pa_page << 12 | low,
                 device: e.device,
@@ -83,6 +94,7 @@ impl Tlb {
         let ram = mem.locate(pa_page << 12, 4096).unwrap_or(NOT_RAM);
         self.entries[i] = Entry {
             tag: page + 1,
+            generation: self.generation,
             pa_page,
             device: t.device,
             ram,
@@ -220,8 +232,22 @@ impl Memory for TlbMem<'_> {
 
     fn fetch(&mut self, st: &ArchState, va: u64) -> Result<u32, Fault> {
         let a = access(st, false, true, Priv::Current);
+        let (page, el0, generation, ram) = self.tlb.fetch_page;
+        if page == (va >> 12) + 1 && el0 == a.el0 && generation == self.tlb.generation {
+            // SAFETY: as in `read_phys` (an aligned word inside the page)
+            return Ok(unsafe {
+                (self.mem.host_ptr().add((ram + (va & 0xfff)) as usize) as *const u32)
+                    .read_unaligned()
+            });
+        }
         let h = self.tlb.lookup(st, self.mem, va, a)?;
         if h.ram != NOT_RAM {
+            self.tlb.fetch_page = (
+                (va >> 12) + 1,
+                a.el0,
+                self.tlb.generation,
+                h.ram - (va & 0xfff),
+            );
             // SAFETY: as in `read_phys` (an aligned word inside the page)
             return Ok(unsafe {
                 (self.mem.host_ptr().add(h.ram as usize) as *const u32).read_unaligned()

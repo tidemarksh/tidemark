@@ -6,7 +6,7 @@
 pub mod tlb;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use tm_engine_api::{Engine, Exit, Kick, KickReason, PhysMem, Region, Vcpu, VcpuId};
 use tm_isa_arm64::arch::{Activity, ArchState};
@@ -21,7 +21,11 @@ const ATTN_CHECK: u32 = 2;
 
 /// The engine.
 #[derive(Default)]
-pub struct InterpEngine;
+pub struct InterpEngine {
+    /// counts the TLB invalidations of every vCPU: a TLBI is broadcast (the architecture's inner-shareable ones reach
+    /// every processor; the others are taken as such), each vCPU forgets its translations when this moves
+    tlbi: Arc<AtomicU64>,
+}
 
 /// A vCPU's attention word.
 struct Attention(Arc<AtomicU32>);
@@ -45,6 +49,11 @@ pub struct InterpVcpu {
     mem: PhysMem,
     attention: Arc<AtomicU32>,
     tlb: tlb::Tlb,
+    /// the engine's TLBI count, and the value this vCPU's TLB was last made under
+    tlbi: Arc<AtomicU64>,
+    tlbi_seen: u64,
+    /// the generation of the guest-physical map the TLB was made under
+    map_generation: u64,
     /// the number of instructions run (for measurements)
     pub steps: u64,
 }
@@ -68,6 +77,9 @@ impl Engine for InterpEngine {
             mem,
             attention: Arc::new(AtomicU32::new(0)),
             tlb: tlb::Tlb::default(),
+            tlbi: self.tlbi.clone(),
+            tlbi_seen: self.tlbi.load(Ordering::SeqCst),
+            map_generation: 0,
             steps: 0,
         }
     }
@@ -90,7 +102,11 @@ impl Vcpu for InterpVcpu {
                 return Exit::Halted;
             }
             // (the guest-physical map may have changed while the vCPU was out)
-            self.tlb.flush();
+            let map = self.mem.generation();
+            if map != self.map_generation {
+                self.tlb.flush();
+                self.map_generation = map;
+            }
             let mut wm = tlb::TlbMem {
                 mem: &self.mem,
                 platform: &mut *machine,
@@ -98,6 +114,12 @@ impl Vcpu for InterpVcpu {
             };
             let mut check = true;
             for n in 0..SLICE {
+                // another processor's TLBI: before this instruction, the translations are forgotten
+                let tlbi = self.tlbi.load(Ordering::Acquire);
+                if tlbi != self.tlbi_seen {
+                    self.tlbi_seen = tlbi;
+                    wm.tlb.flush();
+                }
                 // the interrupt lines: every 64 instructions, and after the masks or the interrupt registers changed
                 let look = check || n % 64 == 0;
                 check = false;
@@ -113,12 +135,28 @@ impl Vcpu for InterpVcpu {
                 }
                 self.steps += 1;
                 if !fx.is_empty() {
-                    // any change of translations or of the level: forget them all
-                    if fx
-                        .iter()
-                        .any(|e| !matches!(e, SysEffect::InterruptWindow | SysEffect::CodeChanged))
-                    {
+                    // any change of translations: forget them all (a change of level needs nothing: the entries are
+                    // kept apart by whether EL0's access is checked)
+                    if fx.iter().any(|e| {
+                        !matches!(
+                            e,
+                            SysEffect::InterruptWindow
+                                | SysEffect::CodeChanged
+                                | SysEffect::ModeChanged
+                        )
+                    }) {
                         wm.tlb.flush();
+                    }
+                    // a TLBI reaches the other processors too
+                    if fx.iter().any(|e| {
+                        matches!(
+                            e,
+                            SysEffect::TlbFlushAll
+                                | SysEffect::TlbFlushAsid(_)
+                                | SysEffect::TlbFlushPage(_)
+                        )
+                    }) {
+                        self.tlbi_seen = self.tlbi.fetch_add(1, Ordering::AcqRel) + 1;
                     }
                     check = fx.contains(&SysEffect::InterruptWindow);
                     fx.clear();

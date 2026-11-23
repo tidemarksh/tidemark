@@ -606,9 +606,7 @@ pub extern "C" fn tm_poll(
     v.smp.poll();
     // the screen, for the page: what the guest shows and where; the size the page would like
     let seen = v.smp.with_machine(|pc| {
-        let want = (screen_w, screen_h);
-        if screen_w > 0 && *PREFERRED.lock().unwrap() != want {
-            *PREFERRED.lock().unwrap() = want;
+        if crate::preferred_changed(screen_w, screen_h) {
             pc.prefer_screen(screen_w, screen_h);
         }
         pc.screen()
@@ -622,35 +620,20 @@ pub extern "C" fn tm_poll(
         });
         (tablet, cursor)
     });
-    let mut words = [0u32; DISPLAY_WORDS - 1];
-    if let Some(s) = seen {
-        words[..6].copy_from_slice(&[1, s.width, s.height, s.stride, s.at as u32, s.bpp]);
-    }
-    words[6] = tablet;
-    words[7..13].copy_from_slice(&cursor);
-    words[13] = seen.is_some_and(|s| s.on_gpu) as u32;
-    if DISPLAY[1..]
-        .iter()
-        .zip(words)
-        .any(|(d, w)| d.load(SeqCst) != w)
-    {
-        for (d, w) in DISPLAY[1..].iter().zip(words) {
-            d.store(w, SeqCst);
-        }
-        DISPLAY[0].fetch_add(1, SeqCst);
-    }
+    crate::publish_display(
+        seen.map(|s| crate::Shown {
+            width: s.width,
+            height: s.height,
+            stride: s.stride,
+            at: s.at as u32,
+            bpp: s.bpp,
+            on_gpu: s.on_gpu,
+        }),
+        tablet,
+        cursor,
+    );
     v.smp.stopped() as u32
 }
-
-/// What the screen shows, for the page (it reads these words): a count of changes, whether a mode is set, width,
-/// height, bytes a line, where the first pixel is (in this module's memory), bits a pixel, whether the guest uses the
-/// tablet (else the pointer moves the PS/2 mouse: the page captures the pointer and sends its motion); then the
-/// virtio GPU's cursor: a count of its image's changes, whether it is shown, its hot spot (x, y), where its 64 x 64
-/// B, G, R, A image is, and 1 if the display has a cursor of its own (a virtio GPU); then 1 if the screen is on the
-/// GPU worker's canvas (a VirGL GPU showing a resource of the renderer's).
-const DISPLAY_WORDS: usize = 15;
-static DISPLAY: [AtomicU32; DISPLAY_WORDS] = [const { AtomicU32::new(0) }; DISPLAY_WORDS];
-static PREFERRED: Mutex<(u32, u32)> = Mutex::new((0, 0));
 
 /// The words a VirGL GPU shares with the page's GPU worker (crates/devices/src/virtio/gpu/virgl.rs `link`), or 0 if
 /// the machine has none.
@@ -662,12 +645,6 @@ pub extern "C" fn tm_gpu_link() -> u32 {
             .and_then(|g| g.link())
             .map_or(0, |p| p as u32)
     })
-}
-
-/// Where the screen's words are (see `DISPLAY`).
-#[unsafe(no_mangle)]
-pub extern "C" fn tm_display() -> *const AtomicU32 {
-    DISPLAY.as_ptr()
 }
 
 /// The user's pointer at (`x`, `y`) in the screen's pixels, with these buttons (bit 0 left, 1 right, 2 middle).

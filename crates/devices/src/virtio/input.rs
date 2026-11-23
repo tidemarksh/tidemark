@@ -1,6 +1,8 @@
-//! The virtio tablet (virtio 1.2, 5.8, virtio-input): an absolute pointer with three buttons and a wheel, as QEMU's
-//! `virtio-tablet-pci`. The page's pointer is in screen pixels; the tablet reports it in
-//! 0..32767 on each axis, so the guest's cursor is where the user's is, with no capture.
+//! The virtio input devices (virtio 1.2, 5.8, virtio-input). The tablet: an absolute pointer with three buttons and a
+//! wheel, as QEMU's `virtio-tablet-pci`. The page's pointer is in screen pixels; the tablet reports it in 0..32767 on
+//! each axis, so the guest's cursor is where the user's is, with no capture. The keyboard, as QEMU's
+//! `virtio-keyboard-pci`, for a machine without a PS/2 keyboard (the arm64 one): the page's keys come as the PS/2
+//! keyboard's scan codes (set 1) and go to the guest as Linux's key codes.
 //!
 //! Events go into the buffers the driver made available in the event queue (0); while there are none, a few wait,
 //! the rest are dropped. The status queue (1, LEDs) is taken and ignored.
@@ -17,6 +19,7 @@ const EV_SYN: u16 = 0x00;
 const EV_KEY: u16 = 0x01;
 const EV_REL: u16 = 0x02;
 const EV_ABS: u16 = 0x03;
+const EV_REP: u16 = 0x14;
 const BTN_LEFT: u16 = 0x110;
 const BTN_RIGHT: u16 = 0x111;
 const BTN_MIDDLE: u16 = 0x112;
@@ -35,24 +38,53 @@ const CFG_PROP_BITS: u8 = 0x10;
 const CFG_EV_BITS: u8 = 0x11;
 const CFG_ABS_INFO: u8 = 0x12;
 
+/// Which input device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InputKind {
+    #[default]
+    Tablet,
+    Keyboard,
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
-pub struct VirtioTablet {
+pub struct VirtioInput {
     t: Transport,
     select: u8,
     subsel: u8,
     waiting: VecDeque<[u8; 8]>,
     buttons: u32,
+    /// (not in a saved state: the pc's only input device is a tablet, the arm64 machine's state is not saved)
+    #[serde(skip)]
+    kind: InputKind,
 }
 
-impl VirtioTablet {
-    pub fn new(bar: u64) -> VirtioTablet {
-        VirtioTablet {
+/// The tablet (the pc's name for its input device).
+pub type VirtioTablet = VirtioInput;
+
+impl VirtioInput {
+    /// The tablet.
+    pub fn new(bar: u64) -> VirtioInput {
+        Self::of(InputKind::Tablet, bar)
+    }
+
+    /// The keyboard.
+    pub fn keyboard(bar: u64) -> VirtioInput {
+        Self::of(InputKind::Keyboard, bar)
+    }
+
+    fn of(kind: InputKind, bar: u64) -> VirtioInput {
+        VirtioInput {
             t: Transport::new(18, 0x09, 0x80, bar, 0, 2, 3),
             select: 0,
             subsel: 0,
             waiting: VecDeque::new(),
             buttons: 0,
+            kind,
         }
+    }
+
+    pub fn kind(&self) -> InputKind {
+        self.kind
     }
 
     pub fn cfg_read(&mut self, reg: u32) -> u32 {
@@ -76,8 +108,20 @@ impl VirtioTablet {
         let mut c = [0u8; 136];
         c[0] = self.select;
         c[1] = self.subsel;
+        let keyboard = self.kind == InputKind::Keyboard;
         let data: Vec<u8> = match (self.select, self.subsel) {
+            (CFG_ID_NAME, _) if keyboard => b"Tidemark keyboard".to_vec(),
             (CFG_ID_NAME, _) => b"Tidemark tablet".to_vec(),
+            (CFG_ID_DEVIDS, _) if keyboard => [0x06u16, 0x0627, 0x0001, 0x0001]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect(),
+            // every key a scan code of set 1 names, and the guest's own key repeat
+            (CFG_EV_BITS, t) if keyboard && t == EV_KEY as u8 => {
+                bitmap(&(1..=127).collect::<Vec<u16>>())
+            }
+            (CFG_EV_BITS, t) if keyboard && t == EV_REP as u8 => vec![0],
+            (CFG_EV_BITS, _) if keyboard => Vec::new(),
             (CFG_ID_SERIAL, _) => b"0".to_vec(),
             // bus virtual, vendor and product of QEMU's tablet
             (CFG_ID_DEVIDS, _) => [0x06u16, 0x0627, 0x0001, 0x0001]
@@ -173,6 +217,34 @@ impl VirtioTablet {
         self.flush(mem, lapic);
     }
 
+    /// A key of the keyboard: its scan code set 1 bytes (as the page sends them for the PS/2 keyboard), to Linux's
+    /// key codes. A key while the driver does not run is dropped.
+    pub fn key(&mut self, bytes: &[u8], mem: &PhysMem, lapic: &mut dyn Msi) {
+        let (code, down) = match bytes {
+            // Pause: its whole sequence on the press, nothing on the release
+            [0xe1, 0x1d, ..] => {
+                self.push(EV_KEY, KEY_PAUSE, 1);
+                self.push(EV_SYN, 0, 0);
+                self.push(EV_KEY, KEY_PAUSE, 0);
+                self.push(EV_SYN, 0, 0);
+                self.flush(mem, lapic);
+                return;
+            }
+            [0xe0, b, ..] => match extended(b & 0x7f) {
+                Some(code) => (code, b & 0x80 == 0),
+                None => return,
+            },
+            [b, ..] => match basic(b & 0x7f) {
+                Some(code) => (code, b & 0x80 == 0),
+                None => return,
+            },
+            [] => return,
+        };
+        self.push(EV_KEY, code, down as u32);
+        self.push(EV_SYN, 0, 0);
+        self.flush(mem, lapic);
+    }
+
     /// The wheel turned `steps` (positive: away from the user).
     pub fn wheel(&mut self, steps: i32, mem: &PhysMem, lapic: &mut dyn Msi) {
         self.push(EV_REL, REL_WHEEL, steps as u32);
@@ -214,6 +286,47 @@ impl VirtioTablet {
             self.t.interrupt(EVENTQ, lapic);
         }
     }
+}
+
+const KEY_PAUSE: u16 = 119;
+
+/// Linux's key code for a scan code of set 1 without a prefix: the same number for the keys of the PC keyboard (1 to
+/// 88), the Japanese and Brazilian keys apart.
+fn basic(b: u8) -> Option<u16> {
+    match b {
+        0x01..=0x58 => Some(b as u16),
+        // KEY_RO, KEY_HENKAN, KEY_MUHENKAN, KEY_YEN
+        0x73 => Some(89),
+        0x79 => Some(92),
+        0x7b => Some(94),
+        0x7d => Some(124),
+        _ => None,
+    }
+}
+
+/// Linux's key code for a scan code of set 1 after 0xE0. (Print Screen's fake shifts, E0 2A and E0 36, are dropped.)
+fn extended(b: u8) -> Option<u16> {
+    Some(match b {
+        0x1c => 96,  // KEY_KPENTER
+        0x1d => 97,  // KEY_RIGHTCTRL
+        0x35 => 98,  // KEY_KPSLASH
+        0x37 => 99,  // KEY_SYSRQ
+        0x38 => 100, // KEY_RIGHTALT
+        0x47 => 102, // KEY_HOME
+        0x48 => 103, // KEY_UP
+        0x49 => 104, // KEY_PAGEUP
+        0x4b => 105, // KEY_LEFT
+        0x4d => 106, // KEY_RIGHT
+        0x4f => 107, // KEY_END
+        0x50 => 108, // KEY_DOWN
+        0x51 => 109, // KEY_PAGEDOWN
+        0x52 => 110, // KEY_INSERT
+        0x53 => 111, // KEY_DELETE
+        0x5b => 125, // KEY_LEFTMETA
+        0x5c => 126, // KEY_RIGHTMETA
+        0x5d => 127, // KEY_COMPOSE
+        _ => return None,
+    })
 }
 
 /// A bitmap with these bits set, as long as its highest byte.
@@ -287,5 +400,55 @@ mod tests {
         assert_eq!(&e[0..8], &[3, 0, 0, 0, 0xff, 0x3f, 0, 0], "ABS_X 16383");
         assert_eq!(&e[16..24], &[1, 0, 0x10, 1, 1, 0, 0, 0], "BTN_LEFT down");
         assert_eq!(&e[24..32], &[0; 8], "SYN_REPORT");
+    }
+
+    /// The keyboard: its name and keys in the configuration, scan codes of set 1 in, Linux's key codes out.
+    #[test]
+    fn the_keyboard_turns_scan_codes_into_key_codes() {
+        let mem = PhysMem::flat(1 << 20);
+        let mut k = VirtioInput::keyboard(BAR);
+        k.cfg_write(0x04, 2, 0x06);
+        let wr = |k: &mut VirtioInput, off: u64, size: u32, v: u64| {
+            assert!(k.mmio_write(BAR + off, size, v, &mem, &mut NoMsi))
+        };
+        wr(&mut k, 0x2000, 1, CFG_EV_BITS as u64);
+        wr(&mut k, 0x2001, 1, EV_KEY as u64);
+        assert_eq!(
+            k.mmio_read(BAR + 0x2008 + 30 / 8, 1).unwrap() >> (30 % 8) & 1,
+            1,
+            "KEY_A"
+        );
+        wr(&mut k, 0x2001, 1, EV_ABS as u64);
+        assert_eq!(k.mmio_read(BAR + 0x2002, 1), Some(0), "no axes");
+        // the driver: features, the event queue with 8-byte buffers, DRIVER_OK
+        wr(&mut k, 0x14, 1, 1 | 2);
+        wr(&mut k, 0x08, 4, 1);
+        wr(&mut k, 0x0c, 4, 1);
+        wr(&mut k, 0x14, 1, 1 | 2 | 8);
+        wr(&mut k, 0x16, 2, 0);
+        wr(&mut k, 0x18, 2, 8);
+        for (off, a) in [(0x20u64, 0x1_0000u64), (0x28, 0x1_1000), (0x30, 0x1_2000)] {
+            wr(&mut k, off, 4, a);
+        }
+        wr(&mut k, 0x1c, 2, 1);
+        wr(&mut k, 0x14, 1, 1 | 2 | 8 | 4);
+        for n in 0..8u64 {
+            let mut d = [0u8; 16];
+            d[..8].copy_from_slice(&(0x2_0000 + 8 * n).to_le_bytes());
+            d[8..12].copy_from_slice(&8u32.to_le_bytes());
+            d[12..14].copy_from_slice(&2u16.to_le_bytes());
+            mem.write(0x1_0000 + 16 * n, &d).unwrap();
+            mem.write(0x1_1004 + 2 * n, &(n as u16).to_le_bytes())
+                .unwrap();
+        }
+        mem.write(0x1_1002, &8u16.to_le_bytes()).unwrap();
+        // A down, then Up (E0 48) up
+        k.key(&[0x1e], &mem, &mut NoMsi);
+        k.key(&[0xe0, 0xc8], &mem, &mut NoMsi);
+        let mut e = [0u8; 32];
+        mem.read(0x2_0000, &mut e).unwrap();
+        assert_eq!(&e[0..8], &[1, 0, 30, 0, 1, 0, 0, 0], "KEY_A down");
+        assert_eq!(&e[8..16], &[0; 8], "SYN_REPORT");
+        assert_eq!(&e[16..24], &[1, 0, 103, 0, 0, 0, 0, 0], "KEY_UP up");
     }
 }

@@ -1,13 +1,13 @@
 //! The arm64 VM (`tidemark-arm64.wasm`): the arm64 virt machine on the arm64 engine, behind the same `tm_*` exports
-//! as the x86 one. Its console is the PL011 (the guest's `ttyAMA0`); its disks and network cards are virtio devices
-//! on the PCI Express host, interrupting through INTx.
+//! as the x86 one. Its console is the PL011 (the guest's `ttyAMA0`); its disks, network cards, screen (a virtio GPU,
+//! with VirGL or not), tablet and keyboard are virtio devices on the PCI Express host, interrupting through INTx.
 
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tm_devices::Signal;
 use tm_devices::qcow2::Qcow2;
-use tm_devices::virtio::{VirtioBlk, VirtioNet};
+use tm_devices::virtio::{VirtioBlk, VirtioGpu, VirtioInput, VirtioNet};
 use tm_engine_api::{Engine, PhysMem, VcpuId};
 use tm_engine_arm64::InterpEngine;
 use tm_isa_arm64::ArchState;
@@ -49,8 +49,9 @@ fn vm() -> &'static Vm {
 const MAX_RAM: u64 = (2 << 30) - (64 << 20);
 
 /// Build the machine; the arguments are the x86 module's (see `x86::tm_boot`). The arm64 machine has no CD/DVD
-/// drives, no SMBIOS and no screen yet: those arguments are refused or ignored (logged). With firmware (`code_len` >
-/// 0) the first processor starts at address 0, in ArmVirtQemu; without, a Linux Image is started directly.
+/// drives, no SMBIOS and no standard VGA: a CD/DVD image is refused, `screen` 1 is taken as 2 (a virtio GPU). With
+/// firmware (`code_len` > 0) the first processor starts at address 0, in ArmVirtQemu; without, a Linux Image is
+/// started directly.
 ///
 /// # Safety
 /// The (pointer, length) pairs must be memory obtained from `tm_alloc` and filled by the host.
@@ -112,9 +113,6 @@ pub unsafe extern "C" fn tm_boot(
             log("boot: the arm64 machine has no CD/DVD drive yet");
             return -1;
         }
-        if screen != 0 {
-            log("boot: the arm64 machine has no screen yet: the console is the serial port");
-        }
         let images: Vec<u64> = std::slice::from_raw_parts(disks, disks_len * 8)
             .chunks_exact(8)
             .map(|b| f64::from_le_bytes(b.try_into().unwrap()) as u64)
@@ -135,7 +133,7 @@ pub unsafe extern "C" fn tm_boot(
             log("boot: the fw_cfg items are not readable");
             return -1;
         };
-        let engine = InterpEngine;
+        let engine = InterpEngine::default();
         let mem = engine.new_ram(
             ram + code.len() as u64,
             Virt::regions(ram, code.len() as u64),
@@ -174,6 +172,16 @@ pub unsafe extern "C" fn tm_boot(
                 bar,
                 wake.clone(),
             )));
+        }
+        // the screen: a virtio GPU (3: with VirGL), the tablet and the keyboard
+        if screen != 0 {
+            let bar = virt.pci.next_bar();
+            virt.pci
+                .add(Function::Gpu(VirtioGpu::new(bar, 1280, 800, screen == 3)));
+            let bar = virt.pci.next_bar();
+            virt.pci.add(Function::Input(VirtioInput::new(bar)));
+            let bar = virt.pci.next_bar();
+            virt.pci.add(Function::Input(VirtioInput::keyboard(bar)));
         }
         let firmware = !code.is_empty();
         let state = if firmware {
@@ -310,8 +318,8 @@ pub extern "C" fn tm_run_disk() -> i32 {
 pub extern "C" fn tm_poll(
     stop: u32,
     power_button: u32,
-    _screen_w: u32,
-    _screen_h: u32,
+    screen_w: u32,
+    screen_h: u32,
     paused: u32,
     save: u32,
     _cols: u32,
@@ -341,43 +349,71 @@ pub extern "C" fn tm_poll(
     // the serial port: the terminal's keys in, what the guest wrote out
     let mut buf = [0u8; 256];
     let n = crate::console_in(&mut buf);
-    let out = v.smp.with_machine(|m| {
+    let (out, seen, tablet, cursor) = v.smp.with_machine(|m| {
         if n > 0 {
             m.uart.input(&buf[..n]);
         }
-        std::mem::take(&mut m.uart.out)
+        if crate::preferred_changed(screen_w, screen_h) {
+            m.prefer_screen(screen_w, screen_h);
+        }
+        // the virtio GPU's cursor: its image is the device's, at a stable address while the machine runs
+        let cursor = m.gpu().map_or([0; 6], |g| {
+            let (c, image) = g.cursor();
+            [c.shape, c.visible as u32, c.hot_x, c.hot_y, image as u32, 1]
+        });
+        (
+            std::mem::take(&mut m.uart.out),
+            m.screen(),
+            m.tablet_in_use() as u32,
+            cursor,
+        )
     });
     if !out.is_empty() {
         crate::console_out(&out);
     }
+    crate::publish_display(
+        seen.map(|(width, height, stride, at, on_gpu)| crate::Shown {
+            width,
+            height,
+            stride,
+            at: at as u32,
+            bpp: 32,
+            on_gpu,
+        }),
+        tablet,
+        cursor,
+    );
     v.smp.stopped() as u32
 }
 
-/// The screen's words (see the x86 module's `DISPLAY`): none here.
-static DISPLAY: [AtomicU32; 15] = [const { AtomicU32::new(0) }; 15];
-
-#[unsafe(no_mangle)]
-pub extern "C" fn tm_display() -> *const AtomicU32 {
-    DISPLAY.as_ptr()
-}
-
+/// The words a VirGL GPU shares with the page's GPU worker, or 0 if the machine has none.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_gpu_link() -> u32 {
-    0
+    vm().smp
+        .with_machine(|m| m.gpu().and_then(|g| g.link()).map_or(0, |p| p as u32))
 }
 
+/// The user's pointer at (`x`, `y`) in the screen's pixels, with these buttons: the tablet.
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_pointer(_x: i32, _y: i32, _buttons: u32) {}
+pub extern "C" fn tm_pointer(x: i32, y: i32, buttons: u32) {
+    vm().smp.with_machine(|m| m.pointer(x, y, buttons));
+}
 
+/// The arm64 machine has no relative mouse: the tablet takes the pointer (the page sends no motion while it is used).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_mouse(_dx: i32, _dy: i32, _buttons: u32) {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_wheel(_steps: i32) {}
+pub extern "C" fn tm_wheel(steps: i32) {
+    vm().smp.with_machine(|m| m.wheel(steps));
+}
 
-/// A key from the user: the arm64 machine has no keyboard yet; the key is taken and dropped.
+/// A key from the user (scan code set 1 bytes, the first in the lowest byte): the virtio keyboard. Always taken (a
+/// key the guest's driver is not there for is dropped).
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_key(_bytes: u32, _len: u32) -> u32 {
+pub extern "C" fn tm_key(bytes: u32, len: u32) -> u32 {
+    let b = bytes.to_le_bytes();
+    vm().smp.with_machine(|m| m.key(&b[..len.min(4) as usize]));
     1
 }
 

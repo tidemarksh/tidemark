@@ -4,7 +4,7 @@
 //! SPI as QEMU wires them, pin p of device d to SPI 3 + (p - 1 + d) % 4.
 
 use tm_devices::Msi;
-use tm_devices::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioNet, VirtioTablet};
+use tm_devices::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioInput, VirtioNet};
 use tm_memory::PhysMem;
 
 use crate::{irq, map};
@@ -22,7 +22,8 @@ pub enum Function {
     Net(VirtioNet),
     Console(VirtioConsole),
     Gpu(VirtioGpu),
-    Tablet(VirtioTablet),
+    /// the tablet or the keyboard
+    Input(VirtioInput),
 }
 
 impl Function {
@@ -32,7 +33,7 @@ impl Function {
             Function::Net(d) => d.cfg_read(reg),
             Function::Console(d) => d.cfg_read(reg),
             Function::Gpu(d) => d.cfg_read(reg),
-            Function::Tablet(d) => d.cfg_read(reg),
+            Function::Input(d) => d.cfg_read(reg),
         }
     }
     fn cfg_write(&mut self, reg: u32, size: u32, v: u32) {
@@ -41,7 +42,7 @@ impl Function {
             Function::Net(d) => d.cfg_write(reg, size, v),
             Function::Console(d) => d.cfg_write(reg, size, v),
             Function::Gpu(d) => d.cfg_write(reg, size, v),
-            Function::Tablet(d) => d.cfg_write(reg, size, v),
+            Function::Input(d) => d.cfg_write(reg, size, v),
         }
     }
     fn mmio_read(&mut self, pa: u64, size: u32) -> Option<u64> {
@@ -50,7 +51,7 @@ impl Function {
             Function::Net(d) => d.mmio_read(pa, size),
             Function::Console(d) => d.mmio_read(pa, size),
             Function::Gpu(d) => d.mmio_read(pa, size),
-            Function::Tablet(d) => d.mmio_read(pa, size),
+            Function::Input(d) => d.mmio_read(pa, size),
         }
     }
     fn mmio_write(&mut self, pa: u64, size: u32, v: u64, mem: &PhysMem) -> bool {
@@ -60,7 +61,7 @@ impl Function {
             Function::Net(d) => d.mmio_write(pa, size, v, mem, m),
             Function::Console(d) => d.mmio_write(pa, size, v, mem, m),
             Function::Gpu(d) => d.mmio_write(pa, size, v, mem, m),
-            Function::Tablet(d) => d.mmio_write(pa, size, v, mem, m),
+            Function::Input(d) => d.mmio_write(pa, size, v, mem, m),
         }
     }
     pub fn intx(&self) -> bool {
@@ -69,7 +70,7 @@ impl Function {
             Function::Net(d) => d.intx(),
             Function::Console(d) => d.intx(),
             Function::Gpu(d) => d.intx(),
-            Function::Tablet(d) => d.intx(),
+            Function::Input(d) => d.intx(),
         }
     }
 }

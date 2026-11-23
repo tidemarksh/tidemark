@@ -8,7 +8,7 @@ mod virgl;
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("wasm") => wasm(),
-        Some("firmware") => firmware(),
+        Some("firmware") => firmware(std::env::args().nth(2).as_deref()),
         Some("virgl") => virgl::virgl(),
         None | Some("help" | "-h" | "--help") => {
             print_usage();
@@ -28,8 +28,9 @@ fn print_usage() {
          commands:\n  \
          wasm       build the VM's wasm modules (crates/wasm) into packages/webui/public/tidemark.wasm (x86-64)\n             \
                     and tidemark-arm64.wasm\n  \
-         firmware   build the UEFI firmware (EDK2's OVMF, with the tools of firmware/x86_64) into\n             \
-         packages/webui/public/firmware/\n  \
+         firmware   build the UEFI firmware (EDK2's OVMF and ArmVirtQemu, with the tools of firmware/x86_64 and\n             \
+         firmware/arm64) into packages/webui/public/firmware/ and firmware/arm64/; `firmware x86_64` or\n             \
+         `firmware arm64` builds one\n  \
          virgl      build the guest's OpenGL renderer (virglrenderer, with Emscripten; both fetched) into\n             \
          packages/webui/public/virgl/"
     );
@@ -146,6 +147,13 @@ const EDK2_DEFINES: [&str; 4] = [
     "NETWORK_HTTP_BOOT_ENABLE=FALSE",
 ];
 
+/// The settings of the arm64 firmware: as the x86-64 one's where ArmVirtQemu has them (it has no SMM).
+const EDK2_DEFINES_ARM64: [&str; 3] = [
+    "SECURE_BOOT_ENABLE=FALSE",
+    "TPM2_ENABLE=TRUE",
+    "NETWORK_HTTP_BOOT_ENABLE=FALSE",
+];
+
 pub(crate) fn run(what: &str, cmd: &mut Command) -> bool {
     match cmd.status() {
         Ok(s) if s.success() => true,
@@ -161,7 +169,56 @@ pub(crate) fn run(what: &str, cmd: &mut Command) -> bool {
 }
 
 /// EDK2's OVMF for the x86-64 machine: the code and the empty variable store, and the notices of what is in them.
-fn firmware() -> ExitCode {
+/// What a firmware is built from and into.
+struct FirmwareTarget {
+    /// the instruction set's name here (`firmware/<name>`, the argument of `cargo xtask firmware`)
+    name: &'static str,
+    /// EDK2's: the architecture, the platform, its build directory
+    arch: &'static str,
+    platform: &'static str,
+    build: &'static str,
+    defines: &'static [&'static str],
+    /// the built files (in the build's FV/) and where they go, below packages/webui/public/
+    files: &'static [&'static str],
+    out: &'static str,
+    what: &'static str,
+}
+
+const FIRMWARE_TARGETS: [FirmwareTarget; 2] = [
+    FirmwareTarget {
+        name: "x86_64",
+        arch: "X64",
+        platform: "OvmfPkg/OvmfPkgX64.dsc",
+        build: "OvmfX64",
+        defines: &EDK2_DEFINES,
+        files: &["OVMF_CODE.fd", "OVMF_VARS.fd"],
+        out: "firmware",
+        what: "The UEFI firmware of the x86-64 machine: EDK2's OvmfPkgX64",
+    },
+    FirmwareTarget {
+        name: "arm64",
+        arch: "AARCH64",
+        platform: "ArmVirtPkg/ArmVirtQemu.dsc",
+        build: "ArmVirtQemu-AArch64",
+        defines: &EDK2_DEFINES_ARM64,
+        files: &["QEMU_EFI.fd", "QEMU_VARS.fd"],
+        out: "firmware/arm64",
+        what: "The UEFI firmware of the arm64 machine: EDK2's ArmVirtQemu (AARCH64)",
+    },
+];
+
+fn firmware(only: Option<&str>) -> ExitCode {
+    let targets: Vec<&FirmwareTarget> = FIRMWARE_TARGETS
+        .iter()
+        .filter(|t| only.is_none_or(|o| o == t.name))
+        .collect();
+    if targets.is_empty() {
+        eprintln!(
+            "no firmware is called {}: x86_64 or arm64",
+            only.unwrap_or("")
+        );
+        return ExitCode::FAILURE;
+    }
     let root = root();
     let src = root
         .join("target/firmware")
@@ -215,56 +272,60 @@ fn firmware() -> ExitCode {
         eprintln!("{} is at {head}, not {EDK2_COMMIT}", src.display());
         return ExitCode::FAILURE;
     }
-    let jobs = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
-    let defines: String = EDK2_DEFINES.iter().map(|d| format!(" -D {d}")).collect();
-    let script = format!(
-        "set -eo pipefail\n\
-         export WORKSPACE=\"$PWD\"\n\
-         make -C BaseTools -j{jobs} >/dev/null\n\
-         . ./edksetup.sh BaseTools >/dev/null\n\
-         build -q -a X64 -t GCC -b RELEASE -p OvmfPkg/OvmfPkgX64.dsc -n {jobs}{defines}\n"
-    );
-    let built = run(
-        "building OVMF",
-        Command::new("nix")
-            .current_dir(&src)
-            .arg("develop")
-            .arg(format!("path:{}", root.join("firmware/x86_64").display()))
-            .args(["--command", "bash", "-c", &script]),
-    );
-    if !built {
-        return ExitCode::FAILURE;
-    }
-    let build = src.join("Build/OvmfX64/RELEASE_GCC");
-    let out = root.join("packages/webui/public/firmware");
-    // (the files are replaced in place, and only the stale ones removed: a development server that serves the
-    // directory keeps seeing it)
-    std::fs::create_dir_all(out.join("LICENSES")).expect("create the firmware's directory");
-    for f in ["OVMF_CODE.fd", "OVMF_VARS.fd"] {
-        std::fs::copy(build.join("FV").join(f), out.join(f)).expect("copy the firmware");
-    }
-    match notices(&src, &build, &out) {
-        Ok(()) => {
-            eprintln!(
-                "{}: OVMF_CODE.fd, OVMF_VARS.fd, NOTICE.txt, LICENSES/",
-                out.display()
-            );
-            ExitCode::SUCCESS
+    for t in targets {
+        let jobs = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
+        let defines: String = t.defines.iter().map(|d| format!(" -D {d}")).collect();
+        let script = format!(
+            "set -eo pipefail\n\
+             export WORKSPACE=\"$PWD\"\n\
+             make -C BaseTools -j{jobs} >/dev/null\n\
+             . ./edksetup.sh BaseTools >/dev/null\n\
+             build -q -a {} -t GCC -b RELEASE -p {} -n {jobs}{defines}\n",
+            t.arch, t.platform
+        );
+        let built = run(
+            &format!("building {}", t.platform),
+            Command::new("nix")
+                .current_dir(&src)
+                .arg("develop")
+                .arg(format!(
+                    "path:{}",
+                    root.join("firmware").join(t.name).display()
+                ))
+                .args(["--command", "bash", "-c", &script]),
+        );
+        if !built {
+            return ExitCode::FAILURE;
         }
-        Err(e) => {
+        let build = src.join("Build").join(t.build).join("RELEASE_GCC");
+        let out = root.join("packages/webui/public").join(t.out);
+        // (the files are replaced in place, and only the stale ones removed: a development server that serves the
+        // directory keeps seeing it)
+        std::fs::create_dir_all(out.join("LICENSES")).expect("create the firmware's directory");
+        for f in t.files {
+            std::fs::copy(build.join("FV").join(f), out.join(f)).expect("copy the firmware");
+        }
+        if let Err(e) = notices(t, &src, &build, &out) {
             eprintln!("the notices: {e}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
         }
+        eprintln!(
+            "{}: {}, NOTICE.txt, LICENSES/",
+            out.display(),
+            t.files.join(", ")
+        );
     }
+    ExitCode::SUCCESS
 }
 
 /// NOTICE.txt and LICENSES/: EDK2's license, and those of the code from other projects (EDK2's submodules) that went
 /// into the firmware: a submodule counts when the library around it was built for the machine.
-fn notices(src: &Path, build: &Path, out: &Path) -> std::io::Result<()> {
+fn notices(t: &FirmwareTarget, src: &Path, build: &Path, out: &Path) -> std::io::Result<()> {
     let mut notice = format!(
-        "The UEFI firmware of the x86-64 machine: EDK2's OvmfPkgX64, built unmodified from {EDK2_COMMIT}\n\
+        "{}, built unmodified from {EDK2_COMMIT}\n\
          ({EDK2_WHAT}), RELEASE, GCC, with{}.\n\nEDK2: BSD-2-Clause-Patent, LICENSES/edk2-License.txt\n",
-        EDK2_DEFINES
+        t.what,
+        t.defines
             .iter()
             .map(|d| format!(" {d}"))
             .collect::<String>()
@@ -281,7 +342,7 @@ fn notices(src: &Path, build: &Path, out: &Path) -> std::io::Result<()> {
     {
         let path = path.trim();
         let library = Path::new(path).parent().unwrap_or(Path::new(path));
-        if !build.join("X64").join(library).is_dir() {
+        if !build.join(t.arch).join(library).is_dir() {
             continue;
         }
         let dir = src.join(path);
@@ -289,9 +350,13 @@ fn notices(src: &Path, build: &Path, out: &Path) -> std::io::Result<()> {
         for entry in std::fs::read_dir(&dir)? {
             let name = entry?.file_name().to_string_lossy().into_owned();
             let upper = name.to_uppercase();
+            // (or a file named after its license, as libfdt's BSD-2-Clause and GPL)
             if upper.starts_with("LICENSE")
                 || upper.starts_with("COPYING")
                 || upper.starts_with("NOTICE")
+                || upper.starts_with("BSD-")
+                || upper.starts_with("MIT")
+                || upper == "GPL"
             {
                 files.push(name);
             }

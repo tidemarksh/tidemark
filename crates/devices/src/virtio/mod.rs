@@ -15,7 +15,7 @@ pub mod net;
 pub use blk::{Done, Request, VirtioBlk, execute};
 pub use console::VirtioConsole;
 pub use gpu::VirtioGpu;
-pub use input::VirtioTablet;
+pub use input::{InputKind, VirtioInput, VirtioTablet};
 pub use net::VirtioNet;
 
 use crate::Msi;

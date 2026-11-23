@@ -4,11 +4,13 @@
 //!
 //! ```sh
 //! cargo run --release -p tm-run-arm64 -- <Image> [initrd] [-- bootargs...]
+//! TM_FIRMWARE=QEMU_EFI.fd TM_VARS=QEMU_VARS.fd cargo run --release -p tm-run-arm64
 //! ```
 //!
 //! `TM_RAM_MIB` sets the RAM (default 1024), `TM_CPUS` the processors (default 1), `TM_DISK` a raw disk image
-//! (a virtio disk, in memory; written back when `TM_DISK_WRITE` is set), `TM_SECONDS` stops the run after that
-//! many seconds, `TM_DUMP_DTB` writes the device tree to a file.
+//! (a virtio disk; the file is written), `TM_SEED` a directory whose files make a cloud-init seed disk (read only),
+//! `TM_FIRMWARE` and `TM_VARS` the UEFI firmware and its variable store (the store is not written back),
+//! `TM_SECONDS` stops the run after that many seconds, `TM_DUMP_DTB` writes the device tree to a file.
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,6 +24,37 @@ use tm_engine_arm64::InterpEngine;
 use tm_platform_arm64_virt::Virt;
 use tm_platform_arm64_virt::pci::Function;
 use tm_vmm::arm64::Smp;
+
+/// A disk image in a file, read and written in place.
+struct FileDisk(std::fs::File);
+
+impl Disk for FileDisk {
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        self.0.read_exact_at(buf, offset)
+    }
+    fn write(&mut self, offset: u64, data: &[u8]) -> std::io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        self.0.write_all_at(data, offset)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.sync_data()
+    }
+    fn write_zeroes(&mut self, offset: u64, len: u64, _unmap: bool) -> std::io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        let zeros = vec![0u8; 1 << 20];
+        let mut at = 0;
+        while at < len {
+            let n = (len - at).min(zeros.len() as u64) as usize;
+            self.0.write_all_at(&zeros[..n], offset + at)?;
+            at += n as u64;
+        }
+        Ok(())
+    }
+    fn discard(&mut self, _offset: u64, _len: u64) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// A disk image held in memory.
 struct MemDisk(Vec<u8>);
@@ -63,11 +96,20 @@ fn main() {
     } else {
         "console=ttyAMA0 earlycon=pl011,0x9000000".to_string()
     };
-    let Some(kernel_path) = files.first() else {
-        eprintln!("usage: tm-run-arm64 <Image> [initrd] [-- bootargs...]");
+    let firmware =
+        std::env::var_os("TM_FIRMWARE").map(|p| std::fs::read(p).expect("reading the firmware"));
+    let vars =
+        std::env::var_os("TM_VARS").map(|p| std::fs::read(p).expect("reading the variable store"));
+    if firmware.is_none() && files.is_empty() {
+        eprintln!(
+            "usage: tm-run-arm64 <Image> [initrd] [-- bootargs...], or TM_FIRMWARE=... TM_VARS=... tm-run-arm64"
+        );
         std::process::exit(2);
-    };
-    let kernel = std::fs::read(kernel_path).expect("reading the kernel");
+    }
+    let kernel = files
+        .first()
+        .map(|p| std::fs::read(p).expect("reading the kernel"))
+        .unwrap_or_default();
     let initrd = files
         .get(1)
         .map(|p| std::fs::read(p).expect("reading the initrd"));
@@ -75,8 +117,9 @@ fn main() {
     let cpus: usize = env("TM_CPUS").unwrap_or(1);
     let seconds: Option<u64> = env("TM_SECONDS");
 
-    let engine = InterpEngine;
-    let mem = engine.new_ram(ram, Virt::ram_regions(ram));
+    let engine = InterpEngine::default();
+    let code_len = firmware.as_ref().map_or(0, |f| f.len() as u64);
+    let mem = engine.new_ram(ram + code_len, Virt::regions(ram, code_len));
     let start = Instant::now();
     let clock: Arc<dyn Fn() -> u64 + Send + Sync> =
         Arc::new(move || start.elapsed().as_nanos() as u64);
@@ -85,23 +128,64 @@ fn main() {
         .unwrap()
         .as_secs();
     let mut virt = Virt::new(mem.clone(), ram, cpus, clock, epoch);
-    let disk_path = std::env::var_os("TM_DISK");
-    let mut disk = disk_path
-        .as_ref()
-        .map(|p| MemDisk(std::fs::read(p).expect("reading the disk image")));
     let signal = Arc::new(Signal::default());
-    if let Some(d) = &disk {
+    let mut disks: Vec<Box<dyn Disk>> = Vec::new();
+    if let Some(p) = std::env::var_os("TM_DISK") {
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(p)
+            .expect("opening the disk image");
+        let bytes = f.metadata().unwrap().len();
         let bar = virt.pci.next_bar();
         virt.pci.add(Function::Blk(VirtioBlk::new(
-            d.0.len() as u64,
+            bytes,
             signal.clone(),
             bar,
             false,
         )));
+        disks.push(Box::new(FileDisk(f)));
     }
-    let st = virt
-        .boot_linux(&kernel, initrd.as_deref(), &bootargs)
-        .expect("booting");
+    if let Some(dir) = std::env::var_os("TM_SEED") {
+        let mut seed: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+            .expect("reading the seed's directory")
+            .flatten()
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        seed.sort();
+        let list: Vec<(&str, &[u8])> = seed
+            .iter()
+            .map(|(n, d)| (n.as_str(), d.as_slice()))
+            .collect();
+        let volume = tm_devices::fat::volume("cidata", &list).expect("making the seed's volume");
+        let bar = virt.pci.next_bar();
+        virt.pci.add(Function::Blk(VirtioBlk::new(
+            volume.len() as u64,
+            signal.clone(),
+            bar,
+            true,
+        )));
+        disks.push(Box::new(MemDisk(volume)));
+    }
+    let st = match &firmware {
+        Some(code) => {
+            mem.write(tm_platform_arm64_virt::map::FLASH0, code)
+                .expect("the firmware fits");
+            virt.boot_firmware(
+                vars.clone()
+                    .expect("TM_VARS: the firmware's variable store"),
+            )
+            .expect("starting the firmware")
+        }
+        None => virt
+            .boot_linux(&kernel, initrd.as_deref(), &bootargs)
+            .expect("booting"),
+    };
     if let Some(p) = std::env::var_os("TM_DUMP_DTB") {
         std::fs::write(p, virt.device_tree(&bootargs, None)).expect("writing the device tree");
     }
@@ -137,19 +221,18 @@ fn main() {
                 steps.fetch_add(n, Ordering::SeqCst);
             });
         }
-        // the disk
-        if let Some(d) = disk.as_mut() {
+        // the disks
+        if !disks.is_empty() {
             let (smp, mem, signal) = (&smp, mem.clone(), signal.clone());
+            let disks = &mut disks;
             s.spawn(move || {
-                let r = tm_vmm::disk::serve(
-                    &**smp,
-                    &mem,
-                    vec![d as &mut dyn Disk],
-                    Vec::new(),
-                    None,
-                    &signal,
-                    |e| eprintln!("[disk: {e}]"),
-                );
+                let list: Vec<&mut dyn Disk> = disks
+                    .iter_mut()
+                    .map(|d| &mut **d as &mut dyn Disk)
+                    .collect();
+                let r = tm_vmm::disk::serve(&**smp, &mem, list, Vec::new(), None, &signal, |e| {
+                    eprintln!("[disk: {e}]")
+                });
                 if let Err(e) = r {
                     eprintln!("[disk: {e}]");
                 }
@@ -183,9 +266,4 @@ fn main() {
         "[{n} instructions in {secs:.1} s: {:.1} million a second]",
         n as f64 / secs / 1e6
     );
-    if let (Some(d), Some(p)) = (&disk, &disk_path)
-        && std::env::var_os("TM_DISK_WRITE").is_some()
-    {
-        std::fs::write(p, &d.0).expect("writing the disk image back");
-    }
 }
