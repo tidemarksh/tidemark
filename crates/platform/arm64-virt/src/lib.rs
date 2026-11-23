@@ -1,0 +1,565 @@
+//! The arm64 machine: QEMU's `virt` board (`docs/system/arm/virt.rst` in QEMU; the same physical address map), as
+//! Linux and EDK2's ArmVirtQemu know it: GICv3, the generic timer, a PL011 serial port, a PL031 real-time clock,
+//! PSCI over HVC, all described by a device tree (no ACPI).
+
+pub mod fdt;
+pub mod gic;
+pub mod uart;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use tm_isa_arm64::arch::{ArchState, daif};
+use tm_isa_arm64::platform::{CallOutcome, SysReg};
+use tm_memory::{PhysMem, Region};
+
+use crate::gic::Gic;
+use crate::uart::{Pl011, Pl031};
+
+/// The physical address map (QEMU's virt with `highmem`).
+pub mod map {
+    pub const GICD: u64 = 0x0800_0000;
+    pub const GICR: u64 = 0x080a_0000;
+    /// each processor's redistributor: the RD frame and the SGI frame
+    pub const GICR_STRIDE: u64 = 0x2_0000;
+    pub const UART: u64 = 0x0900_0000;
+    pub const RTC: u64 = 0x0901_0000;
+    pub const FW_CFG: u64 = 0x0902_0000;
+    pub const PCIE_MMIO: u64 = 0x1000_0000;
+    pub const PCIE_MMIO_SIZE: u64 = 0x2eff_0000;
+    pub const PCIE_PIO: u64 = 0x3eff_0000;
+    pub const RAM: u64 = 0x4000_0000;
+    pub const PCIE_ECAM: u64 = 0x40_1000_0000;
+    pub const PCIE_ECAM_SIZE: u64 = 0x1000_0000;
+    pub const PCIE_MMIO_HIGH: u64 = 0x80_0000_0000;
+    pub const PCIE_MMIO_HIGH_SIZE: u64 = 0x80_0000_0000;
+}
+
+/// The interrupt IDs: SPI n is ID 32 + n.
+pub mod irq {
+    pub const UART: u32 = 1;
+    pub const RTC: u32 = 2;
+    /// the PCIe host's INTA..INTD
+    pub const PCIE: u32 = 3;
+    /// the generic timer's private interrupts: virtual, physical (non-secure EL1)
+    pub const TIMER_VIRT: u32 = 27;
+    pub const TIMER_PHYS: u32 = 30;
+}
+
+/// The generic timer's counter frequency (QEMU's).
+pub const CNTFRQ: u64 = 62_500_000;
+
+/// One processor's generic timer: the physical and virtual timers (CNTVOFF is zero: both count the same).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Timer {
+    pub v_ctl: u64,
+    pub v_cval: u64,
+    pub p_ctl: u64,
+    pub p_cval: u64,
+}
+
+impl Timer {
+    fn fires(ctl: u64, cval: u64, count: u64) -> bool {
+        ctl & 1 != 0 && ctl & 2 == 0 && count >= cval
+    }
+}
+
+/// A power state change the machine asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerRequest {
+    Off,
+    Reset,
+}
+
+/// A processor's power state, as PSCI sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CpuPower {
+    On,
+    Off,
+    /// CPU_ON was called: it starts at `entry` with X0 = `context`
+    Starting {
+        entry: u64,
+        context: u64,
+    },
+}
+
+pub struct Virt {
+    pub mem: PhysMem,
+    pub ram: u64,
+    pub gic: Gic,
+    pub timers: Vec<Timer>,
+    pub uart: Pl011,
+    pub rtc: Pl031,
+    /// the machine's clock (nanoseconds) and its reading at the start
+    pub clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+    pub boot_ns: u64,
+    pub power: Option<PowerRequest>,
+    pub cpus: Vec<CpuPower>,
+    pub mpidr: Vec<u64>,
+    /// processors an interrupt or a start request was raised for (bit per processor), for whoever runs them
+    pub woken: u64,
+    /// per processor: its IRQ line as last computed, and until when that holds without a change (the next timer
+    /// deadline, in counter ticks); `dirty`: something changed since
+    lines: Vec<(bool, u64)>,
+    dirty: bool,
+}
+
+/// MPIDR_EL1 of processor `k`: Aff0 = k, the RES1 bit 31.
+pub fn mpidr(k: usize) -> u64 {
+    (1 << 31) | k as u64
+}
+
+impl Virt {
+    /// A machine with `ram` bytes of RAM in `mem` (at [`map::RAM`]) and `cpus` processors; `epoch_secs`: the
+    /// host's wall clock at the start (the RTC's).
+    pub fn new(
+        mem: PhysMem,
+        ram: u64,
+        cpus: usize,
+        clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+        epoch_secs: u64,
+    ) -> Virt {
+        let mpidrs: Vec<u64> = (0..cpus).map(mpidr).collect();
+        let boot_ns = clock();
+        Virt {
+            mem,
+            ram,
+            gic: Gic::new(&mpidrs),
+            timers: vec![Timer::default(); cpus],
+            uart: Pl011::default(),
+            rtc: Pl031::new(epoch_secs),
+            clock,
+            boot_ns,
+            power: None,
+            cpus: (0..cpus)
+                .map(|k| if k == 0 { CpuPower::On } else { CpuPower::Off })
+                .collect(),
+            lines: vec![(false, 0); mpidrs.len()],
+            mpidr: mpidrs,
+            woken: 0,
+            dirty: true,
+        }
+    }
+
+    /// The guest-physical regions of RAM (for the engine's `new_ram`).
+    pub fn ram_regions(ram: u64) -> Vec<Region> {
+        vec![Region {
+            guest: map::RAM,
+            len: ram,
+            offset: 0,
+        }]
+    }
+
+    pub fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
+    /// The counter (CNTPCT, CNTVCT).
+    pub fn count(&self) -> u64 {
+        let ns = self.now().saturating_sub(self.boot_ns);
+        (ns as u128 * CNTFRQ as u128 / 1_000_000_000) as u64
+    }
+
+    /// The timers' lines of processor `k` as they stand now.
+    fn update_timer(&mut self, k: usize) {
+        let c = self.count();
+        let t = self.timers[k];
+        self.gic
+            .set_ppi(k, irq::TIMER_VIRT, Timer::fires(t.v_ctl, t.v_cval, c));
+        self.gic
+            .set_ppi(k, irq::TIMER_PHYS, Timer::fires(t.p_ctl, t.p_cval, c));
+    }
+
+    /// The devices' lines as they stand now.
+    fn update_devices(&mut self) {
+        let u = self.uart.irq();
+        self.gic.set_spi(irq::UART, u);
+    }
+
+    /// The cached IRQ line of processor `k`, whether it is dirty, the counter, and the line computed afresh (for
+    /// debugging).
+    pub fn describe_line(&mut self, k: usize) -> String {
+        let cached = self.lines[k];
+        let dirty = self.dirty;
+        let c = self.count();
+        self.update_timer(k);
+        self.update_devices();
+        format!(
+            "cached {cached:?}, dirty {dirty}, count {c}, fresh {}, timer {:?}",
+            self.gic.signal(k, true),
+            self.timers[k]
+        )
+    }
+
+    /// Something that may change an interrupt line happened (a device's state, a GIC or timer register).
+    pub fn changed(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Processor `k`'s IRQ line: computed again when something changed or its timer may have come due.
+    pub fn irq_pending(&mut self, k: usize) -> bool {
+        let c = self.count();
+        let (line, valid_until) = self.lines[k];
+        if !self.dirty && c < valid_until {
+            return line;
+        }
+        self.update_timer(k);
+        self.update_devices();
+        let line = self.gic.signal(k, true);
+        let t = self.timers[k];
+        let next = [(t.v_ctl, t.v_cval), (t.p_ctl, t.p_cval)]
+            .into_iter()
+            .filter(|(ctl, cval)| ctl & 3 == 1 && *cval > c)
+            .map(|(_, cval)| cval)
+            .min()
+            .unwrap_or(u64::MAX);
+        self.lines[k] = (line, next);
+        if self.mpidr.len() == 1 {
+            self.dirty = false;
+        }
+        line
+    }
+
+    pub fn fiq_pending(&mut self, k: usize) -> bool {
+        self.gic.signal(k, false)
+    }
+
+    /// When processor `k`'s next timer fires (nanoseconds of the machine's clock), if one is armed.
+    pub fn next_timer_ns(&self, k: usize) -> Option<u64> {
+        let t = self.timers[k];
+        let at = |ctl: u64, cval: u64| (ctl & 3 == 1).then_some(cval);
+        let cval = [at(t.v_ctl, t.v_cval), at(t.p_ctl, t.p_cval)]
+            .into_iter()
+            .flatten()
+            .min()?;
+        let ns = (cval as u128 * 1_000_000_000 / CNTFRQ as u128).min(u64::MAX as u128) as u64;
+        Some(self.boot_ns.saturating_add(ns))
+    }
+
+    pub fn mmio_read(&mut self, k: usize, pa: u64, size: u32) -> u64 {
+        let last = self.mpidr.len() - 1;
+        // (a read may change a device's state: the PL011's receive register)
+        self.dirty = true;
+        match pa {
+            _ if (map::GICD..map::GICD + 0x1_0000).contains(&pa) => {
+                self.gic.dist_read(pa - map::GICD, size)
+            }
+            _ if (map::GICR..map::GICR + map::GICR_STRIDE * self.mpidr.len() as u64)
+                .contains(&pa) =>
+            {
+                let cpu = ((pa - map::GICR) / map::GICR_STRIDE) as usize;
+                self.gic
+                    .redist_read(cpu, (pa - map::GICR) % map::GICR_STRIDE, size, cpu == last)
+            }
+            _ if (map::UART..map::UART + 0x1000).contains(&pa) => self.uart.read(pa - map::UART),
+            _ if (map::RTC..map::RTC + 0x1000).contains(&pa) => {
+                let elapsed = self.now().saturating_sub(self.boot_ns) / 1_000_000_000;
+                self.rtc.read(pa - map::RTC, elapsed)
+            }
+            _ => {
+                let _ = k;
+                // nothing answers: all ones, as an open bus
+                u64::MAX >> (64 - 8 * size)
+            }
+        }
+    }
+
+    pub fn mmio_write(&mut self, k: usize, pa: u64, size: u32, v: u64) {
+        let _ = k;
+        self.dirty = true;
+        match pa {
+            _ if (map::GICD..map::GICD + 0x1_0000).contains(&pa) => {
+                self.gic.dist_write(pa - map::GICD, size, v);
+                self.woken = u64::MAX >> (64 - self.mpidr.len());
+            }
+            _ if (map::GICR..map::GICR + map::GICR_STRIDE * self.mpidr.len() as u64)
+                .contains(&pa) =>
+            {
+                let cpu = ((pa - map::GICR) / map::GICR_STRIDE) as usize;
+                self.gic
+                    .redist_write(cpu, (pa - map::GICR) % map::GICR_STRIDE, size, v);
+                self.woken |= 1 << cpu;
+            }
+            _ if (map::UART..map::UART + 0x1000).contains(&pa) => {
+                self.uart.write(pa - map::UART, v);
+                self.woken |= 1;
+            }
+            _ if (map::RTC..map::RTC + 0x1000).contains(&pa) => {
+                let elapsed = self.now().saturating_sub(self.boot_ns) / 1_000_000_000;
+                self.rtc.write(pa - map::RTC, v, elapsed);
+            }
+            _ => {}
+        }
+    }
+
+    /// A system register the machine provides, for processor `k`: the timer's and the GIC CPU interface's.
+    pub fn sysreg_read(&mut self, k: usize, reg: SysReg) -> Option<u64> {
+        if reg.op0() == 3 && reg.op1() == 3 && reg.crn() == 14 {
+            let c = self.count();
+            let t = &self.timers[k];
+            let status = |ctl: u64, cval: u64| ctl & 3 | if c >= cval { 4 } else { 0 };
+            return Some(match (reg.crm(), reg.op2()) {
+                (0, 0) => CNTFRQ,
+                (0, 1) | (0, 2) => c,
+                (2, 0) => t.p_cval.wrapping_sub(c) as u32 as i32 as i64 as u64 & 0xffff_ffff,
+                (2, 1) => status(t.p_ctl, t.p_cval),
+                (2, 2) => t.p_cval,
+                (3, 0) => t.v_cval.wrapping_sub(c) as u32 as u64,
+                (3, 1) => status(t.v_ctl, t.v_cval),
+                (3, 2) => t.v_cval,
+                _ => return None,
+            });
+        }
+        self.update_timer(k);
+        self.update_devices();
+        // (acknowledging an interrupt changes the lines)
+        self.dirty = true;
+        self.gic.sysreg_read(k, reg)
+    }
+
+    pub fn sysreg_write(&mut self, k: usize, reg: SysReg, v: u64) -> Option<()> {
+        self.dirty = true;
+        if reg.op0() == 3 && reg.op1() == 3 && reg.crn() == 14 {
+            let c = self.count();
+            let t = &mut self.timers[k];
+            match (reg.crm(), reg.op2()) {
+                (2, 0) => t.p_cval = c.wrapping_add(v as u32 as i32 as i64 as u64),
+                (2, 1) => t.p_ctl = v & 3,
+                (2, 2) => t.p_cval = v,
+                (3, 0) => t.v_cval = c.wrapping_add(v as u32 as i32 as i64 as u64),
+                (3, 1) => t.v_ctl = v & 3,
+                (3, 2) => t.v_cval = v,
+                _ => return None,
+            }
+            self.woken |= 1 << k;
+            return Some(());
+        }
+        let r = self.gic.sysreg_write(k, reg, v);
+        // (an SGI may be for others)
+        self.woken = u64::MAX >> (64 - self.mpidr.len());
+        r
+    }
+
+    /// PSCI (DEN 0022) over HVC, for processor `k`.
+    pub fn psci(&mut self, k: usize, x: &mut [u64; 31]) -> CallOutcome {
+        const NOT_SUPPORTED: u64 = -1i64 as u64;
+        const INVALID: u64 = -2i64 as u64;
+        const ALREADY_ON: u64 = -4i64 as u64;
+        let fid = x[0] as u32;
+        let r = match fid {
+            0x8400_0000 => 0x0001_0000,
+            0x8400_0001 | 0xc400_0001 => 0,
+            0x8400_0002 => {
+                self.cpus[k] = CpuPower::Off;
+                return CallOutcome::Off;
+            }
+            0x8400_0003 | 0xc400_0003 => {
+                let target = self
+                    .mpidr
+                    .iter()
+                    .position(|m| m & 0xff_00ff_ffff == x[1] & 0xff_00ff_ffff);
+                match target {
+                    None => INVALID,
+                    Some(t) if self.cpus[t] != CpuPower::Off => ALREADY_ON,
+                    Some(t) => {
+                        self.cpus[t] = CpuPower::Starting {
+                            entry: x[2],
+                            context: x[3],
+                        };
+                        self.woken |= 1 << t;
+                        0
+                    }
+                }
+            }
+            0x8400_0004 | 0xc400_0004 => {
+                match self
+                    .mpidr
+                    .iter()
+                    .position(|m| m & 0xff_00ff_ffff == x[1] & 0xff_00ff_ffff)
+                {
+                    None => INVALID,
+                    Some(t) => match self.cpus[t] {
+                        CpuPower::On => 0,
+                        CpuPower::Off => 1,
+                        CpuPower::Starting { .. } => 2,
+                    },
+                }
+            }
+            // MIGRATE_INFO_TYPE: no trusted OS
+            0x8400_0006 => 2,
+            0x8400_0008 => {
+                self.power = Some(PowerRequest::Off);
+                0
+            }
+            0x8400_0009 => {
+                self.power = Some(PowerRequest::Reset);
+                0
+            }
+            0x8400_000a => match x[1] as u32 {
+                0x8400_0000 | 0x8400_0001 | 0xc400_0001 | 0x8400_0002 | 0x8400_0003
+                | 0xc400_0003 | 0x8400_0004 | 0xc400_0004 | 0x8400_0006 | 0x8400_0008
+                | 0x8400_0009 | 0x8400_000a => 0,
+                _ => NOT_SUPPORTED,
+            },
+            _ => NOT_SUPPORTED,
+        };
+        x[0] = r;
+        CallOutcome::Done
+    }
+
+    /// The state a processor starts in after PSCI's CPU_ON: EL1, MMU off, interrupts masked, at `entry` with X0 =
+    /// `context`.
+    pub fn start_state(&self, k: usize, entry: u64, context: u64) -> ArchState {
+        let mut st = ArchState::default();
+        st.sys.mpidr_el1 = self.mpidr[k];
+        st.pc = entry;
+        st.x[0] = context;
+        st.pstate.daif = daif::D | daif::A | daif::I | daif::F;
+        st
+    }
+
+    /// The device tree of this machine.
+    pub fn device_tree(&self, bootargs: &str, initrd: Option<(u64, u64)>) -> Vec<u8> {
+        let mut f = fdt::Fdt::new();
+        f.begin("");
+        f.strings("compatible", &["linux,dummy-virt"]);
+        f.u32s("#address-cells", &[2]);
+        f.u32s("#size-cells", &[2]);
+        f.u32s("interrupt-parent", &[1]);
+        f.string("model", "tidemark arm64 virt");
+
+        f.begin("chosen");
+        f.string("bootargs", bootargs);
+        f.string("stdout-path", "/pl011@9000000");
+        if let Some((start, end)) = initrd {
+            f.u64("linux,initrd-start", start);
+            f.u64("linux,initrd-end", end);
+        }
+        f.end();
+
+        f.begin(&format!("memory@{:x}", map::RAM));
+        f.string("device_type", "memory");
+        f.u32s(
+            "reg",
+            &[0, map::RAM as u32, (self.ram >> 32) as u32, self.ram as u32],
+        );
+        f.end();
+
+        f.begin("cpus");
+        f.u32s("#address-cells", &[1]);
+        f.u32s("#size-cells", &[0]);
+        for (k, m) in self.mpidr.iter().enumerate() {
+            f.begin(&format!("cpu@{k}"));
+            f.string("device_type", "cpu");
+            f.strings("compatible", &["arm,arm-v8"]);
+            f.u32s("reg", &[(*m & 0xff_ffff) as u32]);
+            f.string("enable-method", "psci");
+            f.end();
+        }
+        f.end();
+
+        f.begin("psci");
+        f.strings("compatible", &["arm,psci-1.0", "arm,psci-0.2", "arm,psci"]);
+        f.string("method", "hvc");
+        f.u32s("cpu_suspend", &[0xc400_0001]);
+        f.u32s("cpu_off", &[0x8400_0002]);
+        f.u32s("cpu_on", &[0xc400_0003]);
+        f.end();
+
+        f.begin("timer");
+        f.strings("compatible", &["arm,armv8-timer", "arm,armv7-timer"]);
+        // the secure physical, non-secure physical, virtual and hypervisor timers (PPI, level-high)
+        f.u32s("interrupts", &[1, 13, 4, 1, 14, 4, 1, 11, 4, 1, 10, 4]);
+        f.empty("always-on");
+        f.end();
+
+        f.begin(&format!("intc@{:x}", map::GICD));
+        f.u32s("phandle", &[1]);
+        f.strings("compatible", &["arm,gic-v3"]);
+        f.u32s("#interrupt-cells", &[3]);
+        f.empty("interrupt-controller");
+        f.u32s("#redistributor-regions", &[1]);
+        let rsize = map::GICR_STRIDE * self.mpidr.len() as u64;
+        f.u32s(
+            "reg",
+            &[
+                0,
+                map::GICD as u32,
+                0,
+                0x1_0000,
+                0,
+                map::GICR as u32,
+                0,
+                rsize as u32,
+            ],
+        );
+        f.end();
+
+        f.begin("apb-pclk");
+        f.u32s("phandle", &[2]);
+        f.strings("compatible", &["fixed-clock"]);
+        f.u32s("#clock-cells", &[0]);
+        f.u32s("clock-frequency", &[24_000_000]);
+        f.string("clock-output-names", "clk24mhz");
+        f.end();
+
+        f.begin(&format!("pl011@{:x}", map::UART));
+        f.strings("compatible", &["arm,pl011", "arm,primecell"]);
+        f.u32s("reg", &[0, map::UART as u32, 0, 0x1000]);
+        f.u32s("interrupts", &[0, irq::UART, 4]);
+        f.u32s("clocks", &[2, 2]);
+        f.strings("clock-names", &["uartclk", "apb_pclk"]);
+        f.end();
+
+        f.begin(&format!("pl031@{:x}", map::RTC));
+        f.strings("compatible", &["arm,pl031", "arm,primecell"]);
+        f.u32s("reg", &[0, map::RTC as u32, 0, 0x1000]);
+        f.u32s("interrupts", &[0, irq::RTC, 4]);
+        f.u32s("clocks", &[2]);
+        f.strings("clock-names", &["apb_pclk"]);
+        f.end();
+
+        f.end();
+        f.finish()
+    }
+
+    /// Linux's arm64 boot protocol (`Documentation/arch/arm64/booting.rst`): the Image `text_offset` from the start
+    /// of RAM, the initrd after it, the device tree near the end of RAM; the first processor at the Image's start
+    /// with X0 = the device tree, at EL1 with the MMU off and interrupts masked.
+    pub fn boot_linux(
+        &mut self,
+        kernel: &[u8],
+        initrd: Option<&[u8]>,
+        bootargs: &str,
+    ) -> Result<ArchState, String> {
+        if kernel.len() < 64 || &kernel[56..60] != b"ARM\x64" {
+            return Err("not an arm64 Linux Image".into());
+        }
+        let text_offset = u64::from_le_bytes(kernel[8..16].try_into().unwrap());
+        let image_size =
+            u64::from_le_bytes(kernel[16..24].try_into().unwrap()).max(kernel.len() as u64);
+        let load = map::RAM + text_offset;
+        let end_of = |a: u64, len: u64| (a + len).next_multiple_of(2 << 20);
+        let initrd_at = end_of(load, image_size);
+        let dtb_at = map::RAM + self.ram - (2 << 20);
+        let initrd_range = initrd.map(|i| (initrd_at, initrd_at + i.len() as u64));
+        if initrd_range.is_some_and(|(_, e)| e > dtb_at) || end_of(load, image_size) > dtb_at {
+            return Err("the kernel and the initrd do not fit in RAM".into());
+        }
+        let dtb = self.device_tree(bootargs, initrd_range);
+        let put = |mem: &PhysMem, at: u64, bytes: &[u8]| {
+            mem.write(at, bytes)
+                .map_err(|_| format!("cannot write RAM at {at:#x}"))
+        };
+        put(&self.mem, load, kernel)?;
+        if let Some(i) = initrd {
+            put(&self.mem, initrd_at, i)?;
+        }
+        put(&self.mem, dtb_at, &dtb)?;
+        let mut st = self.start_state(0, load, dtb_at);
+        st.x[0] = dtb_at;
+        Ok(st)
+    }
+}

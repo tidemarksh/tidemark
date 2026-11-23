@@ -751,6 +751,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tm-engine-arm64"
+version = "0.1.0"
+dependencies = [
+ "tm-engine-api",
+ "tm-isa-arm64",
+ "tm-memory",
+]
+
+[[package]]
 name = "tm-isa-arm64"
 version = "0.1.0"
 dependencies = [
@@ -780,6 +789,14 @@ name = "tm-netstack"
 version = "0.1.0"
 dependencies = [
  "smoltcp",
+]
+
+[[package]]
+name = "tm-platform-arm64-virt"
+version = "0.1.0"
+dependencies = [
+ "tm-isa-arm64",
+ "tm-memory",
 ]
 
 [[package]]
@@ -820,6 +837,17 @@ dependencies = [
  "tm-memory",
  "tm-platform-pc",
  "tm-vmm",
+]
+
+[[package]]
+name = "tm-run-arm64"
+version = "0.1.0"
+dependencies = [
+ "tm-engine-api",
+ "tm-engine-arm64",
+ "tm-isa-arm64",
+ "tm-memory",
+ "tm-platform-arm64-virt",
 ]
 
 [[package]]

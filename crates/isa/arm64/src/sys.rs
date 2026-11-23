@@ -9,7 +9,7 @@ use crate::arch::{Activity, ArchState, daif};
 use crate::exc::{Exception, ec};
 use crate::mem::{Memory, Priv};
 use crate::mmu;
-use crate::platform::{Call, SysReg};
+use crate::platform::{Call, CallOutcome, SysReg};
 use crate::step::SysEffect;
 
 /// What a system instruction leaves.
@@ -203,10 +203,13 @@ fn exception_generation<M: Memory + ?Sized>(st: &mut ArchState, mem: &mut M, i: 
                 return Sys::Undefined;
             }
             let kind = if ll == 0b10 { Call::Hvc } else { Call::Smc };
-            if mem.platform().call(kind, imm as u16, &mut st.x) {
-                Sys::Next
-            } else {
-                Sys::Undefined
+            match mem.platform().call(kind, imm as u16, &mut st.x) {
+                CallOutcome::Done => Sys::Next,
+                CallOutcome::Undefined => Sys::Undefined,
+                CallOutcome::Off => {
+                    st.activity = Activity::Off;
+                    Sys::Next
+                }
             }
         }
         (0b001, 0b00) => Sys::Raise {

@@ -1,0 +1,12 @@
+[package]
+name = "tm-engine-arm64"
+description = "The arm64 engine: for now the reference interpreter (tm-isa-arm64's step) behind the engine boundary; guest code translated to wasm comes next (design/arm64-ja.md, A5)."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tm-engine-api = { path = "../engine-api" }
+tm-isa-arm64 = { path = "../isa/arm64" }
+tm-memory = { path = "../memory" }

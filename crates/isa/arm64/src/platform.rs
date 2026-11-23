@@ -33,6 +33,17 @@ pub enum Call {
     Smc,
 }
 
+/// What a firmware call did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallOutcome {
+    /// answered in X0..X3: the processor goes on after the call
+    Done,
+    /// not a call the machine answers: the instruction is undefined
+    Undefined,
+    /// the processor turns itself off (PSCI CPU_OFF)
+    Off,
+}
+
 pub trait Platform {
     /// Device memory: an access of `size` bytes (1, 2, 4, 8) at a physical address that is not RAM.
     fn mmio_read(&mut self, addr: u64, size: u32) -> u64;
@@ -44,9 +55,8 @@ pub trait Platform {
     fn sysreg_write(&mut self, reg: SysReg, value: u64) -> Option<()>;
 
     /// HVC or SMC with `imm`, at EL1 (the machine has no EL2 or EL3: it is the firmware's interface, PSCI). The
-    /// call reads its arguments from X0..X3 and writes its results there. `false`: not a call the machine answers
-    /// (the instruction is then undefined).
-    fn call(&mut self, kind: Call, imm: u16, x: &mut [u64; 31]) -> bool;
+    /// call reads its arguments from X0..X3 and writes its results there.
+    fn call(&mut self, kind: Call, imm: u16, x: &mut [u64; 31]) -> CallOutcome;
 
     /// The interrupt lines of this processor (from the GIC's CPU interface), as levels.
     fn irq_pending(&mut self) -> bool;

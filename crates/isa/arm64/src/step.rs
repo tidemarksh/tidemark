@@ -49,13 +49,30 @@ pub fn branch_addr(st: &ArchState, target: u64) -> u64 {
 
 /// One instruction at PC (or the interrupt that is taken first).
 pub fn step<M: Memory + ?Sized>(st: &mut ArchState, mem: &mut M, fx: &mut Vec<SysEffect>) -> Step {
+    step_checking(st, mem, fx, true)
+}
+
+/// [`step`], looking at the interrupt lines only when `interrupts` is set: an engine may look at them less often,
+/// as long as a pending interrupt is taken within a bounded number of instructions (and at once after the masks
+/// or the machine's interrupt registers changed, [`SysEffect::InterruptWindow`], and while waiting).
+pub fn step_checking<M: Memory + ?Sized>(
+    st: &mut ArchState,
+    mem: &mut M,
+    fx: &mut Vec<SysEffect>,
+    interrupts: bool,
+) -> Step {
     match st.activity {
         Activity::Off => return Step::Off,
-        Activity::WaitForInterrupt | Activity::Running => match sys::interrupts(st, mem) {
-            sys::Interrupts::Wait => return Step::Waiting,
-            sys::Interrupts::Taken => return Step::Done,
-            sys::Interrupts::Run => {}
-        },
+        Activity::WaitForInterrupt | Activity::Running
+            if interrupts || st.activity != Activity::Running =>
+        {
+            match sys::interrupts(st, mem) {
+                sys::Interrupts::Wait => return Step::Waiting,
+                sys::Interrupts::Taken => return Step::Done,
+                sys::Interrupts::Run => {}
+            }
+        }
+        _ => {}
     }
     let pc = st.pc;
     if pc & 3 != 0 {

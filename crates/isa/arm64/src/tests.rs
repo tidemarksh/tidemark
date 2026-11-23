@@ -7,7 +7,7 @@ use crate::arch::{ArchState, daif};
 use crate::exc::{FaultKind, ec};
 use crate::mem::{FlatMem, Memory, NoPlatform};
 use crate::mmu::{Access, WalkMem, translate};
-use crate::platform::{Call, Platform, SysReg};
+use crate::platform::{Call, CallOutcome, Platform, SysReg};
 use crate::sem::decode_bit_masks;
 use crate::step::{Step, execute, step};
 
@@ -222,8 +222,8 @@ impl Platform for IrqUp {
     fn sysreg_write(&mut self, _reg: SysReg, _value: u64) -> Option<()> {
         None
     }
-    fn call(&mut self, _kind: Call, _imm: u16, _x: &mut [u64; 31]) -> bool {
-        false
+    fn call(&mut self, _kind: Call, _imm: u16, _x: &mut [u64; 31]) -> CallOutcome {
+        CallOutcome::Undefined
     }
     fn irq_pending(&mut self) -> bool {
         true
