@@ -63,8 +63,9 @@ const SOURCES: [&str; 39] = [
 const OURS: [&str; 5] = ["tm_virgl.c", "vctx.c", "epoxy.c", "heap.c", "missing.c"];
 
 /// What the GPU worker calls.
-const EXPORTS: [&str; 27] = [
+const EXPORTS: [&str; 28] = [
     "tm_virgl_init",
+    "tm_virgl_switch_stats",
     "tm_virgl_present",
     "tm_virgl_base",
     "tm_virgl_end",

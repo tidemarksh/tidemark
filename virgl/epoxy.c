@@ -39,21 +39,8 @@ static struct {
 } read_maps[READ_MAPS];
 
 static GLuint bound(GLenum target) {
-  GLenum binding;
-  switch (target) {
-  case GL_ARRAY_BUFFER: binding = GL_ARRAY_BUFFER_BINDING; break;
-  case GL_ELEMENT_ARRAY_BUFFER: binding = GL_ELEMENT_ARRAY_BUFFER_BINDING; break;
-  case GL_COPY_READ_BUFFER: binding = GL_COPY_READ_BUFFER_BINDING; break;
-  case GL_COPY_WRITE_BUFFER: binding = GL_COPY_WRITE_BUFFER_BINDING; break;
-  case GL_PIXEL_PACK_BUFFER: binding = GL_PIXEL_PACK_BUFFER_BINDING; break;
-  case GL_PIXEL_UNPACK_BUFFER: binding = GL_PIXEL_UNPACK_BUFFER_BINDING; break;
-  case GL_TRANSFORM_FEEDBACK_BUFFER: binding = GL_TRANSFORM_FEEDBACK_BUFFER_BINDING; break;
-  case GL_UNIFORM_BUFFER: binding = GL_UNIFORM_BUFFER_BINDING; break;
-  default: return 0;
-  }
-  GLint id = 0;
-  glGetIntegerv(binding, &id);
-  return (GLuint)id;
+  /* (as vctx.c recorded it: reading it back from WebGL costs a query) */
+  return tm_vctx_buffer_binding(target);
 }
 
 void *tm_map_buffer_range(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access) {

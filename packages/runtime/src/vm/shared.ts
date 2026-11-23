@@ -178,6 +178,8 @@ export interface GpuStart {
   renderer: string;
   /** virglrenderer's debug flags (`VREND_DEBUG`), and its whole log; the machine tab's `virgl-debug` parameter */
   debug: string | null;
+  /** the worker's timings in the log every two seconds; the machine tab's `virgl-stats` parameter */
+  stats: boolean;
 }
 
 /** What the renderer worker tells the page. */

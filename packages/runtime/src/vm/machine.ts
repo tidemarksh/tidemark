@@ -686,6 +686,7 @@ export class VmMachine implements Machine {
       link,
       renderer: new URL(this.files.virgl, location.href).href,
       debug: new URLSearchParams(location.search).get("virgl-debug"),
+      stats: new URLSearchParams(location.search).has("virgl-stats"),
     } satisfies GpuStart);
     this.workers.push(worker);
   }

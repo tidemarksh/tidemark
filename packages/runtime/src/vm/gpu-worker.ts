@@ -65,6 +65,7 @@ interface Renderer {
   _tm_virgl_take_fences(out: number, max: number): number;
   _tm_virgl_present(id: number, x: number, y: number, width: number, height: number): number;
   _tm_virgl_log_level(level: number): void;
+  _tm_virgl_switch_stats(out: number): void;
   _virgl_renderer_poll(): void;
   _virgl_renderer_get_cap_set(set: number, maxVersion: number, maxSize: number): void;
   _virgl_renderer_fill_caps(set: number, version: number, caps: number): void;
@@ -177,6 +178,22 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
   let scanout: { id: number; x: number; y: number; width: number; height: number } | undefined;
   let present = false;
   let fencesOut = 0;
+  // the timings (virgl-stats): sums in ms and counts over the last period
+  const stats = {
+    since: performance.now(),
+    turns: 0,
+    waitMs: 0,
+    submits: 0,
+    submitMs: 0,
+    records: 0,
+    fences: 0,
+    fenceMs: 0,
+    fenceMaxMs: 0,
+    presents: 0,
+    presentMs: 0,
+  };
+  /** when each fence out was made */
+  const fenceMade: number[] = [];
 
   const dropBacking = (id: number) => {
     const iov = backings.get(id);
@@ -237,9 +254,13 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
         else r._virgl_renderer_transfer_read_iov(w(0), w(1), w(2), w(3), w(4), wordsAt + 20, offset, 0, 0);
         break;
       }
-      case OP.SUBMIT:
+      case OP.SUBMIT: {
+        const t = performance.now();
         r._virgl_renderer_submit_cmd(wordsAt + 8, w(0), w(1) / 4);
+        stats.submits++;
+        stats.submitMs += performance.now() - t;
         break;
+      }
       case OP.SCANOUT:
         scanout = w(0) === 0 ? undefined : { id: w(0), x: w(1), y: w(2), width: w(3), height: w(4) };
         present = scanout !== undefined;
@@ -273,7 +294,9 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
     if (ring[at / 4 + 2] !== 0) {
       r._virgl_renderer_create_fence(ring[at / 4 + 3], ring[at / 4 + 4]);
       fencesOut++;
+      fenceMade.push(performance.now());
     }
+    stats.records++;
   };
 
   const fences = r._malloc(4 * 256);
@@ -299,6 +322,12 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
     if (n > 0) {
       Atomics.store(words, LINK.FENCE_DONE, new Int32Array(memory.buffer, fences, n)[n - 1]);
       fencesOut = Math.max(0, fencesOut - n);
+      const now = performance.now();
+      for (const made of fenceMade.splice(0, n)) {
+        stats.fences++;
+        stats.fenceMs += now - made;
+        stats.fenceMaxMs = Math.max(stats.fenceMaxMs, now - made);
+      }
     }
     if (present && scanout !== undefined) {
       present = false;
@@ -306,13 +335,44 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
         canvas.width = scanout.width;
         canvas.height = scanout.height;
       }
+      const t = performance.now();
       if (r._tm_virgl_present(scanout.id, scanout.x, scanout.y, scanout.width, scanout.height) === 0) {
         const picture = canvas.transferToImageBitmap();
         post({ type: "frame", picture }, [picture]);
       }
+      stats.presents++;
+      stats.presentMs += performance.now() - t;
+    }
+    stats.turns++;
+    if (start.stats && performance.now() - stats.since >= 2000) {
+      const s = stats;
+      const avg = (sum: number, n: number) => (n === 0 ? "-" : (sum / n).toFixed(2));
+      r._tm_virgl_switch_stats(scratch);
+      const [switches, switchUs, saveUs] = new Uint32Array(memory.buffer, scratch, 3);
+      log(
+        `3D stats (2 s): ${s.turns} turns, waited ${avg(s.waitMs, s.turns)} ms a turn; ${s.records} records, ` +
+          `${s.submits} submits ${avg(s.submitMs, s.submits)} ms each; ${s.fences} fences passed ` +
+          `${avg(s.fenceMs, s.fences)} ms after made (max ${s.fenceMaxMs.toFixed(1)}); ${s.presents} presents ` +
+          `${avg(s.presentMs, s.presents)} ms each; ${switches} context switches ` +
+          `${avg(switchUs / 1000, switches)} ms each (saving ${avg(saveUs / 1000, switches)})`,
+      );
+      Object.assign(stats, {
+        since: performance.now(),
+        turns: 0,
+        waitMs: 0,
+        submits: 0,
+        submitMs: 0,
+        records: 0,
+        fences: 0,
+        fenceMs: 0,
+        fenceMaxMs: 0,
+        presents: 0,
+        presentMs: 0,
+      });
     }
     // wait for the device's doorbell (WebGL's fences pass only between tasks: while some are out, look again soon)
     const bell = Atomics.load(words, LINK.DOORBELL);
+    const waitFrom = performance.now();
     if (word(LINK.HEAD) === word(LINK.TAIL)) {
       const timeout = fencesOut > 0 ? 1 : 100;
       if (waitAsync !== undefined) {
@@ -325,5 +385,6 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
     } else {
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
+    stats.waitMs += performance.now() - waitFrom;
   }
 };
