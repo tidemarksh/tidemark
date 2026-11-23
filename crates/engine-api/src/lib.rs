@@ -7,24 +7,31 @@
 //!
 //! The boundary follows from what a guest can observe, not from any engine:
 //!
-//! - CPU state crosses it only as [`ArchState`], and only when the vCPU is not inside [`Vcpu::run`]. While running,
-//!   an engine owes nobody a precise state except at the points where the guest observes one (an exception or
-//!   interrupt is delivered, a privileged instruction runs): there it fills an `ArchState` and hands it to the
-//!   system semantics in `tm-isa-x86_64`.
+//! - CPU state crosses it only as the instruction set's state ([`Isa::State`]), and only when the vCPU is not inside
+//!   [`Vcpu::run`]. While running, an engine owes nobody a precise state except at the points where the guest
+//!   observes one (an exception or interrupt is delivered, a privileged instruction runs): there it fills a state and
+//!   hands it to the instruction set's system semantics (`tm-isa-<instruction set>`).
 //! - Guest RAM is provided by the engine ([`Engine::new_ram`]) and reached by everyone else through [`PhysMem`],
 //!   which tells the engine of their writes.
-//! - Device memory, ports, time and interrupts come from the [`Machine`] (one handle per vCPU), each access passed
-//!   on once and in order.
+//! - Device memory, ports or system registers, time and interrupts come from the machine ([`Isa::Machine`], one
+//!   handle per vCPU), each access passed on once and in order.
 //! - A [`Kick`] must be honoured within a bounded amount of guest execution, at an instruction boundary.
 //!
-//! Everything is per vCPU.
+//! Everything is per vCPU, and nothing here depends on the instruction set: each one (`tm-isa-x86_64`,
+//! `tm-isa-arm64`) says what its state and its machine are by implementing [`Isa`].
 
 use std::sync::Arc;
 
-pub use tm_isa_x86_64::ArchState;
-/// What an engine needs from the machine while it runs a vCPU: the machine as that vCPU sees it.
-pub use tm_isa_x86_64::Platform as Machine;
 pub use tm_memory::{PhysMem, Region, WriteObserver};
+
+/// An instruction set, as the boundary sees it.
+pub trait Isa: 'static {
+    /// The architectural state of one processor, precise at an instruction boundary.
+    type State: Clone + Send + 'static;
+    /// What an engine needs from the machine while it runs a vCPU: the machine as that vCPU sees it (device memory,
+    /// ports or system registers, time, interrupts). A handle may borrow the machine for the run (`'m`).
+    type Machine<'m>: ?Sized;
+}
 
 /// A virtual CPU, numbered from 0 (also its initial APIC ID).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -33,7 +40,7 @@ pub struct VcpuId(pub u32);
 /// Why someone outside wants a running vCPU's attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KickReason {
-    /// An interrupt may have become pending: look at [`Machine::pending_interrupt`] at the next instruction
+    /// An interrupt may have become pending: ask the machine at the next instruction
     /// boundary where interrupts can be taken. `run` need not return.
     Interrupt,
     /// Return from [`Vcpu::run`] at the next instruction boundary.
@@ -67,23 +74,26 @@ pub enum Exit {
 
 /// One virtual CPU as an engine runs it. It lives on one host thread.
 pub trait Vcpu {
+    type Isa: Isa;
+
     fn id(&self) -> VcpuId;
 
     /// Execute guest code until an [`Exit`]. Interrupts that become deliverable are taken inside.
-    fn run(&mut self, machine: &mut dyn Machine) -> Exit;
+    fn run(&mut self, machine: &mut <Self::Isa as Isa>::Machine<'_>) -> Exit;
 
     /// The architectural state, precise at an instruction boundary. Only called between runs.
-    fn state(&mut self) -> ArchState;
+    fn state(&mut self) -> <Self::Isa as Isa>::State;
     /// Replace the architectural state (boot, reset, tests). Only called between runs. The engine drops whatever
     /// it derived from the old state.
-    fn set_state(&mut self, state: &ArchState);
+    fn set_state(&mut self, state: &<Self::Isa as Isa>::State);
 
     fn kicker(&self) -> Arc<dyn Kick>;
 }
 
-/// An execution engine: one way of representing and running guest code.
+/// An execution engine: one way of representing and running guest code of one instruction set.
 pub trait Engine {
-    type Vcpu: Vcpu;
+    type Isa: Isa;
+    type Vcpu: Vcpu<Isa = Self::Isa>;
 
     /// A short name, for logs.
     fn name(&self) -> &'static str;
@@ -101,5 +111,5 @@ pub trait Engine {
     fn new_ram(&self, bytes: u64, regions: Vec<Region>) -> PhysMem;
 
     /// A vCPU in the given state, executing in `mem` (the port returned by `new_ram`).
-    fn new_vcpu(&self, id: VcpuId, mem: PhysMem, state: ArchState) -> Self::Vcpu;
+    fn new_vcpu(&self, id: VcpuId, mem: PhysMem, state: <Self::Isa as Isa>::State) -> Self::Vcpu;
 }

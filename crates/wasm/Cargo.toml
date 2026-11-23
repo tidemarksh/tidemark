@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 tm-engine-api = { path = "../engine-api" }
+tm-isa-x86_64 = { path = "../isa/x86_64" }
 tm-engine = { path = "../engine" }
 tm-platform-pc = { path = "../platform/pc" }
 tm-devices = { path = "../devices" }

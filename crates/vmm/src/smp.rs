@@ -17,8 +17,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use tm_engine_api::{Exit, Kick, KickReason, Vcpu};
-use tm_isa_x86_64::Platform;
 use tm_isa_x86_64::arch::{Activity, ArchState, rflags};
+use tm_isa_x86_64::{Platform, X86_64};
 use tm_platform_pc::apic::LAPIC_BASE;
 use tm_platform_pc::{Pc, PowerRequest, SavedState};
 
@@ -315,7 +315,12 @@ impl Smp {
 
     /// An INIT or a startup IPI sent to processor `k`: taken between two runs of its vCPU. True: the processor waits
     /// for a startup IPI.
-    fn take_init_sipi<V: Vcpu + ?Sized>(&self, k: usize, vcpu: &mut V, waiting: bool) -> bool {
+    fn take_init_sipi<V: Vcpu<Isa = X86_64> + ?Sized>(
+        &self,
+        k: usize,
+        vcpu: &mut V,
+        waiting: bool,
+    ) -> bool {
         if !self.start[k].swap(false, SeqCst) {
             return waiting;
         }
@@ -338,7 +343,7 @@ impl Smp {
     }
 
     /// Run processor `k` until the run ends.
-    pub fn run<V: Vcpu + ?Sized>(&self, k: usize, vcpu: &mut V) {
+    pub fn run<V: Vcpu<Isa = X86_64> + ?Sized>(&self, k: usize, vcpu: &mut V) {
         self.kickers.lock().unwrap()[k] = Some(vcpu.kicker());
         let mut port = Port { smp: self, k };
         let mut waiting = vcpu.state().activity == Activity::WaitForSipi;
@@ -403,7 +408,11 @@ impl Smp {
 
     /// A processor other than the first: it waits until a startup IPI starts it (in real mode, as on hardware), then
     /// the vCPU is made from the state it starts in, and run. Returns the vCPU, if it was started.
-    pub fn run_ap<V: Vcpu>(&self, k: usize, make: impl FnOnce(ArchState) -> V) -> Option<V> {
+    pub fn run_ap<V: Vcpu<Isa = X86_64>>(
+        &self,
+        k: usize,
+        make: impl FnOnce(ArchState) -> V,
+    ) -> Option<V> {
         let state = loop {
             if self.stopped() {
                 return None;

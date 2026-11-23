@@ -14,10 +14,10 @@ use std::time::{Duration, Instant};
 
 use tm_devices::Signal;
 use tm_devices::qcow2::Qcow2;
-use tm_engine_api::{Exit, Kick, KickReason, Machine, Vcpu, VcpuId};
-use tm_isa_x86_64::WalkMem;
+use tm_engine_api::{Exit, Kick, KickReason, Vcpu, VcpuId};
 use tm_isa_x86_64::arch::{Activity, ArchState, rflags};
 use tm_isa_x86_64::step::{Step, deliver_interrupt, step};
+use tm_isa_x86_64::{Platform as Machine, WalkMem, X86_64};
 use tm_memory::PhysMem;
 use tm_platform_pc::{DiskSpec, Firmware, Host, Layout, Pc, boot};
 use tm_vmm::End;
@@ -99,10 +99,12 @@ struct Interp {
 }
 
 impl Vcpu for Interp {
+    type Isa = X86_64;
+
     fn id(&self) -> VcpuId {
         self.id
     }
-    fn run(&mut self, machine: &mut dyn Machine) -> Exit {
+    fn run(&mut self, machine: &mut (dyn Machine + '_)) -> Exit {
         let mut fx = Vec::new();
         let mut n = 0u64;
         loop {

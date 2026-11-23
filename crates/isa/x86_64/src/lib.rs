@@ -32,4 +32,12 @@ pub use arch::ArchState;
 pub use effect::{Access, Exception, SysEffect};
 pub use linmem::{LinearMem, WalkMem};
 pub use platform::Platform;
+
+/// x86-64 at the engine boundary: its state, and the machine as a running vCPU sees it.
+pub struct X86_64;
+
+impl tm_engine_api::Isa for X86_64 {
+    type State = ArchState;
+    type Machine<'m> = dyn Platform + 'm;
+}
 pub use step::{Step, step};

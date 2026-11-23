@@ -5,11 +5,12 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use tm_engine_api::{ArchState, Machine, PhysMem};
+use tm_engine_api::PhysMem;
 use tm_isa_x86_64::effect::{Access, Exception};
 use tm_isa_x86_64::flags::materialize;
 use tm_isa_x86_64::ops::Helper;
 use tm_isa_x86_64::paging::{self, PagingMode};
+use tm_isa_x86_64::{ArchState, Platform as Machine};
 
 /// Offsets in the context block (one per vCPU, in linear memory).
 pub mod ctx {

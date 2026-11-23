@@ -19,16 +19,14 @@ use std::sync::{Arc, Mutex};
 use host::{CodeHost, EXITED};
 use iced_x86::Instruction;
 use rt::{ATTN_CHECK, ATTN_STOP, Runtime, ctx};
-use tm_engine_api::{
-    ArchState, Engine, Exit, Kick, KickReason, Machine, PhysMem, Region, Vcpu, VcpuId,
-    WriteObserver,
-};
+use tm_engine_api::{Engine, Exit, Kick, KickReason, PhysMem, Region, Vcpu, VcpuId, WriteObserver};
 use tm_isa_x86_64::arch::{Activity, rflags, seg};
 use tm_isa_x86_64::effect::{Access, SysEffect};
 use tm_isa_x86_64::flags::materialize;
 use tm_isa_x86_64::paging::{self, PagingMode};
 use tm_isa_x86_64::step::{Step, deliver_exception, deliver_interrupt, step};
 use tm_isa_x86_64::sys::insn::is_sys_cached;
+use tm_isa_x86_64::{ArchState, Platform as Machine, X86_64};
 use tm_isa_x86_64::{LinearMem, WalkMem};
 
 /// By default a unit is translated when its entry has been reached this many times.
@@ -358,6 +356,7 @@ impl FnEngine {
 }
 
 impl Engine for FnEngine {
+    type Isa = X86_64;
     type Vcpu = FnVcpu;
 
     fn name(&self) -> &'static str {
@@ -1167,11 +1166,13 @@ impl FnVcpu {
 }
 
 impl Vcpu for FnVcpu {
+    type Isa = X86_64;
+
     fn id(&self) -> VcpuId {
         self.id
     }
 
-    fn run(&mut self, machine: &mut dyn Machine) -> Exit {
+    fn run(&mut self, machine: &mut (dyn Machine + '_)) -> Exit {
         loop {
             // (an exchange is a locked instruction: mostly there is nothing to take)
             let attn = if self.attention().load(Ordering::SeqCst) != 0 {
