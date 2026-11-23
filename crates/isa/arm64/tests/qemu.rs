@@ -355,6 +355,42 @@ enum Class {
     DpReg,
     LoadStore,
     Branch,
+    FpSimd,
+    FpSimdLoadStore,
+}
+
+/// The cryptographic extension's encodings (AES, SHA, PMULL of doublewords): the Cortex-A35 has them, the model's
+/// processor does not.
+fn crypto(i: u32) -> bool {
+    let aes = i >> 24 == 0b0100_1110 && (i >> 17) & 0x1f == 0b10100 && (i >> 10) & 3 == 0b10;
+    let sha3 =
+        i >> 24 == 0b0101_1110 && (i >> 21) & 1 == 0 && (i >> 15) & 1 == 0 && (i >> 10) & 3 == 0;
+    let sha2 = i >> 24 == 0b0101_1110 && (i >> 17) & 0x1f == 0b10100 && (i >> 10) & 3 == 0b10;
+    let pmull64 = (i >> 24) & 0x9f == 0b0000_1110
+        && (i >> 21) & 1 == 1
+        && (i >> 22) & 3 == 3
+        && (i >> 12) & 0xf == 0b1110
+        && (i >> 10) & 3 == 0;
+    aes || sha3 || sha2 || pmull64
+}
+
+/// A floating-point value of `bits` bits worth testing: special values often, else random.
+fn fp_value(rng: &mut Rng, bits: u32) -> u64 {
+    let (sign, expm, frac) = match bits {
+        32 => (1u64 << 31, 0xffu64 << 23, (1u64 << 23) - 1),
+        _ => (1u64 << 63, 0x7ffu64 << 52, (1u64 << 52) - 1),
+    };
+    let s = if rng.below(2) == 0 { 0 } else { sign };
+    match rng.below(12) {
+        0 => s,
+        1 => s | expm,
+        2 => s | expm | ((frac >> 1) + 1 + rng.below(frac >> 2)),
+        3 => s | expm | (1 + rng.below(frac >> 2)),
+        4 => s | (1 + rng.below(frac)),
+        5 => s | (expm >> 1) & expm,
+        6 => s | (rng.next() & frac) | (1u64 << (frac.count_ones())),
+        _ => rng.next() & if bits == 32 { 0xffff_ffff } else { u64::MAX },
+    }
 }
 
 fn gen_case(rng: &mut Rng, class: Class) -> Case {
@@ -387,6 +423,14 @@ fn gen_case(rng: &mut Rng, class: Class) -> Case {
             }
         }
         Class::LoadStore => vec![(r & !(1 << 26) & !(1 << 25)) | (1 << 27)],
+        Class::FpSimd => loop {
+            let i = (r & !(0b111 << 25)) | (0b111 << 25);
+            if !crypto(i) {
+                break vec![i];
+            }
+            r = rng.next() as u32;
+        },
+        Class::FpSimdLoadStore => vec![(r & !(1 << 25)) | (1 << 27) | (1 << 26)],
         Class::Branch => {
             // a branch that, taken, skips the next instruction (MOVZ X0, #0x1234)
             let rt = rng.below(31) as u32;
@@ -419,14 +463,30 @@ fn gen_case(rng: &mut Rng, class: Class) -> Case {
     };
     let mut v = [0u64; 64];
     for e in v.iter_mut() {
-        *e = rng.next();
+        *e = match rng.below(3) {
+            0 => rng.next(),
+            1 => fp_value(rng, 64),
+            _ => fp_value(rng, 32) | fp_value(rng, 32) << 32,
+        };
     }
+    let fp = matches!(class, Class::FpSimd | Class::FpSimdLoadStore);
+    // FPCR: the rounding mode, flush-to-zero, default NaN; FPSR: clear, or with some flags
+    let fpcr = if fp && rng.below(2) == 0 {
+        (rng.below(4) << 22) | (rng.below(2) << 24) | (rng.below(2) << 25)
+    } else {
+        0
+    };
+    let fpsr = if fp && rng.below(4) == 0 {
+        rng.next() & 0xf800_009f
+    } else {
+        0
+    };
     Case {
         x,
         sp,
         nzcv: rng.below(16) << 28,
-        fpcr: 0,
-        fpsr: 0,
+        fpcr,
+        fpsr,
         v,
         seed: rng.next(),
         insn,
@@ -481,7 +541,18 @@ fn step_matches_qemu() {
     stdout.read_exact(&mut stub).unwrap();
 
     let mut rng = Rng(seed | 1);
-    let classes = [Class::DpImm, Class::DpReg, Class::LoadStore, Class::Branch];
+    let classes: Vec<Class> = match std::env::var("TM_A64_CLASSES").ok().as_deref() {
+        Some("fp") => vec![Class::FpSimd, Class::FpSimdLoadStore],
+        Some("int") => vec![Class::DpImm, Class::DpReg, Class::LoadStore, Class::Branch],
+        _ => vec![
+            Class::DpImm,
+            Class::DpReg,
+            Class::LoadStore,
+            Class::Branch,
+            Class::FpSimd,
+            Class::FpSimdLoadStore,
+        ],
+    };
     let all: Vec<(Class, Case)> = (0..cases)
         .map(|k| {
             let class = classes[k % classes.len()];
@@ -599,7 +670,29 @@ fn describe(case: &Case, q: &Outcome, m: &Outcome) -> String {
         s += &format!("data differs from byte {k:#x}; ");
     }
     if q.v != m.v {
-        s += "v registers differ; ";
+        for k in 0..32 {
+            if (q.v[2 * k], q.v[2 * k + 1]) != (m.v[2 * k], m.v[2 * k + 1]) {
+                s += &format!(
+                    "v{k}: qemu {:016x}{:016x} model {:016x}{:016x}; ",
+                    q.v[2 * k + 1],
+                    q.v[2 * k],
+                    m.v[2 * k + 1],
+                    m.v[2 * k]
+                );
+            }
+        }
+    }
+    if (q.v != m.v || q.fpsr != m.fpsr) && case.insn[0] >> 25 & 7 == 7 {
+        let i = case.insn[0];
+        for (name, r) in [("n", i >> 5 & 31), ("m", i >> 16 & 31), ("a", i >> 10 & 31)] {
+            let r = r as usize;
+            s += &format!(
+                "[v{r} ({name}) was {:016x}{:016x}] ",
+                case.v[2 * r + 1],
+                case.v[2 * r]
+            );
+        }
+        s += &format!("[fpcr {:#x} fpsr {:#x}] ", case.fpcr, case.fpsr);
     }
     if (q.fpcr, q.fpsr) != (m.fpcr, m.fpsr) {
         s += &format!(

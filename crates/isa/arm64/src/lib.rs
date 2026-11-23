@@ -15,11 +15,13 @@ pub mod arch;
 pub mod exc;
 pub mod exec;
 pub mod fp;
+pub mod fpu;
 pub mod mem;
 pub mod mmu;
 pub mod ops;
 pub mod platform;
 pub mod sem;
+pub mod simd;
 pub mod step;
 pub mod sys;
 
