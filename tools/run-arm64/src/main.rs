@@ -8,7 +8,7 @@
 //! ```
 //!
 //! `TM_RAM_MIB` sets the RAM (default 1024), `TM_CPUS` the processors (default 1), `TM_DISK` a raw disk image
-//! (a virtio disk; the file is written), `TM_SEED` a directory whose files make a cloud-init seed disk (read only),
+//! (a virtio disk; the file is written), `TM_CDROM` a CD/DVD image (booted first), `TM_SEED` a directory whose files make a cloud-init seed disk (read only),
 //! `TM_FIRMWARE` and `TM_VARS` the UEFI firmware and its variable store (the store is not written back),
 //! `TM_NIC` adds a network card on a network of its own (DHCP and DNS from tm-netstack's services, no internet),
 //! `TM_SECONDS` stops the run after that many seconds, `TM_POWER_AT` presses the power button after that many,
@@ -240,6 +240,35 @@ fn boot<E: Engine<Isa = Arm64> + Sync>(engine: E, steps_of: fn(&E::Vcpu) -> u64)
         )));
         disks.push(Box::new(MemDisk(volume)));
     }
+    // a CD/DVD drive with an image (a virtio SCSI host), which the firmware boots before the disks
+    let mut cd: Option<FileDisk> = None;
+    if let Some(p) = std::env::var_os("TM_CDROM") {
+        let f = std::fs::File::open(p).expect("opening the CD/DVD image");
+        let bytes = f.metadata().unwrap().len();
+        let bar = virt.pci.next_bar();
+        virt.pci
+            .add(Function::Scsi(tm_devices::virtio::scsi::VirtioScsi::new(
+                Some(bytes),
+                signal.clone(),
+                bar,
+            )));
+        cd = Some(FileDisk(f));
+        use tm_platform_arm64_virt::pci::{BootKind, boot_order};
+        let guest_disks = virt
+            .pci
+            .functions
+            .iter()
+            .filter(|f| matches!(f, Function::Blk(_)))
+            .count()
+            - std::env::var_os("TM_SEED").is_some() as usize;
+        let order = boot_order(
+            &[BootKind::Cdrom, BootKind::Disk],
+            &virt.pci.functions,
+            guest_disks,
+        );
+        virt.fw_cfg
+            .file("bootorder", tm_devices::fw_cfg::Content::Bytes(order));
+    }
     let mut services = std::env::var_os("TM_NIC").map(|_| {
         let bar = virt.pci.next_bar();
         virt.pci.add(Function::Net(VirtioNet::new(
@@ -307,7 +336,7 @@ fn boot<E: Engine<Isa = Arm64> + Sync>(engine: E, steps_of: fn(&E::Vcpu) -> u64)
             });
         }
         // the disks
-        if !disks.is_empty() {
+        if !disks.is_empty() || cd.is_some() {
             let (smp, mem, signal) = (&smp, mem.clone(), signal.clone());
             let disks = &mut disks;
             s.spawn(move || {
@@ -315,7 +344,13 @@ fn boot<E: Engine<Isa = Arm64> + Sync>(engine: E, steps_of: fn(&E::Vcpu) -> u64)
                     .iter_mut()
                     .map(|d| &mut **d as &mut dyn Disk)
                     .collect();
-                let r = tm_vmm::disk::serve(&**smp, &mem, list, Vec::new(), None, &signal, |e| {
+                let cds: Vec<Option<&mut dyn Disk>> = cd
+                    .as_mut()
+                    .map(|c| c as &mut dyn Disk)
+                    .into_iter()
+                    .map(Some)
+                    .collect();
+                let r = tm_vmm::disk::serve(&**smp, &mem, list, cds, None, &signal, |e| {
                     eprintln!("[disk: {e}]")
                 });
                 if let Err(e) = r {

@@ -6,7 +6,8 @@
 use std::io;
 use std::time::Duration;
 
-use tm_devices::ahci::{self, CdDone, CdRead};
+use tm_devices::CdJob;
+use tm_devices::ahci::{CdDone, CdRead};
 use tm_devices::qcow2::Storage;
 use tm_devices::virtio::{self, Done};
 use tm_devices::{Disk, Signal};
@@ -20,10 +21,12 @@ use crate::smp::Smp;
 pub trait Files {
     /// The requests the guest made of the first `disks` disks, taken (held until completed).
     fn take_disk_requests(&mut self, disks: usize) -> Vec<Vec<virtio::Request>>;
+    /// A read of a CD/DVD drive, as the machine's controller has it.
+    type Cd: CdJob;
     /// The reads of the CD/DVD drives, taken.
-    fn take_cd_reads(&mut self) -> Vec<CdRead>;
+    fn take_cd_reads(&mut self) -> Vec<Self::Cd>;
     /// Requests that were run: put into the used rings, the guest interrupted.
-    fn complete(&mut self, disks: &[Vec<Done>], cds: &[CdDone]);
+    fn complete(&mut self, disks: &[Vec<Done>], cds: &[<Self::Cd as CdJob>::Done]);
     /// The blocks of the variable store the guest changed since this was last asked.
     fn take_vars_dirty(&mut self) -> Vec<(usize, Vec<u8>)>;
 }
@@ -39,6 +42,7 @@ pub trait Running {
 }
 
 impl Files for tm_platform_pc::Pc {
+    type Cd = CdRead;
     fn take_disk_requests(&mut self, disks: usize) -> Vec<Vec<virtio::Request>> {
         let mem = self.mem.clone();
         self.blk
@@ -111,7 +115,7 @@ pub fn serve<S: Running>(
         {
             on_error(&e);
         }
-        let (requests, reads): (Vec<Vec<virtio::Request>>, Vec<CdRead>) = smp.with_files(|m| {
+        let (requests, reads): (Vec<Vec<virtio::Request>>, Vec<_>) = smp.with_files(|m| {
             let requests = m.take_disk_requests(disks.len());
             let reads = m.take_cd_reads();
             // (held until they are completed: the machine's state is not taken meanwhile)
@@ -143,14 +147,14 @@ pub fn serve<S: Running>(
                     .collect()
             })
             .collect();
-        let read: Vec<CdDone> = reads
+        let read: Vec<_> = reads
             .iter()
             .map(|r| {
-                let image = cds.get_mut(r.port).and_then(|c| c.as_deref_mut());
+                let image = cds.get_mut(r.drive()).and_then(|c| c.as_deref_mut());
                 let (done, failure) = match image {
-                    Some(image) => ahci::execute_read(r, mem, image),
+                    Some(image) => r.run(mem, image),
                     // (a drive without an image has no medium: the read was refused before it came here)
-                    None => ahci::execute_read(r, mem, &mut tm_devices::ReadOnlyDisk(Vec::new())),
+                    None => r.run(mem, &mut tm_devices::ReadOnlyDisk(Vec::new())),
                 };
                 if let Some(e) = failure {
                     on_error(&e);

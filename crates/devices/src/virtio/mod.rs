@@ -11,6 +11,7 @@ pub mod console;
 pub mod gpu;
 pub mod input;
 pub mod net;
+pub mod scsi;
 
 pub use blk::{Done, Request, VirtioBlk, execute};
 pub use console::VirtioConsole;

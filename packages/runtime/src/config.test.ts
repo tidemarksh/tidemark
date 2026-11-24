@@ -75,16 +75,17 @@ describe("validateVmConfig for arm64", () => {
     expect(validateVmConfig(arm64(), { otherNames: [] })).toEqual({ errors: [], warnings: [] });
   });
 
-  it("refuses the BIOS, CD/DVD images and the standard VGA", () => {
-    const { errors } = validateVmConfig(
-      { ...arm64(), firmware: "bios", cdroms: ["iso-1"], screenDevice: "vga" },
-      { otherNames: [] },
-    );
+  it("refuses the BIOS and the standard VGA", () => {
+    const { errors } = validateVmConfig({ ...arm64(), firmware: "bios", screenDevice: "vga" }, { otherNames: [] });
     expect(errors).toEqual([
       "An arm64 machine starts through UEFI or boots a kernel directly; it has no BIOS.",
-      "The arm64 machine has no CD/DVD drive yet: boot it from a disk or a kernel.",
       "An arm64 machine has no standard VGA: choose VirtIO-GPU, VirGL or the text terminal.",
     ]);
+  });
+
+  it("installs from an ISO in a CD/DVD drive, booting it first", () => {
+    const config = { ...arm64(), cdroms: ["iso-1"], bootOrder: ["cdrom" as const, "disk" as const] };
+    expect(validateVmConfig(config, { otherNames: [] })).toEqual({ errors: [], warnings: [] });
   });
 
   it("takes a kernel started directly, with the text terminal", () => {

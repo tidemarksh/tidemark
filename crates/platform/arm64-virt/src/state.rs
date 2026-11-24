@@ -120,6 +120,7 @@ impl Virt {
                     Function::Console(_) => "console",
                     Function::Gpu(_) => "GPU",
                     Function::Input(_) => "input device",
+                    Function::Scsi(_) => "CD/DVD drive",
                 })
                 .collect()
         };
@@ -203,9 +204,13 @@ mod tests {
         a.timers[1].v_cval = 1234;
         a.timers[1].v_ctl = 1;
         a.cpus[1] = CpuPower::Off;
-        let mut cpu = ArchState::default();
-        cpu.pc = 0xffff_8000_1234_5678;
-        cpu.x[3] = 42;
+        let mut x = [0u64; 31];
+        x[3] = 42;
+        let cpu = ArchState {
+            pc: 0xffff_8000_1234_5678,
+            x,
+            ..ArchState::default()
+        };
         let cpus = [Some(cpu), None];
         let saved = a.save_state(&cpus);
 

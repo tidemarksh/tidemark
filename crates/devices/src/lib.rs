@@ -11,11 +11,26 @@ pub mod ahci;
 pub mod fat;
 pub mod flash;
 pub mod fw_cfg;
+pub mod mmc;
 pub mod qcow2;
 pub mod rtc;
 pub mod uart;
 pub mod vga;
 pub mod virtio;
+
+/// A read of a CD/DVD drive's image, taken from a controller (AHCI's ATAPI drives, a virtio SCSI host) to be run by
+/// the thread that holds the machine's files, without the machine's lock.
+pub trait CdJob {
+    /// What is handed back to the controller.
+    type Done;
+    /// Which of the machine's CD/DVD drives (its image).
+    fn drive(&self) -> usize;
+    fn run(
+        &self,
+        mem: &tm_memory::PhysMem,
+        image: &mut dyn Disk,
+    ) -> (Self::Done, Option<std::io::Error>);
+}
 
 /// Where a device sends a message-signalled interrupt.
 pub trait Msi {

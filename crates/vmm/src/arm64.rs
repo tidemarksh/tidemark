@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use tm_devices::ahci::{CdDone, CdRead};
+use tm_devices::virtio::scsi::{ScsiDone, ScsiRead, VirtioScsi};
 use tm_devices::virtio::{self, Done};
 use tm_engine_api::{Exit, Kick, KickReason, Vcpu};
 use tm_isa_arm64::arch::{Activity, ArchState};
@@ -463,11 +463,37 @@ impl Files for Virt {
             .map(|b| b.take_requests(&mem))
             .collect()
     }
-    fn take_cd_reads(&mut self) -> Vec<CdRead> {
-        Vec::new()
+    type Cd = ScsiRead;
+    fn take_cd_reads(&mut self) -> Vec<ScsiRead> {
+        let mut reads = Vec::new();
+        let hosts = self.pci.functions.iter_mut().filter_map(|f| match f {
+            Function::Scsi(s) => Some(s),
+            _ => None,
+        });
+        for (k, s) in hosts.enumerate() {
+            for mut r in s.take_reads() {
+                r.drive = k;
+                reads.push(r);
+            }
+        }
+        reads
     }
-    fn complete(&mut self, done: &[Vec<Done>], _cds: &[CdDone]) {
+    fn complete(&mut self, done: &[Vec<Done>], cds: &[ScsiDone]) {
         let mem = self.mem.clone();
+        let mut hosts: Vec<&mut VirtioScsi> = self
+            .pci
+            .functions
+            .iter_mut()
+            .filter_map(|f| match f {
+                Function::Scsi(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        for d in cds {
+            if let Some(h) = hosts.get_mut(d.drive) {
+                h.complete(&mem, std::slice::from_ref(d), &mut NoMsi);
+            }
+        }
         let blks = self.pci.functions.iter_mut().filter_map(|f| match f {
             Function::Blk(b) => Some(b),
             _ => None,

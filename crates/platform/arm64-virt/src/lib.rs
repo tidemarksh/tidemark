@@ -302,6 +302,48 @@ impl Virt {
         Some((w, h, stride, at as u64, false))
     }
 
+    /// The machine's virtio console, if it has one.
+    pub fn console(&mut self) -> Option<&mut tm_devices::virtio::VirtioConsole> {
+        self.pci.functions.iter_mut().find_map(|f| match f {
+            pci::Function::Console(c) => Some(c),
+            _ => None,
+        })
+    }
+
+    /// Keys from the terminal: to the virtio console once the guest's driver uses it (the guest's `hvc0`), to the
+    /// serial port before (the firmware, the boot loader, early Linux).
+    pub fn console_input(&mut self, bytes: &[u8]) {
+        if self.frozen {
+            return;
+        }
+        let mem = self.mem.clone();
+        match self.console() {
+            Some(c) if c.in_use() => c.push_input(bytes, &mem, &mut pci::NoMsi),
+            _ => self.uart.input(bytes),
+        }
+        self.dirty = true;
+    }
+
+    /// What the guest wrote to the terminal: the serial port's, then the virtio console's.
+    pub fn console_output(&mut self) -> Vec<u8> {
+        let mut out = std::mem::take(&mut self.uart.out);
+        if let Some(c) = self.console() {
+            out.append(&mut c.out);
+        }
+        out
+    }
+
+    /// The terminal's size: the virtio console's (the guest resizes its `hvc0`).
+    pub fn console_size(&mut self, cols: u16, rows: u16) {
+        if self.frozen {
+            return;
+        }
+        if let Some(c) = self.console() {
+            c.resize(cols, rows, &mut pci::NoMsi);
+        }
+        self.dirty = true;
+    }
+
     /// A disk request waits to be taken by the thread that serves the disks.
     pub fn io_waiting(&self) -> bool {
         self.pci.functions.iter().any(|f| match f {

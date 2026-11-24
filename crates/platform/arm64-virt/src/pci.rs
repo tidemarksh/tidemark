@@ -4,6 +4,7 @@
 //! SPI as QEMU wires them, pin p of device d to SPI 3 + (p - 1 + d) % 4.
 
 use tm_devices::Msi;
+use tm_devices::virtio::scsi::VirtioScsi;
 use tm_devices::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioInput, VirtioNet};
 use tm_memory::PhysMem;
 
@@ -25,6 +26,8 @@ pub enum Function {
     Gpu(VirtioGpu),
     /// the tablet or the keyboard
     Input(VirtioInput),
+    /// a virtio SCSI host with a CD/DVD drive
+    Scsi(VirtioScsi),
 }
 
 impl Function {
@@ -35,6 +38,7 @@ impl Function {
             Function::Console(d) => d.cfg_read(reg),
             Function::Gpu(d) => d.cfg_read(reg),
             Function::Input(d) => d.cfg_read(reg),
+            Function::Scsi(d) => d.cfg_read(reg),
         }
     }
     fn cfg_write(&mut self, reg: u32, size: u32, v: u32) {
@@ -44,6 +48,7 @@ impl Function {
             Function::Console(d) => d.cfg_write(reg, size, v),
             Function::Gpu(d) => d.cfg_write(reg, size, v),
             Function::Input(d) => d.cfg_write(reg, size, v),
+            Function::Scsi(d) => d.cfg_write(reg, size, v),
         }
     }
     fn mmio_read(&mut self, pa: u64, size: u32) -> Option<u64> {
@@ -53,6 +58,7 @@ impl Function {
             Function::Console(d) => d.mmio_read(pa, size),
             Function::Gpu(d) => d.mmio_read(pa, size),
             Function::Input(d) => d.mmio_read(pa, size),
+            Function::Scsi(d) => d.mmio_read(pa, size),
         }
     }
     fn mmio_write(&mut self, pa: u64, size: u32, v: u64, mem: &PhysMem) -> bool {
@@ -63,6 +69,7 @@ impl Function {
             Function::Console(d) => d.mmio_write(pa, size, v, mem, m),
             Function::Gpu(d) => d.mmio_write(pa, size, v, mem, m),
             Function::Input(d) => d.mmio_write(pa, size, v, mem, m),
+            Function::Scsi(d) => d.mmio_write(pa, size, v, mem, m),
         }
     }
     /// The function's queues as they stand, for diagnosis.
@@ -73,6 +80,7 @@ impl Function {
             Function::Console(d) => format!("console: {}", d.describe(mem)),
             Function::Gpu(d) => format!("gpu: {}", d.describe(mem)),
             Function::Input(d) => format!("input: {}", d.describe(mem)),
+            Function::Scsi(d) => format!("scsi: {}", d.describe(mem)),
         }
     }
 
@@ -83,6 +91,7 @@ impl Function {
             Function::Console(d) => d.intx(),
             Function::Gpu(d) => d.intx(),
             Function::Input(d) => d.intx(),
+            Function::Scsi(d) => d.intx(),
         }
     }
 }
@@ -100,6 +109,55 @@ fn bridge_cfg() -> [u8; 64] {
     // class: bridge, host bridge
     c[0x0b] = 0x06;
     c
+}
+
+/// What the firmware tries to boot from (the fw_cfg `bootorder`), in the order given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootKind {
+    Disk,
+    Cdrom,
+    Network,
+}
+
+/// The fw_cfg `bootorder` for these kinds: OpenFirmware paths as QEMU writes them and ArmVirtQemu's
+/// `QemuBootOrderLib` reads them (the root node's name is `pci`, its unit address is not looked at; device `d` is
+/// function `d - 1`). `disks`: how many of the virtio disks are the guest's disks (those after them, the cloud-init
+/// seed, are not booted from). A CD/DVD drive is LUN 0 of a virtio-scsi controller.
+pub fn boot_order(kinds: &[BootKind], functions: &[Function], disks: usize) -> Vec<u8> {
+    let mut paths = Vec::new();
+    let devs = |want: fn(&Function) -> bool| -> Vec<usize> {
+        functions
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| want(f))
+            .map(|(k, _)| k + 1)
+            .collect()
+    };
+    for kind in kinds {
+        match kind {
+            BootKind::Disk => {
+                for d in devs(|f| matches!(f, Function::Blk(_)))
+                    .into_iter()
+                    .take(disks)
+                {
+                    paths.push(format!("/pci@10000000/scsi@{d:x}/disk@0,0"));
+                }
+            }
+            BootKind::Cdrom => {
+                for d in devs(|f| matches!(f, Function::Scsi(_))) {
+                    paths.push(format!("/pci@10000000/scsi@{d:x}/channel@0/disk@0,0"));
+                }
+            }
+            BootKind::Network => {
+                for d in devs(|f| matches!(f, Function::Net(_))) {
+                    paths.push(format!("/pci@10000000/ethernet@{d:x}/ethernet-phy@0"));
+                }
+            }
+        }
+    }
+    let mut out = paths.join("\n").into_bytes();
+    out.push(0);
+    out
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -125,6 +183,7 @@ impl Pcie {
                 (Function::Console(m), Function::Console(s)) => m.restore(s),
                 (Function::Gpu(m), Function::Gpu(s)) => m.restore(s, mem),
                 (Function::Input(m), Function::Input(s)) => m.restore(s),
+                (Function::Scsi(m), Function::Scsi(s)) => m.restore(s),
                 _ => {}
             }
         }

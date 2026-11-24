@@ -219,7 +219,6 @@ export function validateVmConfig(config: VmConfig, context: ValidationContext): 
     if (config.firmware !== "uefi" && config.kernelBoot === null) {
       errors.push("An arm64 machine starts through UEFI or boots a kernel directly; it has no BIOS.");
     }
-    if (hasIso) errors.push("The arm64 machine has no CD/DVD drive yet: boot it from a disk or a kernel.");
     if (config.display === "screen" && config.screenDevice === "vga") {
       errors.push("An arm64 machine has no standard VGA: choose VirtIO-GPU, VirGL or the text terminal.");
     }

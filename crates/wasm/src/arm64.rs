@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use tm_devices::Signal;
 use tm_devices::qcow2::Qcow2;
-use tm_devices::virtio::{VirtioBlk, VirtioGpu, VirtioInput, VirtioNet};
+use tm_devices::virtio::scsi::VirtioScsi;
+use tm_devices::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioInput, VirtioNet};
 use tm_engine_api::{Engine, PhysMem, VcpuId};
 use tm_isa_arm64::ArchState;
 use tm_isa_arm64::engine::FnEngine;
 use tm_platform_arm64_virt::Virt;
-use tm_platform_arm64_virt::pci::{Function, NoMsi};
+use tm_platform_arm64_virt::pci::{BootKind, Function, NoMsi};
 use tm_vmm::End;
 use tm_vmm::arm64::Smp;
 
@@ -28,6 +29,8 @@ struct Vm {
     /// the disk images' sizes (storage 0, 1, ...) and the cloud-init seed's volume (the last disk, in memory)
     disks: Vec<u64>,
     seed: Option<Vec<u8>>,
+    /// the CD/DVD drives' images' sizes (none: an empty drive)
+    cds: Vec<Option<u64>>,
     signal: Arc<Signal>,
     /// the machine runs the firmware, whose variable store the files thread keeps
     firmware: bool,
@@ -49,8 +52,9 @@ fn vm() -> &'static Vm {
 /// smaller than 2 GiB (as the x86 module's).
 const MAX_BACKING: u64 = (2 << 30) - 1;
 
-/// Build the machine; the arguments are the x86 module's (see `x86::tm_boot`). The arm64 machine has no CD/DVD
-/// drives, no SMBIOS and no standard VGA: a CD/DVD image is refused, `screen` 1 is taken as 2 (a virtio GPU). With
+/// Build the machine; the arguments are the x86 module's (see `x86::tm_boot`). The arm64 machine's CD/DVD drives
+/// are virtio SCSI hosts (one drive each); it has no SMBIOS and no standard VGA: `screen` 1 is taken as 2 (a virtio
+/// GPU). With
 /// firmware (`code_len` > 0) the first processor starts at address 0, in ArmVirtQemu; without, a Linux Image is
 /// started directly.
 ///
@@ -66,8 +70,8 @@ pub unsafe extern "C" fn tm_boot(
     seed_len: usize,
     cds: *const u8,
     cds_len: usize,
-    _boot: *const u8,
-    _boot_len: usize,
+    boot: *const u8,
+    boot_len: usize,
     nics: *const u8,
     nics_len: usize,
     fw_cfg: *const u8,
@@ -106,15 +110,21 @@ pub unsafe extern "C" fn tm_boot(
             ));
             return -1;
         }
-        // (a negative size: an empty drive, which an arm64 machine may keep in its configuration)
-        let cd_images = std::slice::from_raw_parts(cds, cds_len * 8)
+        // (a negative size: an empty drive)
+        let cd_sizes: Vec<Option<u64>> = std::slice::from_raw_parts(cds, cds_len * 8)
             .chunks_exact(8)
-            .filter(|b| f64::from_le_bytes((*b).try_into().unwrap()) >= 0.0)
-            .count();
-        if cd_images > 0 {
-            log("boot: the arm64 machine has no CD/DVD drive yet");
-            return -1;
-        }
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+            .map(|b| (b >= 0.0).then_some(b as u64))
+            .collect();
+        let boot_order: Vec<BootKind> = std::slice::from_raw_parts(boot, boot_len)
+            .iter()
+            .filter_map(|&k| match k {
+                0 => Some(BootKind::Disk),
+                1 => Some(BootKind::Cdrom),
+                2 => Some(BootKind::Network),
+                _ => None,
+            })
+            .collect();
         let images: Vec<u64> = std::slice::from_raw_parts(disks, disks_len * 8)
             .chunks_exact(8)
             .map(|b| f64::from_le_bytes(b.try_into().unwrap()) as u64)
@@ -205,6 +215,26 @@ pub unsafe extern "C" fn tm_boot(
             let bar = virt.pci.next_bar();
             virt.pci.add(Function::Input(VirtioInput::keyboard(bar)));
         }
+        // the CD/DVD drives, each a virtio SCSI host
+        for &size in &cd_sizes {
+            let bar = virt.pci.next_bar();
+            virt.pci
+                .add(Function::Scsi(VirtioScsi::new(size, signal.clone(), bar)));
+        }
+        // what the firmware boots from, in order
+        if !boot_order.is_empty() {
+            let order = tm_platform_arm64_virt::pci::boot_order(
+                &boot_order,
+                &virt.pci.functions,
+                images.len(),
+            );
+            virt.fw_cfg
+                .file("bootorder", tm_devices::fw_cfg::Content::Bytes(order));
+        }
+        // the console with a size (the guest's hvc0): the terminal's keys go to it once the guest's driver is ready
+        let bar = virt.pci.next_bar();
+        virt.pci
+            .add(Function::Console(VirtioConsole::new(bar, 80, 24)));
         let firmware = !code.is_empty();
         let state = if firmware {
             if mem
@@ -248,6 +278,7 @@ pub unsafe extern "C" fn tm_boot(
             first: Mutex::new(Some(state)),
             disks: images,
             seed,
+            cds: cd_sizes,
             signal,
             firmware,
             restored: Mutex::new(None),
@@ -319,14 +350,28 @@ pub extern "C" fn tm_run_disk() -> i32 {
     if let Some(s) = seed.as_mut() {
         disks.push(s);
     }
-    let mut vars = v
-        .firmware
-        .then_some(storage::HostStorage(v.disks.len() as u32));
+    // the CD/DVD images: the storages after the disks', for the drives that hold one; the variable store after them
+    let mut next = v.disks.len() as u32;
+    let mut images_cd: Vec<Option<tm_devices::RawImage<storage::HostStorage>>> = v
+        .cds
+        .iter()
+        .map(|size| {
+            size.map(|_| {
+                next += 1;
+                tm_devices::RawImage(storage::HostStorage(next - 1))
+            })
+        })
+        .collect();
+    let cds: Vec<Option<&mut dyn tm_devices::Disk>> = images_cd
+        .iter_mut()
+        .map(|c| c.as_mut().map(|c| c as &mut dyn tm_devices::Disk))
+        .collect();
+    let mut vars = v.firmware.then_some(storage::HostStorage(next));
     let served = tm_vmm::disk::serve(
         &v.smp,
         &v.mem,
         disks,
-        Vec::new(),
+        cds,
         vars.as_mut()
             .map(|s| s as &mut dyn tm_devices::qcow2::Storage),
         &v.signal,
@@ -353,8 +398,8 @@ pub extern "C" fn tm_poll(
     screen_h: u32,
     paused: u32,
     save: u32,
-    _cols: u32,
-    _rows: u32,
+    cols: u32,
+    rows: u32,
 ) -> u32 {
     let v = vm();
     if stop != 0 {
@@ -411,7 +456,13 @@ pub extern "C" fn tm_poll(
     let n = crate::console_in(&mut buf);
     let (out, seen, tablet, cursor) = v.smp.with_machine(|m| {
         if n > 0 {
-            m.uart.input(&buf[..n]);
+            m.console_input(&buf[..n]);
+        }
+        if cols > 0 && rows > 0 {
+            m.console_size(
+                cols.min(u16::MAX as u32) as u16,
+                rows.min(u16::MAX as u32) as u16,
+            );
         }
         if crate::preferred_changed(screen_w, screen_h) {
             m.prefer_screen(screen_w, screen_h);
@@ -422,7 +473,7 @@ pub extern "C" fn tm_poll(
             [c.shape, c.visible as u32, c.hot_x, c.hot_y, image as u32, 1]
         });
         (
-            std::mem::take(&mut m.uart.out),
+            m.console_output(),
             m.screen(),
             m.tablet_in_use() as u32,
             cursor,
