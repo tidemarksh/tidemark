@@ -102,7 +102,11 @@ async fn a_cloud_machine_works() {
         let m = web.open_machine(&id, &dir).await;
         let t = Instant::now();
         m.start().await;
-        m.wait_prompt("login:", Duration::from_secs(1800)).await;
+        // (the prompt may be followed by cloud-init's last lines)
+        m.wait_line("the login prompt", Duration::from_secs(1800), |l| {
+            l.contains(" login:")
+        })
+        .await;
         let to_login = t.elapsed();
         m.login("alice", PASSWORD).await;
 

@@ -422,26 +422,6 @@ impl Machine {
             .collect()
     }
 
-    /// Wait until the terminal's last line ends with `end`.
-    pub async fn wait_prompt(&self, end: &str, timeout: Duration) {
-        let t = Instant::now();
-        while !self
-            .terminal()
-            .await
-            .last()
-            .is_some_and(|l| l.ends_with(end))
-        {
-            if t.elapsed() > timeout {
-                self.keep("failed").await;
-                panic!(
-                    "timed out waiting for a line ending with {end:?} (kept in {})",
-                    self.dir.display()
-                );
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-    }
-
     /// Type `text` and Enter into the terminal.
     pub async fn line(&self, text: &str) {
         let t = self
