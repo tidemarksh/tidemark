@@ -16,6 +16,10 @@ wasmparser = { version = "0.258", default-features = false, features = ["std", "
 name = "golden"
 path = "golden.rs"
 
+[[test]]
+name = "native"
+path = "native.rs"
+
 [dev-dependencies]
 tm-isa-arm64 = { path = "../crates/isa/arm64" }
 tm-isa-x86_64 = { path = "../crates/isa/x86_64" }

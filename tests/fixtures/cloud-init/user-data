@@ -1,0 +1,4 @@
+#cloud-config
+password: tidemark-test-1
+chpasswd: { expire: False }
+ssh_pwauth: true
