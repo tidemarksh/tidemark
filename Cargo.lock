@@ -1362,24 +1362,14 @@ name = "tm-run"
 version = "0.1.0"
 dependencies = [
  "tm-devices",
- "tm-engine-api",
- "tm-isa-x86_64",
- "tm-memory",
- "tm-platform-pc",
- "tm-vmm",
-]
-
-[[package]]
-name = "tm-run-arm64"
-version = "0.1.0"
-dependencies = [
- "tm-devices",
  "tm-engine",
  "tm-engine-api",
  "tm-isa-arm64",
+ "tm-isa-x86_64",
  "tm-memory",
  "tm-netstack",
  "tm-platform-arm64-virt",
+ "tm-platform-pc",
  "tm-vmm",
  "tm-wasm-host",
 ]

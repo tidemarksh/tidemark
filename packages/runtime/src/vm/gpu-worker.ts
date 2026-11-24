@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-// A VirGL GPU's renderer (design/gpu-ja.md 8): virglrenderer, built to wasm by `cargo xtask virgl`
+// A VirGL GPU's renderer: virglrenderer, built to wasm by `cargo xtask virgl`
 // (packages/webui/public/virgl/), on a WebGL2 context of this worker's own canvas and on the VM's own memory. The
 // device (crates/devices/src/virtio/gpu/virgl.rs) puts the guest's 3D commands into a ring in that memory; this worker
 // runs them in order, says which fences passed, fills the capability sets the guest asks for, and sends each flushed

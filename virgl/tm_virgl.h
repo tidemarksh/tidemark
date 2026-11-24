@@ -1,4 +1,4 @@
-/* The renderer's room in the VM's memory (design/gpu-ja.md 8.1); the link's GLOBAL_BASE is TM_VIRGL_BASE. */
+/* The renderer's room in the VM's memory; the link's GLOBAL_BASE is TM_VIRGL_BASE. */
 #ifndef TM_VIRGL_H
 #define TM_VIRGL_H
 

@@ -1,4 +1,4 @@
-/* The renderer's heap, inside the room the VM's memory leaves it (design/gpu-ja.md 8.1): from the end of its static
+/* The renderer's heap, inside the room the VM's memory leaves it: from the end of its static
  * data and stack (the link puts them at TM_VIRGL_BASE) up to TM_VIRGL_END, never beyond, and the memory is never grown
  * (above TM_VIRGL_END is the VM's own). */
 #include <errno.h>

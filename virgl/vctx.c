@@ -1,4 +1,4 @@
-/* virglrenderer's GL contexts on the one WebGL2 context (design/gpu-ja.md 8.3). WebGL contexts share no objects, so
+/* virglrenderer's GL contexts on the one WebGL2 context. WebGL contexts share no objects, so
  * every context virglrenderer asks for is the same WebGL2 context; but virglrenderer keeps, per context, what it last
  * set (bindings, enables, its program, its vertex array object) and does not set it again. So each context's GL state
  * (GLES 3.0's state tables, as WebGL2 has them) is kept, and the WebGL2 context is given the state of the context
@@ -6,7 +6,7 @@
  * context starts from the WebGL2 context's initial state, read once before anything was drawn.
  *
  * The state is not read back at a switch: in WebGL each query costs some 40 microseconds, and reading the whole state
- * took 10 to 14 ms a switch, three switches a frame (measured, design/gpu-ja.md 8.9). Instead the calls that set it
+ * took 10 to 14 ms a switch, three switches a frame (measured). Instead the calls that set it
  * go through the wrappers below (epoxy/gl.h names them for virglrenderer and our own code), which record it as `live`,
  * the WebGL2 context's state; a switch keeps `live` as the leaving context's and sets the whole of the coming one's.
  * With virgl-debug, the recorded state is checked against WebGL's after each switch.

@@ -1,6 +1,6 @@
 //! The virtio GPU's 3D mode (virtio 1.2, 5.7: VIRTIO_GPU_F_VIRGL), as QEMU's `virtio-gpu-gl`: once the guest's driver
 //! takes the feature, every control command goes to virglrenderer, which runs in the machine tab's GPU worker on the
-//! VM's own memory (design/gpu-ja.md 8). The device checks each command and puts it into a ring the worker reads, in
+//! VM's own memory. The device checks each command and puts it into a ring the worker reads, in
 //! order; a command is answered at once, except one with a fence, answered when the renderer's fence has passed, and
 //! the capability sets, answered once the worker has filled them.
 //!

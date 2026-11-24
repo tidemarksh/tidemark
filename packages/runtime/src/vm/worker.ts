@@ -60,7 +60,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     start.role === "first"
       ? new WebAssembly.Memory({
           // (a VirGL GPU's renderer lives in [64 MiB, 256 MiB) of this memory, which the module's allocator then never
-          // uses: design/gpu-ja.md 8.1)
+          // uses)
           initial: start.screen === "virgl" ? VIRGL_PAGES : INITIAL_PAGES,
           maximum: 65536,
           shared: true,
@@ -257,7 +257,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     place(cmdline),
     place(id),
   ];
-  // a VirGL GPU's renderer goes above the module's allocator's first chunk (design/gpu-ja.md 8.1)
+  // a VirGL GPU's renderer goes above the module's allocator's first chunk
   if (first.screen === "virgl") {
     const heapEnd = (x.__heap_end as WebAssembly.Global).value >>> 0;
     if (heapEnd > VIRGL_BASE || memory.buffer.byteLength < VIRGL_PAGES * 65536) {

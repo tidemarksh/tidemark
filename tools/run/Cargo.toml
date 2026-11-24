@@ -1,6 +1,6 @@
 [package]
 name = "tm-run"
-description = "The VM on the terminal, for development: the q35 machine with EDK2's OVMF or a kernel started directly, the processors interpreted by the reference (no engine), the serial console on the terminal."
+description = "The VM on the terminal, for development and the native tests: a machine of either instruction set, interpreted or translated (wasmtime), its serial console on the terminal."
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -8,8 +8,13 @@ publish.workspace = true
 
 [dependencies]
 tm-devices = { path = "../../crates/devices" }
+tm-engine = { path = "../../crates/engine" }
 tm-engine-api = { path = "../../crates/engine-api" }
+tm-isa-arm64 = { path = "../../crates/isa/arm64" }
 tm-isa-x86_64 = { path = "../../crates/isa/x86_64" }
 tm-memory = { path = "../../crates/memory" }
+tm-netstack = { path = "../../crates/netstack" }
+tm-platform-arm64-virt = { path = "../../crates/platform/arm64-virt" }
 tm-platform-pc = { path = "../../crates/platform/pc" }
 tm-vmm = { path = "../../crates/vmm" }
+tm-wasm-host = { path = "../wasm-host" }

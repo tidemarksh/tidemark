@@ -1,5 +1,5 @@
 //! `cargo xtask virgl`: virglrenderer, the guest's OpenGL renderer, built to wasm with Emscripten for the machine tab's
-//! GPU worker (design/gpu-ja.md 8). Both are fetched at fixed commits into target/; our own build inputs (the
+//! GPU worker. Both are fetched at fixed commits into target/; our own build inputs (the
 //! configuration, a small epoxy, the glue, the stubs for what WebGL2 lacks) are in virgl/.
 
 use std::path::{Path, PathBuf};
@@ -94,7 +94,7 @@ const EXPORTS: [&str; 28] = [
     "free",
 ];
 
-/// The renderer's room in the VM's memory (virgl/tm_virgl.h says the same; design/gpu-ja.md 8.1).
+/// The renderer's room in the VM's memory (virgl/tm_virgl.h says the same).
 const BASE: u64 = 64 << 20;
 const END: u64 = 256 << 20;
 

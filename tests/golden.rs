@@ -1,7 +1,7 @@
 //! The wasm the engine makes for fixed functions, pinned for every instruction set: the functions of
 //! tests/fixtures/fns.c, compiled once per instruction set (tests/fixtures/<instruction set>/), go through the
 //! discovery of their units, the settling of entries and the emitter, and each module's bytes must hash as recorded.
-//! Moving the engine's parts (design/separation-ja.md) must leave every byte unchanged.
+//! Moving the engine's parts between crates must leave every byte unchanged.
 //!
 //! When the emitter is changed on purpose, `TM_GOLDEN_PRINT=1 cargo test -p tm-tests --test golden -- --nocapture`
 //! prints the new hashes.

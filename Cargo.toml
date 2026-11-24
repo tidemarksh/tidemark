@@ -19,7 +19,6 @@ members = [
   "crates/vmm",
   "crates/wasm",
   "tools/run",
-  "tools/run-arm64",
   "tests",
   "tools/wasm-host",
   "xtask",

@@ -1,268 +1,235 @@
-//! The VM on the terminal, for development: `tm-run --firmware OVMF_CODE.fd --vars OVMF_VARS.fd [--disk x.qcow2]...
-//! [--seed dir]` or `tm-run --kernel bzImage [--initrd x] [--append "..."] [--disk x.qcow2]...`. `--seed` makes a
-//! cloud-init seed disk of the files in a directory (`meta-data`, `user-data`).
+//! The VM on the terminal, for development and the native tests (`tests/native.rs`): one machine of either
+//! instruction set, its serial console on the terminal, run by the scheduler the browser uses (a thread per
+//! processor, one that looks at the devices every millisecond, one that serves the files).
 //!
-//! The processors are interpreted one instruction at a time by the reference (`tm_isa_x86_64::step`): slow, but
-//! independent of any engine, so that the machine and the firmware can be checked on their own. The serial console
-//! is the terminal (input is passed through line by line); the firmware's debug log (port 0x402) goes to stderr.
+//! ```text
+//! tm-run --arch x86_64|arm64 [--engine interp|fn] [--hot N]
+//!        (--firmware CODE --vars VARS | --kernel KERNEL [--initrd INITRD] [--append ARGS])
+//!        [--disk FILE]... [--cd ISO]... [--seed DIR] [--nic] [--screen vga|virtio]
+//!        [--mem MiB] [--cpus N] [--seconds N] [--power-at N]
+//! ```
+//!
+//! - `--engine interp` (the default): the reference runs every instruction. `fn`: guest code is translated to wasm,
+//!   run by wasmtime (`tools/wasm-host`); `--hot` sets how often an entry is reached before its function is
+//!   translated.
+//! - `--disk`: a qcow2 or raw image, written in place. `--cd`: a CD/DVD image, booted before the disks. `--seed`: the
+//!   files of a directory as a cloud-init seed disk (read only). `--vars`: the firmware's variable store, written
+//!   back when the run ends.
+//! - `--nic`: a network card on a network of its own (DHCP and DNS from tm-netstack's services, no internet).
+//! - `--seconds`: stop after that many seconds; `--power-at`: press the power button after that many.
+//! - The terminal's input goes to the guest's serial console (a newline as a carriage return). On arm64, Ctrl-\ is
+//!   a break on the serial line (with the next key, a Magic SysRq request).
+//! - Diagnosis: `TM_FIRMWARE_LOG` (x86's firmware debug log on stderr), `TM_WHERE` (x86: where each processor is,
+//!   every 5 s), `TM_DUMP_DTB=<file>` (arm64: the device tree), `TM_TRACE_FLASH` (arm64), and the engine's
+//!   `TM_REFERENCE_STATS`, `TM_WASM_OPT`, `TM_DUMP_WASM`.
+//!
+//! The assembly of each machine and its run are per instruction set for now (`x86_64.rs`, `arm64.rs`); they go to
+//! the machines' crates when those build themselves from a configuration.
 
-use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
+mod arm64;
+mod x86_64;
+
+use std::io::Read;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
-use tm_devices::Signal;
+use tm_devices::Disk;
 use tm_devices::qcow2::Qcow2;
-use tm_engine_api::{Exit, Kick, KickReason, Vcpu, VcpuId};
-use tm_isa_x86_64::arch::{Activity, ArchState, rflags};
-use tm_isa_x86_64::step::{Step, deliver_interrupt, step};
-use tm_isa_x86_64::{Platform as Machine, WalkMem, X86_64};
-use tm_memory::PhysMem;
-use tm_platform_pc::{DiskSpec, Firmware, Host, Layout, Pc, boot};
-use tm_vmm::End;
-use tm_vmm::smp::Smp;
 
-struct TermHost {
-    start: Instant,
-    input: Mutex<Receiver<u8>>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EngineKind {
+    Interp,
+    Fn,
 }
 
-impl Host for TermHost {
-    fn clock(&self) -> Arc<dyn Fn() -> u64 + Send + Sync> {
-        let start = self.start;
-        Arc::new(move || start.elapsed().as_nanos() as u64)
-    }
-    fn wall_ns(&mut self) -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos() as u64)
-    }
-    fn console_out(&mut self, b: &[u8]) {
-        let mut o = std::io::stdout();
-        let _ = o.write_all(b);
-        let _ = o.flush();
-    }
-    fn console_in(&mut self, buf: &mut [u8]) -> usize {
-        let rx = self.input.lock().unwrap();
-        let mut n = 0;
-        while n < buf.len() {
-            match rx.try_recv() {
-                Ok(b) => {
-                    buf[n] = b;
-                    n += 1;
-                }
-                Err(_) => break,
-            }
-        }
-        n
-    }
-    fn random(&mut self) -> u64 {
-        // (not for security: development only)
-        let t = self.start.elapsed().as_nanos() as u64;
-        t.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(17)
-    }
-    fn firmware_log(&mut self, line: &str) {
-        if std::env::var_os("TM_FIRMWARE_LOG").is_some() {
-            eprintln!("[firmware] {line}");
-        }
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Vga,
+    Virtio,
 }
 
-/// A request for a running processor's attention.
-struct InterpKick {
-    stop: AtomicU32,
-    interrupt: AtomicBool,
+pub struct Args {
+    pub engine: EngineKind,
+    pub hot: Option<u32>,
+    pub firmware: Option<Vec<u8>>,
+    /// the variable store's file and its bytes
+    pub vars: Option<(String, Vec<u8>)>,
+    pub kernel: Option<Vec<u8>>,
+    pub initrd: Option<Vec<u8>>,
+    pub append: Option<String>,
+    pub disks: Vec<String>,
+    pub cds: Vec<String>,
+    pub seed: Option<String>,
+    pub nic: bool,
+    pub screen: Option<Screen>,
+    pub mem_mib: u64,
+    pub cpus: usize,
+    pub seconds: Option<u64>,
+    pub power_at: Option<u64>,
 }
 
-impl Kick for InterpKick {
-    fn kick(&self, reason: KickReason) {
-        match reason {
-            KickReason::Stop => self.stop.store(1, SeqCst),
-            KickReason::Interrupt => self.interrupt.store(true, SeqCst),
-        }
-    }
-    fn stop_word(&self) -> *const AtomicU32 {
-        &self.stop
-    }
+fn usage() -> ! {
+    eprintln!(
+        "usage: tm-run --arch x86_64|arm64 [--engine interp|fn] [--hot N] \
+         (--firmware CODE --vars VARS | --kernel KERNEL [--initrd INITRD] [--append ARGS]) [--disk FILE]... \
+         [--cd ISO]... [--seed DIR] [--nic] [--screen vga|virtio] [--mem MiB] [--cpus N] [--seconds N] \
+         [--power-at N]"
+    );
+    std::process::exit(2)
 }
 
-/// A processor interpreted by the reference.
-struct Interp {
-    id: VcpuId,
-    mem: PhysMem,
-    st: ArchState,
-    kick: Arc<InterpKick>,
-    steps: Arc<AtomicU64>,
-    /// where this processor is (linear address of the instruction), for `TM_WHERE`
-    at: Arc<Vec<AtomicU64>>,
+fn read(p: &str) -> Vec<u8> {
+    std::fs::read(p).unwrap_or_else(|e| panic!("{p}: {e}"))
 }
 
-impl Vcpu for Interp {
-    type Isa = X86_64;
-
-    fn id(&self) -> VcpuId {
-        self.id
-    }
-    fn run(&mut self, machine: &mut (dyn Machine + '_)) -> Exit {
-        let mut fx = Vec::new();
-        let mut n = 0u64;
-        loop {
-            if self.kick.stop.swap(0, SeqCst) != 0 {
-                self.steps.fetch_add(n, SeqCst);
-                return Exit::Stopped;
-            }
-            if self.st.activity == Activity::Shutdown {
-                return Exit::Shutdown;
-            }
-            // (interrupts are looked for when a kick says so, and every 64 instructions: the processor's own timer
-            // and the 8259s raise them without a kick)
-            let look = self.kick.interrupt.swap(false, SeqCst)
-                || n.is_multiple_of(64)
-                || self.st.activity == Activity::Halted;
-            if look
-                && self.st.rflags & rflags::IF != 0
-                && !self.st.interrupt_shadow
-                && let Some(v) = machine.pending_interrupt()
-            {
-                machine.acknowledge_interrupt(v);
-                let mut wm = WalkMem {
-                    mem: &self.mem,
-                    platform: machine,
-                };
-                match deliver_interrupt(&mut self.st, &mut wm, v, &mut fx) {
-                    Step::Shutdown => return Exit::Shutdown,
-                    Step::Unsupported(what) => {
-                        return Exit::Unsupported {
-                            rip: self.st.rip,
-                            what,
-                        };
-                    }
-                    _ => {}
-                }
-            }
-            if self.st.activity == Activity::Halted || self.st.activity == Activity::WaitForSipi {
-                self.steps.fetch_add(n, SeqCst);
-                return Exit::Halted;
-            }
-            let mut wm = WalkMem {
-                mem: &self.mem,
-                platform: machine,
-            };
-            let r = step(&mut self.st, &mut wm, &mut fx);
-            fx.clear();
-            n += 1;
-            if n.is_multiple_of(65536) {
-                let cs = &self.st.seg[tm_isa_x86_64::arch::seg::CS];
-                self.at[self.id.0 as usize].store(cs.base.wrapping_add(self.st.rip), SeqCst);
-            }
-            match r {
-                Step::Done | Step::Halted => {}
-                Step::Shutdown => return Exit::Shutdown,
-                Step::Unsupported(what) => {
-                    return Exit::Unsupported {
-                        rip: self.st.rip,
-                        what,
-                    };
-                }
-            }
-        }
-    }
-    fn state(&mut self) -> ArchState {
-        self.st.clone()
-    }
-    fn set_state(&mut self, state: &ArchState) {
-        self.st = state.clone();
-    }
-    fn kicker(&self) -> Arc<dyn Kick> {
-        self.kick.clone()
-    }
-}
-
-fn vcpu(
-    k: usize,
-    mem: &PhysMem,
-    st: ArchState,
-    steps: &Arc<AtomicU64>,
-    at: &Arc<Vec<AtomicU64>>,
-) -> Interp {
-    Interp {
-        at: at.clone(),
-        id: VcpuId(k as u32),
-        mem: mem.clone(),
-        st,
-        kick: Arc::new(InterpKick {
-            stop: AtomicU32::new(0),
-            interrupt: AtomicBool::new(false),
-        }),
-        steps: steps.clone(),
-    }
-}
-
-struct Args {
-    firmware: Option<String>,
-    vars: Option<String>,
-    kernel: Option<String>,
-    initrd: Option<String>,
-    append: String,
-    disks: Vec<String>,
-    cds: Vec<String>,
-    screen: bool,
-    /// the screen through a virtio GPU instead of the standard VGA
-    gpu: bool,
-    seed: Option<String>,
-    mem_mib: u64,
-    cpus: usize,
-    seconds: u64,
-}
-
-fn args() -> Args {
+fn main() {
+    let mut arch = None;
     let mut a = Args {
+        engine: EngineKind::Interp,
+        hot: None,
         firmware: None,
         vars: None,
         kernel: None,
         initrd: None,
-        append: "console=ttyS0".into(),
+        append: None,
         disks: Vec::new(),
         cds: Vec::new(),
-        screen: false,
-        gpu: false,
         seed: None,
+        nic: false,
+        screen: None,
         mem_mib: 1024,
         cpus: 1,
-        seconds: 0,
+        seconds: None,
+        power_at: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
-        let mut v = || it.next().unwrap_or_else(|| panic!("{k} needs a value"));
+        let mut v = || it.next().unwrap_or_else(|| usage());
         match k.as_str() {
-            "--firmware" => a.firmware = Some(v()),
-            "--vars" => a.vars = Some(v()),
-            "--kernel" => a.kernel = Some(v()),
-            "--initrd" => a.initrd = Some(v()),
-            "--append" => a.append = v(),
+            "--arch" => arch = Some(v()),
+            "--engine" => {
+                a.engine = match v().as_str() {
+                    "interp" => EngineKind::Interp,
+                    "fn" => EngineKind::Fn,
+                    _ => usage(),
+                }
+            }
+            "--hot" => a.hot = Some(v().parse().unwrap_or_else(|_| usage())),
+            "--firmware" => a.firmware = Some(read(&v())),
+            "--vars" => {
+                let p = v();
+                a.vars = Some((p.clone(), read(&p)));
+            }
+            "--kernel" => a.kernel = Some(read(&v())),
+            "--initrd" => a.initrd = Some(read(&v())),
+            "--append" => a.append = Some(v()),
             "--disk" => a.disks.push(v()),
             "--cd" => a.cds.push(v()),
-            "--screen" => a.screen = true,
-            "--gpu" => a.gpu = true,
             "--seed" => a.seed = Some(v()),
-            "--mem" => a.mem_mib = v().parse().expect("--mem MiB"),
-            "--cpus" => a.cpus = v().parse().expect("--cpus N"),
-            "--seconds" => a.seconds = v().parse().expect("--seconds N"),
-            other => panic!("unknown argument {other}"),
+            "--nic" => a.nic = true,
+            "--screen" => {
+                a.screen = Some(match v().as_str() {
+                    "vga" => Screen::Vga,
+                    "virtio" => Screen::Virtio,
+                    _ => usage(),
+                })
+            }
+            "--mem" => a.mem_mib = v().parse().unwrap_or_else(|_| usage()),
+            "--cpus" => a.cpus = v().parse().unwrap_or_else(|_| usage()),
+            "--seconds" => a.seconds = Some(v().parse().unwrap_or_else(|_| usage())),
+            "--power-at" => a.power_at = Some(v().parse().unwrap_or_else(|_| usage())),
+            _ => usage(),
         }
     }
-    a
+    if a.firmware.is_some() != a.vars.is_some() || a.firmware.is_some() == a.kernel.is_some() {
+        usage();
+    }
+    match arch.as_deref() {
+        Some("x86_64") => x86_64::run(a),
+        Some("arm64") => arm64::run(a),
+        _ => usage(),
+    }
 }
 
-fn main() {
-    let a = args();
-    let read = |p: &str| std::fs::read(p).unwrap_or_else(|e| panic!("{p}: {e}"));
-    let code = a.firmware.as_deref().map(read).unwrap_or_default();
-    let vars = a.vars.as_deref().map(read).unwrap_or_default();
-    let layout = Layout::new(a.mem_mib << 20, code.len() as u64, vars.len() as u64)
-        .with_vram(if a.screen && !a.gpu { 16 << 20 } else { 0 });
-    let mem = PhysMem::alloc(layout.backing(), layout.regions(), None);
+/// A disk image in a raw file, read and written in place.
+pub struct RawFile(std::fs::File);
+
+impl Disk for RawFile {
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        self.0.read_exact_at(buf, offset)
+    }
+    fn write(&mut self, offset: u64, data: &[u8]) -> std::io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        self.0.write_all_at(data, offset)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.sync_data()
+    }
+    fn write_zeroes(&mut self, offset: u64, len: u64, _unmap: bool) -> std::io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        let zeros = vec![0u8; 1 << 20];
+        let mut at = 0;
+        while at < len {
+            let n = (len - at).min(zeros.len() as u64) as usize;
+            self.0.write_all_at(&zeros[..n], offset + at)?;
+            at += n as u64;
+        }
+        Ok(())
+    }
+    fn discard(&mut self, _offset: u64, _len: u64) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A disk: a qcow2 image, or else a raw one; and its size in bytes.
+pub fn open_disk(p: &str) -> (Box<dyn Disk + Send>, u64) {
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(p)
+        .unwrap_or_else(|e| panic!("{p}: {e}"));
+    let mut magic = [0u8; 4];
+    use std::os::unix::fs::FileExt;
+    let qcow2 = f.read_exact_at(&mut magic, 0).is_ok() && magic == *b"QFI\xfb";
+    if qcow2 {
+        let q = Qcow2::open(f).unwrap_or_else(|e| panic!("{p}: {e}"));
+        let n = q.size();
+        (Box::new(q), n)
+    } else {
+        let n = f.metadata().unwrap().len();
+        (Box::new(RawFile(f)), n)
+    }
+}
+
+/// A CD/DVD image (read only) and its size.
+pub fn open_cd(p: &str) -> (Box<dyn Disk + Send>, u64) {
+    let f = std::fs::File::open(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let n = f.metadata().unwrap().len();
+    (Box::new(tm_devices::RawImage(f)), n)
+}
+
+/// The cloud-init seed disk: the files of `dir` in a FAT volume labelled `cidata`.
+pub fn seed_volume(dir: &str) -> Vec<u8> {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("{dir}: {e}"))
+        .flatten()
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                std::fs::read(e.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    let list: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, d)| (n.as_str(), d.as_slice()))
+        .collect();
+    tm_devices::fat::volume("cidata", &list).expect("the seed files fit")
+}
+
+/// The terminal's input, a byte at a time, read by a thread (a newline is sent as a carriage return).
+pub fn terminal() -> Receiver<u8> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let mut b = [0u8; 1];
@@ -272,209 +239,63 @@ fn main() {
             }
         }
     });
-    let host = Box::new(TermHost {
-        start: Instant::now(),
-        input: Mutex::new(rx),
-    });
-    let signal = Arc::new(Signal::default());
-    let mut images: Vec<Qcow2<std::fs::File>> = a
-        .disks
-        .iter()
-        .map(|p| {
-            let f = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(p)
-                .unwrap_or_else(|e| panic!("{p}: {e}"));
-            Qcow2::open(f).unwrap_or_else(|e| panic!("{p}: {e}"))
-        })
-        .collect();
-    let seed = a.seed.as_ref().map(|dir| {
-        let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
-            .unwrap_or_else(|e| panic!("{dir}: {e}"))
-            .map(|e| {
-                let e = e.unwrap();
-                (
-                    e.file_name().to_string_lossy().into_owned(),
-                    std::fs::read(e.path()).unwrap(),
-                )
-            })
-            .collect();
-        files.sort();
-        let list: Vec<(&str, &[u8])> = files
-            .iter()
-            .map(|(n, d)| (n.as_str(), d.as_slice()))
-            .collect();
-        tm_devices::ReadOnlyDisk(
-            tm_devices::fat::volume("cidata", &list).expect("the seed files fit"),
-        )
-    });
-    let mut specs: Vec<DiskSpec> = images
-        .iter()
-        .map(|q| DiskSpec {
-            bytes: q.size(),
-            read_only: false,
-            seed: false,
-        })
-        .collect();
-    if let Some(s) = &seed {
-        specs.push(DiskSpec {
-            bytes: s.0.len() as u64,
-            read_only: true,
-            seed: true,
-        });
+    rx
+}
+
+/// The network of `--nic`: tm-netstack's services (DHCP, DNS) for the machine's one card.
+pub struct Network(tm_netstack::Services);
+
+impl Default for Network {
+    fn default() -> Network {
+        Network::new()
     }
-    let mut cd_images: Vec<tm_devices::RawImage<std::fs::File>> = a
-        .cds
-        .iter()
-        .map(|p| {
-            tm_devices::RawImage(std::fs::File::open(p).unwrap_or_else(|e| panic!("{p}: {e}")))
-        })
-        .collect();
-    let cd_sizes: Vec<Option<u64>> = a
-        .cds
-        .iter()
-        .map(|p| {
-            Some(
-                std::fs::metadata(p)
-                    .unwrap_or_else(|e| panic!("{p}: {e}"))
-                    .len(),
-            )
-        })
-        .collect();
-    let firmware = (!code.is_empty()).then(|| {
-        mem.write(layout.code_base(), &code)
-            .expect("place the firmware");
-        Firmware {
-            vars,
-            boot_order: vec![
-                tm_platform_pc::BootKind::Disk,
-                tm_platform_pc::BootKind::Cdrom,
-                tm_platform_pc::BootKind::Network,
-            ],
+}
+
+impl Network {
+    pub fn new() -> Network {
+        let config = tm_netstack::Config {
+            subnet: std::net::Ipv4Addr::new(10, 0, 2, 0),
+            prefix: 24,
+            mac: tm_netstack::gateway_mac("native"),
+        };
+        Network(tm_netstack::Services::new(config, Vec::new(), now_ms()))
+    }
+
+    /// The card's frames to the services, theirs to the card.
+    pub fn exchange(
+        &mut self,
+        mut take: impl FnMut() -> Option<Vec<u8>>,
+        mut give: impl FnMut(&[u8]),
+    ) {
+        let now = now_ms();
+        while let Some(f) = take() {
+            self.0.input(&f, now);
         }
-    });
-    let direct = firmware.is_none();
-    // (a fixed UUID: the terminal's machine is always the same one)
-    let uuid = tm_platform_pc::smbios::uuid_of("tm-run");
-    let pc = Pc::new(
-        host,
-        mem.clone(),
-        layout,
-        a.cpus,
-        uuid,
-        &specs,
-        &cd_sizes,
-        signal.clone(),
-        &[],
-        tm_platform_pc::GuestData::default(),
-        firmware,
-        if a.gpu {
-            Some(tm_platform_pc::ScreenDevice::VirtioGpu)
-        } else {
-            a.screen.then_some(tm_platform_pc::ScreenDevice::Vga)
-        },
-    );
-    let first = if direct {
-        let kernel = read(a.kernel.as_deref().expect("--firmware or --kernel"));
-        let initrd = a.initrd.as_deref().map(read).unwrap_or_default();
-        let (st, _) = boot::load_linux(
-            &mem,
-            &layout,
-            &pc.acpi_machine(),
-            &pc.smbios(),
-            &kernel,
-            &initrd,
-            &a.append,
-        )
-        .unwrap_or_else(|e| panic!("boot: {e}"));
-        st
-    } else {
-        ArchState::default()
-    };
-    let smp = Arc::new(Smp::new(pc, a.cpus));
-    let steps = Arc::new(AtomicU64::new(0));
-    let at: Arc<Vec<AtomicU64>> = Arc::new((0..a.cpus).map(|_| AtomicU64::new(0)).collect());
-    let t0 = Instant::now();
-    std::thread::scope(|s| {
-        for k in 1..a.cpus {
-            let (smp, mem, steps, at) = (smp.clone(), mem.clone(), steps.clone(), at.clone());
-            s.spawn(move || smp.run_ap(k, |st| vcpu(k, &mem, st, &steps, &at)));
-        }
-        {
-            let (smp, at) = (smp.clone(), at.clone());
-            let show = std::env::var_os("TM_WHERE").is_some();
-            s.spawn(move || {
-                let mut shown = Instant::now();
-                while !smp.stopped() {
-                    smp.poll();
-                    std::thread::sleep(Duration::from_millis(1));
-                    if show && shown.elapsed() >= Duration::from_secs(5) {
-                        shown = Instant::now();
-                        let w: Vec<String> = at
-                            .iter()
-                            .map(|a| format!("{:#x}", a.load(SeqCst)))
-                            .collect();
-                        eprintln!(
-                            "[where] {:.0} s: {}",
-                            t0.elapsed().as_secs_f64(),
-                            w.join(" ")
-                        );
-                    }
-                    if a.seconds > 0 && t0.elapsed().as_secs() >= a.seconds {
-                        smp.finish(End::Interrupted);
-                    }
-                }
-            });
-        }
-        if !specs.is_empty() || !cd_images.is_empty() {
-            let (smp, mem, signal) = (smp.clone(), mem.clone(), signal.clone());
-            let mut seed = seed;
-            let images = &mut images;
-            let cd_images = &mut cd_images;
-            s.spawn(move || {
-                let mut disks: Vec<&mut dyn tm_devices::Disk> = images
-                    .iter_mut()
-                    .map(|q| q as &mut dyn tm_devices::Disk)
-                    .collect();
-                if let Some(s) = seed.as_mut() {
-                    disks.push(s);
-                }
-                let cds: Vec<Option<&mut dyn tm_devices::Disk>> = cd_images
-                    .iter_mut()
-                    .map(|c| Some(c as &mut dyn tm_devices::Disk))
-                    .collect();
-                let r = tm_vmm::disk::serve(&*smp, &mem, disks, cds, None, &signal, |e| {
-                    eprintln!("[disk] {e}")
-                });
-                if let Err(e) = r {
-                    eprintln!("[disk] the last flush failed: {e}");
-                }
-            });
-        }
-        let mut v = vcpu(0, &mem, first, &steps, &at);
-        smp.run(0, &mut v);
-        let st = v.state();
-        eprintln!(
-            "\n[tm-run] {:?} after {:.1} s, {} instructions; processor 0 at {:#x} (CS {:#x}), unknown ports {:x?}",
-            smp.end(),
-            t0.elapsed().as_secs_f64(),
-            steps.load(SeqCst),
-            st.rip,
-            st.seg[tm_isa_x86_64::arch::seg::CS].selector,
-            smp.pc().unknown_ports
-        );
-    });
-    if let Some(p) = &a.vars
-        && let Some(f) = &mut smp.pc().flash
-    {
-        let dirty = f.take_dirty();
-        if !dirty.is_empty() {
-            let mut v = std::fs::read(p).unwrap();
-            for (at, bytes) in dirty {
-                v[at..at + bytes.len()].copy_from_slice(&bytes);
-            }
-            std::fs::write(p, v).unwrap();
+        self.0.poll(now);
+        while let Some(f) = self.0.output() {
+            give(&f);
         }
     }
+}
+
+/// The MAC address of `--nic`'s card.
+pub const MAC: [u8; 6] = [0x52, 0x54, 0, 0x12, 0x34, 0x56];
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+/// Write the blocks of the variable store the firmware changed back into its file.
+pub fn write_vars(path: &str, dirty: Vec<(usize, Vec<u8>)>) {
+    if dirty.is_empty() {
+        return;
+    }
+    let mut v = read(path);
+    for (at, bytes) in dirty {
+        v[at..at + bytes.len()].copy_from_slice(&bytes);
+    }
+    std::fs::write(path, v).unwrap_or_else(|e| panic!("{path}: {e}"));
 }

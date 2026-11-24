@@ -1,4 +1,4 @@
-/* virglrenderer's build configuration for the browser (meson's config.h, written by hand: see design/gpu-ja.md 8.5).
+/* virglrenderer's build configuration for the browser (meson's config.h, written by hand).
  * Emscripten's clang has every builtin and attribute meson probes for; there are no DRM, no EGL, GLX or GBM, no Venus
  * and no video. Emscripten's libc is musl, as on Linux; its pthread functions exist without threads (the renderer runs
  * on one thread: its sync thread is not asked for), and mesa's c11 threads take them. Mesa's OS detection does not know

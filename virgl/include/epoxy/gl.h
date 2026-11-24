@@ -131,7 +131,7 @@ void tm_ask_errors(bool ask);
 #endif
 
 /* The calls that set the context's state go through vctx.c, which records it for the switches between virglrenderer's
- * contexts (design/gpu-ja.md 8.3, 8.9) */
+ * contexts */
 void tm_glBindVertexArray(GLuint array);
 void tm_glBindBuffer(GLenum target, GLuint buffer);
 void tm_glBindBufferBase(GLenum target, GLuint index, GLuint buffer);

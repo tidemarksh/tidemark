@@ -1,5 +1,4 @@
-//! The arm64 engines: the interpreting one ([`interp`]), and the translating one, of the same kind as x86's
-//! (design/arm64-ja.md, A5).
+//! The arm64 engines: the interpreting one ([`interp`]), and the translating one, of the same kind as x86's.
 
 pub mod emit;
 pub mod interp;
