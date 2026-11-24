@@ -31,6 +31,7 @@ use tm_devices::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioNet, VirtioT
 use tm_devices::{Msi, Signal};
 use tm_isa_x86_64::Platform;
 use tm_isa_x86_64::sys::msr;
+use tm_machine::pci::{Bus, Function};
 use tm_machine::smbios;
 use tm_memory::{PhysMem, Region};
 
@@ -88,16 +89,6 @@ fn default_bar(dev: u32) -> u64 {
 const AHCI_BAR_DEFAULT: u64 = 0xc0f0_0000;
 const VGA_MMIO_DEFAULT: u64 = 0xc0f0_1000;
 const VGA_FB_DEFAULT: u64 = 0xc100_0000;
-
-#[derive(Clone, Copy)]
-enum PciDevice {
-    Disk(usize),
-    Nic(usize),
-    Vga,
-    Gpu,
-    Tablet,
-    Console,
-}
 
 /// The machine's display device, at the display's PCI slot (Proxmox's `vga`: `std` or `virtio`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,23 +156,14 @@ pub struct Pc {
     pub fw_cfg: FwCfg,
     /// the firmware's variable store (none when a kernel is started directly)
     pub flash: Option<Flash>,
-    /// the disks, at PCI 00:01.0, 00:02.0, ...; their requests are run by the thread that serves them (see
-    /// `tm_devices::virtio`)
-    pub blk: Vec<VirtioBlk>,
-    /// the PCI device number of each disk
-    disk_slots: Vec<u32>,
-    /// the network cards, at the PCI devices after the disks
-    pub nics: Vec<VirtioNet>,
+    /// The PCI devices on bus 0 at the slots Proxmox VE gives them ([`slot`]): the disks (their requests are run by
+    /// the thread that serves them, see `tm_devices::virtio`), the network cards, the display (the standard VGA or a
+    /// virtio GPU), the tablet of a machine with a screen (the PS/2 mouse while the guest does not use it), the console
+    /// with a size (the guest's `hvc0`: the terminal's keys go to it once the guest's driver is ready). The chipset's
+    /// functions (00:00.0, 00:1f.0) and the SATA controller (00:1f.2) are not on it.
+    pub pci: Bus,
     /// the SATA controller and its CD/DVD drives, at 00:1f.2
     pub ahci: Ahci,
-    /// the display (the standard VGA), if the machine has a screen and chose it
-    pub vga: Option<StdVga>,
-    /// the display (a virtio GPU), if the machine has a screen and chose it
-    pub gpu: Option<VirtioGpu>,
-    /// the pointer of a machine with a screen: a virtio tablet (the PS/2 mouse while the guest does not use it)
-    pub tablet: Option<VirtioTablet>,
-    /// the console with a size (the guest's `hvc0`): the terminal's keys go to it once the guest's driver is ready
-    pub console: VirtioConsole,
     pci_addr: u32,
     reset_control: u8,
     port92: u8,
@@ -251,46 +233,56 @@ impl Pc {
             pm: Pm::new(),
             fw_cfg: FwCfg::new(),
             flash: None,
-            blk: disks
-                .iter()
-                .enumerate()
-                .map(|(k, d)| {
-                    VirtioBlk::new(
-                        d.bytes,
-                        signal.clone(),
-                        default_bar(disk_slot(disks, k)),
-                        d.read_only,
-                    )
-                })
-                .collect(),
-            disk_slots: (0..disks.len()).map(|k| disk_slot(disks, k)).collect(),
-            nics: nics
-                .iter()
-                .take(slot::MAX_NICS)
-                .enumerate()
-                .map(|(k, n)| {
-                    VirtioNet::new(n.mac, default_bar(slot::NIC0 + k as u32), n.wake.clone())
-                })
-                .collect(),
+            pci: {
+                let mut bus = Bus::default();
+                for (k, d) in disks.iter().enumerate() {
+                    let slot = disk_slot(disks, k);
+                    let blk =
+                        VirtioBlk::new(d.bytes, signal.clone(), default_bar(slot), d.read_only);
+                    bus.add(slot as u8, Function::Blk(blk));
+                }
+                for (k, n) in nics.iter().take(slot::MAX_NICS).enumerate() {
+                    let slot = slot::NIC0 + k as u32;
+                    bus.add(
+                        slot as u8,
+                        Function::Net(VirtioNet::new(n.mac, default_bar(slot), n.wake.clone())),
+                    );
+                }
+                match screen {
+                    Some(ScreenDevice::Vga) if layout.vram > 0 => bus.add(
+                        slot::VGA as u8,
+                        Function::Vga(StdVga::new(
+                            layout.vram,
+                            VGA_FB_DEFAULT,
+                            VGA_MMIO_DEFAULT,
+                            1280,
+                            800,
+                        )),
+                    ),
+                    Some(d @ (ScreenDevice::VirtioGpu | ScreenDevice::VirglGpu)) => bus.add(
+                        slot::VGA as u8,
+                        Function::Gpu(VirtioGpu::new(
+                            default_bar(slot::VGA),
+                            1280,
+                            800,
+                            d == ScreenDevice::VirglGpu,
+                        )),
+                    ),
+                    _ => {}
+                }
+                if screen.is_some() {
+                    bus.add(
+                        slot::TABLET as u8,
+                        Function::Input(VirtioTablet::new(default_bar(slot::TABLET))),
+                    );
+                }
+                bus.add(
+                    slot::CONSOLE as u8,
+                    Function::Console(VirtioConsole::new(default_bar(slot::CONSOLE), 80, 24)),
+                );
+                bus
+            },
             ahci: Ahci::new(cds, AHCI_BAR_DEFAULT, signal.clone()),
-            vga: (screen == Some(ScreenDevice::Vga) && layout.vram > 0)
-                .then(|| StdVga::new(layout.vram, VGA_FB_DEFAULT, VGA_MMIO_DEFAULT, 1280, 800)),
-            gpu: matches!(
-                screen,
-                Some(ScreenDevice::VirtioGpu | ScreenDevice::VirglGpu)
-            )
-            .then(|| {
-                VirtioGpu::new(
-                    default_bar(slot::VGA),
-                    1280,
-                    800,
-                    screen == Some(ScreenDevice::VirglGpu),
-                )
-            }),
-            tablet: screen
-                .is_some()
-                .then(|| VirtioTablet::new(default_bar(slot::TABLET))),
-            console: VirtioConsole::new(default_bar(slot::CONSOLE), 80, 24),
             pci_addr: 0,
             reset_control: 0,
             port92: 0,
@@ -433,27 +425,26 @@ impl Pc {
         let n = self.host.console_in(&mut buf);
         if n > 0 {
             // (the firmware and the boot loader use the serial port; once the guest's virtio console runs, it)
-            if self.console.in_use() {
+            if self.pci.console().is_some_and(|c| c.in_use()) {
                 let Pc {
-                    console,
-                    mem,
-                    lapic,
-                    ..
+                    pci, mem, lapic, ..
                 } = self;
-                console.push_input(&buf[..n], mem, lapic);
+                pci.console_mut().unwrap().push_input(&buf[..n], mem, lapic);
             } else {
                 self.uart.push_input(&buf[..n]);
             }
         }
-        if !self.console.out.is_empty() {
-            let o = std::mem::take(&mut self.console.out);
+        if let Some(c) = self.pci.console_mut()
+            && !c.out.is_empty()
+        {
+            let o = std::mem::take(&mut c.out);
             self.host.console_out(&o);
         }
         // (a VirGL GPU: what the GPU worker finished is answered)
         let Pc {
-            gpu, mem, lapic, ..
+            pci, mem, lapic, ..
         } = self;
-        if let Some(g) = gpu.as_mut() {
+        if let Some(g) = pci.gpu_mut() {
             g.poll(mem, lapic);
         }
         if !self.uart.out.is_empty() {
@@ -532,13 +523,7 @@ impl Pc {
         s.push('\n');
         s += &self.uart.describe();
         s.push('\n');
-        for (k, b) in self.blk.iter().enumerate() {
-            s += &format!("blk {k}: {}\n", b.describe(&self.mem));
-        }
-        for (k, n) in self.nics.iter().enumerate() {
-            s += &format!("net {k}: {}\n", n.describe(&self.mem));
-        }
-        s += &format!("console: {}\n", self.console.describe(&self.mem));
+        s += &self.pci.describe(&self.mem);
         s
     }
 
@@ -557,31 +542,12 @@ impl Pc {
         }
     }
 
-    /// The device at PCI device number `dev` of bus 0 (function 0).
-    fn pci_device(&self, dev: u32) -> Option<PciDevice> {
-        if dev == slot::VGA && self.vga.is_some() {
-            return Some(PciDevice::Vga);
-        }
-        if dev == slot::VGA && self.gpu.is_some() {
-            return Some(PciDevice::Gpu);
-        }
-        if dev == slot::TABLET && self.tablet.is_some() {
-            return Some(PciDevice::Tablet);
-        }
-        if dev == slot::CONSOLE {
-            return Some(PciDevice::Console);
-        }
-        if let Some(k) = self.disk_slots.iter().position(|&s| s == dev) {
-            return Some(PciDevice::Disk(k));
-        }
-        let nic = dev.wrapping_sub(slot::NIC0) as usize;
-        (nic < self.nics.len()).then_some(PciDevice::Nic(nic))
-    }
-
     /// Put the display's frame buffer where the guest put its BAR (the store's bytes become RAM there), or take it
     /// away when the guest turned decoding off.
     fn place_frame_buffer(&mut self) {
-        let Some(vga) = self.vga.as_mut() else { return };
+        let Some(vga) = self.pci.vga_mut() else {
+            return;
+        };
         let Some(place) = vga.take_placement() else {
             return;
         };
@@ -605,7 +571,7 @@ impl Pc {
 
     /// A disk request or a CD/DVD read waits to be taken by the thread that serves them.
     pub fn io_waiting(&self) -> bool {
-        self.blk.iter().any(|b| b.has_requests(&self.mem)) || !self.ahci.reads_idle()
+        self.pci.blks().any(|b| b.has_requests(&self.mem)) || !self.ahci.reads_idle()
     }
 
     /// A key from the user: its scan code set 1 bytes for the PS/2 keyboard.
@@ -636,9 +602,9 @@ impl Pc {
         }
         let (w, h) = self.screen().map_or((1024, 768), |s| (s.width, s.height));
         let Pc {
-            tablet, mem, lapic, ..
+            pci, mem, lapic, ..
         } = self;
-        if let Some(t) = tablet.as_mut().filter(|t| t.in_use()) {
+        if let Some(t) = pci.input_mut().filter(|t| t.in_use()) {
             t.pointer(
                 x.max(0) as u32,
                 y.max(0) as u32,
@@ -656,9 +622,9 @@ impl Pc {
             return;
         }
         let Pc {
-            tablet, mem, lapic, ..
+            pci, mem, lapic, ..
         } = self;
-        if let Some(t) = tablet.as_mut().filter(|t| t.in_use()) {
+        if let Some(t) = pci.input_mut().filter(|t| t.in_use()) {
             t.wheel(-steps, mem, lapic);
         }
     }
@@ -668,11 +634,11 @@ impl Pc {
         if self.frozen {
             return;
         }
-        if let Some(v) = self.vga.as_mut() {
+        if let Some(v) = self.pci.vga_mut() {
             v.set_preferred(width, height);
         }
-        let Pc { gpu, lapic, .. } = self;
-        if let Some(g) = gpu.as_mut() {
+        let Pc { pci, lapic, .. } = self;
+        if let Some(g) = pci.gpu_mut() {
             g.set_preferred(width, height, lapic);
         }
     }
@@ -682,13 +648,15 @@ impl Pc {
         if self.frozen {
             return;
         }
-        let Pc { console, lapic, .. } = self;
-        console.resize(cols, rows, lapic);
+        let Pc { pci, lapic, .. } = self;
+        if let Some(c) = pci.console_mut() {
+            c.resize(cols, rows, lapic);
+        }
     }
 
     /// What the display shows, if the guest shows something.
     pub fn screen(&self) -> Option<Shown> {
-        if let Some(g) = self.gpu.as_ref() {
+        if let Some(g) = self.pci.gpu() {
             if let Some((width, height)) = g.screen_3d() {
                 return Some(Shown {
                     width,
@@ -709,7 +677,7 @@ impl Pc {
                 on_gpu: false,
             });
         }
-        let vga = self.vga.as_ref()?;
+        let vga = self.pci.vga()?;
         let m = vga.mode()?;
         let at = self.mem.host_ptr() as u64 + self.layout.vram_offset() + m.offset as u64;
         Some(Shown {
@@ -729,7 +697,8 @@ impl Pc {
         for kind in kinds {
             match kind {
                 BootKind::Disk => {
-                    for &s in self.disk_slots.iter().filter(|&&s| s != slot::SEED) {
+                    let disks = self.pci.devs(|f| matches!(f, Function::Blk(_)));
+                    for s in disks.into_iter().filter(|&s| s as u32 != slot::SEED) {
                         paths.push(format!("/pci@i0cf8/scsi@{s:x}/disk@0,0"));
                     }
                 }
@@ -739,11 +708,8 @@ impl Pc {
                     }
                 }
                 BootKind::Network => {
-                    for k in 0..self.nics.len() {
-                        paths.push(format!(
-                            "/pci@i0cf8/ethernet@{:x}/ethernet-phy@0",
-                            slot::NIC0 + k as u32
-                        ));
+                    for s in self.pci.devs(|f| matches!(f, Function::Net(_))) {
+                        paths.push(format!("/pci@i0cf8/ethernet@{s:x}/ethernet-phy@0"));
                     }
                 }
             }
@@ -759,9 +725,9 @@ impl Pc {
             return;
         }
         let Pc {
-            nics, mem, lapic, ..
+            pci, mem, lapic, ..
         } = self;
-        if let Some(n) = nics.get_mut(k) {
+        if let Some(n) = pci.nets_mut().nth(k) {
             n.receive(frame, mem, lapic);
         }
     }
@@ -778,16 +744,7 @@ impl Pc {
                     0
                 }
             }
-            (0, d, 0) => match self.pci_device(d) {
-                _ if reg >= 0x100 => 0,
-                Some(PciDevice::Disk(k)) => self.blk[k].cfg_read(reg & !3),
-                Some(PciDevice::Nic(k)) => self.nics[k].cfg_read(reg & !3),
-                Some(PciDevice::Vga) => self.vga.as_ref().map_or(0, |v| v.cfg_read(reg & !3)),
-                Some(PciDevice::Gpu) => self.gpu.as_ref().map_or(0, |g| g.cfg_read(reg & !3)),
-                Some(PciDevice::Console) => self.console.cfg_read(reg & !3),
-                Some(PciDevice::Tablet) => self.tablet.as_mut().map_or(0, |t| t.cfg_read(reg & !3)),
-                None => u32::MAX,
-            },
+            (0, d, 0) => self.pci.cfg_read(d as u8, reg).unwrap_or(u32::MAX),
             _ => u32::MAX,
         }
     }
@@ -796,28 +753,11 @@ impl Pc {
             (0, 0, 0) => self.mch.cfg.write(reg, size, v),
             (0, 0x1f, 0) => self.lpc.cfg.write(reg, size, v),
             (0, 0x1f, 2) if reg < 0x100 => self.ahci.cfg_write(reg, size, v),
-            (0, d, 0) if reg < 0x100 => match self.pci_device(d) {
-                Some(PciDevice::Disk(k)) => self.blk[k].cfg_write(reg, size, v),
-                Some(PciDevice::Nic(k)) => self.nics[k].cfg_write(reg, size, v),
-                Some(PciDevice::Vga) => {
-                    if let Some(vga) = self.vga.as_mut() {
-                        vga.cfg_write(reg, size, v);
-                    }
+            (0, d, 0) => {
+                if let Some(Function::Vga(_)) = self.pci.cfg_write(d as u8, reg, size, v) {
                     self.place_frame_buffer();
                 }
-                Some(PciDevice::Gpu) => {
-                    if let Some(g) = self.gpu.as_mut() {
-                        g.cfg_write(reg, size, v);
-                    }
-                }
-                Some(PciDevice::Console) => self.console.cfg_write(reg, size, v),
-                Some(PciDevice::Tablet) => {
-                    if let Some(t) = self.tablet.as_mut() {
-                        t.cfg_write(reg, size, v);
-                    }
-                }
-                None => {}
-            },
+            }
             _ => {}
         }
     }
@@ -901,29 +841,10 @@ impl Platform for Pc {
         {
             return f.read(pa, size);
         }
-        for b in &mut self.blk {
-            if let Some(v) = b.mmio_read(pa, size) {
-                return v;
-            }
-        }
-        for n in &mut self.nics {
-            if let Some(v) = n.mmio_read(pa, size) {
-                return v;
-            }
+        if let Some(v) = self.pci.mmio_read(pa, size) {
+            return v;
         }
         if let Some(v) = self.ahci.mmio_read(pa, size) {
-            return v;
-        }
-        if let Some(v) = self.vga.as_mut().and_then(|g| g.mmio_read(pa, size)) {
-            return v;
-        }
-        if let Some(v) = self.tablet.as_mut().and_then(|t| t.mmio_read(pa, size)) {
-            return v;
-        }
-        if let Some(v) = self.gpu.as_mut().and_then(|g| g.mmio_read(pa, size)) {
-            return v;
-        }
-        if let Some(v) = self.console.mmio_read(pa, size) {
             return v;
         }
         u64::MAX >> (64 - 8 * size)
@@ -964,38 +885,10 @@ impl Platform for Pc {
             f.write(pa, size, v);
             return;
         }
-        for b in &mut self.blk {
-            if b.mmio_write(pa, size, v, &mut self.lapic) {
-                return;
-            }
-        }
-        for n in &mut self.nics {
-            if n.mmio_write(pa, size, v, &self.mem, &mut self.lapic) {
-                return;
-            }
-        }
-        if self
-            .ahci
-            .mmio_write(pa, size, v, &self.mem, &mut self.lapic)
-        {
+        if self.pci.mmio_write(pa, size, v, &self.mem, &mut self.lapic) {
             return;
         }
-        if let Some(g) = self.vga.as_mut()
-            && g.mmio_write(pa, size, v)
-        {
-            return;
-        }
-        if let Some(t) = self.tablet.as_mut()
-            && t.mmio_write(pa, size, v, &self.mem, &mut self.lapic)
-        {
-            return;
-        }
-        if let Some(g) = self.gpu.as_mut()
-            && g.mmio_write(pa, size, v, &self.mem, &mut self.lapic)
-        {
-            return;
-        }
-        self.console
+        self.ahci
             .mmio_write(pa, size, v, &self.mem, &mut self.lapic);
     }
     fn io_in(&mut self, port: u16, size: u32) -> u32 {
@@ -1052,8 +945,8 @@ impl Platform for Pc {
             0xcf8 => self.pci_addr,
             0xcf9 => byte(self.reset_control),
             0xcfc..=0xcff => self.pci_port_read((port - 0xcfc) as u32, size),
-            0x1ce..=0x1d0 | 0x3c0..=0x3df if self.vga.is_some() => {
-                self.vga.as_mut().unwrap().io_in(port).unwrap_or(u32::MAX)
+            0x1ce..=0x1d0 | 0x3c0..=0x3df if self.pci.vga().is_some() => {
+                self.pci.vga_mut().unwrap().io_in(port).unwrap_or(u32::MAX)
             }
             _ => {
                 self.unknown_port(port);
@@ -1136,8 +1029,8 @@ impl Platform for Pc {
             }
             0xcfa | 0xcfb => {}
             0xcfc..=0xcff => self.pci_port_write((port - 0xcfc) as u32, size, v),
-            0x1ce..=0x1d0 | 0x3c0..=0x3df if self.vga.is_some() => {
-                self.vga.as_mut().unwrap().io_out(port, v);
+            0x1ce..=0x1d0 | 0x3c0..=0x3df if self.pci.vga().is_some() => {
+                self.pci.vga_mut().unwrap().io_out(port, v);
             }
             _ => self.unknown_port(port),
         }

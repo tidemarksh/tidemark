@@ -9,7 +9,7 @@ use tm_machine::{Clock, Cpu, Files, Front, Idle, Machine, PowerRequest, Shown};
 use tm_memory::PhysMem;
 
 use crate::cpu::Port;
-use crate::pci::{Function, NoMsi};
+use crate::pci::NoMsi;
 use crate::state::SavedState;
 use crate::{CpuPower, Virt};
 
@@ -126,12 +126,8 @@ impl Files for Virt {
     fn take_disk_requests(&mut self, disks: usize) -> Vec<Vec<virtio::Request>> {
         let mem = self.mem.clone();
         self.pci
-            .functions
-            .iter_mut()
-            .filter_map(|f| match f {
-                Function::Blk(b) => Some(b),
-                _ => None,
-            })
+            .bus
+            .blks_mut()
             .take(disks)
             .map(|b| b.take_requests(&mem))
             .collect()
@@ -139,10 +135,7 @@ impl Files for Virt {
     type Cd = ScsiRead;
     fn take_cd_reads(&mut self) -> Vec<ScsiRead> {
         let mut reads = Vec::new();
-        let hosts = self.pci.functions.iter_mut().filter_map(|f| match f {
-            Function::Scsi(s) => Some(s),
-            _ => None,
-        });
+        let hosts = self.pci.bus.scsis_mut();
         for (k, s) in hosts.enumerate() {
             for mut r in s.take_reads() {
                 r.drive = k;
@@ -153,24 +146,13 @@ impl Files for Virt {
     }
     fn complete(&mut self, done: &[Vec<Done>], cds: &[ScsiDone]) {
         let mem = self.mem.clone();
-        let mut hosts: Vec<&mut VirtioScsi> = self
-            .pci
-            .functions
-            .iter_mut()
-            .filter_map(|f| match f {
-                Function::Scsi(s) => Some(s),
-                _ => None,
-            })
-            .collect();
+        let mut hosts: Vec<&mut VirtioScsi> = self.pci.bus.scsis_mut().collect();
         for d in cds {
             if let Some(h) = hosts.get_mut(d.drive) {
                 h.complete(&mem, std::slice::from_ref(d), &mut NoMsi);
             }
         }
-        let blks = self.pci.functions.iter_mut().filter_map(|f| match f {
-            Function::Blk(b) => Some(b),
-            _ => None,
-        });
+        let blks = self.pci.bus.blks_mut();
         for (b, d) in blks.zip(done) {
             if !d.is_empty() {
                 b.complete(&mem, d, &mut NoMsi);
@@ -234,30 +216,14 @@ impl Front for Virt {
         self.dirty = true;
     }
     fn nic_take(&mut self, k: usize) -> Option<Vec<u8>> {
-        self.pci
-            .functions
-            .iter_mut()
-            .filter_map(|f| match f {
-                Function::Net(n) => Some(n),
-                _ => None,
-            })
-            .nth(k)
-            .and_then(|n| n.take())
+        self.pci.bus.nets_mut().nth(k).and_then(|n| n.take())
     }
     fn nic_receive(&mut self, k: usize, frame: &[u8]) {
         if self.frozen {
             return;
         }
         let mem = self.mem.clone();
-        let card: Option<&mut VirtioNet> = self
-            .pci
-            .functions
-            .iter_mut()
-            .filter_map(|f| match f {
-                Function::Net(n) => Some(n),
-                _ => None,
-            })
-            .nth(k);
+        let card: Option<&mut VirtioNet> = self.pci.bus.nets_mut().nth(k);
         if let Some(n) = card {
             n.receive(frame, &mem, &mut NoMsi);
         }

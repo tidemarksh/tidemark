@@ -8,9 +8,8 @@ use serde::{Deserialize, Serialize};
 use tm_devices::ahci::Ahci;
 use tm_devices::mc146818::Rtc;
 use tm_devices::ns16550::Uart;
-use tm_devices::vga::StdVga;
-use tm_devices::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioNet, VirtioTablet};
 use tm_isa_x86_64::arch::ArchState;
+use tm_machine::pci::Bus;
 
 use super::Pc;
 use crate::apic::{Ioapic, Lapics};
@@ -24,7 +23,7 @@ use crate::q35::{Lpc, Mch, Pm};
 
 /// The version of the saved form of this machine's devices: raised whenever a saved type changes, so an older state
 /// is refused instead of read wrongly.
-pub const STATE_FORMAT: u32 = 3;
+pub const STATE_FORMAT: u32 = 4;
 
 /// The machine kind in the saved form.
 const KIND: &str = "x86_64";
@@ -44,13 +43,8 @@ struct Saving<'a> {
     pm: &'a Pm,
     fw_cfg: &'a FwCfg,
     flash: &'a Option<Flash>,
-    blk: &'a [VirtioBlk],
-    nics: &'a [VirtioNet],
+    pci: &'a Bus,
     ahci: &'a Ahci,
-    vga: &'a Option<StdVga>,
-    gpu: &'a Option<VirtioGpu>,
-    tablet: &'a Option<VirtioTablet>,
-    console: &'a VirtioConsole,
     pci_addr: u32,
     reset_control: u8,
     port92: u8,
@@ -75,13 +69,8 @@ pub struct Devices {
     pm: Pm,
     fw_cfg: FwCfg,
     flash: Option<Flash>,
-    blk: Vec<VirtioBlk>,
-    nics: Vec<VirtioNet>,
+    pci: Bus,
     ahci: Ahci,
-    vga: Option<StdVga>,
-    gpu: Option<VirtioGpu>,
-    tablet: Option<VirtioTablet>,
-    console: VirtioConsole,
     pci_addr: u32,
     reset_control: u8,
     port92: u8,
@@ -109,13 +98,8 @@ impl Pc {
             pm: &self.pm,
             fw_cfg: &self.fw_cfg,
             flash: &self.flash,
-            blk: &self.blk,
-            nics: &self.nics,
+            pci: &self.pci,
             ahci: &self.ahci,
-            vga: &self.vga,
-            gpu: &self.gpu,
-            tablet: &self.tablet,
-            console: &self.console,
             pci_addr: self.pci_addr,
             reset_control: self.reset_control,
             port92: self.port92,
@@ -130,23 +114,6 @@ impl Pc {
         let (now, cpus, s) = (saved.now, saved.cpus, saved.devices);
         let differs = [
             ("processors", cpus.len(), self.cpus),
-            ("disks", s.blk.len(), self.blk.len()),
-            ("network cards", s.nics.len(), self.nics.len()),
-            (
-                "screens",
-                s.vga.is_some() as usize,
-                self.vga.is_some() as usize,
-            ),
-            (
-                "virtio GPUs",
-                s.gpu.is_some() as usize,
-                self.gpu.is_some() as usize,
-            ),
-            (
-                "tablets",
-                s.tablet.is_some() as usize,
-                self.tablet.is_some() as usize,
-            ),
             (
                 "variable stores",
                 s.flash.is_some() as usize,
@@ -156,6 +123,13 @@ impl Pc {
         if let Some((what, saved, now)) = differs.iter().find(|(_, a, b)| a != b) {
             return Err(format!(
                 "the machine's hardware changed since its state was saved ({what}: {saved} then, {now} now)"
+            ));
+        }
+        if s.pci.kinds() != self.pci.kinds() {
+            return Err(format!(
+                "the machine's hardware changed since its state was saved (PCI devices: {:?} then, {:?} now)",
+                s.pci.kinds(),
+                self.pci.kinds()
             ));
         }
         self.now = now;
@@ -175,23 +149,9 @@ impl Pc {
         if let (Some(mine), Some(saved)) = (self.flash.as_mut(), s.flash) {
             mine.restore(saved);
         }
-        for (mine, saved) in self.blk.iter_mut().zip(s.blk) {
-            mine.restore(saved);
-        }
-        for (mine, saved) in self.nics.iter_mut().zip(s.nics) {
-            mine.restore(saved);
-        }
         self.ahci.restore(s.ahci);
-        if let (Some(mine), Some(saved)) = (self.vga.as_mut(), s.vga) {
-            mine.restore(saved);
-        }
-        self.tablet = s.tablet;
-        self.console.restore(s.console);
-        if let (Some(saved), Some(gpu)) = (s.gpu, self.gpu.as_mut()) {
-            // (the resources' pixels are made again from their backings in guest memory, restored before this; a
-            // VirGL GPU keeps its link with the GPU worker)
-            gpu.restore(saved, &self.mem);
-        }
+        let mem = self.mem.clone();
+        self.pci.restore(s.pci, &mem);
         self.pci_addr = s.pci_addr;
         self.reset_control = s.reset_control;
         self.port92 = s.port92;
@@ -304,7 +264,10 @@ mod tests {
         other.insert(at + 1, 99);
         assert!(matches!(decode(&other), Err(why) if why.contains("another version")));
         let mut fewer = machine(1);
-        fewer.nics.clear();
+        fewer
+            .pci
+            .devices
+            .retain(|d| !matches!(d.function, tm_machine::pci::Function::Net(_)));
         assert!(fewer.restore_state(decode(&saved).unwrap()).is_err());
     }
 }

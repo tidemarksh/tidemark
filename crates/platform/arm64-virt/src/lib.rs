@@ -21,7 +21,7 @@ use tm_isa_arm64::platform::{CallOutcome, SysReg};
 use tm_memory::{PhysMem, Region};
 
 use crate::gic::Gic;
-use crate::pci::{Function, NoMsi, Pcie};
+use crate::pci::{NoMsi, Pcie};
 use tm_devices::pl011::Pl011;
 use tm_devices::pl031::Pl031;
 use tm_devices::pl061;
@@ -274,24 +274,15 @@ impl Virt {
     }
 
     pub fn gpu(&self) -> Option<&VirtioGpu> {
-        self.pci.functions.iter().find_map(|f| match f {
-            Function::Gpu(g) => Some(g),
-            _ => None,
-        })
+        self.pci.bus.gpu()
     }
 
     fn gpu_mut(&mut self) -> Option<&mut VirtioGpu> {
-        self.pci.functions.iter_mut().find_map(|f| match f {
-            Function::Gpu(g) => Some(g),
-            _ => None,
-        })
+        self.pci.bus.gpu_mut()
     }
 
     fn input(&mut self, kind: InputKind) -> Option<&mut VirtioInput> {
-        self.pci.functions.iter_mut().find_map(|f| match f {
-            Function::Input(i) if i.kind() == kind => Some(i),
-            _ => None,
-        })
+        self.pci.bus.inputs_mut().find(|i| i.kind() == kind)
     }
 
     /// The tablet's driver runs (the guest takes absolute pointer positions).
@@ -312,10 +303,7 @@ impl Virt {
 
     /// The machine's virtio console, if it has one.
     pub fn console(&mut self) -> Option<&mut tm_devices::virtio::VirtioConsole> {
-        self.pci.functions.iter_mut().find_map(|f| match f {
-            pci::Function::Console(c) => Some(c),
-            _ => None,
-        })
+        self.pci.bus.console_mut()
     }
 
     /// Keys from the terminal: to the virtio console once the guest's driver uses it (the guest's `hvc0`), to the
@@ -354,10 +342,7 @@ impl Virt {
 
     /// A disk request waits to be taken by the thread that serves the disks.
     pub fn io_waiting(&self) -> bool {
-        self.pci.functions.iter().any(|f| match f {
-            pci::Function::Blk(b) => b.has_requests(&self.mem),
-            _ => false,
-        })
+        self.pci.bus.blks().any(|b| b.has_requests(&self.mem))
     }
 
     /// The power button was pressed (the guest's `gpio-keys` reports KEY_POWER).
@@ -471,12 +456,12 @@ impl Virt {
             self.gic.describe(0, 32 + irq::UART)
         );
         let mem = self.mem.clone();
-        for (k, f) in self.pci.functions.iter().enumerate() {
+        for d in &self.pci.bus.devices {
             s += &format!(
                 "pci 00:{:02x}.0 intx {}: {}\n",
-                k + 1,
-                f.intx(),
-                f.describe(&mem)
+                d.dev,
+                d.function.intx(),
+                d.function.describe(&mem)
             );
         }
         s

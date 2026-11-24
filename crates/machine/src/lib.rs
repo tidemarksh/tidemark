@@ -4,8 +4,11 @@
 //! machine's files ([`Files`]).
 
 pub mod config;
+pub mod ecam;
 pub mod fdt;
 pub mod info;
+pub mod intx;
+pub mod pci;
 pub mod smbios;
 pub mod state;
 

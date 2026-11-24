@@ -123,8 +123,8 @@ impl Files for Pc {
     type Cd = CdRead;
     fn take_disk_requests(&mut self, disks: usize) -> Vec<Vec<virtio::Request>> {
         let mem = self.mem.clone();
-        self.blk
-            .iter_mut()
+        self.pci
+            .blks_mut()
             .take(disks)
             .map(|b| b.take_requests(&mem))
             .collect()
@@ -134,13 +134,13 @@ impl Files for Pc {
     }
     fn complete(&mut self, done: &[Vec<Done>], read: &[CdDone]) {
         let Pc {
-            blk,
+            pci,
             ahci,
             lapic,
             mem: pc_mem,
             ..
         } = self;
-        for (b, done) in blk.iter_mut().zip(done) {
+        for (b, done) in pci.blks_mut().zip(done) {
             if !done.is_empty() {
                 b.complete(pc_mem, done, lapic);
             }
@@ -168,10 +168,10 @@ impl Front for Pc {
         Pc::screen(self)
     }
     fn tablet_in_use(&mut self) -> bool {
-        self.tablet.as_ref().is_some_and(|t| t.in_use())
+        self.pci.input().is_some_and(|t| t.in_use())
     }
     fn gpu(&self) -> Option<&VirtioGpu> {
-        self.gpu.as_ref()
+        self.pci.gpu()
     }
     fn pointer(&mut self, x: i32, y: i32, buttons: u32) {
         Pc::pointer(self, x, y, buttons);
@@ -192,7 +192,7 @@ impl Front for Pc {
         self.serial_sysrq(key);
     }
     fn nic_take(&mut self, k: usize) -> Option<Vec<u8>> {
-        self.nics.get_mut(k).and_then(|n| n.take())
+        self.pci.nets_mut().nth(k).and_then(|n| n.take())
     }
     fn nic_receive(&mut self, k: usize, frame: &[u8]) {
         Pc::nic_receive(self, k, frame);

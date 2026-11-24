@@ -4,8 +4,7 @@
 //! SPI as QEMU wires them, pin p of device d to SPI 3 + (p - 1 + d) % 4.
 
 use tm_devices::Msi;
-use tm_devices::virtio::scsi::VirtioScsi;
-use tm_devices::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioInput, VirtioNet};
+use tm_machine::pci::{Bus, Function};
 use tm_memory::PhysMem;
 
 use crate::{irq, map};
@@ -15,85 +14,6 @@ pub struct NoMsi;
 
 impl Msi for NoMsi {
     fn msi(&mut self, _addr: u32, _data: u32) {}
-}
-
-/// A function on the bus.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub enum Function {
-    Blk(VirtioBlk),
-    Net(VirtioNet),
-    Console(VirtioConsole),
-    Gpu(VirtioGpu),
-    /// the tablet or the keyboard
-    Input(VirtioInput),
-    /// a virtio SCSI host with a CD/DVD drive
-    Scsi(VirtioScsi),
-}
-
-impl Function {
-    fn cfg_read(&mut self, reg: u32) -> u32 {
-        match self {
-            Function::Blk(d) => d.cfg_read(reg),
-            Function::Net(d) => d.cfg_read(reg),
-            Function::Console(d) => d.cfg_read(reg),
-            Function::Gpu(d) => d.cfg_read(reg),
-            Function::Input(d) => d.cfg_read(reg),
-            Function::Scsi(d) => d.cfg_read(reg),
-        }
-    }
-    fn cfg_write(&mut self, reg: u32, size: u32, v: u32) {
-        match self {
-            Function::Blk(d) => d.cfg_write(reg, size, v),
-            Function::Net(d) => d.cfg_write(reg, size, v),
-            Function::Console(d) => d.cfg_write(reg, size, v),
-            Function::Gpu(d) => d.cfg_write(reg, size, v),
-            Function::Input(d) => d.cfg_write(reg, size, v),
-            Function::Scsi(d) => d.cfg_write(reg, size, v),
-        }
-    }
-    fn mmio_read(&mut self, pa: u64, size: u32) -> Option<u64> {
-        match self {
-            Function::Blk(d) => d.mmio_read(pa, size),
-            Function::Net(d) => d.mmio_read(pa, size),
-            Function::Console(d) => d.mmio_read(pa, size),
-            Function::Gpu(d) => d.mmio_read(pa, size),
-            Function::Input(d) => d.mmio_read(pa, size),
-            Function::Scsi(d) => d.mmio_read(pa, size),
-        }
-    }
-    fn mmio_write(&mut self, pa: u64, size: u32, v: u64, mem: &PhysMem) -> bool {
-        let m = &mut NoMsi;
-        match self {
-            Function::Blk(d) => d.mmio_write(pa, size, v, m),
-            Function::Net(d) => d.mmio_write(pa, size, v, mem, m),
-            Function::Console(d) => d.mmio_write(pa, size, v, mem, m),
-            Function::Gpu(d) => d.mmio_write(pa, size, v, mem, m),
-            Function::Input(d) => d.mmio_write(pa, size, v, mem, m),
-            Function::Scsi(d) => d.mmio_write(pa, size, v, mem, m),
-        }
-    }
-    /// The function's queues as they stand, for diagnosis.
-    pub fn describe(&self, mem: &PhysMem) -> String {
-        match self {
-            Function::Blk(d) => format!("blk: {}", d.describe(mem)),
-            Function::Net(d) => format!("net: {}", d.describe(mem)),
-            Function::Console(d) => format!("console: {}", d.describe(mem)),
-            Function::Gpu(d) => format!("gpu: {}", d.describe(mem)),
-            Function::Input(d) => format!("input: {}", d.describe(mem)),
-            Function::Scsi(d) => format!("scsi: {}", d.describe(mem)),
-        }
-    }
-
-    pub fn intx(&self) -> bool {
-        match self {
-            Function::Blk(d) => d.intx(),
-            Function::Net(d) => d.intx(),
-            Function::Console(d) => d.intx(),
-            Function::Gpu(d) => d.intx(),
-            Function::Input(d) => d.intx(),
-            Function::Scsi(d) => d.intx(),
-        }
-    }
 }
 
 /// Where a device's BAR is placed until the guest moves it: inside the 32-bit window, one per device.
@@ -118,20 +38,13 @@ pub use tm_machine::BootKind;
 /// `QemuBootOrderLib` reads them (the root node's name is `pci`, its unit address is not looked at; device `d` is
 /// function `d - 1`). `disks`: how many of the virtio disks are the guest's disks (those after them, the cloud-init
 /// seed, are not booted from). A CD/DVD drive is LUN 0 of a virtio-scsi controller.
-pub fn boot_order(kinds: &[BootKind], functions: &[Function], disks: usize) -> Vec<u8> {
+pub fn boot_order(kinds: &[BootKind], bus: &Bus, disks: usize) -> Vec<u8> {
     let mut paths = Vec::new();
-    let devs = |want: fn(&Function) -> bool| -> Vec<usize> {
-        functions
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| want(f))
-            .map(|(k, _)| k + 1)
-            .collect()
-    };
     for kind in kinds {
         match kind {
             BootKind::Disk => {
-                for d in devs(|f| matches!(f, Function::Blk(_)))
+                for d in bus
+                    .devs(|f| matches!(f, Function::Blk(_)))
                     .into_iter()
                     .take(disks)
                 {
@@ -139,12 +52,12 @@ pub fn boot_order(kinds: &[BootKind], functions: &[Function], disks: usize) -> V
                 }
             }
             BootKind::Cdrom => {
-                for d in devs(|f| matches!(f, Function::Scsi(_))) {
+                for d in bus.devs(|f| matches!(f, Function::Scsi(_))) {
                     paths.push(format!("/pci@10000000/scsi@{d:x}/channel@0/disk@0,0"));
                 }
             }
             BootKind::Network => {
-                for d in devs(|f| matches!(f, Function::Net(_))) {
+                for d in bus.devs(|f| matches!(f, Function::Net(_))) {
                     paths.push(format!("/pci@10000000/ethernet@{d:x}/ethernet-phy@0"));
                 }
             }
@@ -157,46 +70,33 @@ pub fn boot_order(kinds: &[BootKind], functions: &[Function], disks: usize) -> V
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Pcie {
-    /// device d (from 1) is `functions[d - 1]`
-    pub functions: Vec<Function>,
+    /// the devices, from 00:01.0 on
+    pub bus: Bus,
     bridge_command: u16,
 }
 
 impl Pcie {
+    /// Add a function at the next device number.
     pub fn add(&mut self, f: Function) {
-        self.functions.push(f);
+        let dev = self.bus.devices.len() as u8 + 1;
+        self.bus.add(dev, f);
     }
 
     /// Take a saved state onto the functions (the same kinds, in the same order: checked by the caller): each keeps
     /// what is not state (its signal, its wake).
     pub fn restore(&mut self, saved: Pcie, mem: &PhysMem) {
         self.bridge_command = saved.bridge_command;
-        for (mine, s) in self.functions.iter_mut().zip(saved.functions) {
-            match (mine, s) {
-                (Function::Blk(m), Function::Blk(s)) => m.restore(s),
-                (Function::Net(m), Function::Net(s)) => m.restore(s),
-                (Function::Console(m), Function::Console(s)) => m.restore(s),
-                (Function::Gpu(m), Function::Gpu(s)) => m.restore(s, mem),
-                (Function::Input(m), Function::Input(s)) => m.restore(s),
-                (Function::Scsi(m), Function::Scsi(s)) => m.restore(s),
-                _ => {}
-            }
-        }
+        self.bus.restore(saved.bus, mem);
     }
 
     /// The next device's default BAR.
     pub fn next_bar(&self) -> u64 {
-        default_bar(self.functions.len())
+        default_bar(self.bus.devices.len())
     }
 
     /// A read of the ECAM window at `off`.
     pub fn ecam_read(&mut self, off: u64, size: u32) -> u64 {
-        let (bus, dev, func, reg) = (
-            off >> 20,
-            (off >> 15) & 31,
-            (off >> 12) & 7,
-            (off & 0xfff) as u32,
-        );
+        let (bus, dev, func, reg) = tm_machine::ecam::decode(off);
         let all = u64::MAX >> (64 - 8 * size);
         if bus != 0 || func != 0 {
             return all;
@@ -214,22 +114,16 @@ impl Pcie {
                 w
             }
         } else {
-            match self.functions.get_mut(dev as usize - 1) {
+            match self.bus.cfg_read(dev as u8, reg) {
                 None => return all,
-                Some(_) if reg >= 0x100 => 0,
-                Some(f) => f.cfg_read(reg & !3),
+                Some(w) => w,
             }
         };
-        ((word >> ((reg & 3) * 8)) as u64) & all
+        tm_machine::ecam::part(word, reg, size) as u64 & all
     }
 
     pub fn ecam_write(&mut self, off: u64, size: u32, v: u64) {
-        let (bus, dev, func, reg) = (
-            off >> 20,
-            (off >> 15) & 31,
-            (off >> 12) & 7,
-            (off & 0xfff) as u32,
-        );
+        let (bus, dev, func, reg) = tm_machine::ecam::decode(off);
         if bus != 0 || func != 0 || reg >= 0x100 {
             return;
         }
@@ -239,33 +133,21 @@ impl Pcie {
             }
             return;
         }
-        if let Some(f) = self.functions.get_mut(dev as usize - 1) {
-            f.cfg_write(reg, size, v as u32);
-        }
+        self.bus.cfg_write(dev as u8, reg, size, v as u32);
     }
 
     /// A device BAR's register. None: no device's.
     pub fn mmio_read(&mut self, pa: u64, size: u32) -> Option<u64> {
-        self.functions
-            .iter_mut()
-            .find_map(|f| f.mmio_read(pa, size))
+        self.bus.mmio_read(pa, size)
     }
 
     pub fn mmio_write(&mut self, pa: u64, size: u32, v: u64, mem: &PhysMem) -> bool {
-        self.functions
-            .iter_mut()
-            .any(|f| f.mmio_write(pa, size, v, mem))
+        self.bus.mmio_write(pa, size, v, mem, &mut NoMsi)
     }
 
-    /// The four INTx lines (SPIs `irq::PCIE` + 0..3): device d's INTA is line d % 4.
+    /// The four INTx lines (SPIs `irq::PCIE` + 0..3).
     pub fn lines(&self) -> [bool; 4] {
-        let mut l = [false; 4];
-        for (k, f) in self.functions.iter().enumerate() {
-            if f.intx() {
-                l[(k + 1) % 4] = true;
-            }
-        }
-        l
+        tm_machine::intx::lines(self.bus.asserted())
     }
 
     /// The host's device-tree node (`gic`: the interrupt controller's phandle).
@@ -319,7 +201,7 @@ impl Pcie {
         let mut map_cells = Vec::new();
         for dev in 0..4u32 {
             for pin in 1..=4u32 {
-                let spi = irq::PCIE + (pin - 1 + dev) % 4;
+                let spi = irq::PCIE + tm_machine::intx::line(dev as u8, pin) as u32;
                 map_cells.extend_from_slice(&[dev << 11, 0, 0, pin, gic, 0, 0, 0, spi, 4]);
             }
         }

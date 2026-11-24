@@ -8,8 +8,9 @@ use tm_isa_arm64::ArchState;
 use tm_machine::{Boot, Build, Config, Host, Screen};
 use tm_memory::PhysMem;
 
-use crate::pci::{self, Function};
+use crate::pci;
 use crate::{Virt, map};
+use tm_machine::pci::Function;
 
 impl Build for Virt {
     const KERNEL_CONSOLE: &'static str = "console=ttyAMA0 earlycon=pl011,0x9000000";
@@ -94,7 +95,7 @@ impl Build for Virt {
         }
         // what the firmware boots from, in order
         if !cfg.boot_order.is_empty() {
-            let order = pci::boot_order(&cfg.boot_order, &virt.pci.functions, cfg.disks.len());
+            let order = pci::boot_order(&cfg.boot_order, &virt.pci.bus, cfg.disks.len());
             virt.fw_cfg.file("bootorder", Content::Bytes(order));
         }
         // the console with a size (the guest's hvc0): the terminal's keys go to it once the guest's driver is ready

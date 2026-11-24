@@ -10,15 +10,17 @@ use tm_devices::fw_cfg::FwCfg;
 use tm_isa_arm64::ArchState;
 
 use crate::gic::Gic;
-use crate::pci::{Function, Pcie};
+use crate::pci::Pcie;
 use crate::{CpuPower, Timer, Virt};
 use tm_devices::pl011::Pl011;
 use tm_devices::pl031::Pl031;
 use tm_devices::pl061::Pl061;
+#[cfg(test)]
+use tm_machine::pci::Function;
 
 /// The version of the saved form of this machine's devices: raised whenever a saved type changes, so an older state
 /// is refused instead of read wrongly.
-pub const STATE_FORMAT: u32 = 2;
+pub const STATE_FORMAT: u32 = 3;
 
 /// The machine kind in the saved form.
 const KIND: &str = "arm64";
@@ -81,18 +83,6 @@ impl Virt {
     /// off); why not, if the state does not fit this machine (its devices differ).
     pub fn restore_state(&mut self, saved: SavedState) -> Result<Vec<Option<ArchState>>, String> {
         let (now, cpus, s) = (saved.now, saved.cpus, saved.devices);
-        let kinds = |fs: &[Function]| -> Vec<&'static str> {
-            fs.iter()
-                .map(|f| match f {
-                    Function::Blk(_) => "disk",
-                    Function::Net(_) => "network card",
-                    Function::Console(_) => "console",
-                    Function::Gpu(_) => "GPU",
-                    Function::Input(_) => "input device",
-                    Function::Scsi(_) => "CD/DVD drive",
-                })
-                .collect()
-        };
         if cpus.len() != self.cpus.len() {
             return Err(format!(
                 "the machine's hardware changed since its state was saved (processors: {} then, {} now)",
@@ -100,11 +90,11 @@ impl Virt {
                 self.cpus.len()
             ));
         }
-        if kinds(&s.pci.functions) != kinds(&self.pci.functions) {
+        if s.pci.bus.kinds() != self.pci.bus.kinds() {
             return Err(format!(
                 "the machine's hardware changed since its state was saved (PCI devices: {:?} then, {:?} now)",
-                kinds(&s.pci.functions),
-                kinds(&self.pci.functions)
+                s.pci.bus.kinds(),
+                self.pci.bus.kinds()
             ));
         }
         if s.flash.is_some() != self.flash.is_some() {
@@ -208,7 +198,7 @@ mod tests {
         );
 
         let mut fewer = machine(1);
-        fewer.pci.functions.pop();
+        fewer.pci.bus.devices.pop();
         assert!(fewer.restore_state(decode(&saved).unwrap()).is_err());
         // a pc's state (no `arch`) is refused
         let mut pc = Vec::new();
