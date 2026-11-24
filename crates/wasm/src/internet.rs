@@ -191,7 +191,7 @@ fn give(frames: Vec<(u32, Vec<u8>)>) {
         return;
     }
     let frames: Vec<(u32, &[u8])> = frames.iter().map(|(k, f)| (*k, f.as_slice())).collect();
-    crate::machine::nics_give(&frames);
+    crate::entry::nics_give(&frames);
 }
 
 /// Move everything between the gateways and the relay until nothing moves; the frames for the cards.

@@ -28,6 +28,50 @@ const SLOTS: u32 = tm_engine::layout::MAX_SLOTS as u32;
 /// The runtime functions of an instruction set's units, made in a vCPU's store.
 pub type Imports = Arc<dyn Fn(&mut Store<StoreLimits>) -> Vec<Extern> + Send + Sync>;
 
+/// The imports for an instruction set's runtime functions (its translating engine's `Target::runtime`): each called
+/// directly, typed by its signature. A signature not listed here is a missing case (it panics when the first unit
+/// is compiled).
+pub fn runtime_imports(fns: Vec<tm_engine::host::RtFn>) -> Imports {
+    Arc::new(move |store| fns.iter().map(|f| runtime_import(store, f)).collect())
+}
+
+fn runtime_import(store: &mut Store<StoreLimits>, f: &tm_engine::host::RtFn) -> Extern {
+    use wasm_encoder::ValType::{I32, I64};
+    use wasmtime::Func;
+    // (the wasm types as Rust's: i32 as u32, i64 as u64; a function's signedness does not change how it is called)
+    macro_rules! typed {
+        ($($p:ident: $t:ty),* => $r:ty) => {{
+            // SAFETY: the address is a function of exactly this signature (the instruction set lists them together)
+            let g: extern "C" fn($($t),*) -> $r = unsafe { std::mem::transmute(f.addr) };
+            Func::wrap(&mut *store, move |$($p: $t),*| g($($p),*)).into()
+        }};
+    }
+    match (f.params, f.results) {
+        ([], []) => typed!(=> ()),
+        ([I32], []) => typed!(a: u32 => ()),
+        ([I64], []) => typed!(a: u64 => ()),
+        ([I32], [I64]) => typed!(a: u32 => u64),
+        ([I64], [I32]) => typed!(a: u64 => u32),
+        ([I32, I64], []) => typed!(a: u32, b: u64 => ()),
+        ([I64, I32], [I64]) => typed!(a: u64, b: u32 => u64),
+        ([I64, I32, I64], []) => typed!(a: u64, b: u32, c: u64 => ()),
+        ([I64, I64, I32], [I64]) => typed!(a: u64, b: u64, c: u32 => u64),
+        ([I32, I64, I64], [I64]) => typed!(a: u32, b: u64, c: u64 => u64),
+        ([I32, I64, I64, I64], [I64]) => typed!(a: u32, b: u64, c: u64, d: u64 => u64),
+        ([I64, I32, I64, I64], [I32]) => typed!(a: u64, b: u32, c: u64, d: u64 => u32),
+        ([I32, I64, I64, I64, I32], [I64]) => {
+            typed!(a: u32, b: u64, c: u64, d: u64, e: u32 => u64)
+        }
+        ([I32, I32, I64, I64, I64, I64], [I64]) => {
+            typed!(a: u32, b: u32, c: u64, d: u64, e: u64, g6: u64 => u64)
+        }
+        (p, r) => panic!(
+            "the runtime function {} has a signature not handled here: {p:?} -> {r:?}",
+            f.name
+        ),
+    }
+}
+
 /// One shared memory; a store and a table per thread.
 pub struct WasmtimeSpace {
     engine: Engine,

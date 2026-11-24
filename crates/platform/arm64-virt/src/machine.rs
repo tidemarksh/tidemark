@@ -2,10 +2,10 @@
 //! [`tm_machine::Files`]).
 
 use tm_devices::virtio::scsi::{ScsiDone, ScsiRead, VirtioScsi};
-use tm_devices::virtio::{self, Done};
+use tm_devices::virtio::{self, Done, VirtioGpu, VirtioNet};
 use tm_isa_arm64::arch::{Activity, ArchState};
 use tm_isa_arm64::{Arm64, Platform};
-use tm_machine::{Clock, Cpu, Files, Idle, Machine, PowerRequest};
+use tm_machine::{Clock, Cpu, Files, Front, Idle, Machine, PowerRequest, Shown};
 use tm_memory::PhysMem;
 
 use crate::cpu::Port;
@@ -86,7 +86,19 @@ impl Machine for Virt {
         Virt::poll(self);
     }
     fn describe(&mut self) -> String {
-        Virt::describe(self)
+        let mut s = Virt::describe(self);
+        // (with TM_TRACE_FLASH: the variable store's flash accesses, the most frequent first)
+        if let Some(t) = &self.flash_trace {
+            let mut by_count: Vec<_> = t.iter().collect();
+            by_count.sort_by_key(|e| std::cmp::Reverse(*e.1));
+            for ((write, off, v), n) in by_count.iter().take(30) {
+                s += &format!(
+                    "flash {} {off:#x} {v:#x}: {n}\n",
+                    if *write { "write" } else { "read" }
+                );
+            }
+        }
+        s
     }
 
     fn io_waiting(&self) -> bool {
@@ -100,6 +112,9 @@ impl Machine for Virt {
     }
     fn restore(&mut self, saved: SavedState) -> Result<Vec<Option<ArchState>>, String> {
         self.restore_state(saved)
+    }
+    fn decode(bytes: &[u8]) -> Result<SavedState, String> {
+        SavedState::decode(bytes)
     }
 
     fn with_port<R>(cpu: Cpu<'_, Virt>, f: impl FnOnce(&mut (dyn Platform + '_)) -> R) -> R {
@@ -167,5 +182,84 @@ impl Files for Virt {
             .as_mut()
             .map(|f| f.take_dirty())
             .unwrap_or_default()
+    }
+}
+
+impl Front for Virt {
+    fn console_size(&mut self, cols: u16, rows: u16) {
+        Virt::console_size(self, cols, rows);
+    }
+    fn prefer_screen(&mut self, width: u32, height: u32) {
+        Virt::prefer_screen(self, width, height);
+    }
+    fn screen(&self) -> Option<Shown> {
+        Virt::screen(self).map(|(width, height, stride, at, on_gpu)| Shown {
+            width,
+            height,
+            bpp: 32,
+            stride,
+            at,
+            on_gpu,
+        })
+    }
+    fn tablet_in_use(&mut self) -> bool {
+        Virt::tablet_in_use(self)
+    }
+    fn gpu(&self) -> Option<&VirtioGpu> {
+        Virt::gpu(self)
+    }
+    fn pointer(&mut self, x: i32, y: i32, buttons: u32) {
+        if !self.frozen {
+            Virt::pointer(self, x, y, buttons);
+        }
+    }
+    fn wheel(&mut self, steps: i32) {
+        if !self.frozen {
+            Virt::wheel(self, steps);
+        }
+    }
+    fn key(&mut self, bytes: &[u8]) -> bool {
+        if self.frozen {
+            return false;
+        }
+        Virt::key(self, bytes);
+        true
+    }
+    fn power_button(&mut self) {
+        Virt::power_button(self);
+    }
+    fn sysrq(&mut self, key: u8) {
+        self.uart.input_break();
+        self.uart.input(&[key]);
+        self.dirty = true;
+    }
+    fn nic_take(&mut self, k: usize) -> Option<Vec<u8>> {
+        self.pci
+            .functions
+            .iter_mut()
+            .filter_map(|f| match f {
+                Function::Net(n) => Some(n),
+                _ => None,
+            })
+            .nth(k)
+            .and_then(|n| n.take())
+    }
+    fn nic_receive(&mut self, k: usize, frame: &[u8]) {
+        if self.frozen {
+            return;
+        }
+        let mem = self.mem.clone();
+        let card: Option<&mut VirtioNet> = self
+            .pci
+            .functions
+            .iter_mut()
+            .filter_map(|f| match f {
+                Function::Net(n) => Some(n),
+                _ => None,
+            })
+            .nth(k);
+        if let Some(n) = card {
+            n.receive(frame, &mem, &mut NoMsi);
+        }
     }
 }

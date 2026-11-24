@@ -41,19 +41,8 @@ pub const DEBUG_PORT: u16 = 0x402;
 /// The flash's erase block (EDK2's `PcdOvmfFirmwareBlockSize`).
 const FLASH_BLOCK: usize = 0x1000;
 
-/// What the machine needs from where it runs (a browser Worker, a test program).
-pub trait Host: Send {
-    /// A monotonic clock (ns), callable from any thread (the time-stamp counter is read without the machine).
-    fn clock(&self) -> Arc<dyn Fn() -> u64 + Send + Sync>;
-    /// wall-clock time (ns since 1970)
-    fn wall_ns(&mut self) -> u64;
-    fn console_out(&mut self, b: &[u8]);
-    /// console input available now (does not block)
-    fn console_in(&mut self, buf: &mut [u8]) -> usize;
-    fn random(&mut self) -> u64;
-    /// The firmware's debug log (port 0x402), a line at a time.
-    fn firmware_log(&mut self, _line: &str) {}
-}
+/// What a machine reaches of the world outside it (every machine kind's).
+pub use tm_machine::Host;
 
 impl Msi for Lapics {
     fn msi(&mut self, addr: u32, data: u32) {
@@ -121,27 +110,11 @@ pub enum ScreenDevice {
     VirglGpu,
 }
 
-/// What the display shows, for the page.
-#[derive(Clone, Copy, Debug)]
-pub struct Shown {
-    pub width: u32,
-    pub height: u32,
-    pub bpp: u32,
-    /// bytes from one line to the next
-    pub stride: u32,
-    /// the host address of the first shown pixel
-    pub at: u64,
-    /// the screen is on the GPU worker's canvas (a VirGL GPU showing one of the renderer's resources): no pixels here
-    pub on_gpu: bool,
-}
+/// What the machine shows (every machine kind's).
+pub use tm_machine::Shown;
 
-/// What the firmware tries to boot from, in order (the fw_cfg `bootorder`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BootKind {
-    Disk,
-    Cdrom,
-    Network,
-}
+/// What the firmware tries to boot from (every machine kind's).
+pub use tm_machine::BootKind;
 
 /// What the user gives the guest through the machine's firmware interfaces, as QEMU's `-fw_cfg name=…` and
 /// `-smbios type=11,value=…` do: fw_cfg files (Ignition, systemd's credentials read

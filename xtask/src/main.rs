@@ -68,10 +68,10 @@ fn wasm() -> ExitCode {
     // (served by the web UI as static files; built, never committed)
     let out = root.join("packages/webui/public");
     std::fs::create_dir_all(&out).expect("create packages/webui/public");
-    // one module per instruction set: x86-64, then arm64 (the same crate with its `arm64` feature)
+    // one module per machine kind: the same crate with that kind's feature
     for (features, name) in [
-        (None, "tidemark.wasm"),
-        (Some("arm64"), "tidemark-arm64.wasm"),
+        ("x86_64", "tidemark.wasm"),
+        ("arm64", "tidemark-arm64.wasm"),
     ] {
         let mut cargo = Command::new("cargo");
         cargo.current_dir(&root).env("RUSTFLAGS", &rustflags).args([
@@ -86,9 +86,7 @@ fn wasm() -> ExitCode {
             "--target-dir",
             "target/wasm",
         ]);
-        if let Some(f) = features {
-            cargo.args(["--features", f]);
-        }
+        cargo.args(["--features", features]);
         let status = cargo.status().expect("run cargo");
         if !status.success() {
             eprintln!("the wasm build ({name}) failed");

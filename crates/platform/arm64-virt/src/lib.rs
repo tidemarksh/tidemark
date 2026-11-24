@@ -2,6 +2,7 @@
 //! Linux and EDK2's ArmVirtQemu know it: GICv3, the generic timer, a PL011 serial port, a PL031 real-time clock,
 //! PSCI over HVC, all described by a device tree (no ACPI).
 
+mod build;
 pub mod cpu;
 pub mod fdt;
 pub mod gic;
@@ -28,6 +29,13 @@ use crate::uart::{Pl011, Pl031};
 use tm_devices::virtio::{InputKind, VirtioGpu, VirtioInput};
 
 /// The physical address map (QEMU's virt with `highmem`).
+/// This machine kind, for whoever runs it ([`tm_machine::Machine`], [`tm_machine::Build`]).
+pub type Machine = Virt;
+/// Its instruction set's interpreting engine.
+pub use tm_isa_arm64::engine::Interpreting;
+/// Its instruction set's translating engine.
+pub use tm_isa_arm64::engine::Translating;
+
 pub mod map {
     /// the two flash banks: the firmware's code (read only), its variable store
     pub const FLASH0: u64 = 0x0000_0000;
@@ -139,6 +147,8 @@ pub struct Virt {
     pub frozen: bool,
     /// counts of the accesses to the variable store's flash, by kind and offset, for diagnosis (when set)
     pub flash_trace: Option<std::collections::BTreeMap<(bool, u64, u64), u64>>,
+    /// the world outside (the terminal), when the machine was built with one
+    pub host: Option<Box<dyn tm_machine::Host>>,
     /// per processor: its IRQ line as last computed, and until when that holds without a change (the next timer
     /// deadline, in counter ticks); `dirty`: something changed since
     lines: Vec<(bool, u64)>,
@@ -190,6 +200,7 @@ impl Virt {
             woken: 0,
             frozen: false,
             flash_trace: None,
+            host: None,
             dirty: true,
         }
     }
@@ -406,6 +417,19 @@ impl Virt {
     /// Look at every processor's timers and interrupt line: a processor whose line is up is woken (`woken`).
     /// Returns when a timer next needs attention (nanoseconds of the machine's clock), if one is armed.
     pub fn poll(&mut self) -> Option<u64> {
+        // the terminal: its keys in (dropped while frozen), what the guest wrote out
+        if let Some(mut host) = self.host.take() {
+            let mut buf = [0u8; 256];
+            let n = host.console_in(&mut buf);
+            if n > 0 {
+                self.console_input(&buf[..n]);
+            }
+            let out = self.console_output();
+            if !out.is_empty() {
+                host.console_out(&out);
+            }
+            self.host = Some(host);
+        }
         if self.frozen {
             return None;
         }

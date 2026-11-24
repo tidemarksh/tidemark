@@ -19,14 +19,17 @@ mod internet;
 mod net;
 mod storage;
 
-#[cfg(feature = "arm64")]
-mod arm64;
-#[cfg(feature = "arm64")]
-use arm64 as machine;
-#[cfg(not(feature = "arm64"))]
-mod x86;
-#[cfg(not(feature = "arm64"))]
-use x86 as machine;
+mod entry;
+
+// The machine kind this module is built for: one feature, one machine crate (with its instruction set's engine).
+#[cfg(all(feature = "arm64", not(feature = "x86_64")))]
+use tm_platform_arm64_virt as platform;
+#[cfg(all(feature = "x86_64", not(feature = "arm64")))]
+use tm_platform_pc as platform;
+#[cfg(not(any(feature = "x86_64", feature = "arm64")))]
+compile_error!("build with one machine kind's feature");
+#[cfg(all(feature = "x86_64", feature = "arm64"))]
+compile_error!("build with one machine kind's feature, not two");
 
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
@@ -38,7 +41,6 @@ unsafe extern "C" {
     /// console input available now: copies up to `len` bytes, returns how many
     fn host_console_in(ptr: *mut u8, len: usize) -> usize;
     /// 32 random bits
-    #[cfg_attr(feature = "arm64", allow(dead_code))]
     fn host_random() -> u32;
     fn host_log(ptr: *const u8, len: usize);
 }
@@ -70,7 +72,6 @@ pub(crate) fn console_in(buf: &mut [u8]) -> usize {
     unsafe { host_console_in(buf.as_mut_ptr(), buf.len()) }
 }
 
-#[cfg_attr(feature = "arm64", allow(dead_code))]
 pub(crate) fn random() -> u64 {
     unsafe { ((host_random() as u64) << 32) | host_random() as u64 }
 }

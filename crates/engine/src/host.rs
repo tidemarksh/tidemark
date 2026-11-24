@@ -11,10 +11,19 @@ pub const RETURNED: u32 = 0;
 /// Status a unit returns: it left for the dispatcher (RIP in the context is where to continue).
 pub const EXITED: u32 = 1;
 
-/// Names and order of the runtime functions a unit imports (module "rt"); see `rt.rs`.
-pub const RT_IMPORTS: [&str; 11] = [
-    "load", "store", "load128", "store128", "flags", "div", "mulhi", "slot", "vop", "fop", "cas",
-];
+/// A runtime function translated code imports (module "rt"): its name, its signature, and where it is in this
+/// process (for a native host, which hands it to the modules it compiles; in the browser the page does).
+#[derive(Clone, Copy, Debug)]
+pub struct RtFn {
+    pub name: &'static str,
+    pub params: &'static [wasm_encoder::ValType],
+    pub results: &'static [wasm_encoder::ValType],
+    pub addr: *const (),
+}
+
+// SAFETY: the address of a function, which any thread may call
+unsafe impl Send for RtFn {}
+unsafe impl Sync for RtFn {}
 
 /// The linear memory that the guest RAM, the engine's data and the translated code share, whatever thread they are
 /// used from.

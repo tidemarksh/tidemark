@@ -112,12 +112,7 @@ fn bridge_cfg() -> [u8; 64] {
 }
 
 /// What the firmware tries to boot from (the fw_cfg `bootorder`), in the order given.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BootKind {
-    Disk,
-    Cdrom,
-    Network,
-}
+pub use tm_machine::BootKind;
 
 /// The fw_cfg `bootorder` for these kinds: OpenFirmware paths as QEMU writes them and ArmVirtQemu's
 /// `QemuBootOrderLib` reads them (the root node's name is `pci`, its unit address is not looked at; device `d` is

@@ -159,6 +159,8 @@ pub trait Target: Sized + 'static {
         attention: &AtomicU32,
         tlbi: (&AtomicU64, &mut u64),
     ) -> Reference;
+    /// The runtime functions its translated code imports, in their order (for a native host).
+    fn runtime() -> Vec<crate::host::RtFn>;
     /// With `TM_REFERENCE_STATS`: what to count the instruction at the program counter by (the reference runs it
     /// because a unit stopped in front of it).
     fn left_key(_rt: &mut Self::Rt) -> Option<u32> {

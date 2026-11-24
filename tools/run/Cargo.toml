@@ -1,20 +1,25 @@
 [package]
 name = "tm-run"
-description = "The VM on the terminal, for development and the native tests: a machine of either instruction set, interpreted or translated (wasmtime), its serial console on the terminal."
+description = "The VM on the terminal, for development and the native tests: a machine of any kind built in, interpreted or translated (wasmtime), its serial console on the terminal."
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+# the machine kinds the tool runs (`--arch`): each brings its instruction set's engines
+default = ["x86_64", "arm64"]
+x86_64 = ["dep:tm-platform-pc"]
+arm64 = ["dep:tm-platform-arm64-virt"]
+
 [dependencies]
 tm-devices = { path = "../../crates/devices" }
 tm-engine = { path = "../../crates/engine" }
 tm-engine-api = { path = "../../crates/engine-api" }
-tm-isa-arm64 = { path = "../../crates/isa/arm64" }
-tm-isa-x86_64 = { path = "../../crates/isa/x86_64" }
 tm-memory = { path = "../../crates/memory" }
 tm-netstack = { path = "../../crates/netstack" }
-tm-platform-arm64-virt = { path = "../../crates/platform/arm64-virt" }
-tm-platform-pc = { path = "../../crates/platform/pc" }
+tm-platform-arm64-virt = { path = "../../crates/platform/arm64-virt", optional = true }
+tm-platform-pc = { path = "../../crates/platform/pc", optional = true }
+tm-machine = { path = "../../crates/machine" }
 tm-vmm = { path = "../../crates/vmm" }
 tm-wasm-host = { path = "../wasm-host" }

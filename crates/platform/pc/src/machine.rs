@@ -1,10 +1,11 @@
 //! The PC as the scheduler and the files thread see it ([`tm_machine::Machine`], [`tm_machine::Files`]).
 
 use tm_devices::ahci::{CdDone, CdRead};
+use tm_devices::virtio::VirtioGpu;
 use tm_devices::virtio::{self, Done};
 use tm_isa_x86_64::arch::{Activity, ArchState, rflags};
 use tm_isa_x86_64::{Platform, X86_64};
-use tm_machine::{Clock, Cpu, Files, Idle, Machine, PowerRequest};
+use tm_machine::{Clock, Cpu, Files, Front, Idle, Machine, PowerRequest, Shown};
 use tm_memory::PhysMem;
 
 use crate::cpu::Port;
@@ -90,7 +91,11 @@ impl Machine for Pc {
         Pc::poll(self);
     }
     fn describe(&mut self) -> String {
-        Pc::describe(self)
+        format!(
+            "{}unknown ports {:x?}\n",
+            Pc::describe(self),
+            self.unknown_ports
+        )
     }
 
     fn io_waiting(&self) -> bool {
@@ -104,6 +109,9 @@ impl Machine for Pc {
     }
     fn restore(&mut self, saved: SavedState) -> Result<Vec<Option<ArchState>>, String> {
         self.restore_state(saved)
+    }
+    fn decode(bytes: &[u8]) -> Result<SavedState, String> {
+        SavedState::decode(bytes)
     }
 
     fn with_port<R>(cpu: Cpu<'_, Pc>, f: impl FnOnce(&mut (dyn Platform + '_)) -> R) -> R {
@@ -146,5 +154,47 @@ impl Files for Pc {
             .as_mut()
             .map(|f| f.take_dirty())
             .unwrap_or_default()
+    }
+}
+
+impl Front for Pc {
+    fn console_size(&mut self, cols: u16, rows: u16) {
+        Pc::console_size(self, cols, rows);
+    }
+    fn prefer_screen(&mut self, width: u32, height: u32) {
+        Pc::prefer_screen(self, width, height);
+    }
+    fn screen(&self) -> Option<Shown> {
+        Pc::screen(self)
+    }
+    fn tablet_in_use(&mut self) -> bool {
+        self.tablet.as_ref().is_some_and(|t| t.in_use())
+    }
+    fn gpu(&self) -> Option<&VirtioGpu> {
+        self.gpu.as_ref()
+    }
+    fn pointer(&mut self, x: i32, y: i32, buttons: u32) {
+        Pc::pointer(self, x, y, buttons);
+    }
+    fn mouse(&mut self, dx: i32, dy: i32, buttons: u32) {
+        Pc::mouse(self, dx, dy, buttons);
+    }
+    fn wheel(&mut self, steps: i32) {
+        Pc::wheel(self, steps);
+    }
+    fn key(&mut self, bytes: &[u8]) -> bool {
+        Pc::key(self, bytes)
+    }
+    fn power_button(&mut self) {
+        Pc::power_button(self);
+    }
+    fn sysrq(&mut self, key: u8) {
+        self.serial_sysrq(key);
+    }
+    fn nic_take(&mut self, k: usize) -> Option<Vec<u8>> {
+        self.nics.get_mut(k).and_then(|n| n.take())
+    }
+    fn nic_receive(&mut self, k: usize, frame: &[u8]) {
+        Pc::nic_receive(self, k, frame);
     }
 }

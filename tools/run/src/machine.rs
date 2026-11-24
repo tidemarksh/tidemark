@@ -1,4 +1,5 @@
-//! The x86-64 PC (q35) on the terminal (its serial port is the 16550 at 0x3f8).
+//! A machine of any kind on the terminal: built from the command line's configuration by its crate
+//! ([`tm_machine::Build`]), its serial console on the terminal, run by the scheduler the browser uses.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::Receiver;
@@ -6,11 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tm_devices::{Disk, Signal};
-use tm_engine_api::{Engine, Vcpu, VcpuId};
-use tm_isa_x86_64::X86_64;
-use tm_isa_x86_64::arch::ArchState;
-use tm_isa_x86_64::engine::{FnEngine, HOT, InterpEngine};
-use tm_platform_pc::{BootKind, DiskSpec, Firmware, Host, Layout, NicSpec, Pc, ScreenDevice, boot};
+use tm_engine::dispatch::{FnEngine, HOT, Target};
+use tm_engine::interp::InterpEngine;
+use tm_engine_api::{Engine, VcpuId};
+use tm_machine::{Boot, BootKind, Build, Config, Files, Front, Host, Nic};
 use tm_vmm::End;
 use tm_vmm::smp::Smp;
 
@@ -20,14 +20,14 @@ struct TermHost {
     start: Instant,
     input: Mutex<Receiver<u8>>,
     /// when the console last wrote
-    heard: Arc<std::sync::atomic::AtomicU64>,
+    heard: Arc<AtomicU64>,
     /// Ctrl-\ came: the next key is a Magic SysRq request (`sysrq` holds it, plus 0x100, for the device loop)
     break_next: bool,
     sysrq: Arc<AtomicU32>,
 }
 
 impl Host for TermHost {
-    fn clock(&self) -> Arc<dyn Fn() -> u64 + Send + Sync> {
+    fn clock(&self) -> tm_machine::Clock {
         let start = self.start;
         Arc::new(move || start.elapsed().as_nanos() as u64)
     }
@@ -72,83 +72,47 @@ impl Host for TermHost {
     }
 }
 
-/// The runtime functions x86's translated code imports, in the order its emitter declares them
-/// (`tm_engine::host::RT_IMPORTS`).
-fn imports() -> tm_wasm_host::Imports {
-    use tm_isa_x86_64::engine::rt::*;
-    use tm_wasm_host::wasmtime::Func;
-    Arc::new(|store| {
-        vec![
-            Func::wrap(&mut *store, |a: i64, s: i32| {
-                rt_load(a as u64, s as u32) as i64
-            })
-            .into(),
-            Func::wrap(&mut *store, |a: i64, s: i32, v: i64| {
-                rt_store(a as u64, s as u32, v as u64)
-            })
-            .into(),
-            Func::wrap(&mut *store, |a: i64| rt_load128(a as u64)).into(),
-            Func::wrap(&mut *store, |a: i64| rt_store128(a as u64)).into(),
-            Func::wrap(
-                &mut *store,
-                |k: i32, s: i32, a: i64, b: i64, r: i64, x: i64| {
-                    rt_flags(k as u32, s as u32, a as u64, b as u64, r as u64, x as u64) as i64
-                },
-            )
-            .into(),
-            Func::wrap(&mut *store, |h: i32, hi: i64, lo: i64, d: i64, s: i32| {
-                rt_div(h as u32, hi as u64, lo as u64, d as u64, s as u32) as i64
-            })
-            .into(),
-            Func::wrap(&mut *store, |a: i64, b: i64, s: i32| {
-                rt_mulhi(a as u64, b as u64, s as u32) as i64
-            })
-            .into(),
-            Func::wrap(&mut *store, |a: i64| rt_slot(a as u64)).into(),
-            Func::wrap(&mut *store, |i: i32| rt_vop(i as u32)).into(),
-            Func::wrap(&mut *store, |i: i32, a: i64, b: i64| {
-                rt_fop(i as u32, a as u64, b as u64) as i64
-            })
-            .into(),
-            Func::wrap(&mut *store, |a: i64, s: i32, o: i64, n: i64| {
-                rt_cas(a as u64, s as u32, o as u64, n as u64) as i32
-            })
-            .into(),
-        ]
-    })
-}
-
-pub fn run(a: Args) {
+/// Run the machine kind `M`, with the engine the command line asks for (`T`: its instruction set's translating
+/// engine, `I`: its interpreting one).
+pub fn run<M, T, I>(a: Args)
+where
+    M: Build + Front + Files,
+    T: Target<Isa = M::Isa>,
+    I: tm_engine::interp::Interpret<Isa = M::Isa>,
+{
     match a.engine {
         EngineKind::Fn => {
-            let engine = FnEngine::new(
+            let engine = FnEngine::<T>::new(
                 Box::new(|bytes| {
-                    Arc::new(tm_wasm_host::WasmtimeSpace::new(bytes, imports()))
-                        as Arc<dyn tm_engine::host::Space>
+                    Arc::new(tm_wasm_host::WasmtimeSpace::new(
+                        bytes,
+                        tm_wasm_host::runtime_imports(T::runtime()),
+                    )) as Arc<dyn tm_engine::host::Space>
                 }),
                 a.hot.unwrap_or(HOT),
             );
-            go(engine, a, None)
+            go::<M, _>(engine, a, None, |v| {
+                eprintln!("[{}]", v.stats);
+                v.steps
+            })
         }
         EngineKind::Interp => {
-            let engine = InterpEngine::default();
+            let engine = InterpEngine::<I>::default();
             let at = engine.at.clone();
-            go(engine, a, Some(at))
+            go::<M, _>(engine, a, Some(at), |v| v.steps)
         }
     }
 }
 
-fn go<E: Engine<Isa = X86_64> + Sync>(engine: E, a: Args, at: Option<Arc<[AtomicU64; 64]>>) {
-    let code = a.firmware.clone().unwrap_or_default();
-    let vars = a.vars.as_ref().map(|v| v.1.clone()).unwrap_or_default();
-    let layout = Layout::new(a.mem_mib << 20, code.len() as u64, vars.len() as u64).with_vram(
-        if a.screen == Some(Screen::Vga) {
-            16 << 20
-        } else {
-            0
-        },
-    );
-    let mem = engine.new_ram(layout.backing(), layout.regions());
+fn go<M, E>(
+    engine: E,
+    a: Args,
+    at: Option<Arc<[AtomicU64; tm_engine::interp::PLACES]>>,
+    steps_of: fn(&E::Vcpu) -> u64,
+) where
+    M: Build + Front + Files,
+    E: Engine<Isa = M::Isa> + Sync,
+{
     let mut silence = crate::Silence::new();
     let sysrq = Arc::new(AtomicU32::new(0));
     let host = Box::new(TermHost {
@@ -162,86 +126,72 @@ fn go<E: Engine<Isa = X86_64> + Sync>(engine: E, a: Args, at: Option<Arc<[Atomic
 
     // the disks, the seed after them, the CD/DVD drives, the network card
     let mut disks: Vec<Box<dyn Disk + Send>> = Vec::new();
-    let mut specs: Vec<DiskSpec> = Vec::new();
+    let mut sizes = Vec::new();
     for p in &a.disks {
         let (d, bytes) = crate::open_disk(p);
         disks.push(d);
-        specs.push(DiskSpec {
-            bytes,
-            read_only: false,
-            seed: false,
-        });
+        sizes.push(bytes);
     }
-    if let Some(dir) = &a.seed {
-        let volume = crate::seed_volume(dir);
-        specs.push(DiskSpec {
-            bytes: volume.len() as u64,
-            read_only: true,
-            seed: true,
-        });
-        disks.push(Box::new(tm_devices::ReadOnlyDisk(volume)));
+    let seed = a.seed.as_ref().map(|dir| crate::seed_volume(dir));
+    let seed_size = seed.as_ref().map(|v| v.len() as u64);
+    if let Some(v) = seed {
+        disks.push(Box::new(tm_devices::ReadOnlyDisk(v)));
     }
     let mut cds: Vec<Box<dyn Disk + Send>> = Vec::new();
-    let mut cd_sizes: Vec<Option<u64>> = Vec::new();
+    let mut cd_sizes = Vec::new();
     for p in &a.cds {
         let (d, bytes) = crate::open_cd(p);
         cds.push(d);
         cd_sizes.push(Some(bytes));
     }
-    let nics: Vec<NicSpec> = if a.nic {
-        vec![NicSpec {
-            mac: crate::MAC,
-            wake: Arc::new(|| {}),
-        }]
-    } else {
-        Vec::new()
+    let code = a.firmware.clone().unwrap_or_default();
+    let vars = a.vars.as_ref().map(|v| v.1.clone()).unwrap_or_default();
+    let append = a.append.clone().unwrap_or_else(|| M::KERNEL_CONSOLE.into());
+    let boot = match &a.kernel {
+        None => Boot::Firmware {
+            code: &code,
+            vars: &vars,
+        },
+        Some(kernel) => Boot::Kernel {
+            kernel,
+            initrd: a.initrd.as_deref().unwrap_or_default(),
+            cmdline: &append,
+        },
     };
-    let firmware = (!code.is_empty()).then(|| {
-        mem.write(layout.code_base(), &code)
-            .expect("place the firmware");
-        Firmware {
-            vars,
-            boot_order: vec![BootKind::Cdrom, BootKind::Disk, BootKind::Network],
-        }
-    });
-    let direct = firmware.is_none();
-    // (a fixed UUID: the terminal's machine is always the same one)
-    let uuid = tm_platform_pc::smbios::uuid_of("tm-run");
-    let pc = Pc::new(
-        host,
-        mem.clone(),
-        layout,
-        a.cpus,
-        uuid,
-        &specs,
-        &cd_sizes,
-        signal.clone(),
-        &nics,
-        tm_platform_pc::GuestData::default(),
-        firmware,
-        a.screen.map(|s| match s {
-            Screen::Vga => ScreenDevice::Vga,
-            Screen::Virtio => ScreenDevice::VirtioGpu,
-        }),
-    );
-    let first = if direct {
-        let append = a.append.clone().unwrap_or_else(|| "console=ttyS0".into());
-        let (st, _) = boot::load_linux(
-            &mem,
-            &layout,
-            &pc.acpi_machine(),
-            &pc.smbios(),
-            a.kernel.as_ref().unwrap(),
-            a.initrd.as_deref().unwrap_or_default(),
-            &append,
-        )
-        .unwrap_or_else(|e| panic!("boot: {e}"));
-        st
-    } else {
-        ArchState::default()
+    let cfg = Config {
+        cpus: a.cpus,
+        ram: a.mem_mib << 20,
+        disks: sizes,
+        seed: seed_size,
+        cds: cd_sizes,
+        boot_order: vec![BootKind::Cdrom, BootKind::Disk, BootKind::Network],
+        nics: if a.nic {
+            vec![Nic {
+                mac: crate::MAC,
+                wake: Arc::new(|| {}),
+            }]
+        } else {
+            Vec::new()
+        },
+        fw_cfg: Vec::new(),
+        oem_strings: Vec::new(),
+        screen: match a.screen {
+            None => tm_machine::Screen::None,
+            Some(Screen::Vga) => tm_machine::Screen::Vga,
+            Some(Screen::Virtio) => tm_machine::Screen::VirtioGpu,
+        },
+        // (a fixed ID: the terminal's machine is always the same one)
+        id: "tm-run".into(),
+        boot,
+        signal: signal.clone(),
     };
+    let (backing, regions) = M::memory(&cfg);
+    let mem = engine.new_ram(backing, regions);
+    let (machine, first, line) =
+        M::build(cfg, mem.clone(), host).unwrap_or_else(|e| panic!("boot: {e}"));
+    eprintln!("[{line}]");
     let cpus = a.cpus;
-    let smp = Arc::new(Smp::new(pc, cpus));
+    let smp = Arc::new(Smp::new(machine, cpus));
     let steps = Arc::new(AtomicU64::new(0));
     let mut network = a.nic.then(Network::new);
     let mut power_at = a.power_at;
@@ -254,14 +204,12 @@ fn go<E: Engine<Isa = X86_64> + Sync>(engine: E, a: Args, at: Option<Arc<[Atomic
                 let n = if let Some(st) = first {
                     let mut v = engine.new_vcpu(VcpuId(0), mem, st);
                     smp.run(0, &mut v);
-                    v.state().rip
+                    steps_of(&v)
                 } else {
-                    smp.run_ap(k, |st| engine.new_vcpu(VcpuId(k as u32), mem.clone(), st));
-                    0
+                    smp.run_ap(k, |st| engine.new_vcpu(VcpuId(k as u32), mem.clone(), st))
+                        .map_or(0, |v| steps_of(&v))
                 };
-                if k == 0 {
-                    steps.store(n, SeqCst);
-                }
+                steps.fetch_add(n, SeqCst);
             });
         }
         if !disks.is_empty() || !cds.is_empty() {
@@ -290,14 +238,11 @@ fn go<E: Engine<Isa = X86_64> + Sync>(engine: E, a: Args, at: Option<Arc<[Atomic
         while !smp.stopped() {
             smp.poll();
             if let Some(net) = network.as_mut() {
-                smp.with_machine(|pc| {
+                smp.with_machine(|m| {
                     let mut out = Vec::new();
-                    net.exchange(
-                        || pc.nics.get_mut(0).and_then(|n| n.take()),
-                        |f| out.push(f.to_vec()),
-                    );
+                    net.exchange(|| Front::nic_take(m, 0), |f| out.push(f.to_vec()));
                     for f in out {
-                        pc.nic_receive(0, &f);
+                        Front::nic_receive(m, 0, &f);
                     }
                 });
             }
@@ -318,12 +263,12 @@ fn go<E: Engine<Isa = X86_64> + Sync>(engine: E, a: Args, at: Option<Arc<[Atomic
             if power_at.is_some_and(|t| t0.elapsed().as_secs() >= t) {
                 power_at = None;
                 eprintln!("\n[the power button]");
-                smp.with_machine(|pc| pc.power_button());
+                smp.with_machine(|m| Front::power_button(m));
             }
             let k = sysrq.swap(0, SeqCst);
             if k != 0 {
                 eprintln!("\n[Magic SysRq {:?} on the serial line]", (k as u8) as char);
-                smp.with_machine(|pc| pc.serial_sysrq(k as u8));
+                smp.with_machine(|m| Front::sysrq(m, k as u8));
             }
             if let Some(quiet) = silence.due() {
                 eprintln!(
@@ -333,30 +278,25 @@ fn go<E: Engine<Isa = X86_64> + Sync>(engine: E, a: Args, at: Option<Arc<[Atomic
                 );
             }
             if a.seconds.is_some_and(|t| t0.elapsed().as_secs() >= t) {
-                eprintln!(
-                    "\n[stopped after {} s]\n{}",
-                    t0.elapsed().as_secs(),
-                    smp.describe()
-                );
+                eprintln!("\n[stopped after {} s]", t0.elapsed().as_secs());
+                // (paused first: every processor comes out of its vCPU and leaves its state for the diagnosis)
+                smp.pause();
+                std::thread::sleep(Duration::from_millis(200));
+                eprintln!("{}", smp.describe());
                 smp.finish(End::Interrupted);
             }
             std::thread::sleep(Duration::from_millis(1));
         }
     });
     if let Some((p, _)) = &a.vars {
-        let dirty = smp
-            .machine()
-            .flash
-            .as_mut()
-            .map(|f| f.take_dirty())
-            .unwrap_or_default();
+        let dirty = smp.with_machine(|m| m.take_vars_dirty());
         crate::write_vars(p, dirty);
     }
+    let secs = t0.elapsed().as_secs_f64();
+    let n = steps.load(SeqCst);
+    eprintln!("\n[end: {:?}]", smp.end());
     eprintln!(
-        "\n[end: {:?}]\n[after {:.1} s; processor 0 at {:#x}; unknown ports {:x?}]",
-        smp.end(),
-        t0.elapsed().as_secs_f64(),
-        steps.load(SeqCst),
-        smp.machine().unknown_ports
+        "[{n} instructions by the reference in {secs:.1} s: {:.1} million a second]",
+        n as f64 / secs / 1e6
     );
 }

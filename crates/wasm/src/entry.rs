@@ -1,42 +1,64 @@
-//! The arm64 VM (`tidemark-arm64.wasm`): the arm64 virt machine on the arm64 engine, behind the same `tm_*` exports
-//! as the x86 one. Its console is the PL011 (the guest's `ttyAMA0`); its disks, network cards, screen (a virtio GPU,
-//! with VirGL or not), tablet and keyboard are virtio devices on the PCI Express host, interrupting through INTx.
+//! The VM behind the module's `tm_*` exports: the machine kind this module is built for (`crate::platform`), on its
+//! instruction set's translating engine.
 
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use tm_devices::Signal;
 use tm_devices::qcow2::Qcow2;
-use tm_devices::virtio::scsi::VirtioScsi;
-use tm_devices::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioInput, VirtioNet};
+use tm_engine::dispatch::FnEngine;
 use tm_engine_api::{Engine, PhysMem, VcpuId};
-use tm_isa_arm64::ArchState;
-use tm_isa_arm64::engine::FnEngine;
-use tm_platform_arm64_virt::Virt;
-use tm_platform_arm64_virt::pci::{BootKind, Function, NoMsi};
+use tm_machine::{Boot, BootKind, Build, Config, Front, Host, Machine as _, Nic, Screen, State};
 use tm_vmm::End;
 use tm_vmm::smp::Smp;
 
-use crate::code::{ARENA, JsSpace};
-use crate::{leak, log, net, seed_volume, storage, unpack_named};
+use crate::platform::{Machine, Translating};
+
+use crate::code::JsSpace;
+use crate::{leak, log, net, seed_volume, storage, unpack_list, unpack_named};
+
+struct WasmHost;
+
+impl Host for WasmHost {
+    fn firmware_log(&mut self, line: &str) {
+        log(&format!("firmware: {line}"));
+    }
+    fn clock(&self) -> std::sync::Arc<dyn Fn() -> u64 + Send + Sync> {
+        crate::clock()
+    }
+    fn wall_ns(&mut self) -> u64 {
+        crate::wall_ns()
+    }
+    fn console_out(&mut self, b: &[u8]) {
+        crate::console_out(b)
+    }
+    fn console_in(&mut self, buf: &mut [u8]) -> usize {
+        crate::console_in(buf)
+    }
+    fn random(&mut self) -> u64 {
+        crate::random()
+    }
+}
 
 struct Vm {
-    engine: FnEngine,
+    engine: FnEngine<Translating>,
     mem: PhysMem,
-    smp: Smp<Virt>,
+    smp: Smp<Machine>,
     /// the state the first processor starts in (taken by its thread)
-    first: Mutex<Option<ArchState>>,
-    /// the disk images' sizes (storage 0, 1, ...) and the cloud-init seed's volume (the last disk, in memory)
+    first: Mutex<Option<State<Machine>>>,
+    /// the disk images' sizes (storage 0, 1, ...), the cloud-init seed's volume (the last disk, held in memory), and
+    /// the signal their devices raise when the guest has requests
     disks: Vec<u64>,
     seed: Option<Vec<u8>>,
-    /// the CD/DVD drives' images' sizes (none: an empty drive)
+    /// the CD/DVD drives: their images' sizes (the storages after the disks', for the drives that hold one)
     cds: Vec<Option<u64>>,
-    signal: Arc<Signal>,
+    signal: std::sync::Arc<Signal>,
     /// the machine runs the firmware, whose variable store the files thread keeps
     firmware: bool,
+    /// the store of guest memory (RAM, the firmware, the frame buffer): its length, for the host to save and restore
     backing: u64,
     /// the processors' states from a saved state (`tm_restore`), taken by their threads
-    restored: Mutex<Option<Vec<Option<ArchState>>>>,
+    restored: Mutex<Option<Vec<Option<State<Machine>>>>>,
 }
 
 /// The machine's saved state, waiting for the host to take it (`tm_saved`).
@@ -48,15 +70,20 @@ fn vm() -> &'static Vm {
     VM.get().expect("tm_boot has not run")
 }
 
-/// The most the store of RAM and the firmware's code holds: one allocation in the 32-bit linear memory, which is
-/// smaller than 2 GiB (as the x86 module's).
+/// What the module holds of the guest's memory (RAM, the firmware's code, a frame buffer) together: they are one
+/// allocation in the 32-bit linear memory, and an allocation is smaller than 2 GiB there.
 const MAX_BACKING: u64 = (2 << 30) - 1;
 
-/// Build the machine; the arguments are the x86 module's (see `x86::tm_boot`). The arm64 machine's CD/DVD drives
-/// are virtio SCSI hosts (one drive each); it has no SMBIOS and no standard VGA: `screen` 1 is taken as 2 (a virtio
-/// GPU). With
-/// firmware (`code_len` > 0) the first processor starts at address 0, in ArmVirtQemu; without, a Linux Image is
-/// started directly.
+/// Build the machine `id` (its SMBIOS UUID comes from it, where the machine kind has SMBIOS) with `cpus` processors, `ram_mib` MiB of RAM and the disks whose
+/// sizes are the `disks_len` numbers at `disks` (served by `tm_run_disk`), and, if `seed_len` > 0, a cloud-init seed
+/// disk with the files packed at `seed` (each: its name's length and its name, its length and its bytes; lengths are
+/// 32-bit little-endian), and `nics_len` network cards whose MAC addresses (6 bytes each) are at `nics` (their frames
+/// go through the `tm_net_*` exports), and the user's fw_cfg files at `fw_cfg` (packed as the seed's files) and
+/// SMBIOS OEM strings at `oem` (each its length and bytes). `screen`: 0 no display, 1 the standard VGA, 2 a virtio
+/// GPU, 3 a virtio GPU with 3D (VirGL; the page runs the GPU worker, see `tm_gpu_link`); a machine kind without the
+/// standard VGA takes 1 as a virtio GPU. With firmware (`code_len` > 0: its code and its variable store, the files thread keeps the
+/// store) the first processor starts at the reset vector; without, a Linux kernel is loaded and started directly.
+/// Returns 0, or -1 with the reason logged.
 ///
 /// # Safety
 /// The (pointer, length) pairs must be memory obtained from `tm_alloc` and filled by the host.
@@ -76,8 +103,8 @@ pub unsafe extern "C" fn tm_boot(
     nics_len: usize,
     fw_cfg: *const u8,
     fw_cfg_len: usize,
-    _oem: *const u8,
-    _oem_len: usize,
+    oem: *const u8,
+    oem_len: usize,
     screen: u32,
     code: *const u8,
     code_len: usize,
@@ -89,8 +116,8 @@ pub unsafe extern "C" fn tm_boot(
     initrd_len: usize,
     cmdline: *const u8,
     cmdline_len: usize,
-    _id: *const u8,
-    _id_len: usize,
+    id: *const u8,
+    id_len: usize,
 ) -> i32 {
     unsafe {
         std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
@@ -100,16 +127,14 @@ pub unsafe extern "C" fn tm_boot(
         let initrd = std::slice::from_raw_parts(initrd, initrd_len);
         let cmdline =
             String::from_utf8_lossy(std::slice::from_raw_parts(cmdline, cmdline_len)).into_owned();
+        let id = String::from_utf8_lossy(std::slice::from_raw_parts(id, id_len)).into_owned();
         let ram = (ram_mib as u64) << 20;
         let cpus = cpus.clamp(1, 64) as usize;
-        if ram + code.len() as u64 > MAX_BACKING {
-            log(&format!(
-                "boot: {ram_mib} MiB of memory asked for; with the firmware's {} KiB, this engine holds at most {} MiB",
-                code.len() >> 10,
-                (MAX_BACKING - code.len() as u64) >> 20
-            ));
-            return -1;
-        }
+        // (8 bytes each, little-endian; the host's buffer need not be aligned)
+        let images: Vec<u64> = std::slice::from_raw_parts(disks, disks_len * 8)
+            .chunks_exact(8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()) as u64)
+            .collect();
         // (a negative size: an empty drive)
         let cd_sizes: Vec<Option<u64>> = std::slice::from_raw_parts(cds, cds_len * 8)
             .chunks_exact(8)
@@ -125,10 +150,6 @@ pub unsafe extern "C" fn tm_boot(
                 _ => None,
             })
             .collect();
-        let images: Vec<u64> = std::slice::from_raw_parts(disks, disks_len * 8)
-            .chunks_exact(8)
-            .map(|b| f64::from_le_bytes(b.try_into().unwrap()) as u64)
-            .collect();
         let seed = if seed_len == 0 {
             None
         } else {
@@ -140,150 +161,115 @@ pub unsafe extern "C" fn tm_boot(
                 }
             }
         };
+        // the user's fw_cfg files (packed as the seed's files) and SMBIOS OEM strings (each its length and bytes)
         let Some(fw_cfg_files) = unpack_named(std::slice::from_raw_parts(fw_cfg, fw_cfg_len))
         else {
             log("boot: the fw_cfg items are not readable");
             return -1;
         };
-        let engine = FnEngine::new(
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(net::wake);
+        let signal = std::sync::Arc::new(Signal::default());
+        let firmware = !code.is_empty();
+        let cfg = Config {
+            cpus,
+            ram,
+            disks: images.clone(),
+            seed: seed.as_ref().map(|v| v.len() as u64),
+            cds: cd_sizes.clone(),
+            boot_order,
+            nics: std::slice::from_raw_parts(nics, nics_len * 6)
+                .chunks_exact(6)
+                .map(|m| Nic {
+                    mac: m.try_into().unwrap(),
+                    wake: wake.clone(),
+                })
+                .collect(),
+            fw_cfg: fw_cfg_files
+                .into_iter()
+                .map(|(n, d)| (n, d.to_vec()))
+                .collect(),
+            oem_strings: unpack_list(std::slice::from_raw_parts(oem, oem_len))
+                .into_iter()
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .collect(),
+            screen: match screen {
+                1 => Screen::Vga,
+                2 => Screen::VirtioGpu,
+                3 => Screen::Virgl,
+                _ => Screen::None,
+            },
+            id,
+            boot: if firmware {
+                Boot::Firmware { code, vars }
+            } else {
+                Boot::Kernel {
+                    kernel,
+                    initrd,
+                    cmdline: &cmdline,
+                }
+            },
+            signal: signal.clone(),
+        };
+        let (backing, regions) = Machine::memory(&cfg);
+        if backing > MAX_BACKING {
+            log(&format!(
+                "boot: {ram_mib} MiB of memory asked for; with the firmware and the screen the machine needs {} MiB, \
+                 this engine holds at most {} MiB",
+                backing >> 20,
+                MAX_BACKING >> 20
+            ));
+            return -1;
+        }
+        let engine = FnEngine::<Translating>::new(
             Box::new(|ram| {
                 // the engine's own data first: low addresses, which the compiler of translated code folds into its
                 // instructions (above 2 GiB it cannot)
-                let arena = leak(ARENA);
+                let arena = leak(crate::code::ARENA);
                 let at = leak(ram);
-                Arc::new(JsSpace {
+                std::sync::Arc::new(JsSpace {
                     ram_at: at,
-                    arena: (arena, arena + ARENA),
-                }) as Arc<dyn tm_engine::host::Space>
+                    arena: (arena, arena + crate::code::ARENA),
+                }) as std::sync::Arc<dyn tm_engine::host::Space>
             }),
-            tm_isa_arm64::engine::HOT,
+            tm_engine::dispatch::HOT,
         );
-        let mem = engine.new_ram(
-            ram + code.len() as u64,
-            Virt::regions(ram, code.len() as u64),
-        );
-        // (as the x86 module: the heap the VM will need is taken now, so that the linear memory does not grow while
-        // the guest runs; each growth updates every instance of every unit)
+        let mem = engine.new_ram(backing, regions);
+        // The heap the VM will need while it runs is taken from the host now, in one piece, and given back to the
+        // allocator: the linear memory then does not grow while the guest runs. Each growth makes V8 update every
+        // instance that uses the memory, and there is one per translated unit and processor.
         {
             let have = (core::arch::wasm32::memory_size(0) as u64) << 16;
             let room = ((4u64 << 30) - have).saturating_sub(96 << 20).min(1 << 30);
             let mut v = Vec::<u8>::new();
             let _ = v.try_reserve_exact(room as usize);
         }
-        let epoch = crate::wall_ns() / 1_000_000_000;
-        let mut virt = Virt::new(mem.clone(), ram, cpus, crate::clock(), epoch);
-        for (name, data) in fw_cfg_files {
-            virt.fw_cfg
-                .file(&name, tm_devices::fw_cfg::Content::Bytes(data.to_vec()));
-        }
-        // the disks, the seed (read only), then the network cards
-        let signal = Arc::new(Signal::default());
-        for &bytes in &images {
-            let bar = virt.pci.next_bar();
-            virt.pci.add(Function::Blk(VirtioBlk::new(
-                bytes,
-                signal.clone(),
-                bar,
-                false,
-            )));
-        }
-        if let Some(v) = &seed {
-            let bar = virt.pci.next_bar();
-            virt.pci.add(Function::Blk(VirtioBlk::new(
-                v.len() as u64,
-                signal.clone(),
-                bar,
-                true,
-            )));
-        }
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(net::wake);
-        for m in std::slice::from_raw_parts(nics, nics_len * 6).chunks_exact(6) {
-            let bar = virt.pci.next_bar();
-            virt.pci.add(Function::Net(VirtioNet::new(
-                m.try_into().unwrap(),
-                bar,
-                wake.clone(),
-            )));
-        }
-        // the screen: a virtio GPU (3: with VirGL), the tablet and the keyboard
-        if screen != 0 {
-            let bar = virt.pci.next_bar();
-            virt.pci
-                .add(Function::Gpu(VirtioGpu::new(bar, 1280, 800, screen == 3)));
-            let bar = virt.pci.next_bar();
-            virt.pci.add(Function::Input(VirtioInput::new(bar)));
-            let bar = virt.pci.next_bar();
-            virt.pci.add(Function::Input(VirtioInput::keyboard(bar)));
-        }
-        // the CD/DVD drives, each a virtio SCSI host
-        for &size in &cd_sizes {
-            let bar = virt.pci.next_bar();
-            virt.pci
-                .add(Function::Scsi(VirtioScsi::new(size, signal.clone(), bar)));
-        }
-        // what the firmware boots from, in order
-        if !boot_order.is_empty() {
-            let order = tm_platform_arm64_virt::pci::boot_order(
-                &boot_order,
-                &virt.pci.functions,
-                images.len(),
-            );
-            virt.fw_cfg
-                .file("bootorder", tm_devices::fw_cfg::Content::Bytes(order));
-        }
-        // the console with a size (the guest's hvc0): the terminal's keys go to it once the guest's driver is ready
-        let bar = virt.pci.next_bar();
-        virt.pci
-            .add(Function::Console(VirtioConsole::new(bar, 80, 24)));
-        let firmware = !code.is_empty();
-        let state = if firmware {
-            if mem
-                .write(tm_platform_arm64_virt::map::FLASH0, code)
-                .is_err()
-            {
-                log("boot: the firmware does not fit");
+        let (machine, state) = match Machine::build(cfg, mem.clone(), Box::new(WasmHost)) {
+            Ok((m, st, line)) => {
+                log(&line);
+                (m, st)
+            }
+            Err(e) => {
+                log(&format!("boot: {e}"));
                 return -1;
             }
-            match virt.boot_firmware(vars.to_vec()) {
-                Ok(st) => st,
-                Err(e) => {
-                    log(&format!("boot: {e}"));
-                    return -1;
-                }
-            }
-        } else {
-            let initrd = (!initrd.is_empty()).then_some(initrd);
-            match virt.boot_linux(kernel, initrd, &cmdline) {
-                Ok(st) => st,
-                Err(e) => {
-                    log(&format!("boot: {e}"));
-                    return -1;
-                }
-            }
         };
-        log(&format!(
-            "arm64: {cpus} processors, {ram_mib} MiB, {}",
-            if firmware {
-                format!("UEFI firmware of {} KiB", code.len() >> 10)
-            } else {
-                format!("kernel of {} KiB started directly", kernel.len() >> 10)
-            }
-        ));
-        let smp = Smp::new(virt, cpus);
-        let built = Vm {
-            engine,
-            backing: ram + code.len() as u64,
-            mem,
-            smp,
-            first: Mutex::new(Some(state)),
-            disks: images,
-            seed,
-            cds: cd_sizes,
-            signal,
-            firmware,
-            restored: Mutex::new(None),
-        };
-        if VM.set(built).is_err() {
+        let smp = Smp::new(machine, cpus);
+        if VM
+            .set(Vm {
+                engine,
+                mem,
+                smp,
+                first: Mutex::new(Some(state)),
+                disks: images,
+                seed,
+                cds: cd_sizes,
+                signal,
+                firmware,
+                backing,
+                restored: Mutex::new(None),
+            })
+            .is_err()
+        {
             log("tm_boot was called twice");
             return -1;
         }
@@ -296,8 +282,13 @@ pub unsafe extern "C" fn tm_boot(
 pub extern "C" fn tm_run_cpu(k: u32) {
     let v = vm();
     let k = k as usize;
-    // a restored machine: each processor from its saved state (none: it is off until CPU_ON, as at boot)
-    let restored = v.restored.lock().unwrap().as_mut().map(|r| r[k].take());
+    // a restored machine: each processor from its saved state (none: it waits for its startup IPI as at boot)
+    let restored = v
+        .restored
+        .lock()
+        .unwrap()
+        .as_mut()
+        .map(|cpus| cpus[k].take());
     if let Some(Some(state)) = restored {
         let mut vcpu = v.engine.new_vcpu(VcpuId(k as u32), v.mem.clone(), state);
         v.smp.run(k, &mut vcpu);
@@ -319,8 +310,10 @@ pub extern "C" fn tm_run_cpu(k: u32) {
     }
 }
 
-/// Hold the machine's files on the calling thread until the machine stops (as the x86 module's): the disk images
-/// are storage 0, 1, ..., the firmware's variable store the storage after them; the seed is in memory.
+/// Hold the machine's files on the calling thread until the machine stops, then flush them: the disk images are
+/// storage 0, 1, ... (the `host_storage_*` imports), the firmware's variable store the storage after them; the
+/// cloud-init seed is in memory. Returns 0; -1 if a file could not be used (the machine is then stopped, the reason
+/// logged).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_run_disk() -> i32 {
     let v = vm();
@@ -386,10 +379,13 @@ pub extern "C" fn tm_run_disk() -> i32 {
     }
 }
 
-/// Look at the devices (timers, the serial port, the screen); every millisecond, by a thread of its own. The
-/// arguments and the result are the x86 module's (see `x86::tm_poll`): 2 when the machine's state was taken (Suspend:
-/// the machine is frozen, `tm_saved` gives the state), 3 when it cannot be (a VirGL GPU's renderer holds the
-/// guest's 3D).
+/// Look at the devices (timers, the console); to be called every millisecond by a thread of its own. `stop` != 0:
+/// the host wants the machine to stop; `power_button` != 0: the ACPI power button was pressed; `paused` != 0: the
+/// machine is to stand paused (its processors wait, its clock stands still), 0: to run; `save` != 0: the paused
+/// machine's state is wanted (Suspend); `cols` x `rows`: the page's terminal (the virtio console's size, 0: none). Returns 1 once the machine has stopped, 2 when its state was taken (the
+/// machine is frozen; `tm_saved` gives the state), 3 when it cannot be (a VirGL GPU's renderer holds the guest's 3D,
+/// which the state does not have), 0 otherwise. A save that is given up (`save` back to 0) unfreezes
+/// the machine.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_poll(
     stop: u32,
@@ -402,6 +398,15 @@ pub extern "C" fn tm_poll(
     rows: u32,
 ) -> u32 {
     let v = vm();
+    if cols > 0 && rows > 0 {
+        v.smp.with_machine(|m| {
+            Front::console_size(
+                m,
+                cols.min(u16::MAX as u32) as u16,
+                rows.min(u16::MAX as u32) as u16,
+            )
+        });
+    }
     if stop != 0 {
         v.smp.finish(End::Interrupted);
     }
@@ -410,7 +415,7 @@ pub extern "C" fn tm_poll(
         // asked while the GPU worker's renderer holds the guest's 3D: it is not in the machine's state (refused)
         (true, 0)
             if v.smp
-                .with_machine(|m| m.gpu().is_some_and(|g| g.renderer_in_use())) =>
+                .with_machine(|m| Front::gpu(m).is_some_and(|g| g.renderer_in_use())) =>
         {
             return 3;
         }
@@ -434,10 +439,6 @@ pub extern "C" fn tm_poll(
         }
         _ => {}
     }
-    // (frozen: nothing goes in or out until the save is given up)
-    if SAVING.load(SeqCst) != 0 {
-        return v.smp.stopped() as u32;
-    }
     if (paused != 0) != v.smp.is_paused() {
         if paused != 0 {
             v.smp.pause();
@@ -448,48 +449,33 @@ pub extern "C" fn tm_poll(
         }
     }
     if power_button != 0 {
-        v.smp.with_machine(|m| m.power_button());
+        v.smp.with_machine(|m| Front::power_button(m));
     }
     v.smp.poll();
-    // the serial port: the terminal's keys in, what the guest wrote out
-    let mut buf = [0u8; 256];
-    let n = crate::console_in(&mut buf);
-    let (out, seen, tablet, cursor) = v.smp.with_machine(|m| {
-        if n > 0 {
-            m.console_input(&buf[..n]);
-        }
-        if cols > 0 && rows > 0 {
-            m.console_size(
-                cols.min(u16::MAX as u32) as u16,
-                rows.min(u16::MAX as u32) as u16,
-            );
-        }
+    // the screen, for the page: what the guest shows and where; the size the page would like
+    let seen = v.smp.with_machine(|m| {
         if crate::preferred_changed(screen_w, screen_h) {
-            m.prefer_screen(screen_w, screen_h);
+            Front::prefer_screen(m, screen_w, screen_h);
         }
+        Front::screen(m)
+    });
+    let (tablet, cursor) = v.smp.with_machine(|m| {
+        let tablet = Front::tablet_in_use(m) as u32;
         // the virtio GPU's cursor: its image is the device's, at a stable address while the machine runs
-        let cursor = m.gpu().map_or([0; 6], |g| {
+        let cursor = Front::gpu(m).map_or([0; 6], |g| {
             let (c, image) = g.cursor();
             [c.shape, c.visible as u32, c.hot_x, c.hot_y, image as u32, 1]
         });
-        (
-            m.console_output(),
-            m.screen(),
-            m.tablet_in_use() as u32,
-            cursor,
-        )
+        (tablet, cursor)
     });
-    if !out.is_empty() {
-        crate::console_out(&out);
-    }
     crate::publish_display(
-        seen.map(|(width, height, stride, at, on_gpu)| crate::Shown {
-            width,
-            height,
-            stride,
-            at: at as u32,
-            bpp: 32,
-            on_gpu,
+        seen.map(|s| crate::Shown {
+            width: s.width,
+            height: s.height,
+            stride: s.stride,
+            at: s.at as u32,
+            bpp: s.bpp,
+            on_gpu: s.on_gpu,
         }),
         tablet,
         cursor,
@@ -497,51 +483,45 @@ pub extern "C" fn tm_poll(
     v.smp.stopped() as u32
 }
 
-/// The words a VirGL GPU shares with the page's GPU worker, or 0 if the machine has none.
+/// The words a VirGL GPU shares with the page's GPU worker (crates/devices/src/virtio/gpu/virgl.rs `link`), or 0 if
+/// the machine has none.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_gpu_link() -> u32 {
     vm().smp
-        .with_machine(|m| m.gpu().and_then(|g| g.link()).map_or(0, |p| p as u32))
+        .with_machine(|m| Front::gpu(m).and_then(|g| g.link()).map_or(0, |p| p as u32))
 }
 
-/// The user's pointer at (`x`, `y`) in the screen's pixels, with these buttons: the tablet.
+/// The user's pointer at (`x`, `y`) in the screen's pixels, with these buttons (bit 0 left, 1 right, 2 middle).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_pointer(x: i32, y: i32, buttons: u32) {
-    vm().smp.with_machine(|m| {
-        if !m.frozen {
-            m.pointer(x, y, buttons)
-        }
-    });
+    vm().smp.with_machine(|m| Front::pointer(m, x, y, buttons));
 }
 
-/// The arm64 machine has no relative mouse: the tablet takes the pointer (the page sends no motion while it is used).
+/// The pointer moved by (`dx`, `dy`) screen pixels with these buttons, captured by the page: the machine's mouse, if
+/// it has one (the PC's PS/2 mouse).
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_mouse(_dx: i32, _dy: i32, _buttons: u32) {}
+pub extern "C" fn tm_mouse(dx: i32, dy: i32, buttons: u32) {
+    vm().smp.with_machine(|m| Front::mouse(m, dx, dy, buttons));
+}
 
+/// The wheel turned `steps` (positive: toward the user).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_wheel(steps: i32) {
-    vm().smp.with_machine(|m| {
-        if !m.frozen {
-            m.wheel(steps)
-        }
-    });
+    vm().smp.with_machine(|m| Front::wheel(m, steps));
 }
 
-/// A key from the user (scan code set 1 bytes, the first in the lowest byte): the virtio keyboard. Taken (a key the
-/// guest's driver is not there for is dropped), but while the machine is frozen (0: offer it again later).
+/// A key from the user: `len` (up to 4) scan code set 1 bytes, the first in the lowest byte of `bytes`. Returns 0
+/// when the guest is not ready for it (it has not read the last key, or holds the keyboard): the caller offers it
+/// again later.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_key(bytes: u32, len: u32) -> u32 {
     let b = bytes.to_le_bytes();
-    vm().smp.with_machine(|m| {
-        if m.frozen {
-            return 0;
-        }
-        m.key(&b[..len.min(4) as usize]);
-        1
-    })
+    vm().smp
+        .with_machine(|m| Front::key(m, &b[..len.min(4) as usize])) as u32
 }
 
-/// How the run ended (as the x86 module's).
+/// How the run ended: 0 stopped by the host, 1 powered off, 2 reset, 3 shut down (triple fault), 4 halted for good,
+/// 5 the engine met something it does not implement (logged), 6 the disk image could not be used (logged).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_end() -> i32 {
     match vm().smp.end() {
@@ -574,6 +554,9 @@ pub unsafe extern "C" fn tm_saved(place: *mut u32) {
     }
 }
 
+/// Where guest memory's store is in this module's memory and how long it is, written to `place` (two u32): the host
+/// saves it (Suspend) and fills it before `tm_restore`.
+///
 /// # Safety
 /// `place` points to two u32 in the module's memory.
 #[unsafe(no_mangle)]
@@ -594,7 +577,7 @@ pub unsafe extern "C" fn tm_backing(place: *mut u32) {
 pub unsafe extern "C" fn tm_restore(ptr: *const u8, len: usize) -> i32 {
     let v = vm();
     let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-    let saved = match tm_platform_arm64_virt::state::SavedState::decode(bytes) {
+    let saved = match Machine::decode(bytes) {
         Ok(s) => s,
         Err(e) => {
             log(&format!("restore: {e}"));
@@ -616,40 +599,14 @@ pub unsafe extern "C" fn tm_restore(ptr: *const u8, len: usize) -> i32 {
 
 /// The next frame card `k` sent (for the network glue, `crate::net`).
 pub(crate) fn nic_take(k: usize) -> Option<Vec<u8>> {
-    vm().smp.with_machine(|m| {
-        m.pci
-            .functions
-            .iter_mut()
-            .filter_map(|f| match f {
-                Function::Net(n) => Some(n),
-                _ => None,
-            })
-            .nth(k)
-            .and_then(|n| n.take())
-    })
+    vm().smp.with_machine(|m| Front::nic_take(m, k))
 }
 
 /// Frames from the cards' networks, for the cards (by their numbers).
 pub(crate) fn nics_give(frames: &[(u32, &[u8])]) {
     vm().smp.with_machine(|m| {
-        // (frozen: the frames are lost, as on a wire)
-        if m.frozen {
-            return;
-        }
-        let mem = m.mem.clone();
-        let mut cards: Vec<&mut VirtioNet> = m
-            .pci
-            .functions
-            .iter_mut()
-            .filter_map(|f| match f {
-                Function::Net(n) => Some(n),
-                _ => None,
-            })
-            .collect();
         for (k, f) in frames {
-            if let Some(n) = cards.get_mut(*k as usize) {
-                n.receive(f, &mem, &mut NoMsi);
-            }
+            Front::nic_receive(m, *k as usize, f);
         }
     });
 }

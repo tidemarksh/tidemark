@@ -194,6 +194,33 @@ impl Target for Translating {
         .wasm
     }
 
+    fn runtime() -> Vec<tm_engine::host::RtFn> {
+        use rt::*;
+        let addrs: [*const (); 11] = [
+            rt_load as *const (),
+            rt_store as *const (),
+            rt_load128 as *const (),
+            rt_store128 as *const (),
+            rt_flags as *const (),
+            rt_div as *const (),
+            rt_mulhi as *const (),
+            rt_slot as *const (),
+            rt_vop as *const (),
+            rt_fop as *const (),
+            rt_cas as *const (),
+        ];
+        lower::RT_IMPORTS
+            .iter()
+            .zip(addrs)
+            .map(|(&(name, params, results), addr)| tm_engine::host::RtFn {
+                name,
+                params,
+                results,
+                addr,
+            })
+            .collect()
+    }
+
     fn to_ctx(rt: &mut Runtime) {
         let st = &rt.st;
         unsafe {

@@ -16,7 +16,7 @@ use crate::ops::{Bin, Cmp, Cond, FOp, Flow, Helper, Ops, RepCond, Un, VImm, VOp}
 use crate::sem;
 use tm_engine::emit::{Base, Places};
 use tm_engine::flow::{Effect, Frame, Locals, Lowering, Placement, TB, TV};
-use tm_engine::host::{EXITED, RT_IMPORTS};
+use tm_engine::host::EXITED;
 pub use tm_engine::shape::EntryTable;
 
 pub use tm_engine::wasm::MAX_DEPTH;
@@ -69,6 +69,25 @@ const F_SLOT: u32 = 7;
 const F_VOP: u32 = 8;
 const F_FOP: u32 = 9;
 const F_CAS: u32 = 10;
+
+/// The runtime functions a unit imports (module "rt"), in the order of the `F_*` indices: names and signatures (see
+/// `rt.rs`).
+pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 11] = {
+    use ValType::{I32, I64};
+    [
+        ("load", &[I64, I32], &[I64]),
+        ("store", &[I64, I32, I64], &[]),
+        ("load128", &[I64], &[]),
+        ("store128", &[I64], &[]),
+        ("flags", &[I32, I32, I64, I64, I64, I64], &[I64]),
+        ("div", &[I32, I64, I64, I64, I32], &[I64]),
+        ("mulhi", &[I64, I64, I32], &[I64]),
+        ("slot", &[I64], &[I32]),
+        ("vop", &[I32], &[]),
+        ("fop", &[I32, I64, I64], &[I64]),
+        ("cas", &[I64, I32, I64, I64], &[I32]),
+    ]
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TX_(u32);
@@ -1265,24 +1284,6 @@ pub fn emit(
     };
     let mut em = tm_engine::flow::assemble(em, unit, placement);
     use ValType::{I32, I64};
-    let sigs: [(&[ValType], &[ValType]); 11] = [
-        (&[I64, I32], &[I64]),
-        (&[I64, I32, I64], &[]),
-        (&[I64], &[]),
-        (&[I64], &[]),
-        (&[I32, I32, I64, I64, I64, I64], &[I64]),
-        (&[I32, I64, I64, I64, I32], &[I64]),
-        (&[I64, I64, I32], &[I64]),
-        (&[I64], &[I32]),
-        (&[I32], &[]),
-        (&[I32, I64, I64], &[I64]),
-        (&[I64, I32, I64, I64], &[I32]),
-    ];
-    let imports: Vec<(&str, &[ValType], &[ValType])> = RT_IMPORTS
-        .iter()
-        .zip(sigs)
-        .map(|(n, (p, r))| (*n, p, r))
-        .collect();
     let code = tm_engine::wasm::Code {
         code: std::mem::take(&mut em.code),
         hints: em.hints.iter().map(|&(at, v)| (at, v as u32)).collect(),
@@ -1290,7 +1291,7 @@ pub fn emit(
     // the function is named after the guest address of the unit's entry (as translated): V8 passes the name on to
     // profilers, which is how a sample in translated code is traced back to the guest's function
     let wasm = tm_engine::wasm::unit_module(&tm_engine::wasm::UnitModule {
-        imports: &imports,
+        imports: &RT_IMPORTS,
         locals: &[
             (16, I64),
             (2, I32),

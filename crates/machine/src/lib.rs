@@ -3,10 +3,14 @@
 //! Suspend), a processor ([`Cpu`]: its view of the machine, through the scheduler), and the thread that holds the
 //! machine's files ([`Files`]).
 
+pub mod config;
+
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, MutexGuard};
 
+pub use config::{Boot, BootKind, Build, Config, Host, Nic, Screen};
 use tm_devices::CdJob;
+use tm_devices::virtio::VirtioGpu;
 use tm_devices::virtio::{self, Done};
 use tm_engine_api::Isa;
 use tm_memory::PhysMem;
@@ -85,6 +89,8 @@ pub trait Machine: Send + 'static {
     fn set_frozen(&mut self, frozen: bool);
     /// Take a saved state onto this machine, built anew from the same configuration; the processors' states.
     fn restore(&mut self, saved: Self::Saved) -> Result<Vec<Option<State<Self>>>, String>;
+    /// A saved state, read back.
+    fn decode(bytes: &[u8]) -> Result<Self::Saved, String>;
 
     /// Run `f` with processor `k`'s view of the machine (what its engine reaches the machine through).
     fn with_port<R>(cpu: Cpu<'_, Self>, f: impl FnOnce(&mut Port<'_, Self>) -> R) -> R;
@@ -154,4 +160,46 @@ pub trait Files {
     fn complete(&mut self, disks: &[Vec<Done>], cds: &[<Self::Cd as CdJob>::Done]);
     /// The blocks of the variable store the guest changed since this was last asked.
     fn take_vars_dirty(&mut self) -> Vec<(usize, Vec<u8>)>;
+}
+
+/// What the machine shows: the pixels' place and form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub width: u32,
+    pub height: u32,
+    pub bpp: u32,
+    /// bytes from one line to the next
+    pub stride: u32,
+    /// the host address of the first shown pixel
+    pub at: u64,
+    /// the screen is on the GPU worker's canvas (a VirGL GPU showing one of the renderer's resources): no pixels here
+    pub on_gpu: bool,
+}
+
+/// The running machine as the user's side reaches it: the terminal, the screen, the keyboard and the pointer, the
+/// power button, the network cards. (While the machine is frozen, input is dropped.)
+pub trait Front {
+    /// The terminal's size (the virtio console's).
+    fn console_size(&mut self, cols: u16, rows: u16);
+    /// The size the page would like the screen to be.
+    fn prefer_screen(&mut self, width: u32, height: u32);
+    fn screen(&self) -> Option<Shown>;
+    /// The guest uses the tablet (absolute pointer).
+    fn tablet_in_use(&mut self) -> bool;
+    fn gpu(&self) -> Option<&VirtioGpu>;
+    /// The pointer at (`x`, `y`) in the screen's pixels, with these buttons (bit 0 left, 1 right, 2 middle).
+    fn pointer(&mut self, x: i32, y: i32, buttons: u32);
+    /// The pointer moved by (`dx`, `dy`) with these buttons (a mouse, where the machine kind has one).
+    fn mouse(&mut self, _dx: i32, _dy: i32, _buttons: u32) {}
+    /// The wheel turned `steps` (positive: toward the user).
+    fn wheel(&mut self, steps: i32);
+    /// A key (scan code set 1 bytes): false if the guest is not ready for it (offered again later).
+    fn key(&mut self, bytes: &[u8]) -> bool;
+    fn power_button(&mut self);
+    /// A break on the serial line, then `key`: a Magic SysRq request to the guest's serial console (for diagnosis).
+    fn sysrq(&mut self, key: u8);
+    /// The next frame card `k` sent.
+    fn nic_take(&mut self, k: usize) -> Option<Vec<u8>>;
+    /// A frame for card `k`.
+    fn nic_receive(&mut self, k: usize, frame: &[u8]);
 }

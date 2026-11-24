@@ -23,15 +23,13 @@
 //! - When the console stays silent for `TM_SILENT` seconds (default 120), the machine's state is written to stderr
 //!   (each processor's last exit, the interrupt controllers, the serial port, the virtio queues), and again every
 //!   ten minutes while it lasts.
-//! - Diagnosis: `TM_FIRMWARE_LOG` (x86's firmware debug log on stderr), `TM_WHERE` (x86: where each processor is,
-//!   every 5 s), `TM_DUMP_DTB=<file>` (arm64: the device tree), `TM_TRACE_FLASH` (arm64), and the engine's
-//!   `TM_REFERENCE_STATS`, `TM_WASM_OPT`, `TM_DUMP_WASM`.
+//! - Diagnosis: `TM_FIRMWARE_LOG` (the firmware's debug log on stderr, where the machine has one), `TM_WHERE` (the
+//!   interpreter: where each processor is, every 5 s), the machine kinds' own (`TM_DUMP_DTB=<file>`,
+//!   `TM_TRACE_FLASH`), and the engine's `TM_REFERENCE_STATS`, `TM_WASM_OPT`, `TM_DUMP_WASM`.
 //!
-//! The assembly of each machine and its run are per instruction set for now (`x86_64.rs`, `arm64.rs`); they go to
-//! the machines' crates when those build themselves from a configuration.
+//! The machine is built by its crate ([`tm_machine::Build`]); this tool only chooses the kind (`--arch`).
 
-mod arm64;
-mod x86_64;
+mod machine;
 
 use std::io::Read;
 use std::sync::mpsc::{Receiver, channel};
@@ -147,9 +145,20 @@ fn main() {
     if a.firmware.is_some() != a.vars.is_some() || a.firmware.is_some() == a.kernel.is_some() {
         usage();
     }
+    // the machine kinds this tool runs: one line each
     match arch.as_deref() {
-        Some("x86_64") => x86_64::run(a),
-        Some("arm64") => arm64::run(a),
+        #[cfg(feature = "x86_64")]
+        Some("x86_64") => machine::run::<
+            tm_platform_pc::Machine,
+            tm_platform_pc::Translating,
+            tm_platform_pc::Interpreting,
+        >(a),
+        #[cfg(feature = "arm64")]
+        Some("arm64") => machine::run::<
+            tm_platform_arm64_virt::Machine,
+            tm_platform_arm64_virt::Translating,
+            tm_platform_arm64_virt::Interpreting,
+        >(a),
         _ => usage(),
     }
 }
