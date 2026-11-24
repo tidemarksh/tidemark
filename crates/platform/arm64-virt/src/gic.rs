@@ -11,7 +11,7 @@ const PRIO_MASK: u8 = 0xf8;
 /// The ID of no interrupt.
 pub const SPURIOUS: u32 = 1023;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Irq {
     enabled: bool,
     /// the pending latch (an edge, or set by software)
@@ -32,7 +32,7 @@ impl Irq {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct CpuIf {
     pmr: u8,
     bpr1: u8,
@@ -61,6 +61,7 @@ impl Default for CpuIf {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Gic {
     ctlr: u32,
     spis: Vec<Irq>,

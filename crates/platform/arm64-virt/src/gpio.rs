@@ -7,7 +7,7 @@ pub const POWER_LINE: u32 = 3;
 /// How long a press holds the line (ns).
 pub const PRESS_NS: u64 = 100_000_000;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Pl061 {
     /// the input lines' levels
     input: u8,

@@ -37,6 +37,9 @@ pub struct Info {
     /// the instruction reads or writes memory
     pub memory: bool,
     pub stores: bool,
+    /// done by the reference, called from translated code: it reads and writes the registers in the context block
+    /// (as a call does)
+    pub syncs: bool,
 }
 
 impl Info {
@@ -234,12 +237,22 @@ pub fn probe(i: u32, pc: u64, el0: bool) -> Info {
             defs,
             memory,
             stores: memory,
+            syncs: false,
+        };
+    }
+    // floating point and SIMD: the reference's, called from translated code
+    if crate::step::is_fp_simd(i) {
+        return Info {
+            kind: Kind::Next,
+            uses: ALL,
+            defs: ALL,
+            memory: true,
+            stores: true,
+            syncs: true,
         };
     }
     let mut p = Probe::default();
-    let kind = if crate::step::is_fp_simd(i) {
-        Kind::Other
-    } else {
+    let kind = {
         match crate::sem::exec(&mut p, i, pc) {
             Flow::Next => Kind::Next,
             Flow::Branch(t) => Kind::Branch(t),
@@ -259,6 +272,7 @@ pub fn probe(i: u32, pc: u64, el0: bool) -> Info {
             defs: 0,
             memory: false,
             stores: false,
+            syncs: false,
         };
     }
     Info {
@@ -267,6 +281,7 @@ pub fn probe(i: u32, pc: u64, el0: bool) -> Info {
         defs: p.defs,
         memory: p.memory,
         stores: p.stores,
+        syncs: false,
     }
 }
 
@@ -299,8 +314,9 @@ mod tests {
         assert_eq!(i.defs, (1 << 29) | (1 << 30) | SP);
         // msr: the reference's
         assert_eq!(probe(0xd518_1000, 0x1000, false).kind, Kind::Other);
-        // fadd d0, d1, d2
-        assert_eq!(probe(0x1e62_2820, 0x1000, false).kind, Kind::Other);
+        // fadd d0, d1, d2: the reference's, called from translated code
+        let i = probe(0x1e62_2820, 0x1000, false);
+        assert!(i.kind == Kind::Next && i.syncs);
         // paciasp, bti c: nothing; wfi: the reference's
         assert_eq!(probe(0xd503_233f, 0x1000, false).kind, Kind::Next);
         assert_eq!(probe(0xd503_245f, 0x1000, false).kind, Kind::Next);

@@ -159,6 +159,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
           dczva: x.rta_dczva,
           mrs: x.rta_mrs,
           daif: x.rta_daif,
+          fp: x.rta_fp,
         }
       : {
           load: x.rt_load,
@@ -208,11 +209,6 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
         Atomics.load(ctl, CTL.ROWS),
       );
       if (polled === 1) break;
-      // the machine's state is not saved at all (an arm64 machine, for now): said once while it is asked
-      if (polled === 4 && !refused) {
-        refused = true;
-        post({ type: "save-failed", why: "this machine's state cannot be saved yet (arm64)" });
-      }
       // the state cannot be taken (the GPU worker's renderer holds the guest's 3D): said once while it is asked
       if (polled === 3 && !refused) {
         refused = true;

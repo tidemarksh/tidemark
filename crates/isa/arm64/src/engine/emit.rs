@@ -64,10 +64,11 @@ const F_MULH: u32 = 7;
 const F_DCZVA: u32 = 8;
 const F_MRS: u32 = 9;
 const F_DAIF: u32 = 10;
+const F_FP: u32 = 11;
 
 /// Names, parameters and results of the runtime functions a unit imports (module "rt"), in order (`rt.rs`'s
 /// `rta_*`).
-pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 11] = {
+pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 12] = {
     use ValType::{I32, I64};
     [
         ("load", &[I64, I32], &[I64]),
@@ -81,6 +82,7 @@ pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 11] = {
         ("dczva", &[I64], &[]),
         ("mrs", &[I32], &[I64]),
         ("daif", &[I32, I64], &[]),
+        ("fp", &[I32, I64], &[]),
     ]
 };
 
@@ -647,6 +649,20 @@ impl<'a> Emitter<'a> {
         self.bail();
         self.close();
     }
+    /// A floating-point or SIMD instruction: the reference runs it, called from here, on the registers in the
+    /// context block (the vector registers stay in the runtime's state).
+    fn fp(&mut self, i: u32) {
+        self.has_store = true;
+        self.sync();
+        self.e(W::I32Const(i as i32));
+        self.push(TV::A(self.cur_ip));
+        self.e(W::Call(F_FP));
+        self.after_rt();
+        // (it may have written any register or the flags: they are read from the context block again)
+        self.valid = 0;
+        self.known = None;
+    }
+
     /// A system instruction translated code does itself.
     fn sys(&mut self, op: SysOp) {
         match op {
@@ -1566,7 +1582,7 @@ impl<'u, 'a> Body<'u, 'a> {
                 masks.push(d);
             }
             let info = probe(i, here, self.unit.el0);
-            if info.terminal() || matches!(info.kind, Kind::Call(_) | Kind::CallInd) {
+            if info.terminal() || info.syncs || matches!(info.kind, Kind::Call(_) | Kind::CallInd) {
                 break;
             }
             d |= info.defs;
@@ -1631,6 +1647,10 @@ impl<'u, 'a> Body<'u, 'a> {
             let flow = match sys_op(i, self.unit.el0) {
                 Some(op) => {
                     self.em.sys(op);
+                    Flow::Next
+                }
+                None if crate::step::is_fp_simd(i) => {
+                    self.em.fp(i);
                     Flow::Next
                 }
                 None => crate::sem::exec(&mut self.em, i, here),
@@ -1861,7 +1881,7 @@ fn entry_states(unit: &Unit, succ: &[Vec<usize>], shape: &Shape, root: usize) ->
                     (
                         info.uses | info.defs,
                         info.defs,
-                        matches!(info.kind, Kind::Call(_) | Kind::CallInd),
+                        info.syncs || matches!(info.kind, Kind::Call(_) | Kind::CallInd),
                     )
                 })
                 .collect()

@@ -17,6 +17,7 @@ impl Msi for NoMsi {
 }
 
 /// A function on the bus.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Function {
     Blk(VirtioBlk),
     Net(VirtioNet),
@@ -101,7 +102,7 @@ fn bridge_cfg() -> [u8; 64] {
     c
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Pcie {
     /// device d (from 1) is `functions[d - 1]`
     pub functions: Vec<Function>,
@@ -111,6 +112,22 @@ pub struct Pcie {
 impl Pcie {
     pub fn add(&mut self, f: Function) {
         self.functions.push(f);
+    }
+
+    /// Take a saved state onto the functions (the same kinds, in the same order: checked by the caller): each keeps
+    /// what is not state (its signal, its wake).
+    pub fn restore(&mut self, saved: Pcie, mem: &PhysMem) {
+        self.bridge_command = saved.bridge_command;
+        for (mine, s) in self.functions.iter_mut().zip(saved.functions) {
+            match (mine, s) {
+                (Function::Blk(m), Function::Blk(s)) => m.restore(s),
+                (Function::Net(m), Function::Net(s)) => m.restore(s),
+                (Function::Console(m), Function::Console(s)) => m.restore(s),
+                (Function::Gpu(m), Function::Gpu(s)) => m.restore(s, mem),
+                (Function::Input(m), Function::Input(s)) => m.restore(s),
+                _ => {}
+            }
+        }
     }
 
     /// The next device's default BAR.

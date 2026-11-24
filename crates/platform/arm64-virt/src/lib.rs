@@ -6,6 +6,7 @@ pub mod fdt;
 pub mod gic;
 pub mod gpio;
 pub mod pci;
+pub mod state;
 pub mod uart;
 
 #[cfg(test)]
@@ -81,7 +82,7 @@ impl DmaMem for Dma<'_> {
 pub const CNTFRQ: u64 = 62_500_000;
 
 /// One processor's generic timer: the physical and virtual timers (CNTVOFF is zero: both count the same).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Timer {
     pub v_ctl: u64,
     pub v_cval: u64,
@@ -103,7 +104,7 @@ pub enum PowerRequest {
 }
 
 /// A processor's power state, as PSCI sees it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CpuPower {
     On,
     Off,
@@ -136,6 +137,8 @@ pub struct Virt {
     pub mpidr: Vec<u64>,
     /// processors an interrupt or a start request was raised for (bit per processor), for whoever runs them
     pub woken: u64,
+    /// the machine's state was taken (Suspend): no input, no device time, until the save is given up
+    pub frozen: bool,
     /// counts of the accesses to the variable store's flash, by kind and offset, for diagnosis (when set)
     pub flash_trace: Option<std::collections::BTreeMap<(bool, u64, u64), u64>>,
     /// per processor: its IRQ line as last computed, and until when that holds without a change (the next timer
@@ -187,6 +190,7 @@ impl Virt {
             lines: vec![(false, 0); mpidrs.len()],
             mpidr: mpidrs,
             woken: 0,
+            frozen: false,
             flash_trace: None,
             dirty: true,
         }
@@ -298,8 +302,19 @@ impl Virt {
         Some((w, h, stride, at as u64, false))
     }
 
+    /// A disk request waits to be taken by the thread that serves the disks.
+    pub fn io_waiting(&self) -> bool {
+        self.pci.functions.iter().any(|f| match f {
+            pci::Function::Blk(b) => b.has_requests(&self.mem),
+            _ => false,
+        })
+    }
+
     /// The power button was pressed (the guest's `gpio-keys` reports KEY_POWER).
     pub fn power_button(&mut self) {
+        if self.frozen {
+            return;
+        }
         let now = self.now();
         self.gpio.press_power(now);
         self.dirty = true;
@@ -351,6 +366,9 @@ impl Virt {
     /// Look at every processor's timers and interrupt line: a processor whose line is up is woken (`woken`).
     /// Returns when a timer next needs attention (nanoseconds of the machine's clock), if one is armed.
     pub fn poll(&mut self) -> Option<u64> {
+        if self.frozen {
+            return None;
+        }
         self.dirty = true;
         let now = self.now();
         self.gpio.tick(now);

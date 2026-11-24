@@ -53,7 +53,7 @@ pub struct VirtioInput {
     subsel: u8,
     waiting: VecDeque<[u8; 8]>,
     buttons: u32,
-    /// (not in a saved state: the pc's only input device is a tablet, the arm64 machine's state is not saved)
+    /// (not in a saved state: what the device is belongs to the machine it is restored onto, `restore`)
     #[serde(skip)]
     kind: InputKind,
 }
@@ -62,6 +62,14 @@ pub struct VirtioInput {
 pub type VirtioTablet = VirtioInput;
 
 impl VirtioInput {
+    /// Take a saved state onto this device (the arm64 machine's tablet or keyboard): what kind of device it is
+    /// stays this one's.
+    pub fn restore(&mut self, saved: VirtioInput) {
+        let kind = self.kind;
+        *self = saved;
+        self.kind = kind;
+    }
+
     /// The tablet.
     pub fn new(bar: u64) -> VirtioInput {
         Self::of(InputKind::Tablet, bar)

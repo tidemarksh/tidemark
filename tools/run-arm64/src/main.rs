@@ -129,6 +129,7 @@ fn arm64_imports() -> tm_wasm_host::Imports {
             Func::wrap(&mut *store, |a: i64| rta_dczva(a as u64)).into(),
             Func::wrap(&mut *store, |i: i32| rta_mrs(i as u32) as i64).into(),
             Func::wrap(&mut *store, |op: i32, v: i64| rta_daif(op as u32, v as u64)).into(),
+            Func::wrap(&mut *store, |i: i32, pc: i64| rta_fp(i as u32, pc as u64)).into(),
         ]
     })
 }

@@ -32,7 +32,12 @@ struct Vm {
     /// the machine runs the firmware, whose variable store the files thread keeps
     firmware: bool,
     backing: u64,
+    /// the processors' states from a saved state (`tm_restore`), taken by their threads
+    restored: Mutex<Option<Vec<Option<ArchState>>>>,
 }
+
+/// The machine's saved state, waiting for the host to take it (`tm_saved`).
+static SAVED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 static VM: OnceLock<Vm> = OnceLock::new();
 
@@ -245,6 +250,7 @@ pub unsafe extern "C" fn tm_boot(
             seed,
             signal,
             firmware,
+            restored: Mutex::new(None),
         };
         if VM.set(built).is_err() {
             log("tm_boot was called twice");
@@ -259,6 +265,13 @@ pub unsafe extern "C" fn tm_boot(
 pub extern "C" fn tm_run_cpu(k: u32) {
     let v = vm();
     let k = k as usize;
+    // a restored machine: each processor from its saved state (none: it is off until CPU_ON, as at boot)
+    let restored = v.restored.lock().unwrap().as_mut().map(|r| r[k].take());
+    if let Some(Some(state)) = restored {
+        let mut vcpu = v.engine.new_vcpu(VcpuId(k as u32), v.mem.clone(), state);
+        v.smp.run(k, &mut vcpu);
+        return;
+    }
     if k == 0 {
         let state = v
             .first
@@ -329,8 +342,9 @@ pub extern "C" fn tm_run_disk() -> i32 {
 }
 
 /// Look at the devices (timers, the serial port, the screen); every millisecond, by a thread of its own. The
-/// arguments and the result are the x86 module's, but the arm64 machine's state is not saved yet: a request for it
-/// logs the machine's state for diagnosis and returns 4.
+/// arguments and the result are the x86 module's (see `x86::tm_poll`): 2 when the machine's state was taken (Suspend:
+/// the machine is frozen, `tm_saved` gives the state), 3 when it cannot be (a VirGL GPU's renderer holds the
+/// guest's 3D).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_poll(
     stop: u32,
@@ -346,18 +360,39 @@ pub extern "C" fn tm_poll(
     if stop != 0 {
         v.smp.finish(End::Interrupted);
     }
-    // (the arm64 machine's state is not saved yet: a request logs the machine's state instead, for diagnosis)
-    static SAVE_SAID: AtomicU32 = AtomicU32::new(0);
-    if save != 0 {
-        if SAVE_SAID.swap(1, SeqCst) == 0 {
-            log(&format!(
-                "the arm64 machine's state is not saved yet; as it stands:\n{}",
-                v.smp.describe()
-            ));
+    static SAVING: AtomicU32 = AtomicU32::new(0);
+    match (save != 0, SAVING.load(SeqCst)) {
+        // asked while the GPU worker's renderer holds the guest's 3D: it is not in the machine's state (refused)
+        (true, 0)
+            if v.smp
+                .with_machine(|m| m.gpu().is_some_and(|g| g.renderer_in_use())) =>
+        {
+            return 3;
         }
-        return 4;
+        // asked, not taken yet: once every processor stopped and no disk request is held
+        (true, 0) if paused != 0 && v.smp.is_paused() => {
+            if let Some(state) = v.smp.try_save() {
+                log(&format!(
+                    "saved the machine's state ({} KiB)",
+                    state.len() >> 10
+                ));
+                *SAVED.lock().unwrap() = state;
+                SAVING.store(1, SeqCst);
+                return 2;
+            }
+        }
+        (false, 1) => {
+            SAVING.store(0, SeqCst);
+            SAVED.lock().unwrap().clear();
+            v.smp.unfreeze();
+            log("the save was given up: the machine goes on");
+        }
+        _ => {}
     }
-    SAVE_SAID.store(0, SeqCst);
+    // (frozen: nothing goes in or out until the save is given up)
+    if SAVING.load(SeqCst) != 0 {
+        return v.smp.stopped() as u32;
+    }
     if (paused != 0) != v.smp.is_paused() {
         if paused != 0 {
             v.smp.pause();
@@ -421,7 +456,11 @@ pub extern "C" fn tm_gpu_link() -> u32 {
 /// The user's pointer at (`x`, `y`) in the screen's pixels, with these buttons: the tablet.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_pointer(x: i32, y: i32, buttons: u32) {
-    vm().smp.with_machine(|m| m.pointer(x, y, buttons));
+    vm().smp.with_machine(|m| {
+        if !m.frozen {
+            m.pointer(x, y, buttons)
+        }
+    });
 }
 
 /// The arm64 machine has no relative mouse: the tablet takes the pointer (the page sends no motion while it is used).
@@ -430,16 +469,25 @@ pub extern "C" fn tm_mouse(_dx: i32, _dy: i32, _buttons: u32) {}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_wheel(steps: i32) {
-    vm().smp.with_machine(|m| m.wheel(steps));
+    vm().smp.with_machine(|m| {
+        if !m.frozen {
+            m.wheel(steps)
+        }
+    });
 }
 
-/// A key from the user (scan code set 1 bytes, the first in the lowest byte): the virtio keyboard. Always taken (a
-/// key the guest's driver is not there for is dropped).
+/// A key from the user (scan code set 1 bytes, the first in the lowest byte): the virtio keyboard. Taken (a key the
+/// guest's driver is not there for is dropped), but while the machine is frozen (0: offer it again later).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_key(bytes: u32, len: u32) -> u32 {
     let b = bytes.to_le_bytes();
-    vm().smp.with_machine(|m| m.key(&b[..len.min(4) as usize]));
-    1
+    vm().smp.with_machine(|m| {
+        if m.frozen {
+            return 0;
+        }
+        m.key(&b[..len.min(4) as usize]);
+        1
+    })
 }
 
 /// How the run ended (as the x86 module's).
@@ -462,13 +510,16 @@ pub extern "C" fn tm_end() -> i32 {
     }
 }
 
+/// The machine's saved state (after `tm_poll` returned 2): its address and length written to `place` (two u32).
+///
 /// # Safety
 /// `place` points to two u32 in the module's memory.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tm_saved(place: *mut u32) {
+    let saved = SAVED.lock().unwrap();
     unsafe {
-        *place = 0;
-        *place.add(1) = 0;
+        *place = saved.as_ptr() as u32;
+        *place.add(1) = saved.len() as u32;
     }
 }
 
@@ -483,14 +534,33 @@ pub unsafe extern "C" fn tm_backing(place: *mut u32) {
     }
 }
 
-/// The arm64 machine's state is not saved yet: nothing to restore.
+/// Take a saved state (`len` bytes at `ptr`) onto the machine `tm_boot` built, after the host put guest memory back
+/// and before any processor runs. 0; -1 if it cannot be used (why is logged).
 ///
 /// # Safety
 /// `ptr..ptr + len` is the module's memory.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tm_restore(_ptr: *const u8, _len: usize) -> i32 {
-    log("restore: the arm64 machine's state is not saved yet");
-    -1
+pub unsafe extern "C" fn tm_restore(ptr: *const u8, len: usize) -> i32 {
+    let v = vm();
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let saved = match tm_platform_arm64_virt::state::SavedState::decode(bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            log(&format!("restore: {e}"));
+            return -1;
+        }
+    };
+    match v.smp.restore(saved) {
+        Ok(cpus) => {
+            log(&format!("restored the machine's state ({} KiB)", len >> 10));
+            *v.restored.lock().unwrap() = Some(cpus);
+            0
+        }
+        Err(e) => {
+            log(&format!("restore: {e}"));
+            -1
+        }
+    }
 }
 
 /// The next frame card `k` sent (for the network glue, `crate::net`).
@@ -511,6 +581,10 @@ pub(crate) fn nic_take(k: usize) -> Option<Vec<u8>> {
 /// Frames from the cards' networks, for the cards (by their numbers).
 pub(crate) fn nics_give(frames: &[(u32, &[u8])]) {
     vm().smp.with_machine(|m| {
+        // (frozen: the frames are lost, as on a wire)
+        if m.frozen {
+            return;
+        }
         let mem = m.mem.clone();
         let mut cards: Vec<&mut VirtioNet> = m
             .pci

@@ -15,9 +15,10 @@ fn primecell_id(off: u64, part: [u8; 4]) -> Option<u64> {
 
 /// The PL011. Characters are sent at once (the transmit FIFO is always empty); received ones wait in `rx`, with
 /// the data register's flags (a break).
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Pl011 {
-    /// what the guest sent, for whoever shows it
+    /// what the guest sent, for whoever shows it (not state: taken by the host)
+    #[serde(skip)]
     pub out: Vec<u8>,
     rx: VecDeque<u16>,
     cr: u32,
@@ -121,6 +122,7 @@ impl Pl011 {
 }
 
 /// The PL031: seconds since the epoch, from the host's clock at the machine's start.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Pl031 {
     /// the seconds the counter showed at the machine's start, plus what the guest loaded since
     pub base: u64,

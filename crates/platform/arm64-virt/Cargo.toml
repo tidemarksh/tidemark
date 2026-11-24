@@ -10,3 +10,6 @@ publish.workspace = true
 tm-isa-arm64 = { path = "../../isa/arm64" }
 tm-memory = { path = "../../memory" }
 tm-devices = { path = "../../devices" }
+# the machine's state for Suspend
+ciborium = "0.2"
+serde = { version = "1", default-features = false, features = ["std", "derive"] }

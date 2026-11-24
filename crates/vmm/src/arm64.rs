@@ -39,7 +39,8 @@ pub struct Smp {
     end: Mutex<Option<End>>,
     /// the machine's clock and its reading at the start: the counter without the machine's lock
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
-    boot_ns: u64,
+    /// (moved by a restore: the counter goes on from the saved time)
+    boot_ns: AtomicU64,
     /// the thread that serves the disks holds requests it took and has not completed
     pub io_busy: AtomicBool,
     /// the generation of the guest-physical map the processors were last told about
@@ -50,6 +51,8 @@ pub struct Smp {
     /// per processor: its state when its vCPU last came out (pc, activity, exception level, interrupt masks), for
     /// diagnosis
     last: Vec<Mutex<String>>,
+    /// per processor, while the machine is paused: its state, left for a save (none inside: not started yet)
+    parked: Vec<Mutex<Option<Option<ArchState>>>>,
 }
 
 impl Smp {
@@ -60,7 +63,7 @@ impl Smp {
         virt.clock = Arc::new(move || reader.now());
         Smp {
             clock: virt.clock.clone(),
-            boot_ns: virt.boot_ns,
+            boot_ns: AtomicU64::new(virt.boot_ns),
             virt: Mutex::new(virt),
             cpus,
             hints: (0..cpus).map(|_| AtomicBool::new(true)).collect(),
@@ -76,7 +79,55 @@ impl Smp {
             resumed: Condvar::new(),
             time,
             last: (0..cpus).map(|_| Mutex::new(String::new())).collect(),
+            parked: (0..cpus).map(|_| Mutex::new(None)).collect(),
         }
+    }
+
+    /// The machine's state (Suspend), once the machine is paused, every processor has left its state, and no disk
+    /// request is held or waiting. The machine is then frozen. None: not yet (ask again).
+    pub fn try_save(&self) -> Option<Vec<u8>> {
+        if !self.is_paused() {
+            return None;
+        }
+        let mut cpus = Vec::with_capacity(self.cpus);
+        for p in &self.parked {
+            cpus.push(p.lock().unwrap().clone()?);
+        }
+        let mut virt = self.virt();
+        if self.io_busy.load(SeqCst) || virt.io_waiting() {
+            return None;
+        }
+        let saved = virt.save_state(&cpus);
+        virt.frozen = true;
+        Some(saved)
+    }
+
+    /// The saving was given up: the machine takes input again (resume it to run).
+    pub fn unfreeze(&self) {
+        self.virt().frozen = false;
+    }
+
+    /// Take a saved state onto this machine, built anew from the same configuration, before its processors run.
+    /// Returns the processors' states, for their vCPUs (none: the processor is off until CPU_ON).
+    pub fn restore(
+        &self,
+        saved: tm_platform_arm64_virt::state::SavedState,
+    ) -> Result<Vec<Option<ArchState>>, String> {
+        let mut virt = self.virt();
+        let cpus = virt.restore_state(saved)?;
+        self.boot_ns.store(virt.boot_ns, SeqCst);
+        // (every processor looks for an interrupt the restored machine holds for it)
+        for h in &self.hints {
+            h.store(true, SeqCst);
+        }
+        Ok(cpus)
+    }
+
+    /// Stop here while the machine is paused, leaving the processor's state for a save.
+    fn park(&self, k: usize, state: Option<ArchState>) {
+        *self.parked[k].lock().unwrap() = Some(state);
+        self.wait_while_paused();
+        *self.parked[k].lock().unwrap() = None;
     }
 
     pub fn cpus(&self) -> usize {
@@ -242,7 +293,7 @@ impl Smp {
         let mut port = Port { smp: self, k };
         while !self.stopped() {
             if self.is_paused() {
-                self.wait_while_paused();
+                self.park(k, Some(vcpu.state()));
                 continue;
             }
             let exit = vcpu.run(&mut port);
@@ -306,7 +357,7 @@ impl Smp {
                 return None;
             }
             if self.is_paused() {
-                self.wait_while_paused();
+                self.park(k, None);
                 continue;
             }
             if let Some(st) = self.take_start(k) {
@@ -360,7 +411,7 @@ impl Platform for Port<'_> {
             return Some(CNTFRQ);
         }
         if reg == counter_reg(1) || reg == counter_reg(2) {
-            let ns = (self.smp.clock)().saturating_sub(self.smp.boot_ns);
+            let ns = (self.smp.clock)().saturating_sub(self.smp.boot_ns.load(SeqCst));
             return Some((ns as u128 * CNTFRQ as u128 / 1_000_000_000) as u64);
         }
         let r = self.with(|v, k| v.sysreg_read(k, reg));

@@ -524,6 +524,54 @@ pub extern "C" fn rta_daif(op: u32, v: u64) {
     }
 }
 
+/// A floating-point or SIMD instruction `insn` at `pc`, by the reference: the general registers, the stack pointer
+/// and the flags are taken from the context block and written back (the vector registers and FPCR/FPSR live in
+/// the runtime's state).
+#[unsafe(no_mangle)]
+pub extern "C" fn rta_fp(insn: u32, pc: u64) {
+    let r = rt();
+    unsafe {
+        for k in 0..31 {
+            r.st.x[k] = *r.ctx64(ctx::X + 8 * k as u64);
+        }
+        let sp = *r.ctx64(ctx::SP);
+        r.st.set_sp(sp);
+        r.st.pstate.nzcv = materialize(
+            *r.ctx32(ctx::FK),
+            *r.ctx64(ctx::FA),
+            *r.ctx64(ctx::FB),
+            *r.ctx64(ctx::FR),
+        );
+    }
+    r.st.pc = pc;
+    let machine = r.machine;
+    let (res, code) = r.with_memory(unsafe { &mut *machine }, |m, st| {
+        crate::fp::exec(st, m, insn)
+    });
+    match res {
+        crate::sys::Sys::Next => {}
+        crate::sys::Sys::Raise { exc, next: false } => {
+            r.raise(exc);
+            return;
+        }
+        _ => {
+            r.raise(Exception::undefined());
+            return;
+        }
+    }
+    if code && unsafe { *r.ctx32(ctx::EXC) } == 0 {
+        unsafe { *r.ctx32(ctx::EXC) = 2 };
+    }
+    unsafe {
+        for k in 0..31 {
+            *r.ctx64(ctx::X + 8 * k as u64) = r.st.x[k];
+        }
+        *r.ctx64(ctx::SP) = r.st.sp();
+        *r.ctx32(ctx::FK) = fk::NZCV;
+        *r.ctx64(ctx::FR) = r.st.pstate.nzcv as u64;
+    }
+}
+
 /// The high 64 bits of the 128-bit product (`signed`: of the operands as signed numbers).
 #[unsafe(no_mangle)]
 pub extern "C" fn rta_mulh(a: u64, b: u64, signed: u32) -> u64 {
