@@ -1678,8 +1678,14 @@ impl<'u, 'a> Body<'u, 'a> {
                 }
                 Flow::Branch(c, t) => {
                     match c {
-                        TB::C(true) => return self.tail(x, t, tail),
-                        TB::C(false) => return self.tail(x, next, tail),
+                        TB::C(true) => {
+                            leave_to(self, TV::A(t));
+                            return self.tail(x, t, tail);
+                        }
+                        TB::C(false) => {
+                            leave_to(self, TV::A(next));
+                            return self.tail(x, next, tail);
+                        }
                         TB::L(_) => {
                             if block_stored {
                                 // (where the branch goes is decided after the check)
