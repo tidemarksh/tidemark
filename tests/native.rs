@@ -178,6 +178,12 @@ fn run(arch: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<Strin
             "--seconds",
         ])
         .arg(timeout.as_secs().to_string())
+        // (Cranelift's fastest compilation: with its default, an x86 boot's start is slow enough that systemd's
+        // 90-second wait for the EFI partition runs out before udevd starts, and the guest drops to emergency mode)
+        .env(
+            "TM_WASM_OPT",
+            std::env::var("TM_WASM_OPT").unwrap_or_else(|_| "none".into()),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(std::fs::File::create(dir.join("stderr")).unwrap())

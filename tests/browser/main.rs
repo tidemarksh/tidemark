@@ -7,6 +7,10 @@
 //!   DNS and apt through the relay; both processors work at once (a parallel build that is faster than a serial one,
 //!   a counter two processes share under a lock); Suspend and resume (the guest goes on).
 //! - `an_iso_boots`: a machine from Debian 13's netinst ISO boots its installer from the CD/DVD drive.
+//! - `virgl_draws`: a cloud machine with a VirGL GPU gets Debian's generic kernel (the cloud kernel has no DRM) and
+//!   the test programs, restarts on it, and draws through the browser's WebGL2: EGL's renderer is virgl, kmscube
+//!   draws (a screenshot is kept), glmark2 gives a score. Headless Chromium draws with SwiftShader; `TM_BROWSER_HEAD`
+//!   gives it a window and the real GPU.
 //!
 //! They need the images (`TM_IMAGES`: debian-13-genericcloud-amd64.qcow2, -arm64.qcow2,
 //! debian-13.8.0-amd64-netinst.iso, -arm64-netinst.iso) and take long, so they run only when asked:
@@ -233,5 +237,117 @@ async fn an_iso_boots() {
         std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
         m.power_off().await;
         eprintln!("{arch}: {line}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the images (TM_IMAGES), the dev server and the relay, and takes long"]
+async fn virgl_draws() {
+    for arch in arches() {
+        let (_, image, _) = machine(&arch);
+        let kernel = if arch == "arm64" {
+            "linux-image-arm64"
+        } else {
+            "linux-image-amd64"
+        };
+        let (web, dir) = browser("virgl", &arch).await;
+        let name = format!("virgl-{arch}");
+        let id = web
+            .create(
+                "From a cloud image",
+                &images().join(image),
+                &name,
+                &arch,
+                "VirGL GPU",
+                Some(PASSWORD),
+            )
+            .await;
+        let m = web.open_machine(&id, &dir).await;
+        m.click("Terminal").await;
+        m.start().await;
+        m.wait_line("the login prompt", Duration::from_secs(1800), |l| {
+            l.contains(" login:")
+        })
+        .await;
+        m.login("alice", PASSWORD).await;
+        let installed = m
+            .run(
+                1,
+                &format!(
+                    "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {kernel} kmscube mesa-utils \
+                     glmark2-es2-drm > /dev/null 2>&1; echo installed $?"
+                ),
+                Duration::from_secs(2400),
+            )
+            .await;
+        m.expect(&format!("{arch}: installing"), installed, ["installed 0"])
+            .await;
+        // the generic kernel as GRUB's default
+        let grub = m
+            .run(
+                2,
+                "K=$(ls /boot/vmlinuz-* | grep -v cloud | head -1); V=${K#/boot/vmlinuz-}; \
+                 sudo sed -i 's/^GRUB_DEFAULT=.*/GRUB_DEFAULT=saved/' /etc/default/grub; \
+                 sudo update-grub > /dev/null 2>&1; \
+                 sudo grub-set-default \"$(grep -o 'gnulinux-advanced-[0-9a-f-]*' /boot/grub/grub.cfg | head -1)>$(grep -o \"gnulinux-$V-advanced-[0-9a-f-]*\" /boot/grub/grub.cfg | head -1)\"; \
+                 echo default $V",
+                Duration::from_secs(600),
+            )
+            .await;
+        assert!(
+            grub.last()
+                .is_some_and(|l| l.starts_with("default ") && !l.contains("cloud")),
+            "{arch}: {grub:?}"
+        );
+        m.line("sudo reboot").await;
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        m.wait_line(
+            "the login prompt after the restart",
+            Duration::from_secs(1800),
+            |l| l.contains(" login:"),
+        )
+        .await;
+        m.login("alice", PASSWORD).await;
+        let renderer = m
+            .run(
+                3,
+                "uname -r; ls /dev/dri | tr '\\n' ' '; echo; \
+                 sudo eglinfo -B -p gbm 2>&1 | grep -m1 'OpenGL ES profile renderer'",
+                Duration::from_secs(300),
+            )
+            .await;
+        assert!(
+            renderer.len() == 3 && renderer[1].contains("card0") && renderer[2].contains("virgl"),
+            "{arch}: the GPU: {renderer:?}"
+        );
+        // kmscube on the screen: a screenshot while it draws
+        m.line("clear; sudo timeout 20 kmscube > /tmp/kms.log 2>&1; echo KMS-DONE")
+            .await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        m.click("Screen").await;
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        m.screenshot(&dir.join("kmscube.png")).await;
+        m.click("Terminal").await;
+        m.wait_line("kmscube's end", Duration::from_secs(120), |l| {
+            l == "KMS-DONE"
+        })
+        .await;
+        let glmark = m
+            .run(
+                4,
+                "sudo glmark2-es2-drm -b build:duration=5 -b texture:duration=5 2>&1 | grep -a 'glmark2 Score'",
+                Duration::from_secs(900),
+            )
+            .await;
+        let score: u32 = glmark
+            .last()
+            .and_then(|l| l.rsplit(' ').next())
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        assert!(score > 0, "{arch}: glmark2: {glmark:?}");
+        std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
+        m.line("sudo poweroff").await;
+        m.wait_status("Stopped", Duration::from_secs(300)).await;
+        eprintln!("{arch}: {} {}; glmark2 {score}", renderer[0], renderer[2]);
     }
 }
