@@ -55,6 +55,10 @@ pub fn step<M: Memory + ?Sized>(st: &mut ArchState, mem: &mut M, fx: &mut Vec<Sy
 /// [`step`], looking at the interrupt lines only when `interrupts` is set: an engine may look at them less often,
 /// as long as a pending interrupt is taken within a bounded number of instructions (and at once after the masks
 /// or the machine's interrupt registers changed, [`SysEffect::InterruptWindow`], and while waiting).
+///
+/// (Kept out of the engines' loops: with the instruction's execution inside it, the interpreter runs about 10% faster
+/// than with this inlined into the loop and the execution called from there.)
+#[inline(never)]
 pub fn step_checking<M: Memory + ?Sized>(
     st: &mut ArchState,
     mem: &mut M,

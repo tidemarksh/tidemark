@@ -64,6 +64,8 @@ pub struct Runtime {
 
     /// the paging mode the remembered translations were made in
     pub tlb_mode: Option<PagingMode>,
+    /// what the system semantics said (kept, not made again for every instruction)
+    pub fx: Vec<crate::effect::SysEffect>,
 }
 
 impl std::ops::Deref for Runtime {

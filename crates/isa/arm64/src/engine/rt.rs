@@ -103,6 +103,8 @@ pub struct Runtime {
 
     /// the translations the reference and the slow paths remember
     pub ref_tlb: Tlb,
+    /// what the system semantics said while the reference ran (kept, not made again for every run)
+    pub fx: Vec<crate::step::SysEffect>,
 }
 
 impl std::ops::Deref for Runtime {

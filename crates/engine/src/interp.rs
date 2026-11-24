@@ -23,24 +23,97 @@ pub type Machine<'m, I> = <<I as Interpret>::Isa as Isa>::Machine<'m>;
 /// An instruction set, as the interpreting engine sees it.
 pub trait Interpret: 'static {
     type Isa: Isa;
-    /// what a vCPU remembers of address translations (nothing, if the reference walks them every time)
-    type Tlb: Default + Send;
+    /// what a vCPU keeps for the instruction set: the translations it remembers (if its reference does), the list
+    /// the system semantics say things in (kept, not made again for every instruction)
+    type Own: Default + Send;
     const NAME: &'static str;
     /// TLB invalidations reach every processor (arm64's TLBI)
     const BROADCAST_TLBI: bool;
     /// where the processor is, as an address (for diagnosis)
     fn at(st: &State<Self>) -> u64;
-    fn forget(tlb: &mut Self::Tlb);
-    /// One instruction (first an interrupt, if `look` and one can be taken); what the system semantics said goes to
-    /// `said`. An exit ends the run.
-    fn step(
+    /// Forget the remembered translations.
+    fn forget(own: &mut Self::Own);
+    /// Run instructions while the slice lets it ([`Slice::next`]), each with an interrupt first if one is to be
+    /// looked for and can be taken; after each, [`Slice::done`] with what the system semantics said. An exit ends
+    /// the run. (The loop is the instruction set's, so that what it builds for its memory accesses lasts the slice.)
+    fn run(
         st: &mut State<Self>,
-        tlb: &mut Self::Tlb,
+        own: &mut Self::Own,
         mem: &PhysMem,
         machine: &mut Machine<'_, Self>,
-        look: bool,
-        said: &mut Vec<Said>,
+        slice: &mut Slice<'_>,
     ) -> Result<(), Exit>;
+}
+
+/// The engine's part of a slice of instructions: how many are left, when to look for interrupts, the broadcast
+/// invalidations to catch up with.
+pub struct Slice<'a> {
+    left: u32,
+    look: bool,
+    steps: &'a mut u64,
+    tlbi: Option<(&'a AtomicU64, &'a mut u64)>,
+    said: &'a mut Vec<Said>,
+}
+
+/// The go-ahead for one instruction.
+pub struct Go {
+    /// look for an interrupt first
+    pub look: bool,
+    /// forget the remembered translations first (another processor's invalidation)
+    pub forget: bool,
+}
+
+impl Slice<'_> {
+    /// The next instruction may run (None: the slice is over).
+    #[inline]
+    pub fn next(&mut self) -> Option<Go> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        let mut forget = false;
+        if let Some((count, seen)) = &mut self.tlbi {
+            let g = count.load(Ordering::Acquire);
+            if g != **seen {
+                **seen = g;
+                forget = true;
+            }
+        }
+        // the interrupts: at the start of a slice (a kick asks for it), every 64 instructions, and after the system
+        // semantics say they may be taken now
+        let look = self.look || self.steps.is_multiple_of(64);
+        self.look = false;
+        Some(Go { look, forget })
+    }
+
+    /// Where the instruction set puts what the system semantics said.
+    #[inline]
+    pub fn said(&mut self) -> &mut Vec<Said> {
+        self.said
+    }
+
+    /// The instruction ran (and what the system semantics said is in [`Slice::said`]); true: forget the remembered
+    /// translations now.
+    #[inline]
+    pub fn done(&mut self) -> bool {
+        *self.steps += 1;
+        if self.said.is_empty() {
+            return false;
+        }
+        let mut forget = false;
+        for s in self.said.drain(..) {
+            match s {
+                Said::Flush { broadcast, .. } => {
+                    forget = true;
+                    if broadcast && let Some((count, seen)) = &mut self.tlbi {
+                        **seen = count.fetch_add(1, Ordering::AcqRel) + 1;
+                    }
+                }
+                Said::Look => self.look = true,
+            }
+        }
+        forget
+    }
 }
 
 /// The engine.
@@ -83,7 +156,7 @@ pub struct InterpVcpu<I: Interpret> {
     st: State<I>,
     mem: PhysMem,
     attention: Arc<AtomicU32>,
-    tlb: I::Tlb,
+    own: I::Own,
     /// the engine's count of broadcast invalidations, and the value this vCPU's translations were last made under
     tlbi: Arc<AtomicU64>,
     tlbi_seen: u64,
@@ -113,7 +186,7 @@ impl<I: Interpret> Engine for InterpEngine<I> {
             st: state,
             mem,
             attention: Arc::new(AtomicU32::new(0)),
-            tlb: I::Tlb::default(),
+            own: I::Own::default(),
             tlbi: self.tlbi.clone(),
             tlbi_seen: self.tlbi.load(Ordering::SeqCst),
             map_generation: 0,
@@ -139,53 +212,25 @@ impl<I: Interpret> Vcpu for InterpVcpu<I> {
             // (the guest-physical map may have changed while the vCPU was out)
             let map = self.mem.generation();
             if map != self.map_generation {
-                I::forget(&mut self.tlb);
+                I::forget(&mut self.own);
                 self.map_generation = map;
             }
-            // the interrupts: at the start of a slice (a kick asks for it), every 64 instructions, and after the
-            // system semantics say they may be taken now
-            let mut look = true;
-            for _ in 0..SLICE {
-                // another processor's invalidation: before this instruction, the translations are forgotten
-                if I::BROADCAST_TLBI {
-                    let g = self.tlbi.load(Ordering::Acquire);
-                    if g != self.tlbi_seen {
-                        self.tlbi_seen = g;
-                        I::forget(&mut self.tlb);
-                    }
-                }
-                let now = look || self.steps.is_multiple_of(64);
-                look = false;
-                if let Err(e) = I::step(
-                    &mut self.st,
-                    &mut self.tlb,
-                    &self.mem,
-                    machine,
-                    now,
-                    &mut self.said,
-                ) {
-                    return e;
-                }
-                self.steps += 1;
-                if self.steps.is_multiple_of(65536)
-                    && let Some(a) = self.at.get(self.id.0 as usize)
-                {
-                    a.store(I::at(&self.st), Ordering::Relaxed);
-                }
-                if self.said.is_empty() {
-                    continue;
-                }
-                for s in self.said.drain(..) {
-                    match s {
-                        Said::Flush { broadcast, .. } => {
-                            I::forget(&mut self.tlb);
-                            if broadcast && I::BROADCAST_TLBI {
-                                self.tlbi_seen = self.tlbi.fetch_add(1, Ordering::AcqRel) + 1;
-                            }
-                        }
-                        Said::Look => look = true,
-                    }
-                }
+            let before = self.steps;
+            let mut slice = Slice {
+                left: SLICE,
+                look: true,
+                steps: &mut self.steps,
+                tlbi: I::BROADCAST_TLBI.then_some((&*self.tlbi, &mut self.tlbi_seen)),
+                said: &mut self.said,
+            };
+            let r = I::run(&mut self.st, &mut self.own, &self.mem, machine, &mut slice);
+            if self.steps >> 16 != before >> 16
+                && let Some(a) = self.at.get(self.id.0 as usize)
+            {
+                a.store(I::at(&self.st), Ordering::Relaxed);
+            }
+            if let Err(e) = r {
+                return e;
             }
         }
     }
@@ -196,7 +241,7 @@ impl<I: Interpret> Vcpu for InterpVcpu<I> {
 
     fn set_state(&mut self, state: &State<I>) {
         self.st = state.clone();
-        I::forget(&mut self.tlb);
+        I::forget(&mut self.own);
     }
 
     fn kicker(&self) -> Arc<dyn Kick> {

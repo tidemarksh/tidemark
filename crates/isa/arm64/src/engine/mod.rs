@@ -11,7 +11,7 @@ pub mod rt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use tm_engine::dispatch::{Before, Reference, Said, Target};
-use tm_engine::interp::Interpret;
+use tm_engine::interp::{Interpret, Slice};
 use tm_engine::rt::Core;
 use tm_engine::shape::EntryTable;
 use tm_engine::world::World;
@@ -98,6 +98,7 @@ impl Target for Translating {
             machine: std::ptr::null_mut::<NoMachine>() as *mut dyn Platform,
             pending: None,
             ref_tlb: Tlb::default(),
+            fx: Vec::new(),
         }
     }
     fn state(rt: &Runtime) -> &ArchState {
@@ -266,7 +267,7 @@ impl Target for Translating {
         (tlbi, tlbi_seen): (&AtomicU64, &mut u64),
     ) -> Reference {
         let mut flushed = false;
-        let mut effects = Vec::new();
+        let mut effects = std::mem::take(&mut rt.fx);
         let ((r, at_call, straight, steps), _) = rt.with_memory(machine, |m, st| {
             let mut n = 0u32;
             loop {
@@ -293,6 +294,8 @@ impl Target for Translating {
             }
         });
         said(&effects, out);
+        effects.clear();
+        rt.fx = effects;
         let result = match r {
             Step::Done => Ok(()),
             Step::Waiting | Step::Off => Err(Exit::Halted),
@@ -415,43 +418,59 @@ pub type InterpVcpu = tm_engine::interp::InterpVcpu<Interpreting>;
 /// arm64, as the interpreting engine sees it.
 pub struct Interpreting;
 
+/// What an arm64 vCPU keeps for the interpreter.
+#[derive(Default)]
+pub struct InterpOwn {
+    tlb: Tlb,
+    fx: Vec<SysEffect>,
+}
+
 impl Interpret for Interpreting {
     type Isa = Arm64;
-    type Tlb = tlb::Tlb;
+    type Own = InterpOwn;
     const NAME: &'static str = "arm64-interp";
     const BROADCAST_TLBI: bool = true;
 
     fn at(st: &ArchState) -> u64 {
         st.pc
     }
-    fn forget(tlb: &mut tlb::Tlb) {
-        tlb.flush();
+    fn forget(own: &mut InterpOwn) {
+        own.tlb.flush();
     }
-    #[inline]
-    fn step(
+    fn run(
         st: &mut ArchState,
-        tlb: &mut tlb::Tlb,
+        own: &mut InterpOwn,
         mem: &PhysMem,
         machine: &mut (dyn Platform + '_),
-        look: bool,
-        out: &mut Vec<Said>,
+        slice: &mut Slice<'_>,
     ) -> Result<(), Exit> {
         if st.activity == Activity::Off {
             return Err(Exit::Halted);
         }
+        let InterpOwn { tlb, fx } = own;
         let mut wm = tlb::TlbMem {
             mem,
             platform: machine,
             tlb,
             written: None,
         };
-        let mut fx = Vec::new();
-        let r = step_checking(st, &mut wm, &mut fx, look);
-        said(&fx, out);
-        match r {
-            Step::Done => Ok(()),
-            Step::Waiting | Step::Off => Err(Exit::Halted),
-            Step::Unsupported(what) => Err(Exit::Unsupported { rip: st.pc, what }),
+        while let Some(go) = slice.next() {
+            if go.forget {
+                wm.tlb.flush();
+            }
+            match step_checking(st, &mut wm, fx, go.look) {
+                Step::Done => {}
+                Step::Waiting | Step::Off => return Err(Exit::Halted),
+                Step::Unsupported(what) => return Err(Exit::Unsupported { rip: st.pc, what }),
+            }
+            if !fx.is_empty() {
+                said(fx, slice.said());
+                fx.clear();
+            }
+            if slice.done() {
+                wm.tlb.flush();
+            }
         }
+        Ok(())
     }
 }

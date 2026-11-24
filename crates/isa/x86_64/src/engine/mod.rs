@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64};
 
 use iced_x86::{FlowControl, Instruction};
 use tm_engine::dispatch::{Before, Reference, Said, Target};
-use tm_engine::interp::Interpret;
+use tm_engine::interp::{Interpret, Slice};
 use tm_engine::rt::Core;
 use tm_engine::shape::EntryTable;
 use tm_engine_api::{Exit, PhysMem};
@@ -134,6 +134,7 @@ impl Target for Translating {
             machine: std::ptr::null_mut::<NoMachine>() as *mut dyn Machine,
             pending: None,
             tlb_mode: None,
+            fx: Vec::new(),
         }
     }
     fn state(rt: &Runtime) -> &ArchState {
@@ -277,9 +278,10 @@ impl Target for Translating {
                 mem: &rt.core.mem,
                 platform: machine,
             };
-            let mut effects = Vec::new();
+            let mut effects = std::mem::take(&mut rt.fx);
             let r = deliver_interrupt(&mut rt.st, &mut wm, v, &mut effects);
             said(&mut effects, out);
+            rt.fx = effects;
             return match exit_of(r, &rt.st) {
                 Ok(()) => Before::Again,
                 Err(e) => Before::Exit(e),
@@ -301,9 +303,10 @@ impl Target for Translating {
             mem: &rt.core.mem,
             platform: machine,
         };
-        let mut effects = Vec::new();
+        let mut effects = std::mem::take(&mut rt.fx);
         let r = deliver_exception(&mut rt.st, &mut wm, e, &mut effects);
         said(&mut effects, out);
+        rt.fx = effects;
         Some(exit_of(r, &rt.st))
     }
 
@@ -335,9 +338,10 @@ impl Target for Translating {
         let next_if_straight = decoded
             .filter(|i| i.flow_control() == FlowControl::Next && !is_sys_cached(i))
             .map(|i| i.next_ip());
-        let mut effects = Vec::new();
+        let mut effects = std::mem::take(&mut rt.fx);
         let r = step(&mut rt.st, &mut wm, &mut effects);
         said(&mut effects, out);
+        rt.fx = effects;
         // (an exception delivered by the step, or a string instruction that is not finished, goes elsewhere)
         let straight = matches!(r, Step::Done) && next_if_straight == Some(rt.st.rip);
         Reference {
@@ -564,7 +568,7 @@ pub struct Interpreting;
 
 impl Interpret for Interpreting {
     type Isa = X86_64;
-    type Tlb = ();
+    type Own = Vec<SysEffect>;
     const NAME: &'static str = "interp";
     const BROADCAST_TLBI: bool = false;
 
@@ -572,43 +576,48 @@ impl Interpret for Interpreting {
     fn at(st: &ArchState) -> u64 {
         st.seg[seg::CS].base.wrapping_add(st.rip)
     }
-    fn forget(_: &mut ()) {}
-    #[inline]
-    fn step(
+    fn forget(_: &mut Vec<SysEffect>) {}
+    fn run(
         st: &mut ArchState,
-        _: &mut (),
+        fx: &mut Vec<SysEffect>,
         mem: &PhysMem,
         machine: &mut (dyn Machine + '_),
-        look: bool,
-        _said: &mut Vec<Said>,
+        slice: &mut Slice<'_>,
     ) -> Result<(), Exit> {
-        if st.activity == Activity::Shutdown {
-            return Err(Exit::Shutdown);
-        }
-        // (a halted processor looks for an interrupt every time; the processor's own timer and the 8259s raise
-        // them without a kick)
-        let mut fx = Vec::new();
-        if (look || st.activity == Activity::Halted)
-            && st.rflags & rflags::IF != 0
-            && !st.interrupt_shadow
-            && let Some(v) = machine.pending_interrupt()
-        {
-            machine.acknowledge_interrupt(v);
+        while let Some(go) = slice.next() {
+            if st.activity == Activity::Shutdown {
+                return Err(Exit::Shutdown);
+            }
+            // (a halted processor looks for an interrupt every time; the processor's own timer and the 8259s raise
+            // them without a kick)
+            if (go.look || st.activity == Activity::Halted)
+                && st.rflags & rflags::IF != 0
+                && !st.interrupt_shadow
+                && let Some(v) = machine.pending_interrupt()
+            {
+                machine.acknowledge_interrupt(v);
+                let mut wm = WalkMem {
+                    mem,
+                    platform: machine,
+                };
+                let r = deliver_interrupt(st, &mut wm, v, fx);
+                fx.clear();
+                exit_of(r, st)?;
+            }
+            if st.activity == Activity::Halted || st.activity == Activity::WaitForSipi {
+                return Err(Exit::Halted);
+            }
             let mut wm = WalkMem {
                 mem,
                 platform: machine,
             };
-            exit_of(deliver_interrupt(st, &mut wm, v, &mut fx), st)?;
+            let r = step(st, &mut wm, fx);
+            // (what the system semantics say needs nothing here: nothing is remembered, and the interrupts are
+            // looked at often)
+            fx.clear();
+            exit_of(r, st)?;
+            slice.done();
         }
-        if st.activity == Activity::Halted || st.activity == Activity::WaitForSipi {
-            return Err(Exit::Halted);
-        }
-        let mut wm = WalkMem {
-            mem,
-            platform: machine,
-        };
-        // (what the system semantics say needs nothing here: nothing is remembered, and the interrupts are looked
-        // at often)
-        exit_of(step(st, &mut wm, &mut fx), st)
+        Ok(())
     }
 }
