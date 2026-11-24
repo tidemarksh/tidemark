@@ -23,7 +23,6 @@ tm-memory = { path = "../memory" }
 tm-netstack = { path = "../netstack" }
 tm-vmm = { path = "../vmm" }
 tm-isa-arm64 = { path = "../isa/arm64" }
-tm-engine-arm64 = { path = "../engine-arm64" }
 tm-platform-arm64-virt = { path = "../platform/arm64-virt" }
 # the guests' internet: Wisp to the relay
 tm-relay-proto = { path = "../relay-proto" }

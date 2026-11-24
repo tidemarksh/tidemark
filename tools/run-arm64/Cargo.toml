@@ -8,7 +8,6 @@ publish.workspace = true
 
 [dependencies]
 tm-engine-api = { path = "../../crates/engine-api" }
-tm-engine-arm64 = { path = "../../crates/engine-arm64" }
 tm-isa-arm64 = { path = "../../crates/isa/arm64" }
 tm-memory = { path = "../../crates/memory" }
 tm-platform-arm64-virt = { path = "../../crates/platform/arm64-virt" }

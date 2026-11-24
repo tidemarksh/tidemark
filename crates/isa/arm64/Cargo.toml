@@ -11,3 +11,6 @@ serde = { version = "1", default-features = false, features = ["std", "derive"] 
 tm-memory = { path = "../../memory" }
 tm-engine-api = { path = "../../engine-api" }
 rustc_apfloat = "0.2.3"
+# the translating engine: its ISA-independent part, and the wasm it writes
+tm-engine = { path = "../../engine" }
+wasm-encoder = "0.262"

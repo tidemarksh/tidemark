@@ -8,7 +8,6 @@ members = [
   "crates/download-wasm",
   "crates/engine",
   "crates/engine-api",
-  "crates/engine-arm64",
   "crates/isa/arm64",
   "crates/isa/x86_64",
   "crates/memory",

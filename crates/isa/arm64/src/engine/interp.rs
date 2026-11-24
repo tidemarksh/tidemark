@@ -1,17 +1,17 @@
-//! The arm64 engine. For now it runs guest code by the reference meaning, one instruction at a time
-//! (`tm_isa_arm64::step`); the translation of guest code to wasm, of the same kind as the x86 engine's, comes next
-//! (design/arm64-ja.md, A5). Everything it owes the boundary it owes already: a [`Kick`] is honoured within a
-//! bounded number of instructions, the state crosses only between runs.
+//! The interpreting engine: guest code by the reference meaning, one instruction at a time (`crate::step`), with
+//! the translations of the pages remembered ([`super::tlb`]). A [`Kick`] is honoured within a bounded number of
+//! instructions, the state crosses only between runs. For checking the machine and the firmware without
+//! translated code, and where no wasm host is at hand.
 
-pub mod tlb;
+use super::tlb;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use crate::arch::{Activity, ArchState};
+use crate::step::{Step, SysEffect, step_checking};
+use crate::{Arm64, Platform};
 use tm_engine_api::{Engine, Exit, Kick, KickReason, PhysMem, Region, Vcpu, VcpuId};
-use tm_isa_arm64::arch::{Activity, ArchState};
-use tm_isa_arm64::step::{Step, SysEffect, step_checking};
-use tm_isa_arm64::{Arm64, Platform};
 
 /// How many instructions run between two looks at the attention word.
 const SLICE: u32 = 1024;

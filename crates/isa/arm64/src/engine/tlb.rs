@@ -1,11 +1,11 @@
 //! The interpreter's memory: translations remembered per page (a TLB), forgotten when the system semantics say
 //! translations changed (any TLB effect, a change of the translation registers or of the exception level).
 
-use tm_isa_arm64::arch::ArchState;
-use tm_isa_arm64::exc::{Fault, FaultKind};
-use tm_isa_arm64::mem::{Memory, Priv};
-use tm_isa_arm64::mmu::{Access, translate, untag};
-use tm_isa_arm64::platform::Platform;
+use crate::arch::ArchState;
+use crate::exc::{Fault, FaultKind};
+use crate::mem::{Memory, Priv};
+use crate::mmu::{Access, translate, untag};
+use crate::platform::Platform;
 use tm_memory::PhysMem;
 
 /// (small enough to stay in the host's L2 cache: a larger one was slower)

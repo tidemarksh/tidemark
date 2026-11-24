@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tm_devices::virtio::{VirtioBlk, VirtioNet};
 use tm_devices::{Disk, Signal};
 use tm_engine_api::{Engine, VcpuId};
-use tm_engine_arm64::InterpEngine;
+use tm_isa_arm64::engine::InterpEngine;
 use tm_platform_arm64_virt::Virt;
 use tm_platform_arm64_virt::pci::Function;
 use tm_vmm::arm64::Smp;

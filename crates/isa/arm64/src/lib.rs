@@ -10,8 +10,10 @@
 //! - [`sys`], [`fp`], [`mmu`], [`exc`]: system instructions, floating point and SIMD, translation, exceptions, as
 //!   functions of an `ArchState`, the guest memory ([`mem::Memory`]) and the machine ([`platform::Platform`]).
 //! - [`step::step`]: one instruction. Repeating it is the reference execution.
+//! - [`engine`]: the engines that run guest code (the interpreting one, and the translating one).
 
 pub mod arch;
+pub mod engine;
 pub mod exc;
 pub mod exec;
 pub mod fp;
