@@ -736,11 +736,8 @@ dependencies = [
 name = "tm-engine"
 version = "0.1.0"
 dependencies = [
- "iced-x86",
  "tm-engine-api",
- "tm-isa-x86_64",
  "tm-memory",
- "wasm-encoder",
 ]
 
 [[package]]
@@ -776,8 +773,10 @@ dependencies = [
  "iced-x86",
  "rustc_apfloat",
  "serde",
+ "tm-engine",
  "tm-engine-api",
  "tm-memory",
+ "wasm-encoder",
 ]
 
 [[package]]

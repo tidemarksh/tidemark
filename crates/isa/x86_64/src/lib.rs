@@ -13,6 +13,8 @@
 
 pub mod arch;
 pub mod effect;
+/// The translating engine (one guest function becomes one wasm function).
+pub mod engine;
 pub mod exec;
 pub mod flags;
 pub mod legacy;

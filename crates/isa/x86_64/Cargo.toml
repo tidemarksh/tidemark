@@ -12,6 +12,9 @@ tm-memory = { path = "../../memory" }
 tm-engine-api = { path = "../../engine-api" }
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "fast_fmt"] }
 rustc_apfloat = "0.2.3"
+# the engine: its ISA-independent part, and the wasm it writes
+tm-engine = { path = "../../engine" }
+wasm-encoder = "0.262"
 
 [dev-dependencies]
 # (an assembler for the tests' small programs; the library itself only decodes)

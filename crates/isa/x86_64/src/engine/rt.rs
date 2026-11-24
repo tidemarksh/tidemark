@@ -5,15 +5,18 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
+use crate::effect::{Access, Exception};
+use crate::flags::materialize;
+use crate::ops::Helper;
+use crate::paging::{self, PagingMode};
+use crate::{ArchState, Platform as Machine};
 use tm_engine_api::PhysMem;
-use tm_isa_x86_64::effect::{Access, Exception};
-use tm_isa_x86_64::flags::materialize;
-use tm_isa_x86_64::ops::Helper;
-use tm_isa_x86_64::paging::{self, PagingMode};
-use tm_isa_x86_64::{ArchState, Platform as Machine};
 
-/// Offsets in the context block (one per vCPU, in linear memory).
+pub use tm_engine::layout::{ATTN_CHECK, ATTN_STOP, why};
+
+/// Offsets in the context block (one per vCPU, in linear memory): x86's own words, and the shared ones.
 pub mod ctx {
+    pub use tm_engine::layout::ctx::*;
     pub const GPR: u64 = 0;
     pub const RIP: u64 = 128;
     /// lazy flags record: kind, size (u32 each), a, b, r, x (u64 each)
@@ -27,115 +30,24 @@ pub mod ctx {
     pub const RFLAGS_OTHER: u64 = 176;
     pub const FS_BASE: u64 = 184;
     pub const GS_BASE: u64 = 192;
-    /// set by a runtime function: 1 = the instruction raised an exception (kept in the runtime), 2 = code was
-    /// written, leave after this instruction
-    pub const EXC: u64 = 200;
-    /// requests from outside (the stop word of `Kick`): bit 0 = stop, bit 1 = look at the interrupts
-    pub const ATTN: u64 = 204;
-    /// results of runtime functions, and the transfer area of 16-byte accesses
-    pub const SCRATCH: u64 = 208;
-    /// 1: the instruction at RIP is to be run by the reference (the unit does not translate it)
-    pub const STEP: u64 = 240;
-    /// depth of nested unit calls
-    pub const DEPTH: u64 = 244;
-    /// the mapping epoch: a unit runs only if it was verified in this epoch
-    pub const EPOCH: u64 = 248;
-    /// which entry of the unit to run (0: the function's entry)
-    pub const ENTRY: u64 = 252;
-    /// set by a unit that leaves: RIP is the target of a call (1) or of a jump out of a function (2)
-    pub const CALLT: u64 = 256;
-    /// set by a unit that leaves through an indirect jump: its slot + 1
-    pub const JSLOT: u64 = 264;
-    /// for a unit about to run: where its code is mapped now minus where it was when translated; from a unit that
-    /// left through an indirect jump: its own
-    pub const DELTA: u64 = 272;
-    /// why the unit left (see `why`)
-    pub const WHY: u64 = 260;
     pub const XMM: u64 = 320;
     pub const SIZE: u64 = 576;
 }
-
-/// Why a unit left for the dispatcher (the context's WHY word).
-pub mod why {
-    pub const RETURNED: u32 = 0;
-    pub const ATTENTION: u32 = 1;
-    pub const INDIRECT_JUMP: u32 = 2;
-    pub const EXCEPTION: u32 = 3;
-    pub const CODE_WRITTEN: u32 = 4;
-    pub const CALLEE_LEFT: u32 = 5;
-    pub const NOT_RUN: u32 = 6;
-    pub const NO_UNIT: u32 = 7;
-    pub const REFERENCE: u32 = 8;
-    pub const COUNT: usize = 9;
-    pub const NAMES: [&str; COUNT] = [
-        "returned",
-        "attention",
-        "indirect jump",
-        "exception",
-        "code written",
-        "callee left",
-        "not run",
-        "no unit for the target",
-        "instruction for the reference",
-    ];
-}
-
-pub const ATTN_STOP: u32 = 1;
-pub const ATTN_CHECK: u32 = 2;
 
 /// A vector or floating-point operation translated code asks the runtime to perform (by its index in
 /// [`Runtime::ops`]).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Op {
-    V(tm_isa_x86_64::ops::VOp),
-    I(tm_isa_x86_64::ops::VImm, u8),
+    V(crate::ops::VOp),
+    I(crate::ops::VImm, u8),
     /// shuffle: immediate, element size
     S(u8, u32),
-    F(tm_isa_x86_64::ops::FOp),
+    F(crate::ops::FOp),
 }
 
-/// A remembered translation of one linear page, as translated code reads it in linear memory. `read` / `write`
-/// hold the page's linear address when an access of that kind is known to be allowed and to need nothing more (for
-/// a write: the dirty bit is set and the page holds no translated code); otherwise an address no page has.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct TlbEntry {
-    pub read: u64,
-    pub write: u64,
-    /// offset of the page in the linear memory minus its linear address
-    pub delta: u64,
-    pub _pad: u64,
-}
-
-/// The table of function entries translated code looks its indirect call targets up in: `CALLS` entries of
-/// (linear address, table index + 1, delta), 32 bytes each, in linear memory, one table per privilege level.
-pub const CALLS: usize = 4096;
-pub const CALLS_BYTES: u64 = CALLS as u64 * 32;
-
-pub const TLB_SIZE: usize = 16384;
-
-/// The block of one vCPU in linear memory, by offsets from its start (which translated code reads once, at the head
-/// of a unit: the code itself is the same for every vCPU): the context block, the tables of remembered
-/// translations (kernel, user), the tables of call targets (kernel, user), the verification words of the units by
-/// slot.
-pub const TLB_OFF: u64 = 1024;
-pub const CALLS_OFF: u64 = TLB_OFF + 2 * TLB_BYTES;
-pub const CELLS_OFF: u64 = CALLS_OFF + 2 * CALLS_BYTES;
-/// (epoch of the last verification: u32; translation count: u32; delta verified with: u64; offset of the unit's
-/// table of entries by address: u32)
-pub const CELL_BYTES: u64 = 32;
-/// The most units there can be (a slot each).
-pub const MAX_SLOTS: u64 = 1 << 18;
-pub const BLOCK_BYTES: u64 = CELLS_OFF + MAX_SLOTS * CELL_BYTES;
-/// log2 of the size of an entry
-pub const TLB_ENTRY_SHIFT: u32 = 5;
-pub const TLB_BYTES: u64 = (TLB_SIZE as u64) << TLB_ENTRY_SHIFT;
-const NO_PAGE: u64 = 1;
-const EMPTY: TlbEntry = TlbEntry {
-    read: NO_PAGE,
-    write: NO_PAGE,
-    delta: 0,
-    _pad: 0,
+pub use tm_engine::layout::{
+    BLOCK_BYTES, CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELLS_OFF, EMPTY, MAX_SLOTS, NO_PAGE,
+    TLB_BYTES, TLB_ENTRY_SHIFT, TLB_OFF, TLB_SIZE, TlbEntry,
 };
 
 /// What the runtime functions work on while translated code runs. One per vCPU; the engine points [`CURRENT`] at
@@ -143,7 +55,7 @@ const EMPTY: TlbEntry = TlbEntry {
 pub struct Runtime {
     pub mem: PhysMem,
     /// what the vCPUs of the engine share, and which of them this is
-    pub world: std::sync::Arc<crate::World>,
+    pub world: std::sync::Arc<crate::engine::World>,
     pub me: usize,
     /// base of the linear memory in this process
     pub base: *mut u8,
@@ -165,16 +77,12 @@ pub struct Runtime {
     pub dirty_units: Vec<u32>,
     /// Translations the runtime remembers, for kernel-mode and for user-mode accesses: what a processor's TLB
     /// holds. Valid until the system semantics report a flush (`tlb_flush`).
-    /// (offsets in linear memory of the two tables, `TLB_BYTES` each)
-    pub tlb: [u64; 2],
+    pub tlb: tm_engine::tlb::TlbTables,
     /// offsets of the tables of indirect call targets (kernel, user), and the table index of slot 0
     pub calls: [u64; 2],
     pub tbase: u32,
     /// the paging mode the remembered translations were made in
     pub tlb_mode: Option<PagingMode>,
-    /// the entries of each table that may hold a translation (so that forgetting all of them is not a pass over
-    /// the whole table)
-    pub tlb_used: [Vec<u32>; 2],
 }
 
 thread_local! {
@@ -304,38 +212,9 @@ impl Runtime {
         any
     }
 
-    fn tlb_entry(&self, user: bool, va: u64) -> *mut TlbEntry {
-        let k = (va >> 12) as usize & (TLB_SIZE - 1);
-        (self.base.wrapping_add(self.tlb[user as usize] as usize) as *mut TlbEntry).wrapping_add(k)
-    }
-
     /// Forget every remembered translation.
     pub fn tlb_flush(&mut self) {
-        for (t, used) in self.tlb.iter().zip(&mut self.tlb_used) {
-            let p = self.base.wrapping_add(*t as usize) as *mut TlbEntry;
-            if used.len() >= TLB_SIZE {
-                // (the list has grown past the table: entries were filled again after single-page flushes)
-                for k in 0..TLB_SIZE {
-                    // SAFETY: the tables are in the linear memory
-                    unsafe { *p.add(k) = EMPTY };
-                }
-            } else {
-                for &k in used.iter() {
-                    unsafe { *p.add(k as usize) = EMPTY };
-                }
-            }
-            used.clear();
-        }
-    }
-
-    /// Every entry of both tables is made empty (when they are created).
-    pub fn tlb_init(&mut self) {
-        for t in self.tlb {
-            let p = self.base.wrapping_add(t as usize) as *mut TlbEntry;
-            for k in 0..TLB_SIZE {
-                unsafe { *p.add(k) = EMPTY };
-            }
-        }
+        self.tlb.flush();
     }
 
     /// Whatever is remembered that lets the physical page `pa` be written directly is forgotten (the page holds
@@ -345,24 +224,12 @@ impl Runtime {
             return;
         };
         let in_memory = (self.mem.host_ptr() as u64).wrapping_sub(self.base as u64) + off;
-        for (t, used) in self.tlb.iter().zip(&self.tlb_used) {
-            let p = self.base.wrapping_add(*t as usize) as *mut TlbEntry;
-            for &k in used {
-                // SAFETY: the tables are in the linear memory
-                let e = unsafe { &mut *p.add(k as usize) };
-                if e.write != NO_PAGE && e.write.wrapping_add(e.delta) == in_memory {
-                    e.write = NO_PAGE;
-                }
-            }
-        }
+        self.tlb.unwrite(in_memory);
     }
 
     /// Forget the remembered translations of the page of `va`.
     pub fn tlb_flush_page(&mut self, va: u64) {
-        for user in [false, true] {
-            // SAFETY: the tables are in the linear memory
-            unsafe { *self.tlb_entry(user, va) = EMPTY };
-        }
+        self.tlb.flush_page(va);
     }
 
     /// Remember the translation of the page of `va` after an access of `len` bytes inside it succeeded.
@@ -390,26 +257,10 @@ impl Runtime {
         let Some(off) = self.mem.locate(l.page, 4096) else {
             return;
         };
-        let page = va & !0xfff;
         let in_memory = (self.mem.host_ptr() as u64).wrapping_sub(self.base as u64) + off;
-        // SAFETY: the tables are in the linear memory
-        let e = unsafe { &mut *self.tlb_entry(user, va) };
-        if e.read != page {
-            if e.read == NO_PAGE {
-                self.tlb_used[user as usize].push((va >> 12) as u32 & (TLB_SIZE as u32 - 1));
-            }
-            *e = TlbEntry {
-                read: page,
-                write: NO_PAGE,
-                delta: in_memory.wrapping_sub(page),
-                _pad: 0,
-            };
-        }
         // (a page that holds translated code of any vCPU is never written without the runtime seeing it)
         let code = self.world.is_code(l.page);
-        if write && !code {
-            e.write = page;
-        }
+        self.tlb.fill(user, va, in_memory, write && !code);
     }
 
     pub fn read(&mut self, va: u64, out: &mut [u8], access: Access) -> Result<(), Exception> {
@@ -508,7 +359,7 @@ pub extern "C" fn rt_flags(kind: u32, size: u32, a: u64, b: u64, r: u64, x: u64)
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_div(h: u32, hi: u64, lo: u64, d: u64, size: u32) -> u64 {
     let helper = [Helper::DivU, Helper::DivRemU, Helper::DivS, Helper::DivRemS][h as usize & 3];
-    match tm_isa_x86_64::exec::divide(helper, hi, lo, d, size) {
+    match crate::exec::divide(helper, hi, lo, d, size) {
         Some(v) => v,
         None => {
             rt().raise(Exception::new(Exception::DE, None));
@@ -569,9 +420,9 @@ pub extern "C" fn rt_vop(index: u32) {
     let (a, b) = unsafe { ([*p, *p.add(1)], [*p.add(2), *p.add(3)]) };
     let op = r.op(index);
     let v = match op {
-        Op::V(op) => tm_isa_x86_64::exec::vop_eval(op, a, b),
-        Op::I(op, imm) => tm_isa_x86_64::exec::vimm_eval(op, a, imm),
-        Op::S(imm, esize) => tm_isa_x86_64::exec::vshuf_eval(a, b, imm, esize),
+        Op::V(op) => crate::exec::vop_eval(op, a, b),
+        Op::I(op, imm) => crate::exec::vimm_eval(op, a, imm),
+        Op::S(imm, esize) => crate::exec::vshuf_eval(a, b, imm, esize),
         Op::F(_) => unreachable!(),
     };
     unsafe {
@@ -584,7 +435,7 @@ pub extern "C" fn rt_vop(index: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_fop(index: u32, a: u64, b: u64) -> u64 {
     match rt().op(index) {
-        Op::F(op) => tm_isa_x86_64::exec::fop_eval(op, a, b),
+        Op::F(op) => crate::exec::fop_eval(op, a, b),
         _ => unreachable!(),
     }
 }

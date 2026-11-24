@@ -5,10 +5,10 @@ use std::sync::{Mutex, OnceLock};
 
 use tm_devices::Signal;
 use tm_devices::qcow2::Qcow2;
-use tm_engine::FnEngine;
 use tm_engine::host::CodeHost;
 use tm_engine_api::{Engine, PhysMem, VcpuId};
 use tm_isa_x86_64::ArchState;
+use tm_isa_x86_64::engine::FnEngine;
 use tm_platform_pc::{BootKind, DiskSpec, Firmware, GuestData, Host, Layout, NicSpec, Pc, boot};
 use tm_vmm::End;
 use tm_vmm::smp::Smp;
@@ -329,7 +329,7 @@ pub unsafe extern "C" fn tm_boot(
                     arena: (arena, arena + ARENA),
                 }) as std::sync::Arc<dyn tm_engine::host::Space>
             }),
-            tm_engine::HOT,
+            tm_isa_x86_64::engine::HOT,
         );
         let mem = engine.new_ram(layout.backing(), layout.regions());
         // The heap the VM will need while it runs is taken from the host now, in one piece, and given back to the

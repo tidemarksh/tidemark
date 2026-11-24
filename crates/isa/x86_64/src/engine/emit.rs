@@ -8,16 +8,17 @@
 use iced_x86::{FlowControl, Instruction};
 use wasm_encoder::{BlockType, Encode, Instruction as W, MemArg, ValType};
 
-use crate::host::{EXITED, RETURNED, RT_IMPORTS};
-use crate::rt::{
+use crate::arch::rflags;
+use crate::engine::rt::{
     CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELLS_OFF, Op, TLB_BYTES, TLB_ENTRY_SHIFT, TLB_OFF,
     TLB_SIZE, ctx, why,
 };
-use crate::unit::{Shape, Unit, shape, successors};
-use tm_isa_x86_64::arch::rflags;
-use tm_isa_x86_64::flags::FlagKind;
-use tm_isa_x86_64::ops::{Bin, Cmp, Cond, FOp, Flow, Helper, Ops, RepCond, Un, VImm, VOp};
-use tm_isa_x86_64::sem;
+use crate::engine::unit::{Shape, Unit, shape, successors};
+use crate::flags::FlagKind;
+use crate::ops::{Bin, Cmp, Cond, FOp, Flow, Helper, Ops, RepCond, Un, VImm, VOp};
+use crate::sem;
+use tm_engine::host::{EXITED, RETURNED, RT_IMPORTS};
+pub use tm_engine::shape::EntryTable;
 
 /// Deepest nesting of unit calls: beyond it a call goes through the dispatcher (which starts again at depth 0).
 pub const MAX_DEPTH: i32 = 200;
@@ -640,7 +641,7 @@ impl<'a> Ops for Emitter<'a> {
     }
     fn bin(&mut self, op: Bin, a: TV, b: TV) -> TV {
         if let (TV::C(x), TV::C(y)) = (a, b) {
-            return TV::C(tm_isa_x86_64::exec::bin_eval(op, x, y));
+            return TV::C(crate::exec::bin_eval(op, x, y));
         }
         self.push(a);
         self.push(b);
@@ -665,7 +666,7 @@ impl<'a> Ops for Emitter<'a> {
     }
     fn un(&mut self, op: Un, a: TV) -> TV {
         if let TV::C(x) = a {
-            return TV::C(tm_isa_x86_64::exec::un_eval(op, x));
+            return TV::C(crate::exec::un_eval(op, x));
         }
         match op {
             Un::Not => {
@@ -730,7 +731,7 @@ impl<'a> Ops for Emitter<'a> {
     }
     fn cmp(&mut self, op: Cmp, a: TV, b: TV) -> TB {
         if let (TV::C(x), TV::C(y)) = (a, b) {
-            return TB::C(tm_isa_x86_64::exec::cmp_eval(op, x, y));
+            return TB::C(crate::exec::cmp_eval(op, x, y));
         }
         self.push(a);
         self.push(b);
@@ -1540,10 +1541,10 @@ impl<'u, 'a> Body<'u, 'a> {
             if (self.is_terminal)(i) {
                 break;
             }
-            let (flow, info) = tm_isa_x86_64::probe::probe(i);
+            let (flow, info) = crate::probe::probe(i);
             if matches!(
                 flow,
-                tm_isa_x86_64::probe::FlowKind::Call(_) | tm_isa_x86_64::probe::FlowKind::CallInd
+                crate::probe::FlowKind::Call(_) | crate::probe::FlowKind::CallInd
             ) {
                 // (after a call nothing is written yet: the chain ends here)
                 break;
@@ -1613,7 +1614,7 @@ impl<'u, 'a> Body<'u, 'a> {
                 self.em.unsupported = false;
                 self.em.has_store = false;
                 self.em.locked = None;
-                self.em.is_locked = tm_isa_x86_64::step::is_locked(i);
+                self.em.is_locked = crate::step::is_locked(i);
                 self.em.cur_ip = here;
                 self.em.start_dirty = self.em.dirty;
                 self.em.redo_use = 0;
@@ -1867,7 +1868,7 @@ fn entry_states(
     root: usize,
     is_terminal: &dyn Fn(&Instruction) -> bool,
 ) -> Vec<(u32, u32)> {
-    use tm_isa_x86_64::probe::{FlowKind, probe};
+    use crate::probe::{FlowKind, probe};
     let n = succ.len();
     // what a block does to (valid, dirty)
     let effect: Vec<Vec<(u32, u32, bool)>> = (0..root)
@@ -1952,41 +1953,6 @@ fn entry_states(
         }
     }
     ins
-}
-
-/// The shape of a table in linear memory (each vCPU has its own, at an offset kept in the unit's verification cell)
-/// that maps the offset of an entry (its address minus the unit's lowest) to the entry's index: cells of
-/// (offset: u32, index: u32); an offset is in the first free cell at or after `(offset * multiplier) >> shift`
-/// (32-bit arithmetic, wrapping around at `mask`). An empty cell has offset `u32::MAX`; at least half are empty.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct EntryTable {
-    pub multiplier: u32,
-    pub shift: u32,
-    pub mask: u32,
-}
-
-impl EntryTable {
-    pub fn plan(entries: &[u64], lo: u64) -> (EntryTable, Vec<(u32, u32)>) {
-        let bits = (2 * entries.len().max(1))
-            .next_power_of_two()
-            .trailing_zeros()
-            .max(1);
-        let t = EntryTable {
-            multiplier: 0x9e37_79b1,
-            shift: 32 - bits,
-            mask: (1 << bits) - 1,
-        };
-        let mut cells = vec![(u32::MAX, 0u32); 1 << bits];
-        for (k, e) in entries.iter().enumerate() {
-            let off = (e - lo) as u32;
-            let mut h = off.wrapping_mul(t.multiplier) >> t.shift;
-            while cells[h as usize].0 != u32::MAX {
-                h = (h + 1) & t.mask;
-            }
-            cells[h as usize] = (off, k as u32);
-        }
-        (t, cells)
-    }
 }
 
 /// The entries that structured control flow makes necessary (the targets of the edges it cannot express) are added

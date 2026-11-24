@@ -1,6 +1,6 @@
 [package]
 name = "tm-engine"
-description = "The engine: one guest function becomes one wasm function; guest CALL and RET become wasm call and return."
+description = "The part of the engine that does not depend on the instruction set: where translated code lives and runs, the tables translated code reads, the structuring of control flow."
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -8,7 +8,4 @@ publish.workspace = true
 
 [dependencies]
 tm-engine-api = { path = "../engine-api" }
-tm-isa-x86_64 = { path = "../isa/x86_64" }
 tm-memory = { path = "../memory" }
-iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "fast_fmt"] }
-wasm-encoder = "0.262"

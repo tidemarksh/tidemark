@@ -3,13 +3,13 @@
 //! the bytes of each module must hash as recorded. Moving the engine's ISA-independent parts (design/arm64-ja.md,
 //! A5) must leave the bytes x86 generates unchanged.
 //!
-//! When the emitter is changed on purpose, `TM_GOLDEN_PRINT=1 cargo test -p tm-engine --test golden -- --nocapture`
+//! When the emitter is changed on purpose, `TM_GOLDEN_PRINT=1 cargo test -p tm-isa-x86_64 --test golden -- --nocapture`
 //! prints the new hashes.
 
 use std::collections::HashMap;
 
 use iced_x86::{Decoder, DecoderOptions, Instruction};
-use tm_engine::{emit, rt, unit};
+use tm_isa_x86_64::engine::{emit, rt, unit};
 use tm_isa_x86_64::sys::insn::is_sys_cached;
 
 const IMAGE: &[u8] = include_bytes!("fixtures/x86fns.bin");
