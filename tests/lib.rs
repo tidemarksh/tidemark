@@ -75,3 +75,45 @@ pub fn check(isa: &str, got: &[(String, usize, u64)], expected: &[(&str, usize, 
         assert_eq!(pinned, Some((*len, *h)), "the {isa} wasm of {name} changed");
     }
 }
+
+/// An initramfs: a cpio archive in the "newc" form the kernel unpacks. Entries: (path, mode, contents); a mode with
+/// the directory bit makes a directory.
+pub fn cpio(entries: &[(&str, u32, &[u8])]) -> Vec<u8> {
+    fn pad(out: &mut Vec<u8>) {
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+    }
+    let mut out = Vec::new();
+    let mut put = |ino: u32, path: &str, mode: u32, data: &[u8]| {
+        let fields = [
+            ino,
+            mode,
+            0,
+            0,
+            1,
+            0,
+            data.len() as u32,
+            0,
+            0,
+            0,
+            0,
+            path.len() as u32 + 1,
+            0,
+        ];
+        out.extend_from_slice(b"070701");
+        for f in fields {
+            out.extend_from_slice(format!("{f:08x}").as_bytes());
+        }
+        out.extend_from_slice(path.as_bytes());
+        out.push(0);
+        pad(&mut out);
+        out.extend_from_slice(data);
+        pad(&mut out);
+    };
+    for (k, (path, mode, data)) in entries.iter().enumerate() {
+        put(k as u32 + 1, path, *mode, data);
+    }
+    put(0, "TRAILER!!!", 0, &[]);
+    out
+}

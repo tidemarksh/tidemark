@@ -1,4 +1,11 @@
-//! Booting a machine natively, the same way for every instruction set and engine: `tm-run` (built with
+//! Booting a machine natively, the same way for every instruction set.
+//!
+//! `interp_and_fn_agree`: a kernel and a small initramfs (tests/fixtures/initramfs/init, run by Debian's static
+//! busybox, `busybox-<arch>` in `TM_IMAGES`, with the kernel `linux-<arch>`) started directly with each engine, two
+//! processors: the same computations, the same output, by the interpreter and by translated code. No guest timeout
+//! can intervene (a cloud image's systemd gives up on devices after 90 s, which the interpreter cannot meet).
+//!
+//! `every_engine_answers_alike`: `tm-run` (built with
 //! `cargo build --release -p tm-run`) boots Debian 13's genericcloud image through UEFI with two processors, a
 //! network card and the cloud-init seed of tests/fixtures/cloud-init; the test logs in on the serial console, asks
 //! the guest the same questions, and powers it off. Every run must answer alike (but for the machine's name for its
@@ -303,6 +310,124 @@ fn every_engine_answers_alike() {
                 [uname, "status: done", &cpus().to_string(), sha],
                 "{arch} {engine}: the guest's answers"
             );
+        }
+    }
+}
+
+/// The Debian name of an instruction set (busybox-static's, the kernel's), and its serial console.
+fn debian(arch: &str) -> (&'static str, &'static str) {
+    match arch {
+        "x86_64" => ("amd64", "ttyS0"),
+        "arm64" => ("arm64", "ttyAMA0"),
+        _ => panic!("no machine for {arch}"),
+    }
+}
+
+/// Boot the kernel and the initramfs with an engine; the lines between the markers.
+fn initramfs_run(
+    arch: &str,
+    engine: &str,
+    images: &Path,
+    initrd: &Path,
+    timeout: Duration,
+) -> Vec<String> {
+    let (deb, console) = debian(arch);
+    let out = Command::new(root().join("target/release/tm-run"))
+        .args(["--arch", arch, "--engine", engine])
+        .arg("--kernel")
+        .arg(images.join(format!("linux-{deb}")))
+        .arg("--initrd")
+        .arg(initrd)
+        .args(["--append", &format!("console={console} quiet")])
+        .args(["--mem", "512", "--cpus", "2", "--seconds"])
+        .arg(timeout.as_secs().to_string())
+        .env(
+            "TM_WASM_OPT",
+            std::env::var("TM_WASM_OPT").unwrap_or_else(|_| "none".into()),
+        )
+        .stdin(Stdio::null())
+        .output()
+        .expect("tm-run");
+    let text = plain(&out.stdout);
+    let begin = text.find("BEGIN-CHECK\n").unwrap_or_else(|| {
+        panic!(
+            "{arch} {engine}: no output from /init:\n{}\n{}",
+            &text[text.len().saturating_sub(2000)..],
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    let end = text.find("\nEND-CHECK").expect("the end of the output");
+    text[begin + "BEGIN-CHECK\n".len()..end]
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+#[test]
+#[ignore = "needs the kernels and busybox (TM_IMAGES), and the interpreter is slow"]
+fn interp_and_fn_agree() {
+    let images =
+        PathBuf::from(std::env::var("TM_IMAGES").expect("TM_IMAGES: the images' directory"));
+    let list = |name: &str, default: &str| -> Vec<String> {
+        std::env::var(name)
+            .unwrap_or_else(|_| default.into())
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .collect()
+    };
+    let timeout = Duration::from_secs(
+        std::env::var("TM_NATIVE_TIMEOUT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(7200),
+    );
+    let init = std::fs::read(root().join("tests/fixtures/initramfs/init")).unwrap();
+    for arch in list("TM_NATIVE_ARCHES", "x86_64,arm64") {
+        let (uname, ..) = machine(&arch);
+        let (deb, _) = debian(&arch);
+        let busybox = std::fs::read(images.join(format!("busybox-{deb}"))).expect("busybox");
+        let dir = root().join(format!("target/native/initramfs-{arch}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let initrd = dir.join("initramfs.cpio");
+        std::fs::write(
+            &initrd,
+            tm_tests::cpio(&[
+                ("bin", 0o040755, &[]),
+                ("dev", 0o040755, &[]),
+                ("init", 0o100755, &init),
+                ("bin/busybox", 0o100755, &busybox),
+            ]),
+        )
+        .unwrap();
+        let mut seen: Vec<(String, Vec<String>)> = Vec::new();
+        for engine in list("TM_NATIVE_ENGINES", "fn,interp") {
+            let t = Instant::now();
+            let lines = initramfs_run(&arch, &engine, &images, &initrd, timeout);
+            eprintln!(
+                "{arch} {engine}: {:.0} s; {lines:?}",
+                t.elapsed().as_secs_f64()
+            );
+            assert_eq!(
+                lines,
+                [
+                    uname,
+                    "2",
+                    "bbd1b21f3e715f3258bf27a7a25b68c7e63dceac1d91338fa33d4ffe2a18007a  -",
+                    "f6351f5ead9a700e34275480b3856ea738122a7c57bdeb744a631251c069587a  -",
+                    "bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -",
+                    "333338333350000",
+                    "8.178368103610",
+                    "1.414213562373 2.718281828459",
+                    "2037076108",
+                    "417159104",
+                ],
+                "{arch} {engine}: the output of /init"
+            );
+            seen.push((engine, lines));
+        }
+        for w in seen.windows(2) {
+            assert_eq!(w[0].1, w[1].1, "{arch}: {} and {} differ", w[0].0, w[1].0);
         }
     }
 }

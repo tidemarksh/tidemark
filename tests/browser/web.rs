@@ -496,7 +496,18 @@ impl Machine {
             .iter()
             .rposition(|l| *l == begin)
             .map_or(0, |k| k + 1);
-        lines[first..last].to_vec()
+        // (the kernel's messages go to the serial port, the session may be on the virtio console: the terminal shows
+        // both)
+        let kernel = |l: &str| {
+            l.strip_prefix('[')
+                .and_then(|r| r.split_once(']'))
+                .is_some_and(|(t, _)| t.trim().parse::<f64>().is_ok())
+        };
+        lines[first..last]
+            .iter()
+            .filter(|l| !kernel(l))
+            .cloned()
+            .collect()
     }
 
     /// The machine's log, as the tab shows it.

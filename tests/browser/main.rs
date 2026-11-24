@@ -274,7 +274,8 @@ async fn virgl_draws() {
             .run(
                 1,
                 &format!(
-                    "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {kernel} kmscube mesa-utils \
+                    "sudo apt-get update -qq > /dev/null 2>&1; \
+                     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {kernel} kmscube mesa-utils \
                      glmark2-es2-drm > /dev/null 2>&1; echo installed $?"
                 ),
                 Duration::from_secs(2400),
