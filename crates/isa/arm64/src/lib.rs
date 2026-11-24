@@ -22,10 +22,12 @@ pub mod mem;
 pub mod mmu;
 pub mod ops;
 pub mod platform;
+pub mod probe;
 pub mod sem;
 pub mod simd;
 pub mod step;
 pub mod sys;
+pub mod tlb;
 
 #[cfg(test)]
 mod tests;

@@ -158,7 +158,7 @@ pub enum SysOp {
 /// reference's checks that depend on more than the level, such as SCTLR_EL1's bits for EL0, keep an instruction
 /// with the reference; SP_EL0 is read only with SP_EL1 in use, as translated code at EL1 runs.)
 pub fn sys_op(i: u32, el0: bool) -> Option<SysOp> {
-    use super::rt::ctx;
+    use crate::engine::rt::ctx;
     use crate::sys::reg::*;
     // hints: all but WFI (CRm 0, op2 3)
     if i & 0xffff_f01f == 0xd503_201f {

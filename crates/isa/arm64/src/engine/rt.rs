@@ -8,12 +8,12 @@
 
 use std::cell::{Cell, RefCell};
 
-use super::tlb::{Tlb, TlbMem};
 use crate::arch::{ArchState, nzcv};
 use crate::exc::{Exception, Fault, FaultKind};
 use crate::mem::{Memory, Priv};
 use crate::mmu::{Access, translate};
 use crate::platform::Platform;
+use crate::tlb::{Tlb, TlbMem};
 
 pub use tm_engine::layout::{
     ATTN_CHECK, ATTN_STOP, BLOCK_BYTES, CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELLS_OFF,

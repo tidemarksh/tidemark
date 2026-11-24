@@ -1,4 +1,4 @@
-//! A unit as a wasm function.
+//! One x86-64 instruction as wasm, for a unit's function ([`tm_engine::flow`] assembles the rest).
 //!
 //! The guest's general registers and the record of the last flag-setting operation live in wasm locals for the
 //! whole activation of the unit. They are written to the context block only where someone else must see them: at
@@ -10,7 +10,7 @@ use wasm_encoder::{BlockType, Instruction as W, MemArg, ValType};
 
 use crate::arch::rflags;
 use crate::engine::rt::{Op, TLB_BYTES, TLB_OFF, ctx};
-use crate::engine::unit::{Unit, X86};
+use crate::engine::{Unit, X86};
 use crate::flags::FlagKind;
 use crate::ops::{Bin, Cmp, Cond, FOp, Flow, Helper, Ops, RepCond, Un, VImm, VOp};
 use crate::sem;

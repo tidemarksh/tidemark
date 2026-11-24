@@ -18,7 +18,7 @@ use tm_vmm::arm64::Smp;
 use crate::{Args, EngineKind, Network, Screen};
 
 /// The runtime functions arm64's translated code imports, in the order its emitter declares them
-/// (`tm_isa_arm64::engine::emit::RT_IMPORTS`).
+/// (`tm_isa_arm64::engine::lower::RT_IMPORTS`).
 fn imports() -> tm_wasm_host::Imports {
     use tm_isa_arm64::engine::rt::*;
     use tm_wasm_host::wasmtime::Func;

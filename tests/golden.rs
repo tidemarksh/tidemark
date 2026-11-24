@@ -22,7 +22,7 @@ fn slot_for(t: u64) -> Option<(u32, u64)> {
 mod x86_64 {
     use super::*;
     use iced_x86::{Decoder, DecoderOptions, Instruction};
-    use tm_isa_x86_64::engine::{emit, rt, unit};
+    use tm_isa_x86_64::engine::{self as unit, lower as emit, rt};
 
     /// (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED: &[(&str, usize, u64)] = &[
@@ -103,7 +103,7 @@ mod x86_64 {
 
 mod arm64 {
     use super::*;
-    use tm_isa_arm64::engine::{emit, unit};
+    use tm_isa_arm64::engine::{self as unit, lower as emit};
 
     /// (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED: &[(&str, usize, u64)] = &[

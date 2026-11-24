@@ -1,4 +1,4 @@
-//! A unit as a wasm function (arm64), of the same kind as x86's (`tm_isa_x86_64::engine::emit`).
+//! One arm64 instruction as wasm, for a unit's function ([`tm_engine::flow`] assembles the rest).
 //!
 //! X0..X30, the stack pointer in use and the record of the last flag-setting operation live in wasm locals for the
 //! whole activation of the unit; they are written to the context block only where someone else must see them: at
@@ -11,11 +11,11 @@
 
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
-use super::probe::{ALL, FLAGS, Kind, SP, SysOp, SysSrc, probe, sys_op};
 use super::rt::{TLB_BYTES, TLB_OFF, ctx, fk, why};
-use super::unit::{A64, Unit};
+use super::{A64, Unit};
 use crate::mem::Priv;
 use crate::ops::{Barrier, Bin, Cmp, Flow, Ops, Un, W as Width};
+use crate::probe::{ALL, FLAGS, Kind, SP, SysOp, SysSrc, probe, sys_op};
 use tm_engine::emit::{Base, Places};
 use tm_engine::flow::{Effect, Frame, Locals, Lowering, Placement, TB, TV};
 use tm_engine::host::EXITED;
