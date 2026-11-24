@@ -92,8 +92,12 @@ pub mod reg {
 
 /// MIDR_EL1: implementer 0 (reserved for software use), architecture 0xf (described by the ID registers).
 pub const MIDR: u64 = 0x000f_0000;
-/// ID_AA64PFR0_EL1: EL0 and EL1 in the 64-bit state only, floating point and Advanced SIMD, GICv3 system registers.
-pub const ID_AA64PFR0: u64 = 0x0100_0011;
+/// ID_AA64PFR0_EL1: EL0 and EL1 in the 64-bit state only, floating point and Advanced SIMD, GICv3 system registers;
+/// CSV2 = 3 (CSV2_3) and CSV3 = 1: this processor does not execute speculatively, so neither branch targets and
+/// history nor faulting loads leak through speculation (the fields' values permitted for Armv8.0 too). Linux then
+/// does without kernel page table isolation and its Spectre-v2 and branch-history defences, whose trampolines cost
+/// every system call.
+pub const ID_AA64PFR0: u64 = 0x1300_0000_0100_0011;
 /// ID_AA64DFR0_EL1: the Armv8 debug architecture, 2 breakpoints and 2 watchpoints, no PMU.
 pub const ID_AA64DFR0: u64 = 0x0010_1006;
 /// ID_AA64MMFR0_EL1: 40-bit physical addresses, 16-bit ASIDs, 4 KiB granules only.
