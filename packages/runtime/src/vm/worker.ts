@@ -143,9 +143,9 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   table = x.__indirect_function_table;
   stub = x.tm_stub;
   tableBase = table.length;
-  // the runtime functions translated code imports, by name: the arm64 module's rta_* exports (both modules have both
-  // engines linked in, so the names differ), the x86 module's rt_* ones
-  const prefix = typeof x.rta_load === "function" ? "rta_" : "rt_";
+  // the runtime functions translated code imports, by name: the arm64 engine's rta_* exports, the x86 engine's rt_*
+  // ones (chosen by the machine's instruction set: each module has both engines' functions for now)
+  const prefix = start.arch === "arm64" ? "rta_" : "rt_";
   const rt: WebAssembly.ModuleImports = Object.fromEntries(
     Object.entries(x)
       .filter(([name, f]) => name.startsWith(prefix) && typeof f === "function")

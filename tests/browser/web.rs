@@ -1,0 +1,471 @@
+//! The web UI driven through Chromium's DevTools protocol (chromiumoxide): a Chromium of its own with a new profile,
+//! the management pages (the relay, creating a machine) and a machine's tab (power, the terminal, the log).
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use chromiumoxide::browser::{Browser, BrowserConfig};
+use chromiumoxide::cdp::browser_protocol::dom::SetFileInputFilesParams;
+use chromiumoxide::page::{Page, ScreenshotParams};
+use futures::StreamExt;
+use serde_json::Value;
+
+/// Helpers the pages are driven with: find by text, fill a form field as typing does (an input event).
+const HELPERS: &str = r#"
+const tm = {
+  byText(selector, text, root = document) {
+    return [...root.querySelectorAll(selector)].find((e) => e.textContent.trim().includes(text));
+  },
+  field(root, label) {
+    const l = [...root.querySelectorAll("label.field")].find(
+      (l) => l.querySelector(":scope > span")?.textContent.trim() === label);
+    return l?.querySelector("input, select, textarea");
+  },
+  fill(el, value) {
+    const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype
+      : el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  },
+  click(selector, text, root = document) {
+    const e = tm.byText(selector, text, root);
+    if (!e) throw new Error(`nothing like ${selector} "${text}"`);
+    e.click();
+    return true;
+  },
+};
+"#;
+
+pub struct Web {
+    browser: Browser,
+    base: String,
+    pub page: Page,
+}
+
+/// Wait until `f` gives something, polling.
+pub async fn until<T, F: std::future::Future<Output = Option<T>>>(
+    what: &str,
+    timeout: Duration,
+    mut f: impl FnMut() -> F,
+) -> T {
+    let t = Instant::now();
+    loop {
+        if let Some(v) = f().await {
+            return v;
+        }
+        assert!(t.elapsed() < timeout, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// Run `body` (JavaScript, `tm` in scope, may `await`) in the page; what it returns.
+pub async fn js(page: &Page, body: &str) -> Value {
+    let f = format!("async () => {{ {HELPERS}\n{body} }}");
+    page.evaluate_function(f)
+        .await
+        .unwrap_or_else(|e| panic!("in the page: {e}\n{body}"))
+        .into_value()
+        .unwrap_or(Value::Null)
+}
+
+impl Web {
+    /// Chromium (`TM_CHROMIUM`, default /usr/bin/chromium) with a new profile in `profile`, on the web UI at
+    /// `base`; headless unless `TM_BROWSER_HEAD` is set (the GPU's tests want the real GPU of a window).
+    pub async fn launch(base: &str, profile: &Path) -> Web {
+        let exe = std::env::var("TM_CHROMIUM").unwrap_or_else(|_| "/usr/bin/chromium".into());
+        let mut config = BrowserConfig::builder()
+            .chrome_executable(exe)
+            .user_data_dir(profile)
+            .window_size(1280, 900)
+            .viewport(None)
+            .args([
+                "--disable-background-timer-throttling",
+                "--disable-renderer-backgrounding",
+                "--disable-backgrounding-occluded-windows",
+                "--no-first-run",
+            ]);
+        config = if std::env::var_os("TM_BROWSER_HEAD").is_some() {
+            config.with_head()
+        } else {
+            config.new_headless_mode()
+        };
+        let (browser, mut handler) =
+            Browser::launch(config.build().expect("a browser configuration"))
+                .await
+                .expect("Chromium starts");
+        tokio::spawn(async move { while handler.next().await.is_some() {} });
+        let page = browser.new_page(base).await.expect("the web UI");
+        let web = Web {
+            browser,
+            base: base.to_string(),
+            page,
+        };
+        web.wait_for("the machine list", "!!document.querySelector('table.grid')")
+            .await;
+        web
+    }
+
+    async fn wait_for(&self, what: &str, condition: &str) {
+        until(what, Duration::from_secs(60), || async {
+            js(&self.page, &format!("return {condition};"))
+                .await
+                .as_bool()
+                .filter(|b| *b)
+        })
+        .await;
+    }
+
+    /// The relay this browser uses (the Network page's setting).
+    pub async fn set_relay(&self, url: &str) {
+        js(&self.page, "location.hash = '#/network';").await;
+        self.wait_for(
+            "the relay's settings",
+            "!!document.querySelector('.relay-settings')",
+        )
+        .await;
+        js(
+            &self.page,
+            &format!(
+                r#"const r = document.querySelector(".relay-settings");
+                   tm.fill(tm.field(r, "Relay URL"), {url:?});
+                   await new Promise((f) => setTimeout(f, 200));
+                   tm.click(".toolbar button", "Save", r);"#
+            ),
+        )
+        .await;
+    }
+
+    /// Create a machine, not started, with the start card `card` ("From a cloud image", "Install from an ISO") and
+    /// an image on this computer; for a cloud image, the user `alice` with `password`. Its id.
+    pub async fn create(
+        &self,
+        card: &str,
+        image: &Path,
+        name: &str,
+        arch: &str,
+        display: &str,
+        password: Option<&str>,
+    ) -> String {
+        js(&self.page, "location.hash = '#/';").await;
+        self.wait_for("the machine list", "!!document.querySelector('table.grid')")
+            .await;
+        js(
+            &self.page,
+            &format!(
+                "const CARD = {card:?};\n{}",
+                r#"tm.click("button", "Create VM");
+               await new Promise((f) => setTimeout(f, 300));
+               tm.click("button.start-card", CARD);
+               await new Promise((f) => setTimeout(f, 300));
+               const d = document.querySelector("dialog.form-dialog");
+               const tab = tm.byText(".segmented button", "This device", d);
+               if (tab) tab.click();"#
+            ),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let input = self
+            .page
+            .find_element("dialog.form-dialog input[type=file]")
+            .await
+            .expect("the dialog's file input");
+        self.page
+            .execute(
+                SetFileInputFilesParams::builder()
+                    .file(image.to_string_lossy().to_string())
+                    .backend_node_id(input.backend_node_id)
+                    .build()
+                    .unwrap(),
+            )
+            .await
+            .expect("the image chosen");
+        let password_js = password.map_or("null".to_string(), |p| format!("{p:?}"));
+        js(
+            &self.page,
+            &format!(
+                r#"const d = document.querySelector("dialog.form-dialog");
+                   await new Promise((f) => setTimeout(f, 500));
+                   const password = {password_js};
+                   if (password !== null) {{
+                     tm.fill(tm.field(d, "User name"), "alice");
+                     tm.fill(tm.field(d, "Password"), password);
+                   }}
+                   tm.fill(tm.field(d, "Name"), {name:?});
+                   tm.click("button", "Advanced", d);
+                   await new Promise((f) => setTimeout(f, 300));
+                   tm.fill(tm.field(d, "Architecture"), {arch:?});
+                   await new Promise((f) => setTimeout(f, 300));
+                   tm.fill(tm.field(d, "vCPUs"), "2");
+                   tm.fill(tm.field(d, "Memory (MiB)"), "2000");
+                   const display = tm.field(d, "Display");
+                   const option = [...display.options].find((o) => o.textContent.trim() === {display:?});
+                   tm.fill(display, option.value);
+                   const start = tm.byText("label", "Start the machine when it is created", d)?.querySelector("input");
+                   if (start?.checked) start.click();
+                   await new Promise((f) => setTimeout(f, 300));
+                   const create = tm.byText("footer button", "Create", d);
+                   if (create.disabled) throw new Error("Create is disabled: " + d.innerText.slice(0, 2000));
+                   create.click();"#
+            ),
+        )
+        .await;
+        // (the image is imported into the machine's disk: a few hundred MB)
+        until("the machine to be created", Duration::from_secs(900), || async {
+            let v = js(
+                &self.page,
+                &format!(
+                    r#"if (document.querySelector(".task-failed")) return "failed: " + document.body.innerText.slice(0, 1500);
+                       const vms = await (await navigator.storage.getDirectory()).getDirectoryHandle("vms", {{ create: true }});
+                       for await (const [id, h] of vms.entries()) {{
+                         try {{
+                           const c = JSON.parse(await (await (await h.getFileHandle("config.json")).getFile()).text());
+                           if (c.name === {name:?} && !document.querySelector(".task-running")) return id;
+                         }} catch {{}}
+                       }}
+                       return null;"#
+                ),
+            )
+            .await;
+            v.as_str().map(|s| {
+                assert!(!s.starts_with("failed"), "creating {name}: {s}");
+                s.to_string()
+            })
+        })
+        .await
+    }
+
+    /// The machine's tab (in a page of its own); what it shows when something fails is kept in `dir`.
+    pub async fn open_machine(&self, id: &str, dir: &Path) -> Machine {
+        let page = self
+            .browser
+            .new_page(format!("{}#/machine/{id}", self.base))
+            .await
+            .expect("the machine's tab");
+        let m = Machine {
+            page,
+            dir: dir.to_path_buf(),
+        };
+        until("the machine's tab", Duration::from_secs(60), || async {
+            js(&m.page, "return !!document.querySelector('.machine-bar');")
+                .await
+                .as_bool()
+                .filter(|b| *b)
+        })
+        .await;
+        m
+    }
+}
+
+/// A machine's tab.
+pub struct Machine {
+    pub page: Page,
+    /// where what is seen when something fails is kept
+    pub dir: std::path::PathBuf,
+}
+
+impl Machine {
+    /// Keep what the tab shows (the terminal's text, the machine's log, a screenshot) in `dir`, as `<name>.*`.
+    pub async fn keep(&self, name: &str) {
+        let _ = std::fs::write(
+            self.dir.join(format!("{name}-terminal.txt")),
+            self.terminal().await.join("\n"),
+        );
+        let _ = std::fs::write(self.dir.join(format!("{name}-log.txt")), self.log().await);
+        self.screenshot(&self.dir.join(format!("{name}.png"))).await;
+    }
+
+    /// Wait until a line of the terminal satisfies `want`; that line. Fails (keeping what the tab shows) after
+    /// `timeout`.
+    pub async fn wait_line(
+        &self,
+        what: &str,
+        timeout: Duration,
+        want: impl Fn(&str) -> bool,
+    ) -> String {
+        let t = Instant::now();
+        loop {
+            if let Some(l) = self.terminal().await.into_iter().find(|l| want(l)) {
+                return l;
+            }
+            if t.elapsed() > timeout {
+                self.keep("failed").await;
+                panic!(
+                    "timed out waiting for {what} (kept in {})",
+                    self.dir.display()
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    pub async fn status(&self) -> String {
+        js(
+            &self.page,
+            "return document.querySelector('.machine-bar .status')?.innerText ?? '';",
+        )
+        .await
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+    }
+
+    pub async fn wait_status(&self, want: &str, timeout: Duration) {
+        until(&format!("the machine to be {want}"), timeout, || async {
+            self.status().await.contains(want).then_some(())
+        })
+        .await;
+    }
+
+    /// Start it (or resume it, if it is suspended).
+    pub async fn start(&self) {
+        js(
+            &self.page,
+            r##"tm.click("button", "Power");
+               await new Promise((f) => setTimeout(f, 200));
+               tm.click("#power-menu button", "Start");"##,
+        )
+        .await;
+        self.wait_status("Running", Duration::from_secs(120)).await;
+    }
+
+    pub async fn power_off(&self) {
+        js(
+            &self.page,
+            r##"tm.click("button", "Power");
+               await new Promise((f) => setTimeout(f, 200));
+               tm.click("#power-menu button", "Power off");"##,
+        )
+        .await;
+        self.wait_status("Stopped", Duration::from_secs(120)).await;
+    }
+
+    pub async fn click(&self, button: &str) {
+        js(
+            &self.page,
+            &format!("tm.click('.machine-bar button', {button:?});"),
+        )
+        .await;
+    }
+
+    /// The terminal's lines as shown (trailing spaces and empty lines taken out).
+    pub async fn terminal(&self) -> Vec<String> {
+        let t = js(
+            &self.page,
+            "return document.querySelector('.terminal')?.innerText ?? '';",
+        )
+        .await;
+        t.as_str()
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.trim_end().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    }
+
+    /// Wait until the terminal's last line ends with `end`.
+    pub async fn wait_prompt(&self, end: &str, timeout: Duration) {
+        let t = Instant::now();
+        while !self
+            .terminal()
+            .await
+            .last()
+            .is_some_and(|l| l.ends_with(end))
+        {
+            if t.elapsed() > timeout {
+                self.keep("failed").await;
+                panic!(
+                    "timed out waiting for a line ending with {end:?} (kept in {})",
+                    self.dir.display()
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    /// Type `text` and Enter into the terminal.
+    pub async fn line(&self, text: &str) {
+        let t = self
+            .page
+            .find_element(".terminal")
+            .await
+            .expect("the terminal");
+        t.click().await.unwrap();
+        if !text.is_empty() {
+            t.type_str(text).await.unwrap();
+        }
+        t.press_key("Enter").await.unwrap();
+    }
+
+    /// Log in on the serial console.
+    pub async fn login(&self, user: &str, password: &str) {
+        for _ in 0..5 {
+            self.line("").await;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            if !self
+                .terminal()
+                .await
+                .last()
+                .is_some_and(|l| l.ends_with("login:"))
+            {
+                continue;
+            }
+            self.line(user).await;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            self.line(password).await;
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(60) {
+                if self
+                    .terminal()
+                    .await
+                    .last()
+                    .is_some_and(|l| l.ends_with("$"))
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+        panic!("could not log in: {:?}", self.terminal().await);
+    }
+
+    /// Run a shell command (its output must fit the terminal); its output's lines.
+    pub async fn run(&self, n: u32, command: &str, timeout: Duration) -> Vec<String> {
+        let end = format!("TM-END-{n}");
+        self.line(&format!("clear; {command}; echo {end}")).await;
+        let lines = until(&format!("the end of {command:?}"), timeout, || async {
+            let lines = self.terminal().await;
+            lines.iter().any(|l| *l == end).then_some(lines)
+        })
+        .await;
+        let last = lines.iter().rposition(|l| *l == end).unwrap();
+        let first = lines[..last]
+            .iter()
+            .rposition(|l| l.ends_with(&format!("echo {end}")))
+            .map_or(0, |k| k + 1);
+        lines[first..last].to_vec()
+    }
+
+    /// The machine's log, as the tab shows it.
+    pub async fn log(&self) -> String {
+        js(
+            &self.page,
+            r#"if (!document.querySelector(".log")) tm.click("button", "Show log");
+               await new Promise((f) => setTimeout(f, 300));
+               return document.querySelector(".log")?.innerText ?? "";"#,
+        )
+        .await
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+    }
+
+    pub async fn screenshot(&self, path: &Path) {
+        let png = self
+            .page
+            .screenshot(ScreenshotParams::builder().build())
+            .await
+            .expect("a screenshot");
+        std::fs::write(path, png).unwrap();
+    }
+}

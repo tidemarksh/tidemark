@@ -1,0 +1,224 @@
+//! The machines in the browser, the same way for every instruction set: the web UI (the dev server,
+//! `TM_BROWSER_URL`, default http://localhost:5173/) in a Chromium the test starts with a new profile, the relay at
+//! `TM_BROWSER_RELAY` (default ws://127.0.0.1:8765/) for the guest's internet.
+//!
+//! - `a_cloud_machine_works`: a machine from Debian 13's genericcloud image (two processors, 2000 MiB, the default
+//!   network card, the serial terminal) boots to its login prompt; the guest answers as natively (tests/native.rs);
+//!   DNS and apt through the relay; both processors work at once (a parallel build that is faster than a serial one,
+//!   a counter two processes share under a lock); Suspend and resume (the guest goes on).
+//! - `an_iso_boots`: a machine from Debian 13's netinst ISO boots its installer from the CD/DVD drive.
+//!
+//! They need the images (`TM_IMAGES`: debian-13-genericcloud-amd64.qcow2, -arm64.qcow2,
+//! debian-13.8.0-amd64-netinst.iso, -arm64-netinst.iso) and take long, so they run only when asked:
+//!
+//! ```sh
+//! TM_IMAGES=<directory> cargo test -p tm-tests --test browser -- --ignored --nocapture --test-threads 1
+//! ```
+//!
+//! `TM_BROWSER_ARCHES` (default `x86_64,arm64`) chooses the instruction sets. Profiles and screenshots are kept in
+//! `target/browser/`.
+
+mod web;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use web::Web;
+
+const PASSWORD: &str = "tidemark-test-1";
+const SHA: &str = "eebe38051480245b7da6d408af6748766362eedb5c0478ca15d8c477cc3f0b56";
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn env_or(name: &str, default: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| default.into())
+}
+
+fn arches() -> Vec<String> {
+    env_or("TM_BROWSER_ARCHES", "x86_64,arm64")
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .collect()
+}
+
+/// The instruction set's name for itself (uname -m), and its images' names.
+fn machine(arch: &str) -> (&'static str, &'static str, &'static str) {
+    match arch {
+        "x86_64" => (
+            "x86_64",
+            "debian-13-genericcloud-amd64.qcow2",
+            "debian-13.8.0-amd64-netinst.iso",
+        ),
+        "arm64" => (
+            "aarch64",
+            "debian-13-genericcloud-arm64.qcow2",
+            "debian-13.8.0-arm64-netinst.iso",
+        ),
+        _ => panic!("no machine for {arch}"),
+    }
+}
+
+fn images() -> PathBuf {
+    PathBuf::from(std::env::var("TM_IMAGES").expect("TM_IMAGES: the images' directory"))
+}
+
+/// A Chromium with a new profile for this test, on the web UI, with the relay set.
+async fn browser(test: &str, arch: &str) -> (Web, PathBuf) {
+    let dir = root().join(format!(
+        "target/browser/{test}-{arch}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let web = Web::launch(
+        &env_or("TM_BROWSER_URL", "http://localhost:5173/"),
+        &dir.join("profile"),
+    )
+    .await;
+    web.set_relay(&env_or("TM_BROWSER_RELAY", "ws://127.0.0.1:8765/"))
+        .await;
+    (web, dir)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the images (TM_IMAGES), the dev server and the relay, and takes long"]
+async fn a_cloud_machine_works() {
+    for arch in arches() {
+        let (uname, image, _) = machine(&arch);
+        let (web, dir) = browser("cloud", &arch).await;
+        let name = format!("cloud-{arch}");
+        let id = web
+            .create(
+                "From a cloud image",
+                &images().join(image),
+                &name,
+                &arch,
+                "Serial terminal only",
+                Some(PASSWORD),
+            )
+            .await;
+        let m = web.open_machine(&id, &dir).await;
+        let t = Instant::now();
+        m.start().await;
+        m.wait_prompt("login:", Duration::from_secs(1800)).await;
+        let to_login = t.elapsed();
+        m.login("alice", PASSWORD).await;
+
+        // the same answers as natively
+        let answers = m
+            .run(
+                1,
+                "uname -m; cloud-init status; nproc; \
+                 python3 -c 'import hashlib; print(hashlib.sha256(b\"tidemark\").hexdigest())'",
+                Duration::from_secs(300),
+            )
+            .await;
+        assert_eq!(
+            answers,
+            [uname, "status: done", "2", SHA],
+            "{arch}: the guest's answers"
+        );
+
+        // the internet through the relay
+        let net = m
+            .run(
+                2,
+                "getent hosts deb.debian.org > /dev/null && echo DNS-OK; \
+                 sudo apt-get update -qq > /dev/null 2>&1 && echo APT-OK; \
+                 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sl > /dev/null 2>&1; \
+                 dpkg-query -W -f '${Status}\\n' sl",
+                Duration::from_secs(1200),
+            )
+            .await;
+        assert_eq!(
+            net,
+            ["DNS-OK", "APT-OK", "install ok installed"],
+            "{arch}: the network"
+        );
+
+        // both processors at once: a shared counter under a lock, a parallel build faster than a serial one
+        let counter = m
+            .run(
+                3,
+                "printf 'import multiprocessing as m\\ndef w(v):\\n    for _ in range(20000):\\n        with \
+                 v.get_lock():\\n            v.value += 1\\nif __name__ == \"__main__\":\\n    v = m.Value(\"i\", 0)\\n    \
+                 ps = [m.Process(target=w, args=(v,)) for _ in range(2)]\\n    [p.start() for p in ps]\\n    \
+                 [p.join() for p in ps]\\n    print(\"counter\", v.value)\\n' > /tmp/count.py; python3 /tmp/count.py",
+                Duration::from_secs(600),
+            )
+            .await;
+        assert_eq!(counter, ["counter 40000"], "{arch}: the shared counter");
+        let build = m
+            .run(
+                4,
+                "cp -r /usr/lib/python3.13 /tmp/py; for j in 1 2; do \
+                 find /tmp/py -name __pycache__ -prune -exec rm -rf {} +; s=$(date +%s%N); \
+                 python3 -m compileall -q -j $j /tmp/py > /dev/null 2>&1; echo J$j $? $(( ($(date +%s%N) - s) / 1000000 )); \
+                 done",
+                Duration::from_secs(1800),
+            )
+            .await;
+        let ms = |k: usize| -> u64 {
+            let f: Vec<&str> = build[k].split(' ').collect();
+            assert_eq!(f[1], "0", "{arch}: the build {k} failed: {build:?}");
+            f[2].parse().unwrap()
+        };
+        let (serial, parallel) = (ms(0), ms(1));
+        assert!(
+            parallel < serial * 9 / 10,
+            "{arch}: two processors build no faster than one ({serial} ms, {parallel} ms)"
+        );
+
+        // Suspend and resume
+        m.click("Suspend").await;
+        m.wait_status("Suspended", Duration::from_secs(300)).await;
+        m.start().await;
+        m.line("").await;
+        let resumed = m.run(5, "echo RESUMED", Duration::from_secs(120)).await;
+        assert_eq!(resumed, ["RESUMED"], "{arch}: after resuming");
+
+        m.screenshot(&dir.join("end.png")).await;
+        std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
+        m.line("sudo poweroff").await;
+        m.wait_status("Stopped", Duration::from_secs(300)).await;
+        eprintln!(
+            "{arch}: login prompt after {:.0} s; build {serial} ms on one processor, {parallel} ms on two",
+            to_login.as_secs_f64()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the images (TM_IMAGES) and the dev server, and takes long"]
+async fn an_iso_boots() {
+    for arch in arches() {
+        let (_, _, iso) = machine(&arch);
+        let (web, dir) = browser("iso", &arch).await;
+        let name = format!("iso-{arch}");
+        let id = web
+            .create(
+                "Install from an ISO",
+                &images().join(iso),
+                &name,
+                &arch,
+                "Serial terminal only",
+                None,
+            )
+            .await;
+        let m = web.open_machine(&id, &dir).await;
+        m.start().await;
+        // (the firmware says what it boots on the serial port: the CD/DVD drive)
+        let line = m
+            .wait_line(
+                "the firmware to boot the CD/DVD",
+                Duration::from_secs(600),
+                |l| l.contains("BdsDxe: starting") && l.contains("DVD"),
+            )
+            .await;
+        m.screenshot(&dir.join("boot.png")).await;
+        std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
+        m.power_off().await;
+        eprintln!("{arch}: {line}");
+    }
+}

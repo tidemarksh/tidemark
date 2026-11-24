@@ -1,6 +1,6 @@
 // What the threads of one running machine share, and the messages between them and the page.
 
-import type { ScreenDevice } from "../config.ts";
+import type { Arch, ScreenDevice } from "../config.ts";
 import type { RelayLink } from "../machine.ts";
 
 /** Indices into the control words (an Int32Array on a SharedArrayBuffer). */
@@ -70,6 +70,8 @@ export interface NetworkStart {
 
 /** What every thread of the machine needs. */
 export interface Common {
+  /** the machine's instruction set (which module it runs, which runtime functions translated code imports) */
+  arch: Arch;
   /** the store of built modules: outside the VM's memory, shared by all threads */
   store: SharedArrayBuffer[];
   /** the disks, in the order the guest sees them */

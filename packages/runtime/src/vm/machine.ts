@@ -199,6 +199,7 @@ export class VmMachine implements Machine {
       if (restore) this.log("Resuming from the saved state.");
       this.run({
         role: "first",
+        arch: this.config.arch,
         id: this.config.id,
         cpus: this.config.cpu.count,
         wasm,
@@ -316,6 +317,7 @@ export class VmMachine implements Machine {
     this.diskOpen = false;
     this.endWaiting = undefined;
     const common = {
+      arch: first.arch,
       store: first.store,
       disks: first.disks,
       cds: first.cds,

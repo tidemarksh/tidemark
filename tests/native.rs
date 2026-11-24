@@ -7,7 +7,7 @@
 //! It needs the images and takes long (the interpreter is slow), so it runs only when asked:
 //!
 //! ```sh
-//! TM_NATIVE_IMAGES=<directory with debian-13-genericcloud-amd64.qcow2 and -arm64.qcow2> \
+//! TM_IMAGES=<directory with debian-13-genericcloud-amd64.qcow2 and -arm64.qcow2> \
 //!   cargo test -p tm-tests --test native -- --ignored --nocapture
 //! ```
 //!
@@ -48,6 +48,39 @@ fn machine(arch: &str) -> (&'static str, &'static str, PathBuf, PathBuf) {
         ),
         _ => panic!("no machine for {arch}"),
     }
+}
+
+/// The machine's disk: the cloud image grown to this, as the web UI's default.
+const DISK_BYTES: u64 = 8 << 30;
+
+/// Import a cloud image into a new disk of `size` bytes, as the web UI does (`crates/wasm/src/image.rs`): the
+/// image's clusters read by `qcow2::Source` (whatever compression it uses), written into a qcow2 of our own, which
+/// is then grown.
+fn import(from: &Path, to: &Path, size: u64) {
+    use tm_devices::qcow2::{Qcow2, Source};
+    let mut src =
+        Source::open(std::fs::File::open(from).expect("the image")).expect("a qcow2 image");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(to)
+        .expect("the disk");
+    let bytes = src.size().div_ceil(512) * 512;
+    let mut disk = Qcow2::create(file, bytes).expect("a new disk");
+    let cs = src.cluster_size();
+    let mut buf = vec![0u8; cs as usize];
+    for c in 0..src.size().div_ceil(cs) {
+        if src.read_cluster(c, &mut buf).expect("reading the image") {
+            let n = cs.min(src.size() - c * cs) as usize;
+            if buf[..n].iter().any(|&b| b != 0) {
+                disk.write(c * cs, &buf[..n]).expect("writing the disk");
+            }
+        }
+    }
+    disk.grow(size.max(bytes)).expect("growing the disk");
+    disk.flush().expect("the disk");
 }
 
 /// The serial console of a running tm-run: what it wrote (escape sequences taken out), and its input.
@@ -111,7 +144,7 @@ fn run(arch: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<Strin
     std::fs::create_dir_all(&dir).unwrap();
     let disk = dir.join("disk.qcow2");
     let store = dir.join("vars.fd");
-    std::fs::copy(images.join(image), &disk).expect("the image");
+    import(&images.join(image), &disk, DISK_BYTES);
     std::fs::copy(&vars, &store).expect("the variable store");
     let tool = root().join("target/release/tm-run");
     assert!(
@@ -222,11 +255,10 @@ fn run(arch: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<Strin
 }
 
 #[test]
-#[ignore = "needs the cloud images (TM_NATIVE_IMAGES) and takes long"]
+#[ignore = "needs the cloud images (TM_IMAGES) and takes long"]
 fn every_engine_answers_alike() {
-    let images = PathBuf::from(
-        std::env::var("TM_NATIVE_IMAGES").expect("TM_NATIVE_IMAGES: the images' directory"),
-    );
+    let images =
+        PathBuf::from(std::env::var("TM_IMAGES").expect("TM_IMAGES: the images' directory"));
     let list = |name: &str, default: &str| -> Vec<String> {
         std::env::var(name)
             .unwrap_or_else(|_| default.into())

@@ -20,7 +20,16 @@ path = "golden.rs"
 name = "native"
 path = "native.rs"
 
+[[test]]
+name = "browser"
+path = "browser/main.rs"
+
 [dev-dependencies]
+tm-devices = { path = "../crates/devices" }
 tm-isa-arm64 = { path = "../crates/isa/arm64" }
 tm-isa-x86_64 = { path = "../crates/isa/x86_64" }
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "fast_fmt"] }
+chromiumoxide = "0.9.1"
+futures = "0.3.34"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+serde_json = "1.0.154"
