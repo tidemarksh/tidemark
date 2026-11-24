@@ -704,7 +704,7 @@ impl FnVcpu {
         }
         let mut slot_for = |t: u64| callee_slots.get(&t).copied();
         let tbase = self.host.table_base();
-        let made = std::time::Instant::now();
+        let made = now_ns();
         emit::settle_entries(&mut unit);
         let table = unit
             .has_indirect_jump
@@ -718,10 +718,20 @@ impl FnVcpu {
             shared_memory,
             &mut slot_for,
         );
+        // (natively, TM_DUMP_WASM=<directory>: each module built is written there, for inspection)
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> =
+                std::sync::OnceLock::new();
+            if let Some(dir) = DIR.get_or_init(|| std::env::var_os("TM_DUMP_WASM").map(Into::into))
+            {
+                let _ = std::fs::write(dir.join(format!("{slot}-{orig:x}.wasm")), &wasm);
+            }
+        }
         self.stats.translations += 1;
         self.stats.insns += unit.insns as u64;
         self.stats.wasm += wasm.len() as u64;
-        self.stats.translate_ns += made.elapsed().as_nanos() as u64;
+        self.stats.translate_ns += now_ns() - made;
         let recipe = {
             let mut recipes = self.world.recipes.lock().unwrap();
             let version = self.world.versions[slot as usize].fetch_add(1, Ordering::SeqCst) + 1;
@@ -778,11 +788,11 @@ impl FnVcpu {
             }
             unsafe { *self.cell(cell + 16) = at as u32 };
         }
-        let compiling = std::time::Instant::now();
+        let compiling = now_ns();
         if let Err(e) = self.host.install(slot, r.wasm.0, r.wasm.1) {
             panic!("the module of the unit at {orig:#x} was rejected: {e}");
         }
-        self.stats.install_ns += compiling.elapsed().as_nanos() as u64;
+        self.stats.install_ns += now_ns() - compiling;
         for &(_, pa, first, last) in &r.pages {
             self.rt
                 .code_pages
@@ -1090,6 +1100,22 @@ impl FnVcpu {
             *left.entry(i & !0x3ff).or_default() += 1;
         }
         true
+    }
+}
+
+/// A clock for the counts' times: none in the browser build (`std::time` is not there), which counts no time.
+fn now_ns() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_nanos() as u64
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        0
     }
 }
 
