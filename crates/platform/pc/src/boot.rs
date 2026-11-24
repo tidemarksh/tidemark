@@ -33,7 +33,7 @@ pub struct BootInfo {
 /// (`cpus`: the number of processors the ACPI tables describe; the others than the first wait for the operating
 /// system in the firmware, see [`ap_start`])
 /// Where the ACPI tables of a kernel started directly go: the RSDP, then the tables, in the BIOS area (reserved in
-/// the e820 map). The SMBIOS tables follow, at `smbios::DIRECT_BASE`.
+/// the e820 map). The SMBIOS tables follow, at `tm_machine::smbios::DIRECT_BASE`.
 pub const ACPI_BASE: u64 = 0xe_0000;
 pub const ACPI_SIZE: u64 = 0x2_0000;
 
@@ -41,7 +41,7 @@ pub fn load_linux(
     mem: &PhysMem,
     layout: &Layout,
     acpi: &crate::acpi::Machine,
-    smbios: &crate::smbios::System,
+    smbios: &tm_machine::smbios::System,
     kernel: &[u8],
     initrd: &[u8],
     cmdline: &str,
@@ -131,20 +131,20 @@ pub fn load_linux(
     // the kernel (INIT and startup IPIs)
     let tables_at = ACPI_BASE + 0x40;
     let (tables, rsdp) = crate::acpi::build(acpi).place(tables_at, ACPI_BASE);
-    if tables_at + tables.len() as u64 > crate::smbios::DIRECT_BASE {
+    if tables_at + tables.len() as u64 > tm_machine::smbios::DIRECT_BASE {
         return Err("the ACPI tables do not fit".into());
     }
     wr(ACPI_BASE, &rsdp)?;
     wr(tables_at, &tables)?;
     // SMBIOS: the entry point, the structures after it (Linux looks for the entry point from 0xF0000)
-    let structures = crate::smbios::tables(smbios);
-    let structures_at = crate::smbios::DIRECT_BASE + 0x20;
+    let structures = tm_machine::smbios::tables(smbios);
+    let structures_at = tm_machine::smbios::DIRECT_BASE + 0x20;
     if structures_at + structures.len() as u64 > ACPI_BASE + ACPI_SIZE {
         return Err("the SMBIOS tables do not fit".into());
     }
     wr(
-        crate::smbios::DIRECT_BASE,
-        &crate::smbios::anchor(structures.len(), structures_at),
+        tm_machine::smbios::DIRECT_BASE,
+        &tm_machine::smbios::anchor(structures.len(), structures_at),
     )?;
     wr(structures_at, &structures)?;
 

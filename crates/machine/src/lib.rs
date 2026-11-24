@@ -4,6 +4,8 @@
 //! machine's files ([`Files`]).
 
 pub mod config;
+pub mod fdt;
+pub mod smbios;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, MutexGuard};

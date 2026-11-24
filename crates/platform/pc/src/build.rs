@@ -5,7 +5,9 @@ use tm_isa_x86_64::ArchState;
 use tm_machine::{Boot, Build, Config, Host, Screen};
 use tm_memory::PhysMem;
 
-use crate::{DiskSpec, Firmware, GuestData, Layout, NicSpec, Pc, ScreenDevice, boot, smbios};
+use tm_machine::smbios;
+
+use crate::{DiskSpec, Firmware, GuestData, Layout, NicSpec, Pc, ScreenDevice, boot};
 
 /// The standard VGA's frame buffer (in the store after the firmware; a virtio GPU's resources are elsewhere).
 const VRAM: u64 = 16 << 20;

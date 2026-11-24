@@ -4,7 +4,6 @@
 
 mod build;
 pub mod cpu;
-pub mod fdt;
 pub mod gic;
 mod machine;
 pub mod pci;
@@ -749,7 +748,7 @@ impl Virt {
 
     /// The device tree of this machine.
     pub fn device_tree(&self, bootargs: &str, initrd: Option<(u64, u64)>) -> Vec<u8> {
-        let mut f = fdt::Fdt::new();
+        let mut f = tm_machine::fdt::Fdt::new();
         f.begin("");
         f.strings("compatible", &["linux,dummy-virt"]);
         f.u32s("#address-cells", &[2]);

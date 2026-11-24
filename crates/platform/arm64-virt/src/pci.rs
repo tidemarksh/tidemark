@@ -269,7 +269,7 @@ impl Pcie {
     }
 
     /// The host's device-tree node (`gic`: the interrupt controller's phandle).
-    pub fn device_tree(&self, f: &mut crate::fdt::Fdt, gic: u32) {
+    pub fn device_tree(&self, f: &mut tm_machine::fdt::Fdt, gic: u32) {
         f.begin(&format!("pcie@{:x}", map::PCIE_MMIO));
         f.strings("compatible", &["pci-host-ecam-generic"]);
         f.string("device_type", "pci");

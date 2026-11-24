@@ -23,7 +23,6 @@ use crate::layout::{Layout, PCIEXBAR_BASE, PM_BASE};
 use crate::pic::Pics;
 use crate::pit::Pit;
 use crate::q35::{Lpc, Mch, PM_SIZE, Pm, PmRequest};
-use crate::smbios;
 use tm_devices::ahci::Ahci;
 use tm_devices::mc146818::Rtc;
 use tm_devices::ns16550::Uart;
@@ -32,6 +31,7 @@ use tm_devices::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioNet, VirtioT
 use tm_devices::{Msi, Signal};
 use tm_isa_x86_64::Platform;
 use tm_isa_x86_64::sys::msr;
+use tm_machine::smbios;
 use tm_memory::{PhysMem, Region};
 
 pub const COM1: u16 = 0x3f8;
