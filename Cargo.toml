@@ -20,6 +20,7 @@ members = [
   "crates/wasm",
   "tools/run",
   "tools/run-arm64",
+  "tools/wasm-host",
   "xtask",
 ]
 resolver = "3"

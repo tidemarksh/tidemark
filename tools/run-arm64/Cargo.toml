@@ -14,3 +14,5 @@ tm-platform-arm64-virt = { path = "../../crates/platform/arm64-virt" }
 tm-devices = { path = "../../crates/devices" }
 tm-vmm = { path = "../../crates/vmm" }
 tm-netstack = { path = "../../crates/netstack" }
+tm-engine = { path = "../../crates/engine" }
+tm-wasm-host = { path = "../wasm-host" }

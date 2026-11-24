@@ -111,6 +111,7 @@ impl Vcpu for InterpVcpu {
                 mem: &self.mem,
                 platform: &mut *machine,
                 tlb: &mut self.tlb,
+                written: None,
             };
             let mut check = true;
             for n in 0..SLICE {

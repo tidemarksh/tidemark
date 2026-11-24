@@ -1,0 +1,12 @@
+[package]
+name = "tm-wasm-host"
+description = "Translated code run natively, under wasmtime: a host for the engines' tests and the native tools (never part of the product, where the browser compiles and runs translated code)."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tm-engine = { path = "../../crates/engine" }
+wasm-encoder = "0.262"
+wasmtime = { version = "49", default-features = false, features = ["cranelift", "runtime", "std", "threads"] }

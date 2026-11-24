@@ -67,6 +67,16 @@ impl Tlb {
         self.generation += 1;
     }
 
+    /// The physical address `va` is fetched from, as remembered or walked.
+    pub fn fetch_pa(&mut self, st: &ArchState, mem: &PhysMem, va: u64) -> Result<u64, Fault> {
+        let a = Access {
+            write: false,
+            fetch: true,
+            el0: st.pstate.el == 0,
+        };
+        Ok(self.lookup(st, mem, va, a)?.pa)
+    }
+
     fn slot(kind: usize, va: u64) -> usize {
         kind * ENTRIES + ((va >> 12) as usize & (ENTRIES - 1))
     }
@@ -111,6 +121,18 @@ pub struct TlbMem<'a> {
     pub mem: &'a PhysMem,
     pub platform: &'a mut dyn Platform,
     pub tlb: &'a mut Tlb,
+    /// told of every write made straight into the RAM (its physical address and length), which the memory's
+    /// observer does not see: the translating engine notes writes to code
+    pub written: Option<&'a dyn Fn(u64, u64)>,
+}
+
+/// A page's translation as the runtime of translated code wants it: the physical address of `va`, whether it is
+/// device memory, and where `va` is in the RAM's backing store (`None`: not RAM).
+#[derive(Clone, Copy, Debug)]
+pub struct PageHit {
+    pub pa: u64,
+    pub device: bool,
+    pub ram: Option<u64>,
 }
 
 fn access(st: &ArchState, write: bool, fetch: bool, p: Priv) -> Access {
@@ -122,6 +144,25 @@ fn access(st: &ArchState, write: bool, fetch: bool, p: Priv) -> Access {
 }
 
 impl TlbMem<'_> {
+    /// The translation of `va` (untagged) for a read (`write`: a write) at the processor's level, or as EL0's
+    /// (`p`), as remembered or walked.
+    pub fn page(
+        &mut self,
+        st: &ArchState,
+        va: u64,
+        write: bool,
+        p: Priv,
+    ) -> Result<PageHit, Fault> {
+        let h = self
+            .tlb
+            .lookup(st, self.mem, va, access(st, write, false, p))?;
+        Ok(PageHit {
+            pa: h.pa,
+            device: h.device,
+            ram: (h.ram != NOT_RAM).then_some(h.ram),
+        })
+    }
+
     /// The physical pieces of `va..va + len` (two when it crosses a page).
     fn pieces(
         &mut self,
@@ -190,6 +231,9 @@ impl TlbMem<'_> {
                     data.len(),
                 )
             };
+            if let Some(w) = self.written {
+                w(h.pa, data.len() as u64);
+            }
             return;
         }
         let pa = h.pa;

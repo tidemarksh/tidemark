@@ -12,7 +12,9 @@
 //! `TM_FIRMWARE` and `TM_VARS` the UEFI firmware and its variable store (the store is not written back),
 //! `TM_NIC` adds a network card on a network of its own (DHCP and DNS from tm-netstack's services, no internet),
 //! `TM_SECONDS` stops the run after that many seconds, `TM_POWER_AT` presses the power button after that many,
-//! `TM_DUMP_DTB` writes the device tree to a file.
+//! `TM_DUMP_DTB` writes the device tree to a file. `TM_ENGINE=fn` runs guest code translated to wasm (under
+//! wasmtime; `TM_HOT` sets how often an entry is reached before its function is translated), instead of the
+//! interpreter.
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,7 +24,8 @@ use std::time::{Duration, Instant, SystemTime};
 use tm_devices::virtio::{VirtioBlk, VirtioNet};
 use tm_devices::{Disk, Signal};
 use tm_engine_api::{Engine, VcpuId};
-use tm_isa_arm64::engine::InterpEngine;
+use tm_isa_arm64::Arm64;
+use tm_isa_arm64::engine::{FnEngine, HOT, InterpEngine};
 use tm_platform_arm64_virt::Virt;
 use tm_platform_arm64_virt::pci::Function;
 use tm_vmm::arm64::Smp;
@@ -89,7 +92,66 @@ fn env<T: std::str::FromStr>(name: &str) -> Option<T> {
     std::env::var(name).ok().and_then(|s| s.parse().ok())
 }
 
+/// The runtime functions arm64's translated code imports, in the order its emitter declares them
+/// (`tm_isa_arm64::engine::emit::RT_IMPORTS`).
+fn arm64_imports() -> tm_wasm_host::Imports {
+    use tm_isa_arm64::engine::rt::*;
+    use tm_wasm_host::wasmtime::Func;
+    Arc::new(|store| {
+        vec![
+            Func::wrap(&mut *store, |a: i64, f: i32| {
+                rta_load(a as u64, f as u32) as i64
+            })
+            .into(),
+            Func::wrap(&mut *store, |a: i64, f: i32, v: i64| {
+                rta_store(a as u64, f as u32, v as u64)
+            })
+            .into(),
+            Func::wrap(&mut *store, |k: i32, a: i64, b: i64, r: i64| {
+                rta_flags(k as u32, a as u64, b as u64, r as u64) as i64
+            })
+            .into(),
+            Func::wrap(&mut *store, |a: i64| rta_slot(a as u64)).into(),
+            Func::wrap(&mut *store, |a: i64, f: i32| {
+                rta_ldx(a as u64, f as u32) as i64
+            })
+            .into(),
+            Func::wrap(&mut *store, |a: i64, f: i32, lo: i64, hi: i64| {
+                rta_stx(a as u64, f as u32, lo as u64, hi as u64) as i32
+            })
+            .into(),
+            Func::wrap(&mut *store, || rta_clrex()).into(),
+            Func::wrap(&mut *store, |a: i64, b: i64, s: i32| {
+                rta_mulh(a as u64, b as u64, s as u32) as i64
+            })
+            .into(),
+            Func::wrap(&mut *store, |a: i64| rta_dczva(a as u64)).into(),
+        ]
+    })
+}
+
 fn main() {
+    match std::env::var("TM_ENGINE").as_deref() {
+        Ok("fn") => {
+            let hot = env("TM_HOT").unwrap_or(HOT);
+            let engine = FnEngine::new(
+                Box::new(|bytes| {
+                    Arc::new(tm_wasm_host::WasmtimeSpace::new(bytes, arm64_imports()))
+                        as Arc<dyn tm_engine::host::Space>
+                }),
+                hot,
+            );
+            boot(engine, |v| {
+                eprintln!("[{}]", v.stats);
+                v.steps
+            })
+        }
+        Ok("interp") | Err(_) => boot(InterpEngine::default(), |v| v.steps),
+        Ok(other) => panic!("TM_ENGINE: {other}? (interp or fn)"),
+    }
+}
+
+fn boot<E: Engine<Isa = Arm64> + Sync>(engine: E, steps_of: fn(&E::Vcpu) -> u64) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
     let files = &args[..split];
@@ -120,7 +182,6 @@ fn main() {
     let seconds: Option<u64> = env("TM_SECONDS");
     let mut power_at: Option<u64> = env("TM_POWER_AT");
 
-    let engine = InterpEngine::default();
     let code_len = firmware.as_ref().map_or(0, |f| f.len() as u64);
     let mem = engine.new_ram(ram + code_len, Virt::regions(ram, code_len));
     let start = Instant::now();
@@ -233,10 +294,10 @@ fn main() {
                 let n = if let Some(st) = first {
                     let mut vcpu = engine.new_vcpu(VcpuId(0), mem, st);
                     smp.run(0, &mut vcpu);
-                    vcpu.steps
+                    steps_of(&vcpu)
                 } else {
                     smp.run_ap(k, |st| engine.new_vcpu(VcpuId(k as u32), mem.clone(), st))
-                        .map_or(0, |v| v.steps)
+                        .map_or(0, |v| steps_of(&v))
                 };
                 steps.fetch_add(n, Ordering::SeqCst);
             });

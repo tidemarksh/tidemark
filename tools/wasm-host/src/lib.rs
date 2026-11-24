@@ -1,0 +1,215 @@
+//! Translated code run natively, under wasmtime, for the engines' tests and the native tools. In the product the
+//! browser compiles and runs translated code (the VM module's memory and function table); here one wasmtime engine
+//! does, with one shared memory for the guest RAM, the engines' data and every vCPU, and a store and a function
+//! table per vCPU thread.
+//!
+//! The host knows no instruction set: the runtime functions a unit imports (module "rt") are given by whoever
+//! builds the space, in the order the instruction set's emitter declares them.
+
+pub use wasmtime;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use tm_engine::host::{CodeHost, EXITED, STORE_PIECE, Space};
+use wasmtime::{
+    Config, Engine, Extern, Func, Global, GlobalType, Instance, MemoryType, Module, Mutability,
+    Ref, RefType, SharedMemory, Store, StoreLimits, StoreLimitsBuilder, Table, TableType,
+    TypedFunc, Val, ValType,
+};
+
+/// Linear memory below the RAM is left unused (offset 0 is never a valid address of anything).
+const RAM_AT: u64 = 0x1_0000;
+/// Room after the RAM for the engine's own data (each vCPU's block, the tables of entries).
+const ARENA: u64 = 256 << 20;
+/// Slots of the function table (the engines have at most `tm_engine::layout::MAX_SLOTS` units).
+const SLOTS: u32 = tm_engine::layout::MAX_SLOTS as u32;
+
+/// The runtime functions of an instruction set's units, made in a vCPU's store.
+pub type Imports = Arc<dyn Fn(&mut Store<StoreLimits>) -> Vec<Extern> + Send + Sync>;
+
+/// One shared memory; a store and a table per thread.
+pub struct WasmtimeSpace {
+    engine: Engine,
+    memory: SharedMemory,
+    ram: u64,
+    modules: Arc<Mutex<HashMap<u64, Arc<Vec<u8>>>>>,
+    imports: Imports,
+}
+
+impl WasmtimeSpace {
+    /// A memory with room for `ram` bytes of guest RAM and the arena; `imports` makes the runtime functions.
+    pub fn new(ram: u64, imports: Imports) -> WasmtimeSpace {
+        let mut config = Config::new();
+        config.wasm_threads(true);
+        config.shared_memory(true);
+        config.wasm_tail_call(true);
+        // (TM_WASM_OPT=none: compiled faster, run slower; the browser starts with its baseline compiler)
+        if std::env::var("TM_WASM_OPT").as_deref() == Ok("none") {
+            config.cranelift_opt_level(wasmtime::OptLevel::None);
+        }
+        let engine = Engine::new(&config).expect("wasmtime engine");
+        let pages = (RAM_AT + ram + ARENA).div_ceil(65536) as u32;
+        assert!(pages <= 65536, "more than 4 GiB of linear memory");
+        let memory =
+            SharedMemory::new(&engine, MemoryType::shared(pages, pages)).expect("linear memory");
+        WasmtimeSpace {
+            engine,
+            memory,
+            ram,
+            modules: Default::default(),
+            imports,
+        }
+    }
+}
+
+/// A module whose function returns `EXITED` at once: what an empty slot holds.
+fn stub_module() -> Vec<u8> {
+    use wasm_encoder::{
+        CodeSection, ExportKind, ExportSection, Function, FunctionSection, Instruction, Module,
+        TypeSection,
+    };
+    let mut types = TypeSection::new();
+    types.ty().function([], [wasm_encoder::ValType::I32]);
+    let mut functions = FunctionSection::new();
+    functions.function(0);
+    let mut exports = ExportSection::new();
+    exports.export("f", ExportKind::Func, 0);
+    let mut f = Function::new([]);
+    f.instruction(&Instruction::I32Const(EXITED as i32));
+    f.instruction(&Instruction::End);
+    let mut code = CodeSection::new();
+    code.function(&f);
+    let mut m = Module::new();
+    m.section(&types)
+        .section(&functions)
+        .section(&exports)
+        .section(&code);
+    m.finish()
+}
+
+impl Space for WasmtimeSpace {
+    fn base(&self) -> *mut u8 {
+        self.memory.data().as_ptr() as *mut u8
+    }
+    fn ram_at(&self) -> u64 {
+        RAM_AT
+    }
+    fn arena(&self) -> (u64, u64) {
+        (RAM_AT + self.ram, RAM_AT + self.ram + ARENA)
+    }
+    fn shared_memory(&self) -> bool {
+        true
+    }
+    fn store_bytes(&self) -> u64 {
+        4 * STORE_PIECE
+    }
+    fn store_put(&self, at: u64, wasm: &[u8]) {
+        self.modules
+            .lock()
+            .unwrap()
+            .insert(at, Arc::new(wasm.to_vec()));
+    }
+    fn code_host(&self) -> Box<dyn CodeHost> {
+        // one instance per unit: far more than the default limit
+        let limits = StoreLimitsBuilder::new()
+            .instances(usize::MAX)
+            .memories(usize::MAX)
+            .tables(usize::MAX)
+            .build();
+        let mut store = Store::new(&self.engine, limits);
+        store.limiter(|l| l);
+        let stub = Module::new(&self.engine, stub_module()).expect("stub module");
+        let stub = Instance::new(&mut store, &stub, &[])
+            .expect("stub instance")
+            .get_func(&mut store, "f")
+            .expect("stub function");
+        let table = Table::new(
+            &mut store,
+            TableType::new(RefType::FUNCREF, SLOTS, None),
+            Ref::Func(Some(stub)),
+        )
+        .expect("function table");
+        // (the global with the vCPU's block is put in when the vCPU says where its block is)
+        let base = Global::new(
+            &mut store,
+            GlobalType::new(ValType::I32, Mutability::Const),
+            Val::I32(0),
+        )
+        .expect("global");
+        let mut imports: Vec<Extern> = vec![self.memory.clone().into(), table.into(), base.into()];
+        imports.extend((self.imports)(&mut store));
+        Box::new(WasmtimeHost {
+            engine: self.engine.clone(),
+            store,
+            table,
+            imports,
+            stub,
+            modules: self.modules.clone(),
+            funcs: Vec::new(),
+        })
+    }
+}
+
+struct WasmtimeHost {
+    engine: Engine,
+    store: Store<StoreLimits>,
+    table: Table,
+    imports: Vec<Extern>,
+    stub: Func,
+    modules: Arc<Mutex<HashMap<u64, Arc<Vec<u8>>>>>,
+    /// by slot: the unit's function, typed once (looking its type up at each call is slow)
+    funcs: Vec<Option<TypedFunc<(), i32>>>,
+}
+
+impl CodeHost for WasmtimeHost {
+    fn set_base(&mut self, at: u32) {
+        self.imports[2] = Global::new(
+            &mut self.store,
+            GlobalType::new(ValType::I32, Mutability::Const),
+            Val::I32(at as i32),
+        )
+        .expect("global")
+        .into();
+    }
+    fn install(&mut self, slot: u32, at: u64, len: u64) -> Result<(), String> {
+        let wasm = self
+            .modules
+            .lock()
+            .unwrap()
+            .get(&at)
+            .cloned()
+            .ok_or("nothing in the store there")?;
+        assert_eq!(wasm.len() as u64, len);
+        let module = Module::new(&self.engine, &wasm[..]).map_err(|e| format!("{e:#}"))?;
+        let inst =
+            Instance::new(&mut self.store, &module, &self.imports).map_err(|e| format!("{e:#}"))?;
+        let f = inst.get_func(&mut self.store, "f").ok_or("no export f")?;
+        let typed = f
+            .typed::<(), i32>(&self.store)
+            .map_err(|e| format!("{e:#}"))?;
+        if self.funcs.len() <= slot as usize {
+            self.funcs.resize(slot as usize + 1, None);
+        }
+        self.funcs[slot as usize] = Some(typed);
+        self.table
+            .set(&mut self.store, slot as u64, Ref::Func(Some(f)))
+            .map_err(|e| format!("{e:#}"))
+    }
+    fn clear(&mut self, slot: u32) {
+        if let Some(f) = self.funcs.get_mut(slot as usize) {
+            *f = None;
+        }
+        self.table
+            .set(&mut self.store, slot as u64, Ref::Func(Some(self.stub)))
+            .expect("table slot");
+    }
+    fn call(&mut self, slot: u32) -> u32 {
+        match self.funcs.get(slot as usize) {
+            Some(Some(f)) => f
+                .call(&mut self.store, ())
+                .expect("translated code trapped") as u32,
+            _ => EXITED,
+        }
+    }
+}
