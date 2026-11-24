@@ -1530,7 +1530,7 @@ impl<'u, 'a> Body<'u, 'a> {
         // that leaves with a set not foreseen here writes its own.
         let mut masks: Vec<u32> = Vec::new();
         let mut d = self.ins[x].1;
-        for i in &self.unit.blocks[x].insns {
+        for (_, i) in &self.unit.blocks[x].insns {
             if masks.last().is_none_or(|l| *l != d) {
                 masks.push(d);
             }
@@ -1591,7 +1591,7 @@ impl<'u, 'a> Body<'u, 'a> {
         let blk = &self.unit.blocks[x];
         (self.em.valid, self.em.dirty) = self.ins[x];
         let mut block_stored = false;
-        for (n, i) in blk.insns.iter().enumerate() {
+        for (n, (_, i)) in blk.insns.iter().enumerate() {
             let last = n + 1 == blk.insns.len();
             let here = i.ip();
             let next = i.next_ip();
@@ -1872,6 +1872,7 @@ fn entry_states(
             unit.blocks[b]
                 .insns
                 .iter()
+                .map(|(_, i)| i)
                 .take_while(|i| !is_terminal(i))
                 .map(|i| {
                     let (flow, info) = probe(i);
@@ -1953,12 +1954,10 @@ fn entry_states(
 
 /// The entries that structured control flow makes necessary (the targets of the edges it cannot express) are added
 /// to the unit: after this its entries are final.
-pub fn settle_entries(unit: &mut Unit, is_terminal: &dyn Fn(&Instruction) -> bool) {
+pub fn settle_entries(unit: &mut Unit) {
     let root = unit.blocks.len();
     loop {
-        let mut succ: Vec<Vec<usize>> = (0..root)
-            .map(|b| successors(unit, b, is_terminal))
-            .collect();
+        let mut succ: Vec<Vec<usize>> = (0..root).map(|b| successors(unit, b)).collect();
         succ.push(unit.entries.iter().map(|e| unit.index[e]).collect());
         let shp = shape(&succ, root);
         let targets: Vec<u64> = shp.cut.iter().map(|&(_, t)| unit.blocks[t].start).collect();
@@ -1995,9 +1994,7 @@ pub fn emit(
     // flow cannot express is taken through the head, so its target becomes an entry
     let root = unit.blocks.len();
     let (succ, shp) = loop {
-        let mut succ: Vec<Vec<usize>> = (0..root)
-            .map(|b| successors(unit, b, is_terminal))
-            .collect();
+        let mut succ: Vec<Vec<usize>> = (0..root).map(|b| successors(unit, b)).collect();
         succ.push(unit.entries.iter().map(|e| unit.index[e]).collect());
         let mut shp = shape(&succ, root);
         let targets: Vec<u64> = shp.cut.iter().map(|&(_, t)| unit.blocks[t].start).collect();

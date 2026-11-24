@@ -53,20 +53,13 @@ mod x86_64 {
                 .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
         };
         let is_terminal = |i: &Instruction| is_sys_cached(i);
-        let mut u = unit::discover(
-            entry,
-            &[],
-            &mut decode,
-            &is_terminal,
-            &leaves(entry),
-            &mut read32,
-        )
-        .unwrap_or_else(|| panic!("nothing found at {entry:#x}"));
+        let mut u = unit::discover(entry, &[], &mut decode, &leaves(entry), &mut read32)
+            .unwrap_or_else(|| panic!("nothing found at {entry:#x}"));
         assert!(
             u.hi <= entry + size + 16,
             "the unit stays near the function"
         );
-        emit::settle_entries(&mut u, &is_terminal);
+        emit::settle_entries(&mut u);
         let table = u
             .has_indirect_jump
             .then(|| emit::EntryTable::plan(&u.entries, u.lo));
@@ -143,7 +136,7 @@ mod arm64 {
             u.hi <= entry + size + 16,
             "the unit stays near the function"
         );
-        emit::settle_entries(&mut u);
+        emit::settle_entries(&mut u, false);
         let table = u
             .has_indirect_jump
             .then(|| emit::EntryTable::plan(&u.entries, u.lo));

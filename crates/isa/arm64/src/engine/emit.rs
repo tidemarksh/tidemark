@@ -1273,6 +1273,8 @@ impl<'a> Ops for Emitter<'a> {
 struct Body<'u, 'a> {
     em: Emitter<'a>,
     unit: &'u Unit,
+    /// the code runs at EL0
+    el0: bool,
     succ: &'u [Vec<usize>],
     shape: &'u Shape,
     /// the index of the head: not a block of guest code, but the place that branches to the entry asked for
@@ -1594,7 +1596,7 @@ impl<'u, 'a> Body<'u, 'a> {
             if masks.last().is_none_or(|l| *l != d) {
                 masks.push(d);
             }
-            let info = probe(i, here, self.unit.el0);
+            let info = probe(i, here, self.el0);
             if info.terminal() || info.syncs || matches!(info.kind, Kind::Call(_) | Kind::CallInd) {
                 break;
             }
@@ -1643,7 +1645,7 @@ impl<'u, 'a> Body<'u, 'a> {
         for (n, (here, i)) in blk.at().enumerate() {
             let last = n + 1 == n_insns;
             let next = here.wrapping_add(4);
-            if probe(i, here, self.unit.el0).terminal() {
+            if probe(i, here, self.el0).terminal() {
                 self.interp_exit(here);
                 return None;
             }
@@ -1657,7 +1659,7 @@ impl<'u, 'a> Body<'u, 'a> {
             self.em.cur_ip = here;
             self.em.cur_insn = i;
             self.em.not = None;
-            let flow = match sys_op(i, self.unit.el0) {
+            let flow = match sys_op(i, self.el0) {
                 Some(op) => {
                     self.em.sys(op);
                     Flow::Next
@@ -1881,14 +1883,20 @@ impl<'u, 'a> Body<'u, 'a> {
 /// For each block, the state of the locals it is entered in: valid = what every way into it has valid, dirty = what
 /// some way into it has dirty (and all have valid). A wrong prediction costs time, not correctness
 /// (`Body::reconcile`).
-fn entry_states(unit: &Unit, succ: &[Vec<usize>], shape: &Shape, root: usize) -> Vec<(u64, u64)> {
+fn entry_states(
+    unit: &Unit,
+    el0: bool,
+    succ: &[Vec<usize>],
+    shape: &Shape,
+    root: usize,
+) -> Vec<(u64, u64)> {
     let n = succ.len();
     // what each instruction of a block touches and writes, and whether it is a call
     let effect: Vec<Vec<(u64, u64, bool)>> = (0..root)
         .map(|b| {
             unit.blocks[b]
                 .at()
-                .map(|(a, i)| probe(i, a, unit.el0))
+                .map(|(a, i)| probe(i, a, el0))
                 .take_while(|info| !info.terminal())
                 .map(|info| {
                     (
@@ -1962,10 +1970,10 @@ fn entry_states(unit: &Unit, succ: &[Vec<usize>], shape: &Shape, root: usize) ->
 
 /// The entries that structured control flow makes necessary (the targets of the edges it cannot express) are added
 /// to the unit: after this its entries are final.
-pub fn settle_entries(unit: &mut Unit) {
+pub fn settle_entries(unit: &mut Unit, el0: bool) {
     let root = unit.blocks.len();
     loop {
-        let mut succ: Vec<Vec<usize>> = (0..root).map(|b| successors(unit, b)).collect();
+        let mut succ: Vec<Vec<usize>> = (0..root).map(|b| successors(unit, b, el0)).collect();
         succ.push(unit.entries.iter().map(|e| unit.index[e]).collect());
         let shp = shape(&succ, root);
         let targets: Vec<u64> = shp.cut.iter().map(|&(_, t)| unit.blocks[t].start).collect();
@@ -1996,7 +2004,7 @@ pub fn emit(
     // flow cannot express is taken through the head, so its target becomes an entry
     let root = unit.blocks.len();
     let (succ, shp) = loop {
-        let mut succ: Vec<Vec<usize>> = (0..root).map(|b| successors(unit, b)).collect();
+        let mut succ: Vec<Vec<usize>> = (0..root).map(|b| successors(unit, b, el0)).collect();
         succ.push(unit.entries.iter().map(|e| unit.index[e]).collect());
         let mut shp = shape(&succ, root);
         let targets: Vec<u64> = shp.cut.iter().map(|&(_, t)| unit.blocks[t].start).collect();
@@ -2015,7 +2023,7 @@ pub fn emit(
     };
     assert!(unit.entries.len() < 0xffff);
     let unit: &Unit = unit;
-    let ins = entry_states(unit, &succ, &shp, root);
+    let ins = entry_states(unit, el0, &succ, &shp, root);
     let em = Emitter {
         code: Vec::new(),
         hints: Vec::new(),
@@ -2037,6 +2045,7 @@ pub fn emit(
     let mut b = Body {
         em,
         unit,
+        el0,
         succ: &succ,
         shape: &shp,
         root,

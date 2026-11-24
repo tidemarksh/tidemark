@@ -657,8 +657,7 @@ impl FnVcpu {
         };
         // (The whole function is taken, not only the code that has run: the units are larger, but they are translated
         // again far less often, and every vCPU's units are the same.)
-        let mut found =
-            unit::discover(orig, &more, &mut decode, &is_terminal, &leaves, &mut read32);
+        let mut found = unit::discover(orig, &more, &mut decode, &leaves, &mut read32);
         if let Some(a) = inside {
             // an instruction found from the entry, or an address between the function's instructions that the
             // search did not reach (it is reached through a jump table) with no known function entry in between
@@ -668,8 +667,7 @@ impl FnVcpu {
             }
             if !more.contains(&a) {
                 more.push(a);
-                found =
-                    unit::discover(orig, &more, &mut decode, &is_terminal, &leaves, &mut read32);
+                found = unit::discover(orig, &more, &mut decode, &leaves, &mut read32);
             }
         }
         drop(decode);
@@ -684,7 +682,7 @@ impl FnVcpu {
         let mut callees: Vec<u64> = Vec::new();
         let mut calls: std::collections::HashSet<u64> = Default::default();
         for b in &unit.blocks {
-            for i in &b.insns {
+            for (_, i) in &b.insns {
                 use iced_x86::FlowControl as F;
                 let fc = i.flow_control();
                 if is_terminal(i) {
@@ -726,7 +724,7 @@ impl FnVcpu {
         let world = self.world.clone();
         let mut op_index = |op: rt::Op| world.op_index(op);
         // the entries are final from here
-        emit::settle_entries(&mut unit, &is_terminal);
+        emit::settle_entries(&mut unit);
         let table = unit
             .has_indirect_jump
             .then(|| emit::EntryTable::plan(&unit.entries, unit.lo));

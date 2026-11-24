@@ -705,7 +705,7 @@ impl FnVcpu {
         let mut slot_for = |t: u64| callee_slots.get(&t).copied();
         let tbase = self.host.table_base();
         let made = now_ns();
-        emit::settle_entries(&mut unit);
+        emit::settle_entries(&mut unit, el0);
         let table = unit
             .has_indirect_jump
             .then(|| emit::EntryTable::plan(&unit.entries, unit.lo));
