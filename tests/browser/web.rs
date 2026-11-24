@@ -435,7 +435,7 @@ impl Machine {
         self.line(&format!("clear; {command}; echo {end}")).await;
         let lines = until(&format!("the end of {command:?}"), timeout, || async {
             let lines = self.terminal().await;
-            lines.iter().any(|l| *l == end).then_some(lines)
+            lines.contains(&end).then_some(lines)
         })
         .await;
         let last = lines.iter().rposition(|l| *l == end).unwrap();
