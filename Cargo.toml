@@ -10,6 +10,7 @@ members = [
   "crates/engine-api",
   "crates/isa/arm64",
   "crates/isa/x86_64",
+  "crates/machine",
   "crates/memory",
   "crates/netstack",
   "crates/platform/arm64-virt",

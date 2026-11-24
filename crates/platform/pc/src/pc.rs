@@ -159,12 +159,8 @@ pub struct NicSpec {
     pub wake: Arc<dyn Fn() + Send + Sync>,
 }
 
-/// What the guest asked of the machine as a whole.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PowerRequest {
-    Off,
-    Reset,
-}
+/// What the guest asked of the machine as a whole (every machine kind's).
+pub use tm_machine::PowerRequest;
 
 /// The firmware the machine starts with: its code (read-only memory, placed in the guest's memory by the caller)
 /// and its variable store (flash).

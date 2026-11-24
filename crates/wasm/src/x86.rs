@@ -41,7 +41,7 @@ impl Host for WasmHost {
 struct Vm {
     engine: FnEngine,
     mem: PhysMem,
-    smp: Smp,
+    smp: Smp<Pc>,
     /// the state the first processor starts in (taken by its thread)
     first: Mutex<Option<ArchState>>,
     /// the disk images' sizes (storage 0, 1, ...), the cloud-init seed's volume (the last disk, held in memory), and
@@ -417,7 +417,7 @@ pub extern "C" fn tm_run_disk() -> i32 {
         .map(|c| c.as_mut().map(|c| c as &mut dyn tm_devices::Disk))
         .collect();
     let mut vars = v.firmware.then_some(storage::HostStorage(next));
-    let served = tm_vmm::disk::serve(
+    let served = tm_vmm::files::serve(
         &v.smp,
         &v.mem,
         disks,

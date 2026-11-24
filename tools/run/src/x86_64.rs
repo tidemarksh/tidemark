@@ -276,7 +276,7 @@ fn go<E: Engine<Isa = X86_64> + Sync>(engine: E, a: Args, at: Option<Arc<[Atomic
                     .iter_mut()
                     .map(|c| Some(&mut **c as &mut dyn Disk))
                     .collect();
-                let r = tm_vmm::disk::serve(&**smp, &mem, list, cds, None, &signal, |e| {
+                let r = tm_vmm::files::serve(&**smp, &mem, list, cds, None, &signal, |e| {
                     eprintln!("[disk] {e}")
                 });
                 if let Err(e) = r {
@@ -345,7 +345,7 @@ fn go<E: Engine<Isa = X86_64> + Sync>(engine: E, a: Args, at: Option<Arc<[Atomic
     });
     if let Some((p, _)) = &a.vars {
         let dirty = smp
-            .pc()
+            .machine()
             .flash
             .as_mut()
             .map(|f| f.take_dirty())
@@ -357,6 +357,6 @@ fn go<E: Engine<Isa = X86_64> + Sync>(engine: E, a: Args, at: Option<Arc<[Atomic
         smp.end(),
         t0.elapsed().as_secs_f64(),
         steps.load(SeqCst),
-        smp.pc().unknown_ports
+        smp.machine().unknown_ports
     );
 }

@@ -3,10 +3,12 @@
 pub mod acpi;
 pub mod apic;
 pub mod boot;
+pub mod cpu;
 pub mod cpuid;
 pub mod hpet;
 pub mod kbc;
 pub mod layout;
+mod machine;
 pub mod pc;
 pub mod pic;
 pub mod pit;

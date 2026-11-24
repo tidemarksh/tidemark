@@ -1,9 +1,9 @@
-//! Running vCPUs against the machine (see [`smp`] for x86's pc, [`arm64`] for the arm64 virt machine), and the
-//! thread that serves the disk ([`disk`]).
+//! Running vCPUs against a machine of any kind ([`smp`], on [`tm_machine::Machine`]), and the thread that holds its
+//! files ([`files`]).
 
-pub mod arm64;
-pub mod disk;
+pub mod files;
 pub mod smp;
+mod time;
 
 /// Why the machine stopped running.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,7 +14,7 @@ pub enum End {
     Reset,
     /// the processor shut down (triple fault)
     Shutdown,
-    /// halted with interrupts disabled: nothing can wake the processor
+    /// every processor halted so that only a start wakes it, and none is left to start one
     Dead { rip: u64 },
     /// the engine met something it does not implement
     Unsupported { rip: u64, what: String },

@@ -13,7 +13,7 @@ use tm_isa_arm64::Arm64;
 use tm_isa_arm64::engine::{FnEngine, HOT, InterpEngine};
 use tm_platform_arm64_virt::Virt;
 use tm_platform_arm64_virt::pci::{BootKind, Function, NoMsi, boot_order};
-use tm_vmm::arm64::Smp;
+use tm_vmm::smp::Smp;
 
 use crate::{Args, EngineKind, Network, Screen};
 
@@ -213,7 +213,7 @@ fn go<E: Engine<Isa = Arm64> + Sync>(engine: E, a: Args, steps_of: fn(&E::Vcpu) 
                     .iter_mut()
                     .map(|c| Some(&mut **c as &mut dyn Disk))
                     .collect();
-                let r = tm_vmm::disk::serve(&**smp, &mem, list, cds, None, &signal, |e| {
+                let r = tm_vmm::files::serve(&**smp, &mem, list, cds, None, &signal, |e| {
                     eprintln!("[disk: {e}]")
                 });
                 if let Err(e) = r {
@@ -274,7 +274,7 @@ fn go<E: Engine<Isa = Arm64> + Sync>(engine: E, a: Args, steps_of: fn(&E::Vcpu) 
                 smp.pause();
                 std::thread::sleep(Duration::from_millis(200));
                 eprintln!("{}", smp.describe());
-                if let Some(t) = smp.virt().flash_trace.take() {
+                if let Some(t) = smp.machine().flash_trace.take() {
                     let mut by_count: Vec<_> = t.into_iter().collect();
                     by_count.sort_by_key(|e| std::cmp::Reverse(e.1));
                     for ((write, off, v), n) in by_count.iter().take(30) {
@@ -291,7 +291,7 @@ fn go<E: Engine<Isa = Arm64> + Sync>(engine: E, a: Args, steps_of: fn(&E::Vcpu) 
     });
     if let Some((p, _)) = &a.vars {
         let dirty = smp
-            .virt()
+            .machine()
             .flash
             .as_mut()
             .map(|f| f.take_dirty())

@@ -10,6 +10,7 @@ publish.workspace = true
 ciborium = "0.2"
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 tm-isa-x86_64 = { path = "../../isa/x86_64" }
+tm-machine = { path = "../../machine" }
 tm-memory = { path = "../../memory" }
 tm-devices = { path = "../../devices" }
 acpi_tables = "0.2.1"

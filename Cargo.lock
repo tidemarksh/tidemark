@@ -1868,6 +1868,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tm-machine"
+version = "0.1.0"
+dependencies = [
+ "tm-devices",
+ "tm-engine-api",
+ "tm-memory",
+]
+
+[[package]]
 name = "tm-memory"
 version = "0.1.0"
 
@@ -1886,6 +1895,7 @@ dependencies = [
  "serde",
  "tm-devices",
  "tm-isa-arm64",
+ "tm-machine",
  "tm-memory",
 ]
 
@@ -1898,6 +1908,7 @@ dependencies = [
  "serde",
  "tm-devices",
  "tm-isa-x86_64",
+ "tm-machine",
  "tm-memory",
 ]
 
@@ -1955,11 +1966,8 @@ version = "0.1.0"
 dependencies = [
  "tm-devices",
  "tm-engine-api",
- "tm-isa-arm64",
- "tm-isa-x86_64",
+ "tm-machine",
  "tm-memory",
- "tm-platform-arm64-virt",
- "tm-platform-pc",
 ]
 
 [[package]]

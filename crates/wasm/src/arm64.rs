@@ -15,7 +15,7 @@ use tm_isa_arm64::engine::FnEngine;
 use tm_platform_arm64_virt::Virt;
 use tm_platform_arm64_virt::pci::{BootKind, Function, NoMsi};
 use tm_vmm::End;
-use tm_vmm::arm64::Smp;
+use tm_vmm::smp::Smp;
 
 use crate::code::{ARENA, JsSpace};
 use crate::{leak, log, net, seed_volume, storage, unpack_named};
@@ -23,7 +23,7 @@ use crate::{leak, log, net, seed_volume, storage, unpack_named};
 struct Vm {
     engine: FnEngine,
     mem: PhysMem,
-    smp: Smp,
+    smp: Smp<Virt>,
     /// the state the first processor starts in (taken by its thread)
     first: Mutex<Option<ArchState>>,
     /// the disk images' sizes (storage 0, 1, ...) and the cloud-init seed's volume (the last disk, in memory)
@@ -367,7 +367,7 @@ pub extern "C" fn tm_run_disk() -> i32 {
         .map(|c| c.as_mut().map(|c| c as &mut dyn tm_devices::Disk))
         .collect();
     let mut vars = v.firmware.then_some(storage::HostStorage(next));
-    let served = tm_vmm::disk::serve(
+    let served = tm_vmm::files::serve(
         &v.smp,
         &v.mem,
         disks,

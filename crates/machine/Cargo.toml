@@ -1,0 +1,12 @@
+[package]
+name = "tm-machine"
+description = "What every machine kind provides to the scheduler, the files thread and the entry points: the machine as a trait."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tm-devices = { path = "../devices" }
+tm-engine-api = { path = "../engine-api" }
+tm-memory = { path = "../memory" }

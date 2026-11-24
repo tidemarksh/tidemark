@@ -1,0 +1,150 @@
+//! The PC as the scheduler and the files thread see it ([`tm_machine::Machine`], [`tm_machine::Files`]).
+
+use tm_devices::ahci::{CdDone, CdRead};
+use tm_devices::virtio::{self, Done};
+use tm_isa_x86_64::arch::{Activity, ArchState, rflags};
+use tm_isa_x86_64::{Platform, X86_64};
+use tm_machine::{Clock, Cpu, Files, Idle, Machine, PowerRequest};
+use tm_memory::PhysMem;
+
+use crate::cpu::Port;
+use crate::{Pc, SavedState};
+
+impl Machine for Pc {
+    type Isa = X86_64;
+    type Saved = SavedState;
+
+    fn clock(&self) -> Clock {
+        self.clock.clone()
+    }
+    fn set_clock(&mut self, clock: Clock) {
+        self.clock = clock;
+    }
+    fn boot_ns(&self) -> u64 {
+        self.boot_host_ns
+    }
+    fn mem(&self) -> &PhysMem {
+        &self.mem
+    }
+
+    fn take_woken(&mut self) -> u64 {
+        std::mem::take(&mut self.lapic.woken)
+    }
+    /// an INIT or a startup IPI changes the processor's state
+    fn must_stop(&self, k: usize) -> bool {
+        self.lapic.v[k].init || self.lapic.v[k].sipi.is_some()
+    }
+    fn power(&self) -> Option<PowerRequest> {
+        self.power
+    }
+
+    /// An INIT resets the processor (to wait for a startup IPI); a startup IPI starts a waiting one in real mode, at
+    /// the page it names. A processor not made yet starts from the reset state.
+    fn take_start(&mut self, k: usize, st: Option<&ArchState>) -> Option<ArchState> {
+        let l = &mut self.lapic.v[k];
+        let (init, sipi) = (std::mem::take(&mut l.init), l.sipi.take());
+        let Some(st) = st else {
+            return sipi.map(|v| {
+                let mut st = ArchState::default();
+                st.start_at(v);
+                st
+            });
+        };
+        let mut st = st.clone();
+        if init {
+            st = st.after_init();
+        }
+        if let Some(v) = sipi.filter(|_| st.activity == Activity::WaitForSipi) {
+            st.start_at(v);
+        }
+        (init || sipi.is_some()).then_some(st)
+    }
+    /// waiting for a startup IPI, or halted with interrupts off (only an INIT or a startup IPI from another
+    /// processor wakes it)
+    fn dormant(st: &ArchState) -> bool {
+        st.activity == Activity::WaitForSipi
+            || (st.activity == Activity::Halted && st.rflags & rflags::IF == 0)
+    }
+    fn pc(st: &ArchState) -> u64 {
+        st.rip
+    }
+    fn describe_cpu(st: &ArchState) -> String {
+        format!(
+            "rip {:#x} if {} activity {:?}",
+            st.rip,
+            st.rflags & rflags::IF != 0,
+            st.activity
+        )
+    }
+    /// (its own local APIC timer is looked at first)
+    fn idle(&mut self, k: usize) -> Idle {
+        Pc::poll(self);
+        Idle {
+            up: false,
+            next_ns: Some(self.lapic.v[k].next_ns),
+            now: self.now,
+        }
+    }
+
+    fn poll(&mut self) {
+        Pc::poll(self);
+    }
+    fn describe(&mut self) -> String {
+        Pc::describe(self)
+    }
+
+    fn io_waiting(&self) -> bool {
+        Pc::io_waiting(self)
+    }
+    fn save(&mut self, cpus: &[Option<ArchState>]) -> Vec<u8> {
+        self.save_state(cpus)
+    }
+    fn set_frozen(&mut self, frozen: bool) {
+        self.frozen = frozen;
+    }
+    fn restore(&mut self, saved: SavedState) -> Result<Vec<Option<ArchState>>, String> {
+        self.restore_state(saved)
+    }
+
+    fn with_port<R>(cpu: Cpu<'_, Pc>, f: impl FnOnce(&mut (dyn Platform + '_)) -> R) -> R {
+        f(&mut Port { cpu })
+    }
+}
+
+impl Files for Pc {
+    type Cd = CdRead;
+    fn take_disk_requests(&mut self, disks: usize) -> Vec<Vec<virtio::Request>> {
+        let mem = self.mem.clone();
+        self.blk
+            .iter_mut()
+            .take(disks)
+            .map(|b| b.take_requests(&mem))
+            .collect()
+    }
+    fn take_cd_reads(&mut self) -> Vec<CdRead> {
+        self.ahci.take_reads()
+    }
+    fn complete(&mut self, done: &[Vec<Done>], read: &[CdDone]) {
+        let Pc {
+            blk,
+            ahci,
+            lapic,
+            mem: pc_mem,
+            ..
+        } = self;
+        for (b, done) in blk.iter_mut().zip(done) {
+            if !done.is_empty() {
+                b.complete(pc_mem, done, lapic);
+            }
+        }
+        if !read.is_empty() {
+            ahci.complete(pc_mem, read, lapic);
+        }
+    }
+    fn take_vars_dirty(&mut self) -> Vec<(usize, Vec<u8>)> {
+        self.flash
+            .as_mut()
+            .map(|f| f.take_dirty())
+            .unwrap_or_default()
+    }
+}

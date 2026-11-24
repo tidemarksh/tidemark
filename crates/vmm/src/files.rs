@@ -7,29 +7,14 @@ use std::io;
 use std::time::Duration;
 
 use tm_devices::CdJob;
-use tm_devices::ahci::{CdDone, CdRead};
 use tm_devices::qcow2::Storage;
 use tm_devices::virtio::{self, Done};
 use tm_devices::{Disk, Signal};
 use tm_memory::PhysMem;
 
-use crate::smp::Smp;
+use tm_machine::{Files, Machine};
 
-/// The machine as the files thread sees it: the requests its disks and CD/DVD drives hold, their completion, and
-/// what the guest wrote to the firmware's variable store. (Each machine kind's: `tm_platform_pc::Pc`, the arm64
-/// virt machine.)
-pub trait Files {
-    /// The requests the guest made of the first `disks` disks, taken (held until completed).
-    fn take_disk_requests(&mut self, disks: usize) -> Vec<Vec<virtio::Request>>;
-    /// A read of a CD/DVD drive, as the machine's controller has it.
-    type Cd: CdJob;
-    /// The reads of the CD/DVD drives, taken.
-    fn take_cd_reads(&mut self) -> Vec<Self::Cd>;
-    /// Requests that were run: put into the used rings, the guest interrupted.
-    fn complete(&mut self, disks: &[Vec<Done>], cds: &[<Self::Cd as CdJob>::Done]);
-    /// The blocks of the variable store the guest changed since this was last asked.
-    fn take_vars_dirty(&mut self) -> Vec<(usize, Vec<u8>)>;
-}
+use crate::smp::Smp;
 
 /// A running machine as the files thread sees it.
 pub trait Running {
@@ -41,47 +26,9 @@ pub trait Running {
     fn io_busy(&self) -> &std::sync::atomic::AtomicBool;
 }
 
-impl Files for tm_platform_pc::Pc {
-    type Cd = CdRead;
-    fn take_disk_requests(&mut self, disks: usize) -> Vec<Vec<virtio::Request>> {
-        let mem = self.mem.clone();
-        self.blk
-            .iter_mut()
-            .take(disks)
-            .map(|b| b.take_requests(&mem))
-            .collect()
-    }
-    fn take_cd_reads(&mut self) -> Vec<CdRead> {
-        self.ahci.take_reads()
-    }
-    fn complete(&mut self, done: &[Vec<Done>], read: &[CdDone]) {
-        let tm_platform_pc::Pc {
-            blk,
-            ahci,
-            lapic,
-            mem: pc_mem,
-            ..
-        } = self;
-        for (b, done) in blk.iter_mut().zip(done) {
-            if !done.is_empty() {
-                b.complete(pc_mem, done, lapic);
-            }
-        }
-        if !read.is_empty() {
-            ahci.complete(pc_mem, read, lapic);
-        }
-    }
-    fn take_vars_dirty(&mut self) -> Vec<(usize, Vec<u8>)> {
-        self.flash
-            .as_mut()
-            .map(|f| f.take_dirty())
-            .unwrap_or_default()
-    }
-}
-
-impl Running for Smp {
-    type Machine = tm_platform_pc::Pc;
-    fn with_files<R>(&self, f: impl FnOnce(&mut tm_platform_pc::Pc) -> R) -> R {
+impl<M: Machine + Files> Running for Smp<M> {
+    type Machine = M;
+    fn with_files<R>(&self, f: impl FnOnce(&mut M) -> R) -> R {
         self.with_machine(f)
     }
     fn stopped(&self) -> bool {

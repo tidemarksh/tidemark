@@ -2,9 +2,11 @@
 //! Linux and EDK2's ArmVirtQemu know it: GICv3, the generic timer, a PL011 serial port, a PL031 real-time clock,
 //! PSCI over HVC, all described by a device tree (no ACPI).
 
+pub mod cpu;
 pub mod fdt;
 pub mod gic;
 pub mod gpio;
+mod machine;
 pub mod pci;
 pub mod state;
 pub mod uart;
@@ -96,12 +98,8 @@ impl Timer {
     }
 }
 
-/// A power state change the machine asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PowerRequest {
-    Off,
-    Reset,
-}
+/// A power state change the machine asks for (every machine kind's).
+pub use tm_machine::PowerRequest;
 
 /// A processor's power state, as PSCI sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

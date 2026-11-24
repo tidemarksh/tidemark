@@ -1,9 +1,9 @@
-//! Several processors, each on its own thread, against one machine.
+//! Several processors, each on its own thread, against one machine, of any kind ([`Machine`]).
 //!
-//! The machine is behind one lock; a processor reaches it through its [`Port`]. An interrupt raised for another
-//! processor (an IPI, a device interrupt routed to it, its timer) reaches that processor through a hint word and
-//! its [`Kick`]. The devices are looked at by whoever calls [`Smp::poll`] periodically (a thread of its own), so
-//! a processor that runs is never stopped only to look at them.
+//! The machine is behind one lock; a processor reaches it through its view of the machine ([`Machine::with_port`]),
+//! seated here ([`Seat`]). An interrupt raised for another processor (an IPI, a device interrupt routed to it, its
+//! timer) reaches that processor through a hint word and its [`Kick`]. The devices are looked at by whoever calls
+//! [`Smp::poll`] periodically (a thread of its own), so a processor that runs is never stopped only to look at them.
 //!
 //! The machine can be paused: every processor stops at its next instruction boundary and waits, and the machine's
 //! clock stands still until it is resumed, so the guest sees no time pass (as QEMU's `stop` and `cont`).
@@ -17,18 +17,16 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use tm_engine_api::{Exit, Kick, KickReason, Vcpu};
-use tm_isa_x86_64::arch::{Activity, ArchState, rflags};
-use tm_isa_x86_64::{Platform, X86_64};
-use tm_platform_pc::apic::LAPIC_BASE;
-use tm_platform_pc::{Pc, PowerRequest, SavedState};
+use tm_machine::{Clock, Cpu, Machine, PowerRequest, Seat, State};
 
 use crate::End;
+use crate::time::PausableTime;
 
 /// The longest a halted processor sleeps before it looks again.
 const MAX_IDLE: Duration = Duration::from_millis(10);
 
-pub struct Smp {
-    pc: Mutex<Pc>,
+pub struct Smp<M: Machine> {
+    machine: Mutex<M>,
     cpus: usize,
     /// per processor: an interrupt may be deliverable (set under the machine's lock by whoever raises one; cleared
     /// by the processor when it has looked and found none)
@@ -38,16 +36,16 @@ pub struct Smp {
     wake: Vec<(Mutex<bool>, Condvar)>,
     stop: AtomicBool,
     end: Mutex<Option<End>>,
-    /// processors that halted with interrupts off (bit per processor): nothing wakes them
-    dead: AtomicU64,
-    /// per processor: an INIT or a startup IPI was sent to it (taken between two runs of its vCPU)
+    /// processors halted so that only a start wakes them (bit per processor): when all are, the machine ends
+    dormant: AtomicU64,
+    /// per processor: a start was asked for it while it ran (it stops to take it)
     start: Vec<AtomicBool>,
-    /// the machine's clock and the time it was started at: the time-stamp counter without the machine's lock
-    clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// the machine's clock and the time it was started at: for the processors' counters, without the machine's lock
+    clock: Clock,
     boot_ns: AtomicU64,
-    /// per processor, while the machine is paused: its state once it stopped (none inside: it waits for a startup
-    /// IPI); none: it has not stopped yet
-    parked: Vec<Mutex<Option<Option<ArchState>>>>,
+    /// per processor, while the machine is paused: its state once it stopped (none inside: it waits for a start);
+    /// none: it has not stopped yet
+    parked: Vec<Mutex<Option<Option<State<M>>>>>,
     /// the thread that serves the disks holds requests it took and has not completed
     pub io_busy: AtomicBool,
     /// the generation of the guest-physical map the processors were last told about
@@ -56,88 +54,35 @@ pub struct Smp {
     paused: Mutex<bool>,
     resumed: Condvar,
     time: Arc<PausableTime>,
-    /// per processor: its state when its vCPU last came out (rip, interrupt flag, activity, why), for diagnosis
+    /// per processor: its state when its vCPU last came out, for diagnosis
     last: Vec<Mutex<String>>,
 }
 
-/// The machine's clock: the host's, less the time the machine spent paused; while paused, it stands still. (The
-/// arm64 machine's scheduler, `crate::arm64`, uses it too.)
-pub(crate) struct PausableTime {
-    host: Arc<dyn Fn() -> u64 + Send + Sync>,
-    /// while paused: the time it stands at (0: running)
-    frozen: AtomicU64,
-    /// how far behind the host's clock it is (the time spent paused)
-    behind: AtomicU64,
-    /// the latest time given: no thread is given an earlier one
-    last: AtomicU64,
-}
-
-impl PausableTime {
-    pub(crate) fn new(host: Arc<dyn Fn() -> u64 + Send + Sync>) -> PausableTime {
-        PausableTime {
-            host,
-            frozen: AtomicU64::new(0),
-            behind: AtomicU64::new(0),
-            last: AtomicU64::new(0),
-        }
-    }
-
-    pub(crate) fn now(&self) -> u64 {
-        let frozen = self.frozen.load(SeqCst);
-        let t = if frozen != 0 {
-            frozen
-        } else {
-            (self.host)() - self.behind.load(SeqCst)
-        };
-        self.last.fetch_max(t, SeqCst).max(t)
-    }
-
-    pub(crate) fn freeze(&self) {
-        let t = self.now();
-        self.frozen.store(t.max(1), SeqCst);
-    }
-
-    pub(crate) fn thaw(&self) {
-        let frozen = self.frozen.load(SeqCst);
-        if frozen == 0 {
-            return;
-        }
-        // (the new distance first: until `frozen` is cleared, readers still see the time it stands at)
-        self.behind.store((self.host)() - frozen, SeqCst);
-        self.frozen.store(0, SeqCst);
-    }
-}
-
-impl Smp {
-    pub fn new(mut pc: Pc, cpus: usize) -> Smp {
-        // every reader of the machine's time (the devices, the time-stamp counter) goes through the pausable clock
-        let time = Arc::new(PausableTime {
-            host: pc.clock.clone(),
-            frozen: AtomicU64::new(0),
-            behind: AtomicU64::new(0),
-            last: AtomicU64::new(0),
-        });
+impl<M: Machine> Smp<M> {
+    pub fn new(mut machine: M, cpus: usize) -> Smp<M> {
+        // every reader of the machine's time (the devices, the processors' counters) goes through the pausable clock
+        let time = Arc::new(PausableTime::new(machine.clock()));
         let reader = time.clone();
-        pc.clock = Arc::new(move || reader.now());
+        machine.set_clock(Arc::new(move || reader.now()));
         Smp {
             time,
             paused: Mutex::new(false),
             resumed: Condvar::new(),
-            clock: pc.clock.clone(),
-            boot_ns: AtomicU64::new(pc.boot_host_ns),
+            clock: machine.clock(),
+            boot_ns: AtomicU64::new(machine.boot_ns()),
             parked: (0..cpus).map(|_| Mutex::new(None)).collect(),
             last: (0..cpus).map(|_| Mutex::new(String::new())).collect(),
             io_busy: AtomicBool::new(false),
-            pc: Mutex::new(pc),
+            machine: Mutex::new(machine),
             cpus,
-            hints: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
+            hints: (0..cpus).map(|_| AtomicBool::new(true)).collect(),
             kickers: Mutex::new(vec![None; cpus]),
             wake: (0..cpus)
                 .map(|_| (Mutex::new(false), Condvar::new()))
                 .collect(),
             stop: AtomicBool::new(false),
             end: Mutex::new(None),
-            dead: AtomicU64::new(0),
+            dormant: AtomicU64::new(0),
             start: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
             map_told: AtomicU64::new(0),
         }
@@ -148,8 +93,8 @@ impl Smp {
     }
 
     /// The machine (one lock for the whole machine).
-    pub fn pc(&self) -> MutexGuard<'_, Pc> {
-        self.pc.lock().unwrap()
+    pub fn machine(&self) -> MutexGuard<'_, M> {
+        self.machine.lock().unwrap()
     }
 
     fn notify(&self, k: usize) {
@@ -159,21 +104,21 @@ impl Smp {
 
     /// After anything was done to the machine under its lock by processor `me` (or by nobody): pass on the
     /// interrupts raised for processors, and a request to power off or reset.
-    fn after(&self, pc: &mut Pc, me: Option<usize>) {
+    fn after(&self, m: &mut M, me: Option<usize>) {
         // the guest-physical map changed: every processor looks (its engine drops what it translated from the map)
-        let map = pc.mem.generation();
+        let map = m.mem().generation();
         if self.map_told.swap(map, SeqCst) != map {
             for kick in self.kickers.lock().unwrap().iter().flatten() {
                 kick.kick(KickReason::Interrupt);
             }
         }
-        let woken = std::mem::take(&mut pc.lapic.woken);
+        let woken = m.take_woken();
         if woken != 0 {
             let kickers = self.kickers.lock().unwrap();
             for k in (0..self.cpus).filter(|k| woken >> k & 1 != 0) {
                 self.hints[k].store(true, SeqCst);
-                // (an INIT or a startup IPI changes the processor's state: it stops to take it)
-                let start = pc.lapic.v[k].init || pc.lapic.v[k].sipi.is_some();
+                // (a start changes the processor's state: it stops to take it)
+                let start = m.must_stop(k);
                 if start {
                     self.start[k].store(true, SeqCst);
                 }
@@ -189,7 +134,7 @@ impl Smp {
                 }
             }
         }
-        match pc.power {
+        match m.power() {
             Some(PowerRequest::Off) => self.finish(End::PowerOff),
             Some(PowerRequest::Reset) => self.finish(End::Reset),
             None => {}
@@ -198,10 +143,11 @@ impl Smp {
 
     /// Do something to the machine from outside the processors (a device's thread), then pass on the interrupts it
     /// raised.
-    pub fn with_machine<R>(&self, f: impl FnOnce(&mut Pc) -> R) -> R {
-        let mut pc = self.pc();
-        let r = f(&mut pc);
-        self.after(&mut pc, None);
+    pub fn with_machine<R>(&self, f: impl FnOnce(&mut M) -> R) -> R {
+        let mut m = self.machine();
+        let r = f(&mut m);
+        m.settle();
+        self.after(&mut m, None);
         r
     }
 
@@ -262,26 +208,26 @@ impl Smp {
         for p in &self.parked {
             cpus.push(p.lock().unwrap().clone()?);
         }
-        let mut pc = self.pc();
-        if self.io_busy.load(SeqCst) || pc.io_waiting() {
+        let mut m = self.machine();
+        if self.io_busy.load(SeqCst) || m.io_waiting() {
             return None;
         }
-        let saved = pc.save_state(&cpus);
-        pc.frozen = true;
+        let saved = m.save(&cpus);
+        m.set_frozen(true);
         Some(saved)
     }
 
     /// The saving was given up: the machine takes input again (resume it to run).
     pub fn unfreeze(&self) {
-        self.pc().frozen = false;
+        self.machine().set_frozen(false);
     }
 
     /// Take a saved state onto this machine, built anew from the same configuration, before its processors run.
-    /// Returns the processors' states, for their vCPUs (none: the processor waits for a startup IPI).
-    pub fn restore(&self, saved: SavedState) -> Result<Vec<Option<ArchState>>, String> {
-        let mut pc = self.pc();
-        let cpus = pc.restore_state(saved)?;
-        self.boot_ns.store(pc.boot_host_ns, SeqCst);
+    /// Returns the processors' states, for their vCPUs (none: the processor waits for a start).
+    pub fn restore(&self, saved: M::Saved) -> Result<Vec<Option<State<M>>>, String> {
+        let mut m = self.machine();
+        let cpus = m.restore(saved)?;
+        self.boot_ns.store(m.boot_ns(), SeqCst);
         // (every processor looks for an interrupt the restored machine holds for it)
         for h in &self.hints {
             h.store(true, SeqCst);
@@ -290,7 +236,7 @@ impl Smp {
     }
 
     /// Stop here while the machine is paused, leaving the processor's state for a save.
-    fn park(&self, k: usize, state: Option<ArchState>) {
+    fn park(&self, k: usize, state: Option<State<M>>) {
         *self.parked[k].lock().unwrap() = Some(state);
         self.wait_while_paused();
         *self.parked[k].lock().unwrap() = None;
@@ -309,13 +255,13 @@ impl Smp {
         let mut s = String::new();
         for (k, l) in self.last.iter().enumerate() {
             s += &format!(
-                "cpu {k} last out: {}; hint {}; asleep-dead {}\n",
+                "cpu {k} last out: {}; hint {}; dormant {}\n",
                 l.lock().unwrap(),
                 self.hints[k].load(SeqCst),
-                self.dead.load(SeqCst) >> k & 1
+                self.dormant.load(SeqCst) >> k & 1
             );
         }
-        s + &self.pc().describe()
+        s + &self.machine().describe()
     }
 
     /// Why the run ended (once every processor's thread has returned).
@@ -325,9 +271,9 @@ impl Smp {
 
     /// Look at the devices: timers, the console. To be called every millisecond or so.
     pub fn poll(&self) {
-        let mut pc = self.pc();
-        pc.poll();
-        self.after(&mut pc, None);
+        let mut m = self.machine();
+        m.poll();
+        self.after(&mut m, None);
     }
 
     /// True: woken; false: the time passed.
@@ -340,103 +286,55 @@ impl Smp {
         std::mem::take(&mut *woken)
     }
 
-    /// An INIT or a startup IPI sent to processor `k`: taken between two runs of its vCPU. True: the processor waits
-    /// for a startup IPI.
-    fn take_init_sipi<V: Vcpu<Isa = X86_64> + ?Sized>(
-        &self,
-        k: usize,
-        vcpu: &mut V,
-        waiting: bool,
-    ) -> bool {
-        if !self.start[k].swap(false, SeqCst) {
-            return waiting;
-        }
-        let (init, sipi) = {
-            let mut pc = self.pc();
-            let l = &mut pc.lapic.v[k];
-            (std::mem::take(&mut l.init), l.sipi.take())
-        };
-        let mut st = vcpu.state();
-        if init {
-            st = st.after_init();
-        }
-        if let Some(v) = sipi.filter(|_| st.activity == Activity::WaitForSipi) {
-            st.start_at(v);
-        }
-        if init || sipi.is_some() {
-            vcpu.set_state(&st);
-        }
-        st.activity == Activity::WaitForSipi
-    }
-
     /// Run processor `k` until the run ends.
-    pub fn run<V: Vcpu<Isa = X86_64> + ?Sized>(&self, k: usize, vcpu: &mut V) {
+    pub fn run<V: Vcpu<Isa = M::Isa> + ?Sized>(&self, k: usize, vcpu: &mut V) {
         self.kickers.lock().unwrap()[k] = Some(vcpu.kicker());
-        let mut port = Port { smp: self, k };
-        let mut waiting = vcpu.state().activity == Activity::WaitForSipi;
         while !self.stopped() {
             if self.is_paused() {
                 self.park(k, Some(vcpu.state()));
                 continue;
             }
-            waiting = self.take_init_sipi(k, vcpu, waiting);
-            if waiting {
-                self.sleep(k, MAX_IDLE);
+            // a start asked for it while it ran (x86's INIT or startup IPI)
+            if self.start[k].swap(false, SeqCst) {
+                let st = vcpu.state();
+                if let Some(st) = self.machine().take_start(k, Some(&st)) {
+                    vcpu.set_state(&st);
+                }
+            }
+            let st = vcpu.state();
+            if M::dormant(&st) {
+                self.dormant_until_started(k, vcpu, st);
                 continue;
             }
-            let exit = vcpu.run(&mut port);
+            let exit = M::with_port(Cpu { seat: self, k }, |port| vcpu.run(port));
             {
                 let st = vcpu.state();
-                *self.last[k].lock().unwrap() = format!(
-                    "rip {:#x} if {} activity {:?} exit {:?}",
-                    st.rip,
-                    st.rflags & rflags::IF != 0,
-                    st.activity,
-                    exit
-                );
+                *self.last[k].lock().unwrap() = format!("{} {exit:?}", M::describe_cpu(&st));
             }
             match exit {
                 Exit::Stopped => {}
                 Exit::Halted => {
-                    if vcpu.state().rflags & rflags::IF == 0 {
-                        // only an INIT or a startup IPI from another processor wakes it (firmware parks the other
-                        // processors that way); the machine ends when no processor is left to send one
-                        let dead = self.dead.fetch_or(1 << k, SeqCst) | 1 << k;
-                        if dead.count_ones() as usize == self.cpus {
-                            self.finish(End::Dead {
-                                rip: vcpu.state().rip,
-                            });
-                        }
-                        while !self.stopped() && !self.start[k].load(SeqCst) {
-                            if self.is_paused() {
-                                self.park(k, Some(vcpu.state()));
-                                continue;
-                            }
-                            self.sleep(k, MAX_IDLE);
-                        }
-                        self.dead.fetch_and(!(1 << k), SeqCst);
+                    if M::dormant(&vcpu.state()) {
                         continue;
                     }
-                    // its own timer, then sleep until an interrupt is raised for it or the timer is due
+                    // until an interrupt is raised for it or its own timer is due
                     let wait = {
-                        let mut pc = self.pc();
-                        pc.poll();
-                        self.after(&mut pc, Some(k));
-                        let (now, next) = (pc.now, pc.lapic.v[k].next_ns);
-                        if self.hints[k].load(SeqCst) {
+                        let mut m = self.machine();
+                        let idle = m.idle(k);
+                        self.after(&mut m, Some(k));
+                        if idle.up || self.hints[k].load(SeqCst) {
                             Duration::ZERO
                         } else {
-                            Duration::from_nanos(next.saturating_sub(now)).min(MAX_IDLE)
+                            idle.next_ns.map_or(MAX_IDLE, |n| {
+                                Duration::from_nanos(n.saturating_sub(idle.now)).min(MAX_IDLE)
+                            })
                         }
                     };
-                    if !wait.is_zero() && !self.sleep(k, wait) && wait == MAX_IDLE {
-                        // (no timer of its own was due: was there an interrupt nobody woke it for?)
-                        let mut pc = self.pc();
-                        pc.lapic.cur = k;
-                        if pc.pending_interrupt().is_some() {
-                            self.hints[k].store(true, SeqCst);
-                        }
+                    if !wait.is_zero() {
+                        self.sleep(k, wait);
                     }
+                    // (it looks again: an interrupt may have come that nobody woke it for)
+                    self.hints[k].store(true, SeqCst);
                 }
                 Exit::Shutdown => self.finish(End::Shutdown),
                 Exit::Unsupported { rip, what } => self.finish(End::Unsupported { rip, what }),
@@ -444,31 +342,52 @@ impl Smp {
         }
     }
 
-    /// A processor other than the first: it waits until a startup IPI starts it (in real mode, as on hardware), then
-    /// the vCPU is made from the state it starts in, and run. Returns the vCPU, if it was started.
-    pub fn run_ap<V: Vcpu<Isa = X86_64>>(
+    /// The processor is halted so that only a start wakes it (firmware parks the other processors that way, an
+    /// operating system turns them off): until one comes. The machine ends when every processor is so.
+    fn dormant_until_started<V: Vcpu<Isa = M::Isa> + ?Sized>(
         &self,
         k: usize,
-        make: impl FnOnce(ArchState) -> V,
+        vcpu: &mut V,
+        st: State<M>,
+    ) {
+        let all = self.dormant.fetch_or(1 << k, SeqCst) | 1 << k;
+        if all.count_ones() as usize == self.cpus {
+            self.finish(End::Dead { rip: M::pc(&st) });
+        }
+        while !self.stopped() {
+            if self.is_paused() {
+                self.park(k, Some(st.clone()));
+                continue;
+            }
+            self.start[k].store(false, SeqCst);
+            if let Some(new) = self.machine().take_start(k, Some(&st)) {
+                vcpu.set_state(&new);
+                break;
+            }
+            self.sleep(k, MAX_IDLE);
+        }
+        self.dormant.fetch_and(!(1 << k), SeqCst);
+    }
+
+    /// A processor other than the first: it waits until it is started, then the vCPU is made from the state it
+    /// starts in, and run. Returns the vCPU, if it was started.
+    pub fn run_ap<V: Vcpu<Isa = M::Isa>>(
+        &self,
+        k: usize,
+        make: impl FnOnce(State<M>) -> V,
     ) -> Option<V> {
         let state = loop {
             if self.stopped() {
                 return None;
             }
             if self.is_paused() {
-                // (not started: after a restore it waits for its startup IPI again)
+                // (not started: after a restore it waits for its start again)
                 self.park(k, None);
                 continue;
             }
-            {
-                let mut pc = self.pc();
-                let l = &mut pc.lapic.v[k];
-                l.init = false;
-                if let Some(v) = l.sipi.take() {
-                    let mut st = ArchState::default();
-                    st.start_at(v);
-                    break st;
-                }
+            self.start[k].store(false, SeqCst);
+            if let Some(st) = self.machine().take_start(k, None) {
+                break st;
             }
             self.sleep(k, MAX_IDLE);
         };
@@ -478,115 +397,22 @@ impl Smp {
     }
 }
 
-/// The machine as processor `k` sees it.
-pub struct Port<'a> {
-    smp: &'a Smp,
-    k: usize,
-}
-
-impl Port<'_> {
-    fn with<R>(&mut self, f: impl FnOnce(&mut Pc) -> R) -> R {
-        let mut pc = self.smp.pc();
-        pc.lapic.cur = self.k;
-        let r = f(&mut pc);
-        self.smp.after(&mut pc, Some(self.k));
-        r
+impl<M: Machine> Seat<M> for Smp<M> {
+    fn with(&self, k: usize, f: &mut dyn FnMut(&mut M)) {
+        let mut m = self.machine();
+        f(&mut m);
+        self.after(&mut m, Some(k));
     }
-    /// (something of this processor's own interrupt state may have changed: it looks again)
-    fn own(&mut self) {
-        self.smp.hints[self.k].store(true, SeqCst);
+    fn lock(&self) -> MutexGuard<'_, M> {
+        self.machine()
     }
-}
-
-impl Platform for Port<'_> {
-    fn mmio_read(&mut self, pa: u64, size: u32) -> u64 {
-        self.with(|pc| pc.mmio_read(pa, size))
+    fn hint(&self, k: usize) -> &AtomicBool {
+        &self.hints[k]
     }
-    fn mmio_write(&mut self, pa: u64, size: u32, v: u64) {
-        self.with(|pc| pc.mmio_write(pa, size, v));
-        if (LAPIC_BASE..LAPIC_BASE + 0x1000).contains(&pa) {
-            self.own();
-        }
+    fn now_ns(&self) -> u64 {
+        (self.clock)()
     }
-    fn io_in(&mut self, port: u16, size: u32) -> u32 {
-        self.with(|pc| pc.io_in(port, size))
-    }
-    fn io_out(&mut self, port: u16, size: u32, v: u32) {
-        self.with(|pc| pc.io_out(port, size, v))
-    }
-    fn tsc(&mut self) -> u64 {
-        // (as `Pc::tsc`, without the lock: it is read very often)
-        let ns = (self.smp.clock)() - self.smp.boot_ns.load(SeqCst);
-        (ns as u128 * tm_platform_pc::cpuid::TSC_HZ as u128 / 1_000_000_000) as u64
-    }
-    fn msr_read(&mut self, m: u32) -> Option<u64> {
-        self.with(|pc| pc.msr_read(m))
-    }
-    fn msr_write(&mut self, m: u32, v: u64) -> Option<()> {
-        let r = self.with(|pc| pc.msr_write(m, v));
-        self.own();
-        r
-    }
-    fn cr8_read(&mut self) -> u64 {
-        self.with(|pc| pc.cr8_read())
-    }
-    fn cr8_write(&mut self, v: u64) {
-        self.with(|pc| pc.cr8_write(v));
-        self.own();
-    }
-    fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
-        self.with(|pc| pc.cpuid(leaf, subleaf))
-    }
-    fn random(&mut self) -> u64 {
-        self.with(|pc| pc.random())
-    }
-    fn pending_interrupt(&mut self) -> Option<u8> {
-        if !self.smp.hints[self.k].load(SeqCst) {
-            return None;
-        }
-        let mut pc = self.smp.pc();
-        pc.lapic.cur = self.k;
-        let p = pc.pending_interrupt();
-        if p.is_none() {
-            // (under the lock: whoever raises one next sets the hint after this)
-            self.smp.hints[self.k].store(false, SeqCst);
-        }
-        p
-    }
-    fn acknowledge_interrupt(&mut self, v: u8) {
-        self.with(|pc| pc.acknowledge_interrupt(v))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// While paused the machine's clock stands still; resumed, it goes on from there, behind the host's by the pause.
-    #[test]
-    fn the_clock_stands_still_while_paused() {
-        let host_ns = Arc::new(AtomicU64::new(1_000));
-        let h = host_ns.clone();
-        let time = PausableTime {
-            host: Arc::new(move || h.load(SeqCst)),
-            frozen: AtomicU64::new(0),
-            behind: AtomicU64::new(0),
-            last: AtomicU64::new(0),
-        };
-        assert_eq!(time.now(), 1_000);
-        host_ns.store(1_500, SeqCst);
-        time.freeze();
-        host_ns.store(9_000, SeqCst);
-        assert_eq!(time.now(), 1_500, "paused: the time stands");
-        time.thaw();
-        assert_eq!(time.now(), 1_500, "resumed where it stood");
-        host_ns.store(9_250, SeqCst);
-        assert_eq!(time.now(), 1_750, "then goes on with the host's clock");
-        // a second pause adds to the first
-        time.freeze();
-        host_ns.store(20_000, SeqCst);
-        time.thaw();
-        host_ns.store(20_100, SeqCst);
-        assert_eq!(time.now(), 1_850);
+    fn boot_ns(&self) -> u64 {
+        self.boot_ns.load(SeqCst)
     }
 }
