@@ -182,6 +182,7 @@ fn go<E: Engine<Isa = Arm64> + Sync>(engine: E, a: Args, steps_of: fn(&E::Vcpu) 
     let steps = Arc::new(AtomicU64::new(0));
     let input = crate::terminal();
     let mut power_at = a.power_at;
+    let mut silence = crate::Silence::new();
 
     let begun = Instant::now();
     std::thread::scope(|s| {
@@ -253,6 +254,14 @@ fn go<E: Engine<Isa = Arm64> + Sync>(engine: E, a: Args, steps_of: fn(&E::Vcpu) 
             if !out.is_empty() {
                 stdout.write_all(&out).unwrap();
                 stdout.flush().unwrap();
+                silence.heard();
+            }
+            if let Some(quiet) = silence.due() {
+                eprintln!(
+                    "\n[no console output for {quiet} s, at {:.0} s]\n{}",
+                    begun.elapsed().as_secs_f64(),
+                    smp.describe()
+                );
             }
             if power_at.is_some_and(|t| begun.elapsed().as_secs() >= t) {
                 power_at = None;

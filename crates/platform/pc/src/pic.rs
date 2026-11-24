@@ -154,6 +154,23 @@ pub struct Pics {
     slave: Chip,
 }
 
+impl Pics {
+    /// Both chips as they stand, for diagnosis.
+    pub fn describe(&self) -> String {
+        let c = |n: &str, c: &Chip| {
+            format!(
+                "{n}: irr {:#04x} isr {:#04x} imr {:#04x} lines {:#04x} elcr {:#04x} base {:#x}",
+                c.irr, c.isr, c.imr, c.lines, c.elcr, c.vector_base
+            )
+        };
+        format!(
+            "8259 {}; {}",
+            c("master", &self.master),
+            c("slave", &self.slave)
+        )
+    }
+}
+
 impl Default for Pics {
     fn default() -> Self {
         Self::new()

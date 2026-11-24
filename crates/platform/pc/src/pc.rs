@@ -538,6 +538,30 @@ impl Pc {
         }
     }
 
+    /// The interrupt controllers, the serial port and the virtio devices' queues as they stand, for diagnosis.
+    pub fn describe(&self) -> String {
+        let mut s = String::new();
+        for l in &self.lapic.v {
+            s += &l.describe();
+            s.push('\n');
+        }
+        s += &format!("woken {:#x}\n", self.lapic.woken);
+        s += &self.ioapic.describe();
+        s.push('\n');
+        s += &self.pics.describe();
+        s.push('\n');
+        s += &self.uart.describe();
+        s.push('\n');
+        for (k, b) in self.blk.iter().enumerate() {
+            s += &format!("blk {k}: {}\n", b.describe(&self.mem));
+        }
+        for (k, n) in self.nics.iter().enumerate() {
+            s += &format!("net {k}: {}\n", n.describe(&self.mem));
+        }
+        s += &format!("console: {}\n", self.console.describe(&self.mem));
+        s
+    }
+
     /// The ACPI power button was pressed.
     pub fn power_button(&mut self) {
         if self.frozen {

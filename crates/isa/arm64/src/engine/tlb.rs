@@ -324,6 +324,13 @@ impl Memory for TlbMem<'_> {
         {
             return Ok(done);
         }
+        // (a pair of 64-bit registers: LDXP and STXP, as Linux's cmpxchg_double; atomic with the other processors')
+        if size == 16
+            && n0 == 16
+            && let Ok(done) = self.mem.compare_exchange_16(h0.pa, old, new)
+        {
+            return Ok(done);
+        }
         let n = size as usize;
         let mut b = [0u8; 16];
         self.read(st, va, &mut b[..n], p)?;

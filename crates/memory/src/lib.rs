@@ -321,6 +321,56 @@ impl PhysMem {
         Ok(done)
     }
 
+    /// The 16 bytes at `addr` (16-byte aligned) become `new` if they still are `old`: true if they did. Atomic with
+    /// respect to every other 16-byte compare-and-swap of guest memory (the store of a 128-bit store exclusive or
+    /// CMPXCHG16B), not to plain stores: wasm has no 16-byte atomics, so the 16 bytes are read, compared and written
+    /// under a lock chosen by the address (from a small table shared by every processor's thread).
+    pub fn compare_exchange_16(&self, addr: u64, old: u128, new: u128) -> Result<bool, NotRam> {
+        use std::sync::atomic::{
+            AtomicBool, AtomicU64,
+            Ordering::{Acquire, Relaxed, Release, SeqCst},
+        };
+        static LOCKS: [AtomicBool; 64] = [const { AtomicBool::new(false) }; 64];
+        let off = self.locate(addr, 16).ok_or(NotRam { addr, len: 16 })?;
+        // SAFETY: `locate` proved off..off+16 inside the backing store; guest RAM is only ever accessed through raw
+        // pointers and atomics.
+        let b = unsafe { self.inner.backing.ptr.add(off as usize) };
+        let p = b as *const AtomicU64;
+        // (the halves as 64-bit atomics where they are aligned, so that a 64-bit reader never sees half a store)
+        let aligned = (b as usize) % 8 == 0;
+        let lock = &LOCKS[(addr >> 4) as usize % LOCKS.len()];
+        while lock
+            .compare_exchange_weak(false, true, Acquire, Relaxed)
+            .is_err()
+        {
+            std::hint::spin_loop();
+        }
+        let now = if aligned {
+            let (lo, hi) = unsafe { ((*p).load(SeqCst), (*p.add(1)).load(SeqCst)) };
+            u64::from_le(lo) as u128 | (u64::from_le(hi) as u128) << 64
+        } else {
+            let mut v = [0u8; 16];
+            unsafe { std::ptr::copy_nonoverlapping(b, v.as_mut_ptr(), 16) };
+            u128::from_le_bytes(v)
+        };
+        let done = now == old;
+        if done {
+            if aligned {
+                unsafe {
+                    (*p).store((new as u64).to_le(), SeqCst);
+                    (*p.add(1)).store(((new >> 64) as u64).to_le(), SeqCst);
+                }
+            } else {
+                unsafe { std::ptr::copy_nonoverlapping(new.to_le_bytes().as_ptr(), b, 16) };
+            }
+        }
+        lock.store(false, Release);
+        if done && let Some(o) = &self.inner.observer {
+            o.written(addr, 16);
+        }
+        Ok(done)
+    }
+
     /// [`PhysMem::compare_exchange`] without telling the observer (for the engine that is the observer).
     pub fn compare_exchange_unobserved(
         &self,
@@ -453,6 +503,37 @@ impl PhysMem {
 
 #[cfg(test)]
 mod tests {
+    /// Two processors' threads updating both halves of the same 16 bytes through 16-byte compare-and-swaps (Linux's
+    /// cmpxchg_double): no update is lost.
+    #[test]
+    fn a_16_byte_compare_and_swap_is_atomic() {
+        let mem = PhysMem::flat(4096);
+        const N: u64 = 100_000;
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                let mem = mem.clone();
+                s.spawn(move || {
+                    for _ in 0..N {
+                        loop {
+                            let mut b = [0u8; 16];
+                            mem.read(0x100, &mut b).unwrap();
+                            let old = u128::from_le_bytes(b);
+                            let (lo, hi) = (old as u64, (old >> 64) as u64);
+                            let new = (lo + 1) as u128 | ((hi + 1) as u128) << 64;
+                            if mem.compare_exchange_16(0x100, old, new).unwrap() {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let mut b = [0u8; 16];
+        mem.read(0x100, &mut b).unwrap();
+        let v = u128::from_le_bytes(b);
+        assert_eq!((v as u64, (v >> 64) as u64), (2 * N, 2 * N));
+    }
+
     struct Notes(Mutex<Vec<(u64, u64)>>);
     impl WriteObserver for Notes {
         fn written(&self, addr: u64, len: u64) {

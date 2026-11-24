@@ -305,6 +305,36 @@ pub struct Lapics {
     pub woken: u64,
 }
 
+/// The vectors whose bit is set in a 256-bit register (IRR, ISR).
+fn vectors(r: &[u32; 8]) -> Vec<u32> {
+    (0..256u32)
+        .filter(|v| r[*v as usize / 32] >> (v % 32) & 1 != 0)
+        .collect()
+}
+
+impl Lapic {
+    /// The local APIC as it stands, for diagnosis: pending and in-service vectors, the task priority, the timer.
+    pub fn describe(&self) -> String {
+        format!(
+            "lapic {}: irr {:x?} isr {:x?} tpr {:#x} svr {:#x} timer lvt {:#x} init {} div {:#x} expiry {:?} \
+             deadline {} next {} init/sipi {}/{:?}",
+            self.id,
+            vectors(&self.irr),
+            vectors(&self.isr),
+            self.tpr,
+            self.svr,
+            self.lvt[LVT_TIMER],
+            self.timer_init,
+            self.timer_div,
+            self.timer_expiry,
+            self.tsc_deadline,
+            self.next_ns,
+            self.init,
+            self.sipi
+        )
+    }
+}
+
 impl Lapics {
     pub fn new(n: usize) -> Lapics {
         let v = (0..n)
@@ -413,6 +443,28 @@ pub struct Ioapic {
 }
 
 impl Ioapic {
+    /// The pins that are unmasked or high, for diagnosis: (pin, line, entry).
+    pub fn describe(&self) -> String {
+        let mut s = String::from("ioapic:");
+        for (k, (rte, line)) in self.rte.iter().zip(self.line).enumerate() {
+            if rte & (1 << 16) == 0 || line {
+                s += &format!(
+                    " [pin {k} line {line} vector {:#x} {} remote-irr {} dest {}{}]",
+                    rte & 0xff,
+                    if rte & (1 << 15) != 0 {
+                        "level"
+                    } else {
+                        "edge"
+                    },
+                    rte >> 14 & 1,
+                    rte >> 56,
+                    if rte & (1 << 16) != 0 { " masked" } else { "" }
+                );
+            }
+        }
+        s
+    }
+
     pub fn new() -> Ioapic {
         Ioapic {
             sel: 0,

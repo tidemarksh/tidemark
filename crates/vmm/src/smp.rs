@@ -56,6 +56,8 @@ pub struct Smp {
     paused: Mutex<bool>,
     resumed: Condvar,
     time: Arc<PausableTime>,
+    /// per processor: its state when its vCPU last came out (rip, interrupt flag, activity, why), for diagnosis
+    last: Vec<Mutex<String>>,
 }
 
 /// The machine's clock: the host's, less the time the machine spent paused; while paused, it stands still. (The
@@ -124,6 +126,7 @@ impl Smp {
             clock: pc.clock.clone(),
             boot_ns: AtomicU64::new(pc.boot_host_ns),
             parked: (0..cpus).map(|_| Mutex::new(None)).collect(),
+            last: (0..cpus).map(|_| Mutex::new(String::new())).collect(),
             io_busy: AtomicBool::new(false),
             pc: Mutex::new(pc),
             cpus,
@@ -301,6 +304,20 @@ impl Smp {
         }
     }
 
+    /// Each processor's last exit and hint, and the machine's interrupt controllers and devices, for diagnosis.
+    pub fn describe(&self) -> String {
+        let mut s = String::new();
+        for (k, l) in self.last.iter().enumerate() {
+            s += &format!(
+                "cpu {k} last out: {}; hint {}; asleep-dead {}\n",
+                l.lock().unwrap(),
+                self.hints[k].load(SeqCst),
+                self.dead.load(SeqCst) >> k & 1
+            );
+        }
+        s + &self.pc().describe()
+    }
+
     /// Why the run ended (once every processor's thread has returned).
     pub fn end(&self) -> End {
         self.end.lock().unwrap().clone().unwrap_or(End::Interrupted)
@@ -367,7 +384,18 @@ impl Smp {
                 self.sleep(k, MAX_IDLE);
                 continue;
             }
-            match vcpu.run(&mut port) {
+            let exit = vcpu.run(&mut port);
+            {
+                let st = vcpu.state();
+                *self.last[k].lock().unwrap() = format!(
+                    "rip {:#x} if {} activity {:?} exit {:?}",
+                    st.rip,
+                    st.rflags & rflags::IF != 0,
+                    st.activity,
+                    exit
+                );
+            }
+            match exit {
                 Exit::Stopped => {}
                 Exit::Halted => {
                     if vcpu.state().rflags & rflags::IF == 0 {

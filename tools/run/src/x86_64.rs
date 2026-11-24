@@ -21,6 +21,8 @@ use crate::{Args, EngineKind, Network, Screen};
 struct TermHost {
     start: Instant,
     input: Mutex<Receiver<u8>>,
+    /// when the console last wrote
+    heard: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Host for TermHost {
@@ -33,6 +35,7 @@ impl Host for TermHost {
     }
     fn console_out(&mut self, b: &[u8]) {
         use std::io::Write;
+        self.heard.store(crate::now_ms(), SeqCst);
         let mut o = std::io::stdout();
         let _ = o.write_all(b);
         let _ = o.flush();
@@ -285,9 +288,11 @@ fn go<E: Engine<Isa = X86_64> + Sync>(engine: E, a: Args, at: Option<Arc<[Atomic
         },
     );
     let mem = engine.new_ram(layout.backing(), layout.regions());
+    let mut silence = crate::Silence::new();
     let host = Box::new(TermHost {
         start: Instant::now(),
         input: Mutex::new(crate::terminal()),
+        heard: silence.marker(),
     });
     let signal = Arc::new(Signal::default());
 
@@ -451,8 +456,19 @@ fn go<E: Engine<Isa = X86_64> + Sync>(engine: E, a: Args, at: Option<Arc<[Atomic
                 eprintln!("\n[the power button]");
                 smp.with_machine(|pc| pc.power_button());
             }
+            if let Some(quiet) = silence.due() {
+                eprintln!(
+                    "\n[no console output for {quiet} s, at {:.0} s]\n{}",
+                    t0.elapsed().as_secs_f64(),
+                    smp.describe()
+                );
+            }
             if a.seconds.is_some_and(|t| t0.elapsed().as_secs() >= t) {
-                eprintln!("\n[stopped after {} s]", t0.elapsed().as_secs());
+                eprintln!(
+                    "\n[stopped after {} s]\n{}",
+                    t0.elapsed().as_secs(),
+                    smp.describe()
+                );
                 smp.finish(End::Interrupted);
             }
             std::thread::sleep(Duration::from_millis(1));

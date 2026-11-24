@@ -19,6 +19,9 @@
 //! - `--seconds`: stop after that many seconds; `--power-at`: press the power button after that many.
 //! - The terminal's input goes to the guest's serial console (a newline as a carriage return). On arm64, Ctrl-\ is
 //!   a break on the serial line (with the next key, a Magic SysRq request).
+//! - When the console stays silent for `TM_SILENT` seconds (default 120), the machine's state is written to stderr
+//!   (each processor's last exit, the interrupt controllers, the serial port, the virtio queues), and again every
+//!   ten minutes while it lasts.
 //! - Diagnosis: `TM_FIRMWARE_LOG` (x86's firmware debug log on stderr), `TM_WHERE` (x86: where each processor is,
 //!   every 5 s), `TM_DUMP_DTB=<file>` (arm64: the device tree), `TM_TRACE_FLASH` (arm64), and the engine's
 //!   `TM_REFERENCE_STATS`, `TM_WASM_OPT`, `TM_DUMP_WASM`.
@@ -275,6 +278,52 @@ impl Network {
         while let Some(f) = self.0.output() {
             give(&f);
         }
+    }
+}
+
+/// Watches the console: when nothing came out for a while, it is time to describe the machine.
+pub struct Silence {
+    last: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    after_ms: u64,
+    told: u64,
+}
+
+impl Silence {
+    pub fn new() -> Silence {
+        let secs: u64 = std::env::var("TM_SILENT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(120);
+        Silence {
+            last: std::sync::Arc::new(now_ms().into()),
+            after_ms: secs * 1000,
+            told: 0,
+        }
+    }
+    /// What the console's writer marks output with.
+    pub fn marker(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+        self.last.clone()
+    }
+    /// Output came.
+    pub fn heard(&self) {
+        self.last
+            .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+    }
+    /// Silent for long enough, and not said lately: how long, in seconds.
+    pub fn due(&mut self) -> Option<u64> {
+        let now = now_ms();
+        let quiet = now - self.last.load(std::sync::atomic::Ordering::Relaxed);
+        if quiet < self.after_ms || now - self.told < 600_000 {
+            return None;
+        }
+        self.told = now;
+        Some(quiet / 1000)
+    }
+}
+
+impl Default for Silence {
+    fn default() -> Silence {
+        Silence::new()
     }
 }
 

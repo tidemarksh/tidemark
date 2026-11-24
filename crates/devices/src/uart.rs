@@ -36,6 +36,21 @@ impl Uart {
             out: Vec::new(),
         }
     }
+    /// The registers and the line as they stand, for diagnosis.
+    pub fn describe(&self) -> String {
+        format!(
+            "16550: ier {:#x} iir {:#x} thre pending {} lcr {:#x} mcr {:#x} fcr {:#x} rx {} line {}",
+            self.ier,
+            self.iir_cause(),
+            self.thre_pending,
+            self.lcr,
+            self.mcr,
+            self.fcr,
+            self.rx.len(),
+            self.irq()
+        )
+    }
+
     fn iir_cause(&self) -> u8 {
         if self.ier & 1 != 0 && !self.rx.is_empty() {
             return if self.fcr & 1 != 0 { 0x0c } else { 0x04 };
