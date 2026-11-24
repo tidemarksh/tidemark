@@ -105,7 +105,7 @@ fn exit_of(r: Step, st: &ArchState) -> Result<(), Exit> {
     match r {
         Step::Done | Step::Halted => Ok(()),
         Step::Shutdown => Err(Exit::Shutdown),
-        Step::Unsupported(what) => Err(Exit::Unsupported { rip: st.rip, what }),
+        Step::Unsupported(what) => Err(Exit::Unsupported { pc: st.rip, what }),
     }
 }
 

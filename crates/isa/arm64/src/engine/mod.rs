@@ -328,10 +328,7 @@ impl Target for Translating {
         let result = match r {
             Step::Done => Ok(()),
             Step::Waiting | Step::Off => Err(Exit::Halted),
-            Step::Unsupported(what) => Err(Exit::Unsupported {
-                rip: rt.st.pc,
-                what,
-            }),
+            Step::Unsupported(what) => Err(Exit::Unsupported { pc: rt.st.pc, what }),
         };
         Reference {
             result,
@@ -490,7 +487,7 @@ impl Interpret for Interpreting {
             match step_checking(st, &mut wm, fx, go.look) {
                 Step::Done => {}
                 Step::Waiting | Step::Off => return Err(Exit::Halted),
-                Step::Unsupported(what) => return Err(Exit::Unsupported { rip: st.pc, what }),
+                Step::Unsupported(what) => return Err(Exit::Unsupported { pc: st.pc, what }),
             }
             if !fx.is_empty() {
                 said(fx, slice.said());

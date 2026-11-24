@@ -529,12 +529,12 @@ pub extern "C" fn tm_end() -> i32 {
         End::PowerOff => 1,
         End::Reset => 2,
         End::Shutdown => 3,
-        End::Dead { rip } => {
-            log(&format!("halted for good at {rip:#x}"));
+        End::Dead { pc } => {
+            log(&format!("halted for good at {pc:#x}"));
             4
         }
-        End::Unsupported { rip, what } => {
-            log(&format!("unsupported at {rip:#x}: {what}"));
+        End::Unsupported { pc, what } => {
+            log(&format!("unsupported at {pc:#x}: {what}"));
             5
         }
         End::Disk { .. } => 6,

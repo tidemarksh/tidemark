@@ -15,9 +15,9 @@ pub enum End {
     /// the processor shut down (triple fault)
     Shutdown,
     /// every processor halted so that only a start wakes it, and none is left to start one
-    Dead { rip: u64 },
+    Dead { pc: u64 },
     /// the engine met something it does not implement
-    Unsupported { rip: u64, what: String },
+    Unsupported { pc: u64, what: String },
     /// `keep_going` returned false
     Interrupted,
     /// the disk image could not be used

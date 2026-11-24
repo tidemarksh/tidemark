@@ -337,7 +337,7 @@ impl<M: Machine> Smp<M> {
                     self.hints[k].store(true, SeqCst);
                 }
                 Exit::Shutdown => self.finish(End::Shutdown),
-                Exit::Unsupported { rip, what } => self.finish(End::Unsupported { rip, what }),
+                Exit::Unsupported { pc, what } => self.finish(End::Unsupported { pc, what }),
             }
         }
     }
@@ -352,7 +352,7 @@ impl<M: Machine> Smp<M> {
     ) {
         let all = self.dormant.fetch_or(1 << k, SeqCst) | 1 << k;
         if all.count_ones() as usize == self.cpus {
-            self.finish(End::Dead { rip: M::pc(&st) });
+            self.finish(End::Dead { pc: M::pc(&st) });
         }
         while !self.stopped() {
             if self.is_paused() {

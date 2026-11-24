@@ -1,8 +1,8 @@
 //! The boundary between an execution engine and the rest of the machine.
 //!
 //! An engine is the replaceable part: how guest code is represented (translation unit, where guest state lives,
-//! how memory accesses are checked, how code reaches V8) is entirely inside it. Everything else (the x86 system
-//! semantics, the machine, the devices, the scheduling of vCPUs, the tests) is written against this boundary and
+//! how memory accesses are checked, how code reaches V8) is entirely inside it. Everything else (the instruction
+//! set's system semantics, the machine, the devices, the scheduling of vCPUs, the tests) is written against this boundary and
 //! does not change when the engine does.
 //!
 //! The boundary follows from what a guest can observe, not from any engine:
@@ -62,14 +62,16 @@ pub trait Kick: Send + Sync {
 /// Why [`Vcpu::run`] returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Exit {
-    /// The guest executed HLT and no interrupt is deliverable: the caller waits, then runs the vCPU again.
+    /// The processor waits for an interrupt (x86's HLT, arm64's WFI) and none is deliverable, or is off until it is
+    /// started: the caller waits, then runs the vCPU again.
     Halted,
     /// A [`KickReason::Stop`] was honoured.
     Stopped,
-    /// The processor shut down (triple fault).
+    /// The processor shut down (x86's triple fault).
     Shutdown,
     /// The engine met something it does not implement. An honest stop, never a silent approximation.
-    Unsupported { rip: u64, what: String },
+    /// (`pc`: where, as the instruction set's program counter)
+    Unsupported { pc: u64, what: String },
 }
 
 /// One virtual CPU as an engine runs it. It lives on one host thread.
