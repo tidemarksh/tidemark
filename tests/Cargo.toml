@@ -1,0 +1,22 @@
+[package]
+name = "tm-tests"
+description = "Tests that hold for every instruction set and machine: the wasm the engine makes for fixed functions (golden), booting machines natively (native), in the browser (browser)."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+wasmparser = { version = "0.258", default-features = false, features = ["std", "validate", "features", "simd"] }
+
+[[test]]
+name = "golden"
+path = "golden.rs"
+
+[dev-dependencies]
+tm-isa-arm64 = { path = "../crates/isa/arm64" }
+tm-isa-x86_64 = { path = "../crates/isa/x86_64" }
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "fast_fmt"] }

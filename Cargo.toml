@@ -1,6 +1,6 @@
 # The Rust workspace. A crate under crates/ (or tools/) joins `members` when it gets its first code; until then its
-# directory holds only a .gitkeep. Which crate may depend on which is to be checked by
-# `cargo xtask check` once that exists.
+# directory holds only a .gitkeep. Which crate may depend on which is decided in the design (each crate's Cargo.toml
+# lists only what it may use).
 [workspace]
 members = [
   "crates/devices",
@@ -20,6 +20,7 @@ members = [
   "crates/wasm",
   "tools/run",
   "tools/run-arm64",
+  "tests",
   "tools/wasm-host",
   "xtask",
 ]

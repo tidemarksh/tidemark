@@ -1,5 +1,6 @@
-/* Functions whose translation tests/golden.rs pins (see there): loops, a switch with a jump table, calls, division,
- * shifts and flags, memory, string-like loops, floating point and vectors. Built by build-x86fns.sh. */
+/* Functions whose translations tests/golden.rs pins, for every instruction set (see there): loops, a switch with a
+ * jump table, calls, division, shifts and flags, memory, string-like loops, floating point and vectors. Built by
+ * build.sh, once per instruction set. */
 typedef unsigned long u64;
 typedef long i64;
 typedef unsigned int u32;
