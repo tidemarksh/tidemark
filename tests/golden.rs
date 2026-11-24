@@ -23,7 +23,6 @@ mod x86_64 {
     use super::*;
     use iced_x86::{Decoder, DecoderOptions, Instruction};
     use tm_isa_x86_64::engine::{emit, rt, unit};
-    use tm_isa_x86_64::sys::insn::is_sys_cached;
 
     /// (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED: &[(&str, usize, u64)] = &[
@@ -52,7 +51,6 @@ mod x86_64 {
                 .get(..4)
                 .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
         };
-        let is_terminal = |i: &Instruction| is_sys_cached(i);
         let mut u = unit::discover(entry, &[], &mut decode, &leaves(entry), &mut read32)
             .unwrap_or_else(|| panic!("nothing found at {entry:#x}"));
         assert!(
@@ -73,7 +71,6 @@ mod x86_64 {
         };
         emit::emit(
             &mut u,
-            &is_terminal,
             false,
             SLOT,
             0,

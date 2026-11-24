@@ -12,14 +12,13 @@
 use wasm_encoder::{BlockType, Encode, Instruction as W, ValType};
 
 use super::probe::{ALL, FLAGS, Kind, SP, SysOp, SysSrc, probe, sys_op};
-use super::rt::{
-    CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELLS_OFF, TLB_BYTES, TLB_OFF, ctx, fk, why,
-};
-use super::unit::{Shape, Unit, shape, successors};
+use super::rt::{TLB_BYTES, TLB_OFF, ctx, fk, why};
+use super::unit::{A64, Unit};
 use crate::mem::Priv;
 use crate::ops::{Barrier, Bin, Cmp, Flow, Ops, Un, W as Width};
-use tm_engine::host::{EXITED, RETURNED};
-use tm_engine::wasm::{HeadLocals, Sink, ma};
+use tm_engine::flow::{Effect, Frame, Locals, Lowering, Placement, TB, TV};
+use tm_engine::host::EXITED;
+use tm_engine::wasm::{Sink, ma};
 
 pub use tm_engine::shape::EntryTable;
 
@@ -88,32 +87,6 @@ pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 13] = {
     ]
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum TV {
-    C(u64),
-    L(u32),
-    /// an address of the unit's code as it was when translated: where the code is now is this plus the delta
-    A(u64),
-}
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum TB {
-    C(bool),
-    L(u32),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Frame {
-    /// the block around the whole body: leaving the unit branches to its end
-    Exit,
-    /// a block whose end is an exit that writes exactly these locals to the context block
-    Shared(u64),
-    Loop(usize),
-    /// a block whose end is where this block of the unit starts
-    Followed(usize),
-    /// control flow inside one instruction, or the arm of a conditional branch
-    Inner,
-}
-
 fn add_kind(w: Width) -> u32 {
     if w == Width::W32 {
         fk::ADD32
@@ -170,6 +143,8 @@ pub struct Emitter<'a> {
     /// the value last made as the complement of another of this width (SUBS is `a + !b + 1`): (complement, of)
     not: Option<(TV, TV, Width)>,
     slot_for: &'a mut dyn FnMut(u64) -> Option<(u32, u64)>,
+    /// the instructions as the unit search sees them (at the unit's level)
+    set: A64,
 }
 
 impl Sink for Emitter<'_> {
@@ -1270,721 +1245,165 @@ impl<'a> Ops for Emitter<'a> {
     }
 }
 
-struct Body<'u, 'a> {
-    em: Emitter<'a>,
-    unit: &'u Unit,
-    /// the code runs at EL0
-    el0: bool,
-    succ: &'u [Vec<usize>],
-    shape: &'u Shape,
-    /// the index of the head: not a block of guest code, but the place that branches to the entry asked for
-    root: usize,
-    /// this unit's slot
-    slot: u32,
-    /// table index of slot 0
-    tbase: u32,
-    /// the table that maps (address - lo) to an entry index, for indirect jumps
-    table: Option<EntryTable>,
-    /// offset, in the vCPU's block, of the table of indirect call targets for this unit's level
-    calls: u64,
-    /// for each block (and the head): which locals are valid and which are dirty when it is entered
-    ins: &'u [(u64, u64)],
-}
+impl Lowering for Emitter<'_> {
+    type Insns = A64;
+    type Known = Option<u32>;
+    const LOCALS: Locals = Locals {
+        ctx: L_CTX,
+        entry: L_ENTRY,
+        delta: L_DELTA,
+        pc: L_PC,
+        status: L_STATUS,
+        leave: L_LEAVE,
+        e: L_E,
+        why: L_WHY,
+    };
+    const PC: u64 = ctx::PC;
+    const F_SLOT: u32 = F_SLOT;
+    const ALL: u64 = ALL;
 
-impl<'u, 'a> Body<'u, 'a> {
-    /// Emit block `x` and everything it dominates. Every path of the emitted code ends in a branch.
-    fn tree(&mut self, mut x: usize) {
-        let mut carry_known = false;
-        loop {
-            let header = self.shape.loop_header[x];
-            let mut merges: Vec<usize> = self.shape.children[x]
-                .iter()
-                .copied()
-                .filter(|&y| self.shape.merge[y])
-                .collect();
-            merges.sort_by_key(|&y| std::cmp::Reverse(self.shape.rpo[y]));
-            (self.em.valid, self.em.dirty) = self.ins[x];
-            // what is known of the flags record holds only if the block before is the only way here
-            if !std::mem::take(&mut carry_known) {
-                self.em.known = None;
-            }
-            if header {
-                self.em.open(W::Loop(BlockType::Empty), Frame::Loop(x));
-                if x != self.root {
-                    self.em.attention_check(self.unit.blocks[x].start);
-                }
-            }
-            for &y in &merges {
-                self.em.open(W::Block(BlockType::Empty), Frame::Followed(y));
-            }
-            let plain = !header && merges.is_empty();
-            let next = self.block(x, plain);
-            if plain {
-                match next {
-                    Some(t) => {
-                        carry_known = !self.shape.loop_header[t];
-                        x = t;
-                        continue;
-                    }
-                    None => return,
-                }
-            }
-            if let Some(t) = next {
-                self.tree(t);
-            }
-            for &y in merges.iter().rev() {
-                self.em.close();
-                self.tree(y);
-            }
-            if header {
-                self.em.e(W::Unreachable);
-                self.em.close();
-            }
-            return;
+    fn insns(&self) -> &A64 {
+        &self.set
+    }
+    fn terminal(&self, at: u64, i: &u32) -> bool {
+        probe(*i, at, self.set.el0).terminal()
+    }
+    fn effect(&self, at: u64, i: &u32) -> Effect {
+        let info = probe(*i, at, self.set.el0);
+        Effect {
+            touched: info.uses | info.defs,
+            defs: info.defs,
+            resets: info.syncs || matches!(info.kind, Kind::Call(_) | Kind::CallInd),
         }
     }
-
-    /// Transfer from block `x` to the code at `target`. Returns a block to emit right here (it is reached only this
-    /// way), or None when a branch was emitted.
-    fn goto(&mut self, x: usize, target: u64) -> Option<usize> {
-        let t = match self.unit.index.get(&target) {
-            Some(&t)
-                if self.succ[x].contains(&t)
-                    && !self.shape.cut.contains(&(x, t))
-                    && self.shape.rpo[t] != usize::MAX =>
-            {
-                t
+    fn lower(&mut self, here: u64, i: u32) -> Option<tm_engine::flow::Flow> {
+        use tm_engine::flow::Flow as F;
+        let (frames, mark) = (self.frames.len(), self.code.len());
+        let before = (self.valid, self.dirty, self.known);
+        self.n64 = 0;
+        self.n32 = 0;
+        self.unsupported = false;
+        self.has_store = false;
+        self.cur_ip = here;
+        self.cur_insn = i;
+        self.not = None;
+        let flow = match sys_op(i, self.set.el0) {
+            Some(op) => {
+                self.sys(op);
+                Flow::Next
             }
-            _ => {
-                match self.unit.entry_index(target) {
-                    // another entry of this function: through the head, staying inside
-                    Some(k) => {
-                        self.em.attention_check(target);
-                        self.to_entry(k);
-                    }
-                    // a branch out of the function: a tail call
-                    None => match (self.em.slot_for)(target) {
-                        Some((slot, orig)) => self.tail_call(target, slot, orig),
-                        None => self.call_exit(TV::A(target), 2),
-                    },
-                }
-                return None;
+            None if crate::step::is_fp_simd(i) => {
+                self.fp(i);
+                Flow::Next
             }
+            None => crate::sem::exec(self, i, here),
         };
-        self.reconcile(t);
-        if self.shape.rpo[t] <= self.shape.rpo[x] {
-            let k = self
-                .em
-                .frames
-                .iter()
-                .rposition(|f| *f == Frame::Loop(t))
-                .expect("loop frame");
-            self.em.e(W::Br(self.em.depth_of(k)));
-            None
-        } else if self.shape.merge[t] {
-            let k = self
-                .em
-                .frames
-                .iter()
-                .rposition(|f| *f == Frame::Followed(t))
-                .expect("merge frame");
-            self.em.e(W::Br(self.em.depth_of(k)));
-            None
-        } else {
-            Some(t)
-        }
-    }
-
-    /// Bring the locals to the state block `t` is entered in (code for the edge to it).
-    fn reconcile(&mut self, t: usize) {
-        let (valid, dirty) = self.ins[t];
-        self.em.need(valid);
-        self.em.store_bits(self.em.dirty & !dirty);
-    }
-
-    /// Continue at entry `k` of this unit: back to the head.
-    fn to_entry(&mut self, k: u32) {
-        self.reconcile(self.root);
-        self.em.e(W::I32Const(k as i32));
-        self.em.e(W::LocalSet(L_ENTRY));
-        let f = self
-            .em
-            .frames
-            .iter()
-            .rposition(|f| *f == Frame::Loop(self.root))
-            .expect("head frame");
-        self.em.e(W::Br(self.em.depth_of(f)));
-    }
-
-    /// The head: branch to the entry asked for.
-    fn head(&mut self) {
-        let depth = |em: &Emitter, f: Frame| {
-            em.depth_of(em.frames.iter().rposition(|x| *x == f).expect("frame"))
-        };
-        let targets: Vec<u32> = self
-            .unit
-            .entries
-            .iter()
-            .map(|e| depth(&self.em, Frame::Followed(self.unit.index[e])))
-            .collect();
-        let default = depth(&self.em, Frame::Exit);
-        self.em.e(W::LocalGet(L_ENTRY));
-        self.em.e(W::BrTable(targets.into(), default));
-    }
-
-    /// Call the unit in the table slot on the stack (an i32), for the guest call to `target` that returns to `next`.
-    fn call_slot(&mut self, target: TV, next: u64) {
-        let slot = self.em.t32();
-        self.em.e(W::LocalSet(slot));
-        self.em.sync();
-        self.em.ctx_addr();
-        self.em.push(target);
-        self.em.e(W::I64Store(ma(ctx::PC, 3)));
-        self.em.ctx_addr();
-        self.em.e(W::I32Const(0));
-        self.em.e(W::I32Store(ma(ctx::ENTRY, 2)));
-        self.em.e(W::LocalGet(slot));
-        self.em.e(W::CallIndirect {
-            type_index: 0,
-            table_index: 0,
-        });
-        self.em.e(W::LocalSet(L_E));
-        // the callee may have written anything
-        self.em.valid = 0;
-        self.em.known = None;
-        // the callee left for the dispatcher, or returned somewhere else than after the call
-        self.em.e(W::LocalGet(L_E));
-        self.em.ctx_load64(ctx::PC);
-        self.em.push(TV::A(next));
-        self.em.e(W::I64Ne);
-        self.em.e(W::I32Or);
-        self.em.open_if(false);
-        // (if the callee did not start, the dispatcher is at the target of a call)
-        self.em.ctx_addr();
-        self.em.ctx_load64(ctx::PC);
-        self.em.push(target);
-        self.em.e(W::I64Eq);
-        self.em.e(W::I32Store(ma(ctx::CALLT, 2)));
-        self.em.ctx_load64(ctx::PC);
-        let r = self.em.set64();
-        self.em.exit(r, EXITED, why::CALLEE_LEFT);
-        self.em.close();
-    }
-
-    /// The guest branches to another function: this activation ends and that function's begins (a wasm tail call).
-    fn tail_call(&mut self, target: u64, slot: u32, orig: u64) {
-        self.callee_delta(target, orig);
-        self.em.e(W::I32Const((self.tbase + slot) as i32));
-        self.tail_call_slot(TV::A(target));
-    }
-
-    /// Tell the unit about to be called where its code is now.
-    fn callee_delta(&mut self, target: u64, orig: u64) {
-        self.em.ctx_addr();
-        self.em.e(W::LocalGet(L_DELTA));
-        self.em.e(W::I64Const(target.wrapping_sub(orig) as i64));
-        self.em.e(W::I64Add);
-        self.em.e(W::I64Store(ma(ctx::DELTA, 3)));
-    }
-
-    /// The tail call to the unit whose table index is on the stack.
-    fn tail_call_slot(&mut self, target: TV) {
-        let index = self.em.t32();
-        self.em.e(W::LocalSet(index));
-        self.em.store_bits(self.em.dirty);
-        self.em.ctx_addr();
-        self.em.push(target);
-        self.em.e(W::I64Store(ma(ctx::PC, 3)));
-        self.em.ctx_addr();
-        self.em.e(W::I32Const(0));
-        self.em.e(W::I32Store(ma(ctx::ENTRY, 2)));
-        // (2: the target of a branch out of a function, which may or may not be the entry of one)
-        self.em.ctx_addr();
-        self.em.e(W::I32Const(2));
-        self.em.e(W::I32Store(ma(ctx::CALLT, 2)));
-        self.em.ctx_addr();
-        self.em.ctx_load32(ctx::DEPTH);
-        self.em.e(W::I32Const(1));
-        self.em.e(W::I32Sub);
-        self.em.e(W::I32Store(ma(ctx::DEPTH, 2)));
-        // (if the slot is empty, nothing runs: the dispatcher continues at the target)
-        self.em.ctx_addr();
-        self.em.e(W::I32Const(why::NO_UNIT as i32));
-        self.em.e(W::I32Store(ma(ctx::WHY, 2)));
-        self.em.e(W::LocalGet(index));
-        self.em.e(W::ReturnCallIndirect {
-            type_index: 0,
-            table_index: 0,
-        });
-    }
-
-    /// Leaves in `L_E` the table index of the unit for the function at `v`, or a negative number if there is none
-    /// now: from the table of call targets, or from the runtime (which fills the table).
-    fn unit_index(&mut self, v: TV) {
-        let k = self.em.t32();
-        self.em.push(v);
-        self.em.e(W::I32WrapI64);
-        self.em.e(W::I32Const(2));
-        self.em.e(W::I32ShrU);
-        self.em.e(W::I32Const(CALLS as i32 - 1));
-        self.em.e(W::I32And);
-        self.em.e(W::I32Const(5));
-        self.em.e(W::I32Shl);
-        self.em.e(W::LocalGet(L_CTX));
-        self.em.e(W::I32Add);
-        self.em.e(W::LocalTee(k));
-        self.em.e(W::I64Load(ma(self.calls, 3)));
-        self.em.push(v);
-        self.em.e(W::I64Eq);
-        self.em.open_if(true);
-        self.em.e(W::LocalGet(k));
-        self.em.e(W::I32Load(ma(self.calls + 8, 2)));
-        self.em.e(W::I32Const(1));
-        self.em.e(W::I32Sub);
-        self.em.e(W::LocalSet(L_E));
-        self.em.ctx_addr();
-        self.em.e(W::LocalGet(k));
-        self.em.e(W::I64Load(ma(self.calls + 16, 3)));
-        self.em.e(W::I64Store(ma(ctx::DELTA, 3)));
-        self.em.e(W::Else);
-        self.em.push(v);
-        self.em.e(W::Call(F_SLOT));
-        self.em.e(W::LocalTee(L_E));
-        self.em.e(W::I32Const(0));
-        self.em.e(W::I32GeS);
-        self.em.open(W::If(BlockType::Empty), Frame::Inner);
-        self.em.e(W::LocalGet(L_E));
-        self.em.e(W::I32Const(self.tbase as i32));
-        self.em.e(W::I32Add);
-        self.em.e(W::LocalSet(L_E));
-        self.em.close();
-        self.em.close();
-    }
-
-    /// Leave for the dispatcher at the target of a call (1) or of a branch out of the function (2).
-    fn call_exit(&mut self, target: TV, kind: i32) {
-        self.em.ctx_addr();
-        self.em.e(W::I32Const(kind));
-        self.em.e(W::I32Store(ma(ctx::CALLT, 2)));
-        self.em.exit(target, EXITED, why::NO_UNIT);
-    }
-
-    /// `goto` where the result cannot be handed back: emit the block here.
-    fn goto_now(&mut self, x: usize, target: u64) {
-        if let Some(t) = self.goto(x, target) {
-            self.tree(t);
-        }
-    }
-
-    /// The instruction at `at` is run by the reference.
-    fn interp_exit(&mut self, at: u64) {
-        self.em.ctx_addr();
-        self.em.e(W::I32Const(1));
-        self.em.e(W::I32Store(ma(ctx::STEP, 2)));
-        self.em.exit(TV::A(at), EXITED, why::REFERENCE);
-    }
-
-    /// The code of block `x`. Returns the block that continues it in the same nesting, if `tail` allows one.
-    fn block(&mut self, x: usize, tail: bool) -> Option<usize> {
-        if x == self.root {
-            return self.block_body(x, tail);
-        }
-        // The exits of the block, chained by the set of written locals (as x86's): one store per written register.
-        let mut masks: Vec<u64> = Vec::new();
-        let mut d = self.ins[x].1;
-        for (here, i) in self.unit.blocks[x].at() {
-            if masks.last().is_none_or(|l| *l != d) {
-                masks.push(d);
-            }
-            let info = probe(i, here, self.el0);
-            if info.terminal() || info.syncs || matches!(info.kind, Kind::Call(_) | Kind::CallInd) {
-                break;
-            }
-            d |= info.defs;
-        }
-        if masks.last().is_none_or(|l| *l != d) {
-            masks.push(d);
-        }
-        self.em.open(W::Block(BlockType::Empty), Frame::Inner);
-        for &m in &masks {
-            self.em.open(W::Block(BlockType::Empty), Frame::Shared(m));
-        }
-        let r = self.block_body(x, tail);
-        if r.is_some() {
-            // the code goes on after the exits
-            self.em.e(W::Br(masks.len() as u32));
-        }
-        for k in (0..masks.len()).rev() {
-            self.em.close();
-            self.em
-                .store_bits(masks[k] & !if k > 0 { masks[k - 1] } else { 0 });
-        }
-        self.em.ctx_addr();
-        self.em.e(W::LocalGet(L_WHY));
-        self.em.e(W::I32Store(ma(ctx::WHY, 2)));
-        let k = self
-            .em
-            .frames
-            .iter()
-            .position(|f| *f == Frame::Exit)
-            .expect("exit frame");
-        self.em.e(W::Br(self.em.depth_of(k)));
-        self.em.close();
-        r
-    }
-
-    fn block_body(&mut self, x: usize, tail: bool) -> Option<usize> {
-        if x == self.root {
-            self.head();
+        if self.unsupported || matches!(flow, Flow::Other | Flow::Undefined) {
+            // take the instruction's code back: the reference runs it
+            self.code.truncate(mark);
+            self.frames.truncate(frames);
+            self.hints.retain(|h| (h.0 as usize) < mark);
+            (self.valid, self.dirty, self.known) = before;
             return None;
         }
-        let blk = &self.unit.blocks[x];
-        (self.em.valid, self.em.dirty) = self.ins[x];
-        let mut block_stored = false;
-        let n_insns = blk.insns.len();
-        for (n, (here, i)) in blk.at().enumerate() {
-            let last = n + 1 == n_insns;
-            let next = here.wrapping_add(4);
-            if probe(i, here, self.el0).terminal() {
-                self.interp_exit(here);
-                return None;
-            }
-            let frames = self.em.frames.len();
-            let mark = self.em.code.len();
-            let before = (self.em.valid, self.em.dirty, self.em.known);
-            self.em.n64 = 0;
-            self.em.n32 = 0;
-            self.em.unsupported = false;
-            self.em.has_store = false;
-            self.em.cur_ip = here;
-            self.em.cur_insn = i;
-            self.em.not = None;
-            let flow = match sys_op(i, self.el0) {
-                Some(op) => {
-                    self.em.sys(op);
-                    Flow::Next
-                }
-                None if crate::step::is_fp_simd(i) => {
-                    self.em.fp(i);
-                    Flow::Next
-                }
-                None => crate::sem::exec(&mut self.em, i, here),
-            };
-            if self.em.unsupported || matches!(flow, Flow::Other | Flow::Undefined) {
-                // take the instruction's code back: the reference runs it
-                self.em.code.truncate(mark);
-                self.em.frames.truncate(frames);
-                self.em.hints.retain(|h| (h.0 as usize) < mark);
-                (self.em.valid, self.em.dirty, self.em.known) = before;
-                self.interp_exit(here);
-                return None;
-            }
-            // Code that was written is looked at where control is transferred: once, at the end of a block that
-            // stored.
-            block_stored |= self.em.has_store;
-            let leave_to = |b: &mut Self, pc: TV| {
-                if block_stored && last {
-                    b.em.e(W::LocalGet(L_LEAVE));
-                    b.em.open_if(false);
-                    b.em.exit(pc, EXITED, why::CODE_WRITTEN);
-                    b.em.close();
-                }
-            };
-            match flow {
-                Flow::Next => {
-                    leave_to(self, TV::A(next));
-                    if last {
-                        return self.tail(x, next, tail);
-                    }
-                }
-                Flow::Branch(t) => {
-                    leave_to(self, TV::A(t));
-                    return self.tail(x, t, tail);
-                }
-                Flow::CondBranch(c, t) => match c {
-                    TB::C(true) => {
-                        leave_to(self, TV::A(t));
-                        return self.tail(x, t, tail);
-                    }
-                    TB::C(false) => {
-                        leave_to(self, TV::A(next));
-                        return self.tail(x, next, tail);
-                    }
-                    TB::L(_) => {
-                        if block_stored {
-                            // (where the branch goes is decided after the check)
-                            self.em.e(W::LocalGet(L_LEAVE));
-                            self.em.open_if(false);
-                            self.em.push_b(c);
-                            self.em.e(W::If(BlockType::Result(ValType::I64)));
-                            self.em.push(TV::A(t));
-                            self.em.e(W::Else);
-                            self.em.push(TV::A(next));
-                            self.em.e(W::End);
-                            let r = self.em.set64();
-                            self.em.exit(r, EXITED, why::CODE_WRITTEN);
-                            self.em.close();
-                        }
-                        self.em.push_b(c);
-                        self.em.open(W::If(BlockType::Empty), Frame::Inner);
-                        let fork = (self.em.valid, self.em.dirty, self.em.known);
-                        self.goto_now(x, t);
-                        (self.em.valid, self.em.dirty, self.em.known) = fork;
-                        self.em.close();
-                        return self.tail(x, next, tail);
-                    }
-                },
-                Flow::Call(t) => {
-                    leave_to(self, TV::A(t));
-                    match (self.em.slot_for)(t) {
-                        None => {
-                            self.call_exit(TV::A(t), 1);
-                            return None;
-                        }
-                        Some((slot, orig)) => {
-                            self.callee_delta(t, orig);
-                            self.em.e(W::I32Const((self.tbase + slot) as i32));
-                            self.call_slot(TV::A(t), next);
-                            return self.tail(x, next, tail);
-                        }
-                    }
-                }
-                Flow::CallInd(v) => {
-                    leave_to(self, v);
-                    self.unit_index(v);
-                    self.em.e(W::LocalGet(L_E));
-                    self.em.e(W::I32Const(0));
-                    self.em.e(W::I32LtS);
-                    self.em.open(W::If(BlockType::Empty), Frame::Inner);
-                    self.call_exit(v, 1);
-                    self.em.close();
-                    self.em.e(W::LocalGet(L_E));
-                    self.call_slot(v, next);
-                    return self.tail(x, next, tail);
-                }
-                Flow::Jump(v) => {
-                    leave_to(self, v);
-                    self.em.sync();
-                    self.em.attention_check(here);
-                    if let Some(table) = self.table {
-                        self.jump_into(v, table);
-                    }
-                    // another function (a tail call through a pointer, a stub of the dynamic linker): its unit, if
-                    // there is one now
-                    self.unit_index(v);
-                    self.em.e(W::LocalGet(L_E));
-                    self.em.e(W::I32Const(0));
-                    self.em.e(W::I32GeS);
-                    self.em.open(W::If(BlockType::Empty), Frame::Inner);
-                    self.em.e(W::LocalGet(L_E));
-                    self.tail_call_slot(v);
-                    self.em.close();
-                    // a place in this function that is not an entry yet (the dispatcher learns it), or code with
-                    // no unit
-                    self.em.ctx_addr();
-                    self.em.e(W::I32Const(self.slot as i32 + 1));
-                    self.em.e(W::I32Store(ma(ctx::JSLOT, 2)));
-                    self.em.ctx_addr();
-                    self.em.e(W::LocalGet(L_DELTA));
-                    self.em.e(W::I64Store(ma(ctx::DELTA, 3)));
-                    self.em.exit(v, EXITED, why::INDIRECT_JUMP);
-                    return None;
-                }
-                Flow::Ret(v) => {
-                    leave_to(self, v);
-                    self.em.exit(v, RETURNED, why::RETURNED);
-                    return None;
-                }
-                Flow::Other | Flow::Undefined => unreachable!(),
-            }
-        }
-        unreachable!("a block has at least one instruction")
-    }
-
-    /// An indirect branch to an entry of this function goes through the head (the table of entries by address).
-    fn jump_into(&mut self, v: TV, table: EntryTable) {
-        let size = self.unit.hi - self.unit.lo;
-        let off = self.em.t64();
-        let at = self.em.t32();
-        self.em.push(v);
-        self.em.e(W::LocalGet(L_DELTA));
-        self.em.e(W::I64Sub);
-        self.em.e(W::I64Const(self.unit.lo as i64));
-        self.em.e(W::I64Sub);
-        self.em.e(W::LocalTee(off));
-        self.em.e(W::I64Const(size as i64));
-        self.em.e(W::I64LtU);
-        self.em.open(W::If(BlockType::Empty), Frame::Inner);
-        let h = self.em.t32();
-        self.em.e(W::LocalGet(off));
-        self.em.e(W::I32WrapI64);
-        self.em.e(W::I32Const(table.multiplier as i32));
-        self.em.e(W::I32Mul);
-        self.em.e(W::I32Const(table.shift as i32));
-        self.em.e(W::I32ShrU);
-        self.em.e(W::LocalSet(h));
-        self.em.open(W::Block(BlockType::Empty), Frame::Inner);
-        self.em.open(W::Loop(BlockType::Empty), Frame::Inner);
-        // (the table is this vCPU's: its offset is in the unit's verification cell)
-        self.em.e(W::LocalGet(h));
-        self.em.e(W::I32Const(3));
-        self.em.e(W::I32Shl);
-        self.em.ctx_addr();
-        self.em.e(W::I32Load(ma(
-            CELLS_OFF + self.slot as u64 * CELL_BYTES + 16,
-            2,
-        )));
-        self.em.e(W::I32Add);
-        self.em.e(W::LocalTee(at));
-        self.em.e(W::I32Load(ma(0, 2)));
-        self.em.e(W::LocalTee(L_E));
-        self.em.e(W::LocalGet(off));
-        self.em.e(W::I32WrapI64);
-        self.em.e(W::I32Eq);
-        self.em.open(W::If(BlockType::Empty), Frame::Inner);
-        self.em.e(W::LocalGet(at));
-        self.em.e(W::I32Load(ma(4, 2)));
-        self.em.e(W::LocalSet(L_ENTRY));
-        let f = self
-            .em
-            .frames
-            .iter()
-            .rposition(|f| *f == Frame::Loop(self.root))
-            .expect("head frame");
-        self.em.e(W::Br(self.em.depth_of(f)));
-        self.em.close();
-        // an empty cell: not an entry
-        self.em.e(W::LocalGet(L_E));
-        self.em.e(W::I32Const(-1));
-        self.em.e(W::I32Eq);
-        self.em.e(W::BrIf(1));
-        self.em.e(W::LocalGet(h));
-        self.em.e(W::I32Const(1));
-        self.em.e(W::I32Add);
-        self.em.e(W::I32Const(table.mask as i32));
-        self.em.e(W::I32And);
-        self.em.e(W::LocalSet(h));
-        self.em.e(W::Br(0));
-        self.em.close();
-        self.em.close();
-        self.em.close();
-    }
-
-    fn tail(&mut self, x: usize, target: u64, tail: bool) -> Option<usize> {
-        if tail {
-            self.goto(x, target)
-        } else {
-            self.goto_now(x, target);
-            None
-        }
-    }
-}
-
-/// For each block, the state of the locals it is entered in: valid = what every way into it has valid, dirty = what
-/// some way into it has dirty (and all have valid). A wrong prediction costs time, not correctness
-/// (`Body::reconcile`).
-fn entry_states(
-    unit: &Unit,
-    el0: bool,
-    succ: &[Vec<usize>],
-    shape: &Shape,
-    root: usize,
-) -> Vec<(u64, u64)> {
-    let n = succ.len();
-    // what each instruction of a block touches and writes, and whether it is a call
-    let effect: Vec<Vec<(u64, u64, bool)>> = (0..root)
-        .map(|b| {
-            unit.blocks[b]
-                .at()
-                .map(|(a, i)| probe(i, a, el0))
-                .take_while(|info| !info.terminal())
-                .map(|info| {
-                    (
-                        info.uses | info.defs,
-                        info.defs,
-                        info.syncs || matches!(info.kind, Kind::Call(_) | Kind::CallInd),
-                    )
-                })
-                .collect()
+        Some(match flow {
+            Flow::Next => F::Next,
+            Flow::Branch(t) => F::Branch(t),
+            Flow::CondBranch(c, t) => F::CondBranch(c, t),
+            Flow::Call(t) => F::Call(t),
+            Flow::CallInd(v) => F::CallInd(v),
+            Flow::Jump(v) => F::Jump(v),
+            Flow::Ret(v) => F::Ret(v),
+            Flow::Other | Flow::Undefined => unreachable!(),
         })
-        .collect();
-    let out = |b: usize, (mut v, mut d): (u64, u64)| -> (u64, u64) {
-        if b == root {
-            return (0, 0);
-        }
-        for &(touched, def, call) in &effect[b] {
-            v |= touched;
-            d |= def;
-            if call {
-                (v, d) = (0, 0);
-            }
-        }
-        (v, d)
-    };
-    let mut preds = vec![Vec::new(); n];
-    for (x, ss) in succ.iter().enumerate() {
-        for &y in ss {
-            if !shape.cut.contains(&(x, y)) && shape.rpo[x] != usize::MAX {
-                preds[y].push(x);
-            }
-        }
     }
-    let mut order: Vec<usize> = (0..n).filter(|b| shape.rpo[*b] != usize::MAX).collect();
-    order.sort_by_key(|b| shape.rpo[*b]);
-    let mut ins = vec![(ALL, 0u64); n];
-    ins[root] = (0, 0);
-    loop {
-        let mut changed = false;
-        for &b in &order {
-            if b == root {
-                continue;
-            }
-            let v = preds[b].iter().fold(ALL, |acc, &p| acc & out(p, ins[p]).0);
-            if v != ins[b].0 {
-                ins[b].0 = v;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
+    fn has_store(&self) -> bool {
+        self.has_store
     }
-    loop {
-        let mut changed = false;
-        for &b in &order {
-            if b == root {
-                continue;
-            }
-            let d = preds[b].iter().fold(0, |acc, &p| acc | out(p, ins[p]).1) & ins[b].0;
-            if d != ins[b].1 {
-                ins[b].1 = d;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
+    fn valid(&self) -> u64 {
+        self.valid
     }
-    ins
+    fn set_valid(&mut self, v: u64) {
+        self.valid = v;
+    }
+    fn dirty(&self) -> u64 {
+        self.dirty
+    }
+    fn set_dirty(&mut self, d: u64) {
+        self.dirty = d;
+    }
+    fn known(&self) -> Option<u32> {
+        self.known
+    }
+    fn set_known(&mut self, k: Option<u32>) {
+        self.known = k;
+    }
+    fn forget_known(&mut self) {
+        self.known = None;
+    }
+    fn load(&mut self, bits: u64) {
+        self.need(bits);
+    }
+    fn store_bits(&mut self, bits: u64) {
+        Emitter::store_bits(self, bits);
+    }
+    fn sync(&mut self) {
+        Emitter::sync(self);
+    }
+    fn attention_check(&mut self, at: u64) {
+        Emitter::attention_check(self, at);
+    }
+    fn frames(&self) -> &[Frame] {
+        &self.frames
+    }
+    fn depth_of(&self, k: usize) -> u32 {
+        Emitter::depth_of(self, k)
+    }
+    fn open(&mut self, what: W<'static>, f: Frame) {
+        Emitter::open(self, what, f);
+    }
+    fn open_if(&mut self, likely: bool) {
+        Emitter::open_if(self, likely);
+    }
+    fn close(&mut self) {
+        Emitter::close(self);
+    }
+    fn push(&mut self, v: TV) {
+        Emitter::push(self, v);
+    }
+    fn push_b(&mut self, b: TB) {
+        Emitter::push_b(self, b);
+    }
+    fn t32(&mut self) -> u32 {
+        Emitter::t32(self)
+    }
+    fn t64(&mut self) -> u32 {
+        Emitter::t64(self)
+    }
+    fn set64(&mut self) -> TV {
+        Emitter::set64(self)
+    }
+    fn ctx_addr(&mut self) {
+        Emitter::ctx_addr(self);
+    }
+    fn ctx_load64(&mut self, off: u64) {
+        Emitter::ctx_load64(self, off);
+    }
+    fn ctx_load32(&mut self, off: u64) {
+        Emitter::ctx_load32(self, off);
+    }
+    fn exit(&mut self, pc: TV, status: u32, why: u32) {
+        Emitter::exit(self, pc, status, why);
+    }
+    fn slot_for(&mut self, t: u64) -> Option<(u32, u64)> {
+        (self.slot_for)(t)
+    }
 }
 
-/// The entries that structured control flow makes necessary (the targets of the edges it cannot express) are added
-/// to the unit: after this its entries are final.
+/// The entries that structured control flow makes necessary are added to the unit: after this its entries are
+/// final.
 pub fn settle_entries(unit: &mut Unit, el0: bool) {
-    let root = unit.blocks.len();
-    loop {
-        let mut succ: Vec<Vec<usize>> = (0..root).map(|b| successors(unit, b, el0)).collect();
-        succ.push(unit.entries.iter().map(|e| unit.index[e]).collect());
-        let shp = shape(&succ, root);
-        let targets: Vec<u64> = shp.cut.iter().map(|&(_, t)| unit.blocks[t].start).collect();
-        let mut grew = false;
-        for t in targets {
-            grew |= unit.add_entry(t);
-        }
-        if !grew {
-            return;
-        }
-    }
+    tm_engine::flow::settle_entries(&A64 { el0 }, unit);
 }
 
 /// The module of a unit: one function `f: () -> i32` (the status). `el0`: the unit runs at EL0. `table`: its table
@@ -2000,30 +1419,6 @@ pub fn emit(
     shared_memory: bool,
     slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
 ) -> Vec<u8> {
-    // the flow graph, with the head as one more node that leads to every entry; an edge that structured control
-    // flow cannot express is taken through the head, so its target becomes an entry
-    let root = unit.blocks.len();
-    let (succ, shp) = loop {
-        let mut succ: Vec<Vec<usize>> = (0..root).map(|b| successors(unit, b, el0)).collect();
-        succ.push(unit.entries.iter().map(|e| unit.index[e]).collect());
-        let mut shp = shape(&succ, root);
-        let targets: Vec<u64> = shp.cut.iter().map(|&(_, t)| unit.blocks[t].start).collect();
-        let mut grew = false;
-        for t in targets {
-            grew |= unit.add_entry(t);
-        }
-        if !grew {
-            // the head is a loop (branched back to for another entry), and every entry is a place it branches to
-            shp.loop_header[root] = true;
-            for &t in &succ[root] {
-                shp.merge[t] = true;
-            }
-            break (succ, shp);
-        }
-    };
-    assert!(unit.entries.len() < 0xffff);
-    let unit: &Unit = unit;
-    let ins = entry_states(unit, el0, &succ, &shp, root);
     let em = Emitter {
         code: Vec::new(),
         hints: Vec::new(),
@@ -2041,36 +1436,18 @@ pub fn emit(
         has_store: false,
         not: None,
         slot_for,
+        set: A64 { el0 },
     };
-    let mut b = Body {
-        em,
-        unit,
-        el0,
-        succ: &succ,
-        shape: &shp,
-        root,
+    let placement = Placement {
         slot,
         tbase,
         table,
-        calls: CALLS_OFF + el0 as u64 * CALLS_BYTES,
-        ins: &ins,
+        user: el0,
     };
-    let head_locals = HeadLocals {
-        ctx: L_CTX,
-        entry: L_ENTRY,
-        delta: L_DELTA,
-        pc: L_PC,
-        status: L_STATUS,
-    };
-    tm_engine::wasm::head(&mut b.em, head_locals, slot, ctx::PC);
-    b.em.open(W::Block(BlockType::Empty), Frame::Exit);
-    b.tree(root);
-    b.em.e(W::Unreachable);
-    b.em.close();
-    tm_engine::wasm::tail(&mut b.em, head_locals, ctx::PC);
+    let mut em = tm_engine::flow::assemble(em, unit, placement);
     let code = tm_engine::wasm::Code {
-        code: std::mem::take(&mut b.em.code),
-        hints: b.em.hints.iter().map(|&(at, v)| (at, v as u32)).collect(),
+        code: std::mem::take(&mut em.code),
+        hints: em.hints.iter().map(|&(at, v)| (at, v as u32)).collect(),
     };
     tm_engine::wasm::unit_module(&tm_engine::wasm::UnitModule {
         imports: &RT_IMPORTS,

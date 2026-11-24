@@ -730,7 +730,6 @@ impl FnVcpu {
             .then(|| emit::EntryTable::plan(&unit.entries, unit.lo));
         let out = emit::emit(
             &mut unit,
-            &is_terminal,
             cpl == 3,
             slot,
             tbase,

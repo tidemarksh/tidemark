@@ -2,6 +2,7 @@
 //! ([`host`]), how a function's code is found ([`unit`]). Each instruction set plugs in what is its own (its
 //! decoding and its lowering to wasm) from `isa/<name>`.
 
+pub mod flow;
 pub mod hash;
 pub mod host;
 pub mod layout;
