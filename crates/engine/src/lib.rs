@@ -6,3 +6,5 @@ pub mod host;
 pub mod layout;
 pub mod shape;
 pub mod tlb;
+pub mod wasm;
+pub mod world;

@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 tm-engine-api = { path = "../engine-api" }
 tm-memory = { path = "../memory" }
+wasm-encoder = "0.262"

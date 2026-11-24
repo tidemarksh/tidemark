@@ -738,6 +738,7 @@ version = "0.1.0"
 dependencies = [
  "tm-engine-api",
  "tm-memory",
+ "wasm-encoder",
 ]
 
 [[package]]

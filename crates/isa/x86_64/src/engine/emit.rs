@@ -10,8 +10,7 @@ use wasm_encoder::{BlockType, Encode, Instruction as W, MemArg, ValType};
 
 use crate::arch::rflags;
 use crate::engine::rt::{
-    CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELLS_OFF, Op, TLB_BYTES, TLB_ENTRY_SHIFT, TLB_OFF,
-    TLB_SIZE, ctx, why,
+    CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELLS_OFF, Op, TLB_BYTES, TLB_OFF, ctx, why,
 };
 use crate::engine::unit::{Shape, Unit, shape, successors};
 use crate::flags::FlagKind;
@@ -20,8 +19,8 @@ use crate::sem;
 use tm_engine::host::{EXITED, RETURNED, RT_IMPORTS};
 pub use tm_engine::shape::EntryTable;
 
-/// Deepest nesting of unit calls: beyond it a call goes through the dispatcher (which starts again at depth 0).
-pub const MAX_DEPTH: i32 = 200;
+pub use tm_engine::wasm::MAX_DEPTH;
+use tm_engine::wasm::{HeadLocals, Sink};
 
 // locals
 const L_GPR: u32 = 0;
@@ -143,6 +142,18 @@ fn ma(offset: u64, align: u32) -> MemArg {
         offset,
         align,
         memory_index: 0,
+    }
+}
+
+impl Sink for Emitter<'_> {
+    fn e(&mut self, i: W) {
+        i.encode(&mut self.code);
+    }
+    fn at(&self) -> u32 {
+        self.code.len() as u32
+    }
+    fn hint(&mut self, likely: u32) {
+        self.hints.push((self.code.len() as u32, likely as u8));
     }
 }
 
@@ -394,34 +405,19 @@ impl<'a> Emitter<'a> {
     /// (`write`: one that allows writing); the entry's offset is left in the returned local.
     fn tlb_hit(&mut self, addr: TV, size: u32, write: bool) -> u32 {
         let e = self.t32();
+        let table = self.tlb;
         // the page of the last byte: the entry's page only if the whole access is inside that page
         self.push(addr);
-        if size > 1 {
-            self.e(W::I64Const(size as i64 - 1));
-            self.e(W::I64Add);
-        }
-        self.e(W::I64Const(!0xfff));
-        self.e(W::I64And);
+        tm_engine::wasm::tlb_last_page(self, size);
         self.push(addr);
-        self.e(W::I64Const(12 - TLB_ENTRY_SHIFT as i64));
-        self.e(W::I64ShrU);
-        self.e(W::I32WrapI64);
-        self.e(W::I32Const(((TLB_SIZE as i32) - 1) << TLB_ENTRY_SHIFT));
-        self.e(W::I32And);
-        self.e(W::LocalGet(L_CTX));
-        self.e(W::I32Add);
-        self.e(W::LocalTee(e));
-        self.e(W::I64Load(ma(self.tlb + if write { 8 } else { 0 }, 3)));
-        self.e(W::I64Eq);
+        tm_engine::wasm::tlb_slot(self, L_CTX, e, table, write);
         e
     }
     /// The offset in linear memory of `addr`, for the entry in local `e`.
     fn tlb_address(&mut self, addr: TV, e: u32) {
+        let table = self.tlb;
         self.push(addr);
-        self.e(W::LocalGet(e));
-        self.e(W::I64Load(ma(self.tlb + 16, 3)));
-        self.e(W::I64Add);
-        self.e(W::I32WrapI64);
+        tm_engine::wasm::tlb_address(self, e, table);
     }
     fn load_inline(&mut self, addr: TV, size: u32, for_write: bool) -> TV {
         let v = self.t64();
@@ -1995,10 +1991,6 @@ pub fn emit(
     slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
     op_index: &mut dyn FnMut(Op) -> u32,
 ) -> Emitted {
-    use wasm_encoder::{
-        CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection,
-        ImportSection, MemoryType, Module, RefType, TableType, TypeSection,
-    };
     // the flow graph, with the head as one more node that leads to every entry; an edge that structured control
     // flow cannot express is taken through the head, so its target becomes an entry
     let root = unit.blocks.len();
@@ -2065,72 +2057,22 @@ pub fn emit(
     // prologue: run only if verified in this mapping epoch, nothing asks for attention, and not nested too deep
     // (in each case the context is untouched and RIP in it is where to continue)
     let em = &mut b.em;
-    let cell = CELLS_OFF + slot as u64 * CELL_BYTES;
-    em.e(W::GlobalGet(0));
-    em.e(W::LocalSet(L_CTX));
-    em.ctx_addr();
-    em.e(W::I32Load(ma(cell, 2)));
-    em.ctx_load32(ctx::EPOCH);
-    em.e(W::I32Ne);
-    // ... with its code where the caller says it is now
-    em.ctx_addr();
-    em.e(W::I64Load(ma(cell + 8, 3)));
-    em.ctx_load64(ctx::DELTA);
-    em.e(W::I64Ne);
-    em.e(W::I32Or);
-    em.ctx_load32(ctx::ATTN);
-    em.e(W::I32Or);
-    em.ctx_load32(ctx::DEPTH);
-    em.e(W::I32Const(MAX_DEPTH));
-    em.e(W::I32GeS);
-    em.e(W::I32Or);
-    em.hints.push((em.code.len() as u32, 0));
-    em.e(W::If(BlockType::Empty));
-    em.ctx_addr();
-    em.e(W::I32Const(why::NOT_RUN as i32));
-    em.e(W::I32Store(ma(ctx::WHY, 2)));
-    em.e(W::I32Const(EXITED as i32));
-    em.e(W::Return);
-    em.e(W::End);
-    em.ctx_addr();
-    em.ctx_load32(ctx::DEPTH);
-    em.e(W::I32Const(1));
-    em.e(W::I32Add);
-    em.e(W::I32Store(ma(ctx::DEPTH, 2)));
-    em.ctx_addr();
-    em.e(W::I32Const(0));
-    em.e(W::I32Store(ma(ctx::CALLT, 2)));
-    em.ctx_load32(ctx::ENTRY);
-    em.e(W::LocalSet(L_ENTRY));
-    em.ctx_load64(ctx::DELTA);
-    em.e(W::LocalSet(L_DELTA));
-    // if the entry index is not one of this unit's: leave as we came (RIP in the context is where to continue)
-    em.ctx_load64(ctx::RIP);
-    em.e(W::LocalSet(L_RIP));
-    em.e(W::I32Const(EXITED as i32));
-    em.e(W::LocalSet(L_STATUS));
-    em.ctx_addr();
-    em.e(W::I32Const(why::NOT_RUN as i32));
-    em.e(W::I32Store(ma(ctx::WHY, 2)));
+    let head_locals = HeadLocals {
+        ctx: L_CTX,
+        entry: L_ENTRY,
+        delta: L_DELTA,
+        pc: L_RIP,
+        status: L_STATUS,
+    };
+    tm_engine::wasm::head(em, head_locals, slot, ctx::RIP);
     em.open(W::Block(BlockType::Empty), Frame::Exit);
     b.tree(root);
     let em = &mut b.em;
     em.e(W::Unreachable);
     em.close();
     // epilogue (every exit has stored what was written)
-    em.ctx_addr();
-    em.e(W::LocalGet(L_RIP));
-    em.e(W::I64Store(ma(ctx::RIP, 3)));
-    em.ctx_addr();
-    em.ctx_load32(ctx::DEPTH);
-    em.e(W::I32Const(1));
-    em.e(W::I32Sub);
-    em.e(W::I32Store(ma(ctx::DEPTH, 2)));
-    em.e(W::LocalGet(L_STATUS));
-    em.e(W::End);
+    tm_engine::wasm::tail(em, head_locals, ctx::RIP);
 
-    let mut types = TypeSection::new();
-    types.ty().function([], [ValType::I32]);
     use ValType::{I32, I64};
     let sigs: [(&[ValType], &[ValType]); 11] = [
         (&[I64, I32], &[I64]),
@@ -2145,89 +2087,36 @@ pub fn emit(
         (&[I32, I64, I64], &[I64]),
         (&[I64, I32, I64, I64], &[I32]),
     ];
-    for (p, r) in sigs {
-        types.ty().function(p.iter().copied(), r.iter().copied());
-    }
-    let mut imports = ImportSection::new();
-    imports.import(
-        "env",
-        "memory",
-        EntityType::Memory(MemoryType {
-            minimum: 1,
-            maximum: if shared_memory { Some(65536) } else { None },
-            memory64: false,
-            shared: shared_memory,
-            page_size_log2: None,
-        }),
-    );
-    imports.import(
-        "env",
-        "table",
-        EntityType::Table(TableType {
-            element_type: RefType::FUNCREF,
-            minimum: 1,
-            maximum: None,
-            table64: false,
-            shared: false,
-        }),
-    );
-    // where the block of the vCPU that runs this instance is
-    imports.import(
-        "env",
-        "ctx",
-        EntityType::Global(wasm_encoder::GlobalType {
-            val_type: ValType::I32,
-            mutable: false,
-            shared: false,
-        }),
-    );
-    for (k, name) in RT_IMPORTS.iter().enumerate() {
-        imports.import("rt", name, EntityType::Function(1 + k as u32));
-    }
-    let mut functions = FunctionSection::new();
-    functions.function(0);
-    let mut exports = ExportSection::new();
-    exports.export("f", ExportKind::Func, RT_IMPORTS.len() as u32);
-    let mut f = Function::new([
-        (16, I64),
-        (2, I32),
-        (4, I64),
-        (3, I32),
-        (1, I64),
-        (N64, I64),
-        (N32, I32),
-        (NX, ValType::V128),
-        (3, I32),
-        (1, I64),
-    ]);
-    // hint offsets count from the start of the body, the declaration of the locals included
-    let locals_len = f.byte_len() as u32;
-    let mut hints = wasm_encoder::BranchHints::new();
-    hints.function_hints(
-        RT_IMPORTS.len() as u32,
-        b.em.hints.iter().map(|&(at, v)| wasm_encoder::BranchHint {
-            branch_func_offset: locals_len + at,
-            branch_hint_value: v as u32,
-        }),
-    );
-    f.raw(b.em.code.iter().copied());
-    let mut code = CodeSection::new();
-    code.function(&f);
-    let mut m = Module::new();
-    m.section(&types)
-        .section(&imports)
-        .section(&functions)
-        .section(&exports)
-        .section(&hints)
-        .section(&code);
+    let imports: Vec<(&str, &[ValType], &[ValType])> = RT_IMPORTS
+        .iter()
+        .zip(sigs)
+        .map(|(n, (p, r))| (*n, p, r))
+        .collect();
+    let code = tm_engine::wasm::Code {
+        code: std::mem::take(&mut b.em.code),
+        hints: b.em.hints.iter().map(|&(at, v)| (at, v as u32)).collect(),
+    };
     // the function is named after the guest address of the unit's entry (as translated): V8 passes the name on
     // to profilers, which is how a sample in translated code is traced back to the guest's function
-    let mut names = wasm_encoder::NameSection::new();
-    let mut fnames = wasm_encoder::NameMap::new();
-    fnames.append(RT_IMPORTS.len() as u32, &format!("g{:x}", unit.entry));
-    names.functions(&fnames);
-    m.section(&names);
-    Emitted { wasm: m.finish() }
+    let wasm = tm_engine::wasm::unit_module(&tm_engine::wasm::UnitModule {
+        imports: &imports,
+        locals: &[
+            (16, I64),
+            (2, I32),
+            (4, I64),
+            (3, I32),
+            (1, I64),
+            (N64, I64),
+            (N32, I32),
+            (NX, ValType::V128),
+            (3, I32),
+            (1, I64),
+        ],
+        code: &code,
+        shared_memory,
+        name: &format!("g{:x}", unit.entry),
+    });
+    Emitted { wasm }
 }
 
 /// The module of the function an empty slot holds: `f: () -> i32`, returning `EXITED` (the caller has put the

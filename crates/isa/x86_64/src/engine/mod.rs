@@ -16,6 +16,10 @@ pub use tm_engine::host;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+
+use tm_engine::world::{Attn, Key, Outside, Peer, Recipe, Stop, Written};
+/// What the vCPUs of an x86 engine share (its vector and floating-point operations by index).
+pub type World = tm_engine::world::World<rt::Op>;
 use std::sync::{Arc, Mutex};
 
 use crate::arch::{Activity, rflags, seg};
@@ -28,8 +32,8 @@ use crate::{ArchState, Platform as Machine, X86_64};
 use crate::{LinearMem, WalkMem};
 use host::{CodeHost, EXITED};
 use iced_x86::Instruction;
-use rt::{ATTN_CHECK, ATTN_STOP, Runtime, ctx};
-use tm_engine_api::{Engine, Exit, Kick, KickReason, PhysMem, Region, Vcpu, VcpuId, WriteObserver};
+use rt::{ATTN_STOP, Runtime, ctx};
+use tm_engine_api::{Engine, Exit, Kick, PhysMem, Region, Vcpu, VcpuId, WriteObserver};
 
 /// By default a unit is translated when its entry has been reached this many times.
 pub const HOT: u32 = 64;
@@ -40,14 +44,6 @@ const FIRST_RETRANSLATION: u32 = 1;
 
 /// Size of the dispatcher's table of recently found entries.
 const RECENT: usize = 1 << 14;
-
-/// What names a unit: where its entry is in physical memory, and the privilege level it runs at. (Not where it is
-/// in linear memory: the same code is mapped at different addresses in different processes.)
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-struct Key {
-    pa: u64,
-    cpl: u8,
-}
 
 struct UnitInfo {
     key: Key,
@@ -79,260 +75,6 @@ struct UnitInfo {
     version: u32,
     /// this vCPU's table of entries by address: (offset, cells it has room for)
     table: (u64, u64),
-}
-
-/// Writes made to guest RAM by others (devices, the reference meaning), noted until the dispatcher looks.
-#[derive(Default)]
-struct Written(Mutex<Vec<(u64, u64)>>, std::sync::atomic::AtomicBool);
-
-impl WriteObserver for Written {
-    fn written(&self, addr: u64, len: u64) {
-        self.0.lock().unwrap().push((addr, len));
-        self.1.store(true, Ordering::SeqCst);
-    }
-}
-
-struct Stop(*const AtomicU32);
-// SAFETY: the word is in the linear memory, which outlives every vCPU, and is only accessed atomically
-unsafe impl Send for Stop {}
-unsafe impl Sync for Stop {}
-
-impl Kick for Stop {
-    fn kick(&self, reason: KickReason) {
-        let bit = match reason {
-            KickReason::Stop => ATTN_STOP,
-            KickReason::Interrupt => ATTN_CHECK,
-        };
-        // SAFETY: see `Stop`
-        unsafe { &*self.0 }.fetch_or(bit, Ordering::SeqCst);
-    }
-    fn stop_word(&self) -> *const AtomicU32 {
-        self.0
-    }
-}
-
-/// A pointer to a vCPU's attention word (in the linear memory, which outlives every vCPU; only accessed atomically).
-#[derive(Clone, Copy)]
-struct Attn(*const AtomicU32);
-unsafe impl Send for Attn {}
-unsafe impl Sync for Attn {}
-
-/// What the other vCPUs know of one vCPU.
-struct Peer {
-    written: Arc<Written>,
-    attn: Attn,
-    /// While the vCPU is inside translated code: the generation of code pages it has taken note of (it holds no
-    /// remembered translation that lets it write a page marked before that generation). `u64::MAX` otherwise.
-    seen: Arc<AtomicU64>,
-}
-
-/// What the vCPUs of one engine share.
-pub struct World {
-    space: Arc<dyn host::Space>,
-    /// the next free offset of the arena
-    next: Mutex<u64>,
-    /// the store of built modules: the next free offset, and the freed places by their size
-    store: Mutex<(u64, HashMap<u64, Vec<u64>>)>,
-    /// bytes of the arena given to the vCPUs' blocks and to tables of entries
-    arena_used: [AtomicU64; 2],
-    /// per physical page: some vCPU has translated code from it
-    code: Vec<AtomicU8>,
-    /// counts the pages marked in `code`, and the pages in the order they were marked
-    generation: AtomicU64,
-    code_log: Mutex<Vec<u64>>,
-    peers: Mutex<Vec<Peer>>,
-    /// The slot of every unit, and the linear address its entry had when the slot was made: the same for all vCPUs,
-    /// so that the code of a unit (which calls other units by slot) is the same for all.
-    slots: Mutex<HashMap<Key, (u32, u64)>>,
-    /// the vector and floating-point operations translated code refers to by index
-    pub ops: std::sync::RwLock<Vec<rt::Op>>,
-    /// How each unit was last translated, by slot: a vCPU that needs the unit translates it the same way, and gets
-    /// the same bytes, which the host then compiles only once.
-    recipes: Mutex<HashMap<u32, Arc<Recipe>>>,
-    /// by slot: how many recipes the unit has had. A vCPU whose translation is of an older recipe translates the
-    /// unit again when it next comes to it, so that all vCPUs come to hold the same code.
-    versions: Vec<AtomicU32>,
-}
-
-impl Drop for Recipe {
-    fn drop(&mut self) {
-        // (nobody can install it any more: its room in the store is free)
-        if let Some(w) = self.world.upgrade() {
-            w.store_free(self.wasm.0, self.wasm.1);
-        }
-    }
-}
-
-/// What, besides the guest's code itself, decides the bytes of a unit.
-struct Recipe {
-    /// which recipe of the unit this is (`World::versions`)
-    version: u32,
-    /// entries learned at run time (targets of indirect jumps, hot addresses inside the function), in order
-    more: Vec<u64>,
-    /// the unit's entries, in order
-    entries: Vec<u64>,
-    /// the table of entries by address, if the unit has indirect jumps: its shape and its cells
-    table: Option<(emit::EntryTable, Vec<(u32, u32)>)>,
-    /// What was built from it, for the vCPUs that follow: the module (where it is in the store, its length), the
-    /// extent of the code, the pages it is on (page as translated, physical page, first byte of code on it, one
-    /// past the last), the slots it calls.
-    wasm: (u64, u64),
-    world: std::sync::Weak<World>,
-    lo: u64,
-    hi: u64,
-    pages: Vec<(u64, u64, u16, u16)>,
-    insns: u32,
-    callees: Vec<u32>,
-}
-
-impl World {
-    /// Zeroed bytes in the linear memory: their offset.
-    fn alloc(&self, bytes: u64, align: u64) -> u64 {
-        let mut next = self.next.lock().unwrap();
-        let at = next.next_multiple_of(align);
-        assert!(
-            at + bytes <= self.space.arena().1,
-            "the engine's arena is full: {} bytes asked for; blocks {} MB, tables of entries {} MB of {} MB",
-            bytes,
-            self.arena_used[0].load(Ordering::SeqCst) >> 20,
-            self.arena_used[1].load(Ordering::SeqCst) >> 20,
-            (self.space.arena().1 - self.space.arena().0) >> 20
-        );
-        *next = at + bytes;
-        at
-    }
-
-    /// Room for a module of `len` bytes in the store (sizes are rounded up, so that freed room is found again).
-    fn store_room(len: u64) -> u64 {
-        if len <= 1 << 16 {
-            len.next_power_of_two().max(256)
-        } else {
-            len.next_multiple_of(1 << 16)
-        }
-    }
-    fn store_alloc(&self, len: u64) -> u64 {
-        let room = Self::store_room(len);
-        let mut store = self.store.lock().unwrap();
-        if let Some(at) = store.1.get_mut(&room).and_then(|v| v.pop()) {
-            return at;
-        }
-        // (a module lies inside one piece)
-        let mut at = store.0;
-        if at / host::STORE_PIECE != (at + room - 1) / host::STORE_PIECE {
-            at = at.next_multiple_of(host::STORE_PIECE);
-        }
-        assert!(
-            at + room <= self.space.store_bytes(),
-            "the store of built modules is full ({} MB)",
-            self.space.store_bytes() >> 20
-        );
-        store.0 = at + room;
-        at
-    }
-    fn store_free(&self, at: u64, len: u64) {
-        self.store
-            .lock()
-            .unwrap()
-            .1
-            .entry(Self::store_room(len))
-            .or_default()
-            .push(at);
-    }
-
-    /// The slot of the unit with this key, and the address its code is translated at (`va`, if this makes the slot).
-    fn slot_of(&self, key: Key, va: u64) -> (u32, u64) {
-        let mut slots = self.slots.lock().unwrap();
-        let next = slots.len() as u32;
-        let s = *slots.entry(key).or_insert((next, va));
-        assert!(
-            (s.0 as u64) < rt::MAX_SLOTS,
-            "more units than there are slots"
-        );
-        s
-    }
-
-    /// The index of an operation in the list translated code refers to.
-    fn op_index(&self, op: rt::Op) -> u32 {
-        if let Some(k) = self.ops.read().unwrap().iter().position(|o| *o == op) {
-            return k as u32;
-        }
-        let mut ops = self.ops.write().unwrap();
-        match ops.iter().position(|o| *o == op) {
-            Some(k) => k as u32,
-            None => {
-                ops.push(op);
-                ops.len() as u32 - 1
-            }
-        }
-    }
-
-    pub fn is_code(&self, page: u64) -> bool {
-        self.code
-            .get((page >> 12) as usize)
-            .is_some_and(|c| c.load(Ordering::SeqCst) != 0)
-    }
-
-    /// vCPU `me` is about to translate code on this page. From now on no vCPU writes the page without the others
-    /// hearing of it: returns when every other vCPU has dropped what let it write the page directly.
-    fn protect(&self, me: usize, page: u64) {
-        let Some(c) = self.code.get((page >> 12) as usize) else {
-            return;
-        };
-        if c.swap(1, Ordering::SeqCst) != 0 {
-            return;
-        }
-        let g = {
-            let mut log = self.code_log.lock().unwrap();
-            log.push(page);
-            self.generation.store(log.len() as u64, Ordering::SeqCst);
-            log.len() as u64
-        };
-        let waiting: Vec<(Attn, Arc<AtomicU64>)> = self
-            .peers
-            .lock()
-            .unwrap()
-            .iter()
-            .enumerate()
-            .filter(|(k, _)| *k != me)
-            .map(|(_, p)| (p.attn, p.seen.clone()))
-            .collect();
-        for (attn, seen) in waiting {
-            // (a vCPU inside translated code leaves it at its next attention check, and takes note on the way back in)
-            while seen.load(Ordering::SeqCst) < g {
-                unsafe { &*attn.0 }.fetch_or(ATTN_CHECK, Ordering::SeqCst);
-                std::thread::yield_now();
-            }
-        }
-    }
-
-    /// Guest RAM was written (by vCPU `from`, or by a device): the vCPUs other than `from` look at their units.
-    fn tell(&self, from: Option<usize>, addr: u64, len: u64) {
-        // A write to pages that hold no code of any vCPU concerns nobody: a page is marked as holding code before
-        // its bytes are read for translation, so what is written before the mark is what gets translated.
-        let code = ((addr >> 12)..=((addr + len.max(1) - 1) >> 12)).any(|p| self.is_code(p << 12));
-        if !code {
-            return;
-        }
-        for (k, p) in self.peers.lock().unwrap().iter().enumerate() {
-            if Some(k) == from {
-                continue;
-            }
-            p.written.0.lock().unwrap().push((addr, len));
-            p.written.1.store(true, Ordering::SeqCst);
-            if code {
-                unsafe { &*p.attn.0 }.fetch_or(ATTN_CHECK, Ordering::SeqCst);
-            }
-        }
-    }
-}
-
-/// Writes that others than the engine make to guest RAM (devices, the boot loader).
-struct Outside(Arc<World>);
-
-impl WriteObserver for Outside {
-    fn written(&self, addr: u64, len: u64) {
-        self.0.tell(None, addr, len);
-    }
 }
 
 pub struct FnEngine {
@@ -1017,7 +759,9 @@ impl FnVcpu {
                 entries: unit.entries.clone(),
                 table,
                 wasm: (at, out.wasm.len() as u64),
-                world: Arc::downgrade(&self.world),
+                world: Arc::downgrade(
+                    &(self.world.clone() as Arc<dyn tm_engine::world::StoreFree>),
+                ),
                 lo: unit.lo,
                 hi: unit.hi,
                 pages,
