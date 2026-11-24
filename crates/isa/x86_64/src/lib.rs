@@ -19,6 +19,7 @@ pub mod exec;
 pub mod flags;
 pub mod legacy;
 pub mod linmem;
+pub mod model;
 pub mod ops;
 pub mod paging;
 pub mod platform;

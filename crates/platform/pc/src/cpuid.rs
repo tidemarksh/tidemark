@@ -1,6 +1,6 @@
-//! The CPU the guest sees: GenuineIntel family 6 model 0xFE (a model number Linux 6.12 has in
-//! none of its per-model tables), x86-64-v1 plus what the kernel uses, no speculation bugs (IA32_ARCH_CAPABILITIES),
-//! TSC and crystal frequencies in leaves 0x15 and 0x16, a hypervisor signature without paravirtual features.
+//! CPUID as the machine answers it: the CPU's own leaves (`tm_isa_x86_64::model`) with what the machine decides: the
+//! topology (one package of n cores) and the APIC IDs, the TSC and crystal frequencies in leaves 0x15 and 0x16 (and
+//! the brand that names the frequency), a hypervisor signature without paravirtual features.
 
 /// TSC frequency (Hz) and the core crystal clock (Hz); the local APIC timer runs at the crystal clock
 pub const TSC_HZ: u64 = 2_000_000_000;
@@ -42,96 +42,76 @@ pub fn cpuid_n(leaf: u32, sub: u32, apic_id: u32, apic_enabled: bool, n: u32) ->
 }
 
 fn cpuid_one(leaf: u32, sub: u32, apic_id: u32, apic_enabled: bool) -> [u32; 4] {
+    let mut r = tm_isa_x86_64::model::cpuid(leaf, sub);
     match leaf {
-        0 => [0x16, s4(b"Genu"), s4(b"ntel"), s4(b"ineI")],
         1 => {
-            // family 6, extended model 0xF, model 0xE: display model 0xFE, stepping 0
-            let eax = (0xF << 16) | (6 << 8) | (0xE << 4);
-            let ebx = (apic_id << 24) | (1 << 16) | (8 << 8);
-            // TSC_DEADLINE, RDRAND, hypervisor
-            let ecx = (1 << 24) | (1 << 30) | (1 << 31);
-            // FPU PSE TSC MSR PAE CX8 APIC SEP PGE CMOV PAT CLFSH MMX FXSR SSE SSE2 (MMX is part of the x86-64 baseline
-            // glibc checks; the MMX instructions themselves are not in the semantics yet and raise #UD)
-            let mut edx = (1 << 0)
-                | (1 << 3)
-                | (1 << 4)
-                | (1 << 5)
-                | (1 << 6)
-                | (1 << 8)
-                | (1 << 9)
-                | (1 << 11)
-                | (1 << 13)
-                | (1 << 15)
-                | (1 << 16)
-                | (1 << 19)
-                | (1 << 23)
-                | (1 << 24)
-                | (1 << 25)
-                | (1 << 26);
+            // the APIC ID, one logical processor (more: `cpuid_n`), the hypervisor bit; the APIC as IA32_APIC_BASE.EN
+            r[1] |= (apic_id << 24) | (1 << 16);
+            r[2] |= 1 << 31;
             if !apic_enabled {
-                edx &= !(1 << 9);
+                r[3] &= !(1 << 9);
             }
-            [eax, ebx, ecx, edx]
         }
-        2 => [1, 0, 0, 0],
-        4 => {
-            // deterministic cache parameters: L1d 48 KiB 12-way, L1i 32 KiB 8-way, L2 2 MiB 16-way, L3 32 MiB 16-way
-            let (ty, level, ways, sets): (u32, u32, u32, u32) = match sub {
-                0 => (1, 1, 12, 64),
-                1 => (2, 1, 8, 64),
-                2 => (3, 2, 16, 2048),
-                3 => (3, 3, 16, 32768),
-                _ => return [0, 0, 0, 0],
-            };
-            [
-                ty | (level << 5) | (1 << 8),
-                63 | ((ways - 1) << 22),
-                sets - 1,
+        0x15 => r = [1, (TSC_HZ / CRYSTAL_HZ) as u32, CRYSTAL_HZ as u32, 0],
+        0x16 => {
+            r = [
+                (TSC_HZ / 1_000_000) as u32,
+                (TSC_HZ / 1_000_000) as u32,
+                100,
                 0,
             ]
         }
-        7 if sub == 0 => {
-            // EAX: highest subleaf 2. EBX: TSC_ADJUST. EDX: IBRS/IBPB (SPEC_CTRL), ARCH_CAPABILITIES
-            [2, 1 << 1, 0, (1 << 26) | (1 << 29)]
-        }
-        // subleaf 2, EDX: BHI_CTRL. Linux 6.12.113 treats every CPU with Enhanced IBRS or the hypervisor bit as open to
-        // branch history injection (BHI_NO no longer exempts); with BHI_CTRL it sets SPEC_CTRL.BHI_DIS_S once instead
-        // of running a branch-history clearing loop at every system call entry
-        7 if sub == 2 => [0, 0, 0, 1 << 4],
-        0x15 => [1, (TSC_HZ / CRYSTAL_HZ) as u32, CRYSTAL_HZ as u32, 0],
-        0x16 => [
-            (TSC_HZ / 1_000_000) as u32,
-            (TSC_HZ / 1_000_000) as u32,
-            100,
-            0,
-        ],
-        0x4000_0000 => [0x4000_0001, s4(b"Tide"), s4(b"mark"), s4(b"VMM\0")],
-        0x8000_0000 => [0x8000_0008, 0, 0, 0],
-        // LAHF/SAHF in 64-bit mode; SYSCALL, NX, 1 GiB pages, RDTSCP, long mode
-        0x8000_0001 => [
-            0,
-            0,
-            1,
-            (1 << 11) | (1 << 20) | (1 << 26) | (1 << 27) | (1 << 29),
-        ],
+        0x4000_0000 => r = [0x4000_0001, s4(b"Tide"), s4(b"mark"), s4(b"VMM\0")],
         0x8000_0002..=0x8000_0004 => {
             let brand = b"Tidemark Virtual CPU @ 2.00GHz\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
             let o = ((leaf - 0x8000_0002) * 16) as usize;
-            [
+            r = [
                 s4(&brand[o..]),
                 s4(&brand[o + 4..]),
                 s4(&brand[o + 8..]),
                 s4(&brand[o + 12..]),
-            ]
+            ];
         }
-        0x8000_0006 => [0, 0, (2048 << 16) | (0x8 << 12) | 64, 0],
-        // invariant TSC
-        0x8000_0007 => [0, 0, 0, 1 << 8],
-        // 40 physical, 48 virtual address bits
-        0x8000_0008 => [(48 << 8) | 40, 0, 0, 0],
-        _ => [0, 0, 0, 0],
+        _ => {}
     }
+    r
 }
 
 /// physical address bits: the paging model's
 pub use tm_isa_x86_64::paging::PHYS_BITS;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every leaf the guest can ask, for machines of 1 to 4 processors, pinned: the CPU the guest sees does not change
+    /// unnoticed. (Print the value with `TM_CPUID_PRINT=1`.)
+    #[test]
+    fn the_cpu_the_guest_sees_is_pinned() {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let leaves = (0..0x20u32)
+            .chain(0x4000_0000..0x4000_0004)
+            .chain(0x8000_0000..0x8000_0010);
+        for leaf in leaves {
+            for sub in 0..5 {
+                for n in 1..=4 {
+                    for apic_id in 0..n {
+                        for enabled in [false, true] {
+                            for w in cpuid_n(leaf, sub, apic_id, enabled, n) {
+                                for b in w.to_le_bytes() {
+                                    h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if std::env::var_os("TM_CPUID_PRINT").is_some() {
+            eprintln!("{h:#018x}");
+        }
+        assert_eq!(h, PINNED);
+    }
+
+    const PINNED: u64 = 0xb520_1c74_5305_995d;
+}
