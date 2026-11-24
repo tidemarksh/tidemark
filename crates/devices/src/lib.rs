@@ -11,10 +11,13 @@ pub mod ahci;
 pub mod fat;
 pub mod flash;
 pub mod fw_cfg;
+pub mod mc146818;
 pub mod mmc;
+pub mod ns16550;
+pub mod pl011;
+pub mod pl031;
+pub mod pl061;
 pub mod qcow2;
-pub mod rtc;
-pub mod uart;
 pub mod vga;
 pub mod virtio;
 

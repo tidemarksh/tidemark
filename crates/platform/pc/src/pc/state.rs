@@ -6,8 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 use tm_devices::ahci::Ahci;
-use tm_devices::rtc::Rtc;
-use tm_devices::uart::Uart;
+use tm_devices::mc146818::Rtc;
+use tm_devices::ns16550::Uart;
 use tm_devices::vga::StdVga;
 use tm_devices::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioNet, VirtioTablet};
 use tm_isa_x86_64::arch::ArchState;

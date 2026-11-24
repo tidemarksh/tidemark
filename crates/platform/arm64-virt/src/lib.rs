@@ -6,11 +6,9 @@ mod build;
 pub mod cpu;
 pub mod fdt;
 pub mod gic;
-pub mod gpio;
 mod machine;
 pub mod pci;
 pub mod state;
-pub mod uart;
 
 #[cfg(test)]
 mod tests;
@@ -25,7 +23,9 @@ use tm_memory::{PhysMem, Region};
 
 use crate::gic::Gic;
 use crate::pci::{Function, NoMsi, Pcie};
-use crate::uart::{Pl011, Pl031};
+use tm_devices::pl011::Pl011;
+use tm_devices::pl031::Pl031;
+use tm_devices::pl061;
 use tm_devices::virtio::{InputKind, VirtioGpu, VirtioInput};
 
 /// The physical address map (QEMU's virt with `highmem`).
@@ -129,7 +129,7 @@ pub struct Virt {
     pub uart: Pl011,
     pub rtc: Pl031,
     /// the GPIO controller with the power button
-    pub gpio: gpio::Pl061,
+    pub gpio: pl061::Pl061,
     /// the PCI Express host and its devices
     pub pci: Pcie,
     pub fw_cfg: FwCfg,
@@ -179,7 +179,7 @@ impl Virt {
             timers: vec![Timer::default(); cpus],
             uart: Pl011::default(),
             rtc: Pl031::new(epoch_secs),
-            gpio: gpio::Pl061::default(),
+            gpio: pl061::Pl061::default(),
             pci: Pcie::default(),
             fw_cfg: {
                 let mut f = FwCfg::new();
@@ -871,7 +871,7 @@ impl Virt {
         f.string("label", "GPIO Key Poweroff");
         // KEY_POWER
         f.u32s("linux,code", &[116]);
-        f.u32s("gpios", &[3, gpio::POWER_LINE, 0]);
+        f.u32s("gpios", &[3, pl061::POWER_LINE, 0]);
         f.end();
         f.end();
 

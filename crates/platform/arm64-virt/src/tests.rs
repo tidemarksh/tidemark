@@ -160,7 +160,7 @@ fn the_power_button() {
     assert_eq!(v.mmio_read(0, gpio + (1 << (3 + 2)), 1), 1 << 3);
     v.mmio_write(0, gpio + 0x41c, 1, 1 << 3);
     assert!(!v.gpio.irq());
-    ns.store(1_000 + crate::gpio::PRESS_NS + 1, Ordering::SeqCst);
+    ns.store(1_000 + tm_devices::pl061::PRESS_NS + 1, Ordering::SeqCst);
     v.poll();
     assert!(v.gpio.irq(), "the release's edge");
     assert_eq!(v.mmio_read(0, gpio + (1 << (3 + 2)), 1), 0);

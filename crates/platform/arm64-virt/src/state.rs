@@ -10,10 +10,11 @@ use tm_devices::fw_cfg::FwCfg;
 use tm_isa_arm64::ArchState;
 
 use crate::gic::Gic;
-use crate::gpio::Pl061;
 use crate::pci::{Function, Pcie};
-use crate::uart::{Pl011, Pl031};
 use crate::{CpuPower, Timer, Virt};
+use tm_devices::pl011::Pl011;
+use tm_devices::pl031::Pl031;
+use tm_devices::pl061::Pl061;
 
 /// The version of the saved form: raised whenever a saved type changes, so an older state is refused instead of
 /// read wrongly. (The arm64 machine's form; `arch` tells it from the pc's.)

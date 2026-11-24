@@ -1,10 +1,9 @@
-//! The serial port (PL011, the PrimeCell UART: DDI 0183) and the real-time clock (PL031: DDI 0224): what Linux's
-//! `amba-pl011` and `rtc-pl031` drivers use.
+//! The PL011, the PrimeCell UART (DDI 0183): the serial port Linux's `amba-pl011` driver uses.
 
 use std::collections::VecDeque;
 
 /// The PrimeCell identification registers (0xfe0..0xffc): the peripheral's part number and the cell's ID.
-fn primecell_id(off: u64, part: [u8; 4]) -> Option<u64> {
+pub(crate) fn primecell_id(off: u64, part: [u8; 4]) -> Option<u64> {
     let cell = [0x0d, 0xf0, 0x05, 0xb1];
     match off {
         0xfe0..=0xfec => Some(part[((off - 0xfe0) / 4) as usize] as u64),
@@ -116,52 +115,6 @@ impl Pl011 {
             0x34 => self.ifls = v & 0x3f,
             0x38 => self.imsc = v & 0x7ff,
             // ICR, DMACR, ECR: nothing latched here
-            _ => {}
-        }
-    }
-}
-
-/// The PL031: seconds since the epoch, from the host's clock at the machine's start.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct Pl031 {
-    /// the seconds the counter showed at the machine's start, plus what the guest loaded since
-    pub base: u64,
-    mr: u32,
-    cr: u32,
-    imsc: u32,
-}
-
-impl Pl031 {
-    pub fn new(epoch_secs: u64) -> Pl031 {
-        Pl031 {
-            base: epoch_secs,
-            mr: 0,
-            cr: 1,
-            imsc: 0,
-        }
-    }
-
-    /// `elapsed`: the machine's seconds since its start.
-    pub fn read(&mut self, off: u64, elapsed: u64) -> u64 {
-        if let Some(id) = primecell_id(off, [0x31, 0x10, 0x04, 0x00]) {
-            return id;
-        }
-        (match off {
-            0x00 => (self.base + elapsed) as u32,
-            0x04 => self.mr,
-            0x08 => (self.base + elapsed) as u32,
-            0x0c => self.cr,
-            0x10 => self.imsc,
-            _ => 0,
-        }) as u64
-    }
-
-    pub fn write(&mut self, off: u64, v: u64, elapsed: u64) {
-        match off {
-            0x04 => self.mr = v as u32,
-            0x08 => self.base = (v as u32 as u64).wrapping_sub(elapsed),
-            0x0c => self.cr = v as u32 & 1,
-            0x10 => self.imsc = v as u32 & 1,
             _ => {}
         }
     }
