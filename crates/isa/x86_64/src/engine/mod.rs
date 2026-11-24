@@ -169,20 +169,22 @@ impl Engine for FnEngine {
             peers.len() - 1
         };
         let rt = Box::new(Runtime {
-            mem,
-            world: world.clone(),
-            me,
-            base,
-            ctx: ctx_at,
+            core: tm_engine::rt::Core {
+                mem,
+                world: world.clone(),
+                me,
+                base,
+                ctx: ctx_at,
+                code_pages: Default::default(),
+                by_pa: Default::default(),
+                dirty_units: Vec::new(),
+                tlb: tm_engine::tlb::TlbTables::new(base, tlb_at),
+                calls: [calls_at, calls_at + rt::CALLS_BYTES],
+                tbase: host.table_base(),
+            },
             st: state,
             machine: std::ptr::null_mut::<NoMachine>() as *mut dyn Machine,
             pending: None,
-            code_pages: HashMap::new(),
-            by_pa: HashMap::new(),
-            dirty_units: Vec::new(),
-            tlb: tm_engine::tlb::TlbTables::new(base, tlb_at),
-            calls: [calls_at, calls_at + rt::CALLS_BYTES],
-            tbase: host.table_base(),
             tlb_mode: None,
         });
         unsafe { *rt.ctx32(ctx::EPOCH) = 1 };

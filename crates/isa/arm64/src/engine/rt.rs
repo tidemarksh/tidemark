@@ -7,11 +7,6 @@
 //! are linked into each module).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::sync::Arc;
-
-use tm_engine::tlb::TlbTables;
-use tm_engine_api::PhysMem;
 
 use super::tlb::{Tlb, TlbMem};
 use crate::arch::{ArchState, nzcv};
@@ -95,33 +90,32 @@ pub fn materialize(kind: u32, a: u64, b: u64, r: u64) -> u32 {
 /// What the runtime functions work on while translated code runs. One per vCPU; the engine points [`CURRENT`] at
 /// it around a call into translated code.
 pub struct Runtime {
-    pub mem: PhysMem,
-    pub world: Arc<World>,
-    pub me: usize,
-    /// base of the linear memory in this process
-    pub base: *mut u8,
-    /// offset of the context block
-    pub ctx: u64,
+    /// what every instruction set's runtime keeps
+    pub core: tm_engine::rt::Core<()>,
     /// The architectural state. While translated code runs, only what it cannot change is current here (the
     /// system registers, the exception level, the exclusive monitor): what the memory accesses need.
     pub st: ArchState,
+
     pub machine: *mut dyn Platform,
+
     /// the exception an instruction raised (the context's EXC word is 1)
     pub pending: Option<Exception>,
-    /// physical pages that hold translated code: the units on each, with the bytes of the page they cover
-    pub code_pages: HashMap<u64, Vec<(u32, u16, u16)>>,
-    /// the unit translated most recently for a function entry, by the physical address of its entry and the
-    /// exception level, with the virtual address the entry had when the unit was made
-    pub by_pa: tm_engine::hash::FastMap<(u64, u8), (u32, u64)>,
-    /// units whose code was written since the dispatcher last looked
-    pub dirty_units: Vec<u32>,
-    /// the translations translated code reads inline (EL1, EL0)
-    pub tlb: TlbTables,
+
     /// the translations the reference and the slow paths remember
     pub ref_tlb: Tlb,
-    /// offsets of the tables of indirect call targets (EL1, EL0), and the table index of slot 0
-    pub calls: [u64; 2],
-    pub tbase: u32,
+}
+
+impl std::ops::Deref for Runtime {
+    type Target = tm_engine::rt::Core<()>;
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl std::ops::DerefMut for Runtime {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
+    }
 }
 
 thread_local! {
@@ -167,13 +161,6 @@ impl Platform for NoMachine {
 }
 
 impl Runtime {
-    pub fn ctx32(&self, off: u64) -> *mut u32 {
-        // SAFETY (of later uses): the context block lies inside the linear memory
-        self.base.wrapping_add((self.ctx + off) as usize) as *mut u32
-    }
-    pub fn ctx64(&self, off: u64) -> *mut u64 {
-        self.base.wrapping_add((self.ctx + off) as usize) as *mut u64
-    }
     fn raise(&mut self, e: Exception) {
         self.pending = Some(e);
         unsafe { *self.ctx32(ctx::EXC) = 1 };
@@ -203,14 +190,14 @@ impl Runtime {
         let code: RefCell<Vec<(u64, u64)>> = RefCell::new(Vec::new());
         // (the fields are borrowed apart, not cloned: an Arc's count is a locked increment and decrement)
         let r = {
-            let world = &self.world;
+            let world = &self.core.world;
             let note = |pa: u64, len: u64| {
                 if world.is_code(pa & !0xfff) {
                     code.borrow_mut().push((pa, len));
                 }
             };
             let mut m = TlbMem {
-                mem: &self.mem,
+                mem: &self.core.mem,
                 platform: machine,
                 tlb: &mut self.ref_tlb,
                 written: Some(&note),
@@ -223,32 +210,6 @@ impl Runtime {
             self.world.tell(Some(self.me), pa, len);
         }
         (r, any)
-    }
-
-    /// Note the units whose code overlaps a write of `len` bytes at `pa` (inside one page). True if there are any.
-    pub fn code_written(&mut self, pa: u64, len: u64) -> bool {
-        let Some(units) = self.code_pages.get(&(pa & !0xfff)) else {
-            return false;
-        };
-        let (lo, hi) = (pa & 0xfff, (pa & 0xfff) + len);
-        let mut any = false;
-        for &(slot, first, end) in units {
-            if lo < end as u64 && (first as u64) < hi {
-                self.dirty_units.push(slot);
-                any = true;
-            }
-        }
-        any
-    }
-
-    /// Whatever is remembered that lets the physical page `pa` be written directly is forgotten (the page holds
-    /// translated code from now on).
-    pub fn tlb_unwrite(&mut self, pa: u64) {
-        let Some(off) = self.mem.locate(pa & !0xfff, 4096) else {
-            return;
-        };
-        let in_memory = (self.mem.host_ptr() as u64).wrapping_sub(self.base as u64) + off;
-        self.tlb.unwrite(in_memory);
     }
 
     /// After an access of `size` bytes at `va` that succeeded: remember its page for translated code, if it is RAM
@@ -351,22 +312,7 @@ pub extern "C" fn rta_slot(va: u64) -> i32 {
     let Ok(t) = translate(&r.st, &r.mem, va, a) else {
         return -1;
     };
-    match r.by_pa.get(&(t.pa, el)) {
-        Some(&(slot, orig)) => {
-            let delta = va.wrapping_sub(orig);
-            let table = r.base.wrapping_add(r.calls[(el == 0) as usize] as usize) as *mut u64;
-            let k = (va as usize >> 2) & (CALLS - 1);
-            // SAFETY: the table and the context block are in the linear memory
-            unsafe {
-                *table.add(4 * k) = va;
-                *table.add(4 * k + 1) = (r.tbase + slot) as u64 + 1;
-                *table.add(4 * k + 2) = delta;
-                *r.ctx64(ctx::DELTA) = delta;
-            }
-            slot as i32
-        }
-        None => -1,
-    }
+    r.slot_at(va, t.pa, el, el == 0)
 }
 
 /// A load exclusive of `flags & 0xff` bytes (bit 8: a pair, the second register's half to the scratch word): sets

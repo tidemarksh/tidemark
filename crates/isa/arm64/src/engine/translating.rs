@@ -226,21 +226,23 @@ impl Engine for FnEngine {
         let inside = Arc::new(AtomicU64::new(u64::MAX));
         self.tlbi.vcpus.lock().unwrap().push((attn, inside.clone()));
         let rt = Box::new(Runtime {
-            mem,
-            world: world.clone(),
-            me,
-            base,
-            ctx: ctx_at,
+            core: tm_engine::rt::Core {
+                mem,
+                world: world.clone(),
+                me,
+                base,
+                ctx: ctx_at,
+                code_pages: Default::default(),
+                by_pa: Default::default(),
+                dirty_units: Vec::new(),
+                tlb: tm_engine::tlb::TlbTables::new(base, tlb_at),
+                calls: [calls_at, calls_at + rt::CALLS_BYTES],
+                tbase: host.table_base(),
+            },
             st: state,
             machine: std::ptr::null_mut::<NoMachine>() as *mut dyn Platform,
             pending: None,
-            code_pages: HashMap::new(),
-            by_pa: Default::default(),
-            dirty_units: Vec::new(),
-            tlb: tm_engine::tlb::TlbTables::new(base, tlb_at),
             ref_tlb: Tlb::default(),
-            calls: [calls_at, calls_at + rt::CALLS_BYTES],
-            tbase: host.table_base(),
         });
         unsafe { *rt.ctx32(ctx::EPOCH) = 1 };
         FnVcpu {
@@ -386,7 +388,7 @@ impl FnVcpu {
     /// remembered translations).
     fn key_at(&mut self, va: u64) -> Option<Key> {
         let rt = &mut *self.rt;
-        let pa = rt.ref_tlb.fetch_pa(&rt.st, &rt.mem, va).ok()?;
+        let pa = rt.ref_tlb.fetch_pa(&rt.st, &rt.core.mem, va).ok()?;
         Some(Key {
             pa,
             cpl: rt.st.pstate.el,
@@ -1092,7 +1094,7 @@ impl FnVcpu {
             && let Some(i) = self
                 .rt
                 .ref_tlb
-                .fetch_pa(&self.rt.st, &self.rt.mem, self.rt.st.pc)
+                .fetch_pa(&self.rt.st, &self.rt.core.mem, self.rt.st.pc)
                 .ok()
                 .and_then(|pa| self.rt.mem.read_u32(pa).ok())
         {
