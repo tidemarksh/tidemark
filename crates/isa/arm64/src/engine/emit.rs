@@ -9,13 +9,14 @@
 //! The flags are not computed where they are set: the record (`rt::fk`: an addition, a subtraction or a logical
 //! result, with its operands) is, and a condition right after a comparison is a wasm comparison of its operands.
 
-use wasm_encoder::{BlockType, Encode, Instruction as W, ValType};
+use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 use super::probe::{ALL, FLAGS, Kind, SP, SysOp, SysSrc, probe, sys_op};
 use super::rt::{TLB_BYTES, TLB_OFF, ctx, fk, why};
 use super::unit::{A64, Unit};
 use crate::mem::Priv;
 use crate::ops::{Barrier, Bin, Cmp, Flow, Ops, Un, W as Width};
+use tm_engine::emit::{Base, Places};
 use tm_engine::flow::{Effect, Frame, Locals, Lowering, Placement, TB, TV};
 use tm_engine::host::EXITED;
 use tm_engine::wasm::{Sink, ma};
@@ -117,9 +118,8 @@ fn kind_width(k: u32) -> Width {
 }
 
 pub struct Emitter<'a> {
-    code: Vec<u8>,
-    /// branch hints: (offset in `code` of an `if`, 1 = likely taken, 0 = unlikely)
-    hints: Vec<(u32, u8)>,
+    /// the code, the blocks, the temporaries, and the primitives every instruction set's emitter shares
+    base: Base,
     /// offset, in the vCPU's block, of the table of remembered translations for this unit's level
     tlb: u64,
     /// the same for EL0's accesses (LDTR, STTR)
@@ -131,15 +131,8 @@ pub struct Emitter<'a> {
     /// written back only if it was written.
     valid: u64,
     dirty: u64,
-    frames: Vec<Frame>,
-    n64: u32,
-    n32: u32,
-    /// the instruction being translated does something this engine does not translate
-    unsupported: bool,
-    cur_ip: u64,
     /// the instruction being translated
     cur_insn: u32,
-    has_store: bool,
     /// the value last made as the complement of another of this width (SUBS is `a + !b + 1`): (complement, of)
     not: Option<(TV, TV, Width)>,
     slot_for: &'a mut dyn FnMut(u64) -> Option<(u32, u64)>,
@@ -147,49 +140,32 @@ pub struct Emitter<'a> {
     set: A64,
 }
 
+impl std::ops::Deref for Emitter<'_> {
+    type Target = Base;
+    fn deref(&self) -> &Base {
+        &self.base
+    }
+}
+
+impl std::ops::DerefMut for Emitter<'_> {
+    fn deref_mut(&mut self) -> &mut Base {
+        &mut self.base
+    }
+}
+
 impl Sink for Emitter<'_> {
     fn e(&mut self, i: W) {
-        i.encode(&mut self.code);
+        self.base.e(i);
     }
     fn at(&self) -> u32 {
-        self.code.len() as u32
+        self.base.at()
     }
     fn hint(&mut self, likely: u32) {
-        self.hints.push((self.code.len() as u32, likely as u8));
+        self.base.hint(likely);
     }
 }
 
 impl<'a> Emitter<'a> {
-    fn e(&mut self, i: W) {
-        i.encode(&mut self.code);
-    }
-    fn t64(&mut self) -> u32 {
-        if self.n64 >= N64 {
-            self.unsupported = true;
-            return T64;
-        }
-        self.n64 += 1;
-        T64 + self.n64 - 1
-    }
-    fn t32(&mut self) -> u32 {
-        if self.n32 >= N32 {
-            self.unsupported = true;
-            return T32;
-        }
-        self.n32 += 1;
-        T32 + self.n32 - 1
-    }
-    fn push(&mut self, v: TV) {
-        match v {
-            TV::C(c) => self.e(W::I64Const(c as i64)),
-            TV::L(l) => self.e(W::LocalGet(l)),
-            TV::A(a) => {
-                self.e(W::I64Const(a as i64));
-                self.e(W::LocalGet(L_DELTA));
-                self.e(W::I64Add);
-            }
-        }
-    }
     /// The value as an i32 (its low 32 bits) or an i64, by the width.
     fn push_w(&mut self, v: TV, w: Width) {
         match (v, w) {
@@ -201,57 +177,12 @@ impl<'a> Emitter<'a> {
             _ => self.push(v),
         }
     }
-    fn push_b(&mut self, b: TB) {
-        match b {
-            TB::C(c) => self.e(W::I32Const(c as i32)),
-            TB::L(l) => self.e(W::LocalGet(l)),
-        }
-    }
-    /// pop an i64 into a fresh temporary
-    fn set64(&mut self) -> TV {
-        let t = self.t64();
-        self.e(W::LocalSet(t));
-        TV::L(t)
-    }
-    fn set32(&mut self) -> TB {
-        let t = self.t32();
-        self.e(W::LocalSet(t));
-        TB::L(t)
-    }
     /// pop a value of the width (an i32 is zero-extended) into a fresh i64 temporary
     fn set_w(&mut self, w: Width) -> TV {
         if w == Width::W32 {
             self.e(W::I64ExtendI32U);
         }
         self.set64()
-    }
-    fn ctx_addr(&mut self) {
-        self.e(W::LocalGet(L_CTX));
-    }
-    fn ctx_load64(&mut self, off: u64) {
-        self.ctx_addr();
-        self.e(W::I64Load(ma(off, 3)));
-    }
-    fn ctx_load32(&mut self, off: u64) {
-        self.ctx_addr();
-        self.e(W::I32Load(ma(off, 2)));
-    }
-    /// branch depth of the frame at index `k`
-    fn depth_of(&self, k: usize) -> u32 {
-        (self.frames.len() - 1 - k) as u32
-    }
-    fn open(&mut self, what: W<'static>, f: Frame) {
-        self.e(what);
-        self.frames.push(f);
-    }
-    /// An `if` whose condition is almost always true (`likely`) or almost never.
-    fn open_if(&mut self, likely: bool) {
-        self.hints.push((self.code.len() as u32, likely as u8));
-        self.open(W::If(BlockType::Empty), Frame::Inner);
-    }
-    fn close(&mut self) {
-        self.e(W::End);
-        self.frames.pop();
     }
 
     /// Leave the unit: the dispatcher (or the calling unit) continues at `pc`.
@@ -284,26 +215,6 @@ impl<'a> Emitter<'a> {
             .position(|f| *f == Frame::Exit)
             .expect("exit frame");
         self.e(W::Br(self.depth_of(k)));
-    }
-    /// After a runtime function that can raise an exception or notice a write to code.
-    fn after_rt(&mut self) {
-        self.ctx_load32(ctx::EXC);
-        self.e(W::LocalTee(L_E));
-        self.open_if(false);
-        self.e(W::LocalGet(L_E));
-        self.e(W::I32Const(1));
-        self.e(W::I32Eq);
-        self.open(W::If(BlockType::Empty), Frame::Inner);
-        // an exception: the dispatcher delivers it with the state before this instruction
-        self.exit(TV::A(self.cur_ip), EXITED, why::EXCEPTION);
-        self.close();
-        // code was written: finish this instruction, then leave
-        self.e(W::I32Const(1));
-        self.e(W::LocalSet(L_LEAVE));
-        self.ctx_addr();
-        self.e(W::I32Const(0));
-        self.e(W::I32Store(ma(ctx::EXC, 2)));
-        self.close();
     }
     /// The instruction is left to the reference after all (a case it is rare in): leave in front of it. (Nothing
     /// of the guest's state has been written by it yet: the meaning does every check and access first.)
@@ -377,12 +288,6 @@ impl<'a> Emitter<'a> {
     fn def(&mut self, bits: u64) {
         self.valid |= bits;
         self.dirty |= bits;
-    }
-    fn attention_check(&mut self, at: u64) {
-        self.ctx_load32(ctx::ATTN);
-        self.open_if(false);
-        self.exit(TV::A(at), EXITED, why::ATTENTION);
-        self.close();
     }
 
     /// `x = ((x >> s) & m) | ((x & m) << s)` on the i64 temporary `x`.
@@ -592,21 +497,6 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Leaves on the stack whether the access of `size` bytes at `addr` is covered by a remembered translation
-    /// (`write`: one that allows writing); the entry's offset is left in the returned local.
-    fn tlb_hit(&mut self, addr: TV, size: u32, table: u64, write: bool) -> u32 {
-        let e = self.t32();
-        self.push(addr);
-        tm_engine::wasm::tlb_last_page(self, size);
-        self.push(addr);
-        tm_engine::wasm::tlb_slot(self, L_CTX, e, table, write);
-        e
-    }
-    /// The offset in linear memory of `addr`, for the entry in local `e`.
-    fn tlb_address(&mut self, addr: TV, e: u32, table: u64) {
-        self.push(addr);
-        tm_engine::wasm::tlb_address(self, e, table);
-    }
     /// An access that must be aligned and is not: left to the reference (which raises the fault).
     fn alignment(&mut self, addr: TV, size: u32) {
         if size == 1 {
@@ -632,7 +522,8 @@ impl<'a> Emitter<'a> {
         self.has_store = true;
         self.sync();
         self.e(W::I32Const(i as i32));
-        self.push(TV::A(self.cur_ip));
+        let at = self.cur_ip;
+        self.push(TV::A(at));
         self.e(W::Call(F_FP));
         self.after_rt();
         // (it may have written any register or the flags: they are read from the context block again)
@@ -1317,9 +1208,6 @@ impl Lowering for Emitter<'_> {
             Flow::Other | Flow::Undefined => unreachable!(),
         })
     }
-    fn has_store(&self) -> bool {
-        self.has_store
-    }
     fn valid(&self) -> u64 {
         self.valid
     }
@@ -1350,48 +1238,6 @@ impl Lowering for Emitter<'_> {
     fn sync(&mut self) {
         Emitter::sync(self);
     }
-    fn attention_check(&mut self, at: u64) {
-        Emitter::attention_check(self, at);
-    }
-    fn frames(&self) -> &[Frame] {
-        &self.frames
-    }
-    fn depth_of(&self, k: usize) -> u32 {
-        Emitter::depth_of(self, k)
-    }
-    fn open(&mut self, what: W<'static>, f: Frame) {
-        Emitter::open(self, what, f);
-    }
-    fn open_if(&mut self, likely: bool) {
-        Emitter::open_if(self, likely);
-    }
-    fn close(&mut self) {
-        Emitter::close(self);
-    }
-    fn push(&mut self, v: TV) {
-        Emitter::push(self, v);
-    }
-    fn push_b(&mut self, b: TB) {
-        Emitter::push_b(self, b);
-    }
-    fn t32(&mut self) -> u32 {
-        Emitter::t32(self)
-    }
-    fn t64(&mut self) -> u32 {
-        Emitter::t64(self)
-    }
-    fn set64(&mut self) -> TV {
-        Emitter::set64(self)
-    }
-    fn ctx_addr(&mut self) {
-        Emitter::ctx_addr(self);
-    }
-    fn ctx_load64(&mut self, off: u64) {
-        Emitter::ctx_load64(self, off);
-    }
-    fn ctx_load32(&mut self, off: u64) {
-        Emitter::ctx_load32(self, off);
-    }
     fn exit(&mut self, pc: TV, status: u32, why: u32) {
         Emitter::exit(self, pc, status, why);
     }
@@ -1420,20 +1266,20 @@ pub fn emit(
     slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
 ) -> Vec<u8> {
     let em = Emitter {
-        code: Vec::new(),
-        hints: Vec::new(),
+        base: Base::new(Places {
+            t64: T64,
+            n64: N64,
+            t32: T32,
+            n32: N32,
+            ctx: L_CTX,
+            delta: L_DELTA,
+        }),
         tlb: TLB_OFF + el0 as u64 * TLB_BYTES,
         tlb_el0: TLB_OFF + TLB_BYTES,
         known: None,
         valid: 0,
         dirty: 0,
-        frames: Vec::new(),
-        n64: 0,
-        n32: 0,
-        unsupported: false,
-        cur_ip: 0,
         cur_insn: 0,
-        has_store: false,
         not: None,
         slot_for,
         set: A64 { el0 },

@@ -546,7 +546,7 @@ impl<T: Target> FnVcpu<T> {
     }
 
     /// The context block from the architectural state, before translated code runs.
-    fn to_ctx(&mut self) {
+    fn fill_ctx(&mut self) {
         T::to_ctx(&mut self.rt);
         unsafe {
             for off in [
@@ -1142,7 +1142,7 @@ impl<T: Target> FnVcpu<T> {
                 return Ok(false);
             }
         }
-        self.to_ctx();
+        self.fill_ctx();
         T::enter(&mut self.rt, machine);
         self.stats.calls += 1;
         loop {

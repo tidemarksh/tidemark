@@ -5,6 +5,7 @@
 
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
+use crate::emit::Base;
 use crate::host::{EXITED, RETURNED};
 use crate::layout::{CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELLS_OFF, ctx, why};
 use crate::shape::{EntryTable, Shape, shape};
@@ -91,9 +92,9 @@ pub struct Locals {
     pub why: u32,
 }
 
-/// An instruction set's emitter: its lowering of one guest instruction, and the primitives the control flow is
-/// written with (they know how the instruction set keeps its registers in locals).
-pub trait Lowering: Sink {
+/// An instruction set's emitter: its lowering of one guest instruction, where it keeps the guest's registers, and
+/// the shared primitives ([`Base`], which it dereferences to).
+pub trait Lowering: Sink + std::ops::DerefMut<Target = Base> {
     type Insns: Insns;
     /// what is known of the flags where code is being emitted (dropped where paths join)
     type Known: Copy;
@@ -113,7 +114,6 @@ pub trait Lowering: Sink {
     /// The code of the instruction at `at`, and where control goes after it; None: the instruction is left to the
     /// reference, and the lowering has taken back what it emitted for it. Sets `has_store` if it may store.
     fn lower(&mut self, at: u64, i: <Self::Insns as Insns>::Insn) -> Option<Flow>;
-    fn has_store(&self) -> bool;
 
     fn valid(&self) -> u64;
     fn set_valid(&mut self, v: u64);
@@ -128,28 +128,42 @@ pub trait Lowering: Sink {
     fn store_bits(&mut self, bits: u64);
     /// Store every dirty local.
     fn sync(&mut self);
-    /// Leave for the dispatcher at `at` if attention is asked for.
-    fn attention_check(&mut self, at: u64);
-
-    fn frames(&self) -> &[Frame];
-    fn depth_of(&self, k: usize) -> u32;
-    fn open(&mut self, what: W<'static>, f: Frame);
-    fn open_if(&mut self, likely: bool);
-    fn close(&mut self);
-
-    fn push(&mut self, v: TV);
-    fn push_b(&mut self, b: TB);
-    fn t32(&mut self) -> u32;
-    fn t64(&mut self) -> u32;
-    fn set64(&mut self) -> TV;
-    fn ctx_addr(&mut self);
-    fn ctx_load64(&mut self, off: u64);
-    fn ctx_load32(&mut self, off: u64);
     /// Leave the unit: the guest continues at `pc`, with this status and reason.
     fn exit(&mut self, pc: TV, status: u32, why: u32);
     /// The slot of the unit of a direct callee or branch target outside the function, and the address its code was
     /// translated at.
     fn slot_for(&mut self, t: u64) -> Option<(u32, u64)>;
+
+    /// Leave for the dispatcher at `at` if attention is asked for.
+    fn attention_check(&mut self, at: u64) {
+        self.ctx_load32(ctx::ATTN);
+        self.open_if(false);
+        self.exit(TV::A(at), EXITED, why::ATTENTION);
+        self.close();
+    }
+    /// After a runtime function: an exception leaves the unit with the state before this instruction; code that
+    /// was written makes the unit leave at its next transfer of control.
+    fn after_rt(&mut self) {
+        let l = Self::LOCALS;
+        self.ctx_load32(ctx::EXC);
+        self.e(W::LocalTee(l.e));
+        self.open_if(false);
+        self.e(W::LocalGet(l.e));
+        self.e(W::I32Const(1));
+        self.e(W::I32Eq);
+        self.open(W::If(BlockType::Empty), Frame::Inner);
+        // an exception: the dispatcher delivers it with the state before this instruction
+        let at = self.cur_ip;
+        self.exit(TV::A(at), EXITED, why::EXCEPTION);
+        self.close();
+        // code was written: finish this instruction, then leave
+        self.e(W::I32Const(1));
+        self.e(W::LocalSet(l.leave));
+        self.ctx_addr();
+        self.e(W::I32Const(0));
+        self.e(W::I32Store(ma(ctx::EXC, 2)));
+        self.close();
+    }
 }
 
 struct Body<'u, E: Lowering> {
@@ -173,12 +187,7 @@ struct Body<'u, E: Lowering> {
 
 impl<E: Lowering> Body<'_, E> {
     fn frame(&self, f: Frame) -> u32 {
-        let k = self
-            .em
-            .frames()
-            .iter()
-            .rposition(|x| *x == f)
-            .expect("frame");
+        let k = self.em.frames.iter().rposition(|x| *x == f).expect("frame");
         self.em.depth_of(k)
     }
 
@@ -504,7 +513,7 @@ impl<E: Lowering> Body<'_, E> {
         self.em.e(W::I32Store(ma(ctx::WHY, 2)));
         let k = self
             .em
-            .frames()
+            .frames
             .iter()
             .position(|f| *f == Frame::Exit)
             .expect("exit frame");
@@ -537,7 +546,7 @@ impl<E: Lowering> Body<'_, E> {
             };
             // Code that was written is looked at where control is transferred (the processor's rule: new code is
             // seen at the next branch): once, at the end of a block that stored.
-            block_stored |= self.em.has_store();
+            block_stored |= self.em.has_store;
             let leave_to = |b: &mut Self, pc: TV| {
                 if block_stored && last {
                     b.em.e(W::LocalGet(E::LOCALS.leave));

@@ -6,14 +6,15 @@
 //! the unit is structured wasm control flow; there is no dispatch loop.
 
 use iced_x86::Instruction;
-use wasm_encoder::{BlockType, Encode, Instruction as W, MemArg, ValType};
+use wasm_encoder::{BlockType, Instruction as W, MemArg, ValType};
 
 use crate::arch::rflags;
-use crate::engine::rt::{Op, TLB_BYTES, TLB_OFF, ctx, why};
+use crate::engine::rt::{Op, TLB_BYTES, TLB_OFF, ctx};
 use crate::engine::unit::{Unit, X86};
 use crate::flags::FlagKind;
 use crate::ops::{Bin, Cmp, Cond, FOp, Flow, Helper, Ops, RepCond, Un, VImm, VOp};
 use crate::sem;
+use tm_engine::emit::{Base, Places};
 use tm_engine::flow::{Effect, Frame, Locals, Lowering, Placement, TB, TV};
 use tm_engine::host::{EXITED, RT_IMPORTS};
 pub use tm_engine::shape::EntryTable;
@@ -73,9 +74,8 @@ const F_CAS: u32 = 10;
 pub struct TX_(u32);
 
 pub struct Emitter<'a> {
-    code: Vec<u8>,
-    /// branch hints: (offset in `code` of an `if`, 1 = likely taken, 0 = unlikely)
-    hints: Vec<(u32, u8)>,
+    /// the code, the blocks, the temporaries, and the primitives every instruction set's emitter shares
+    base: Base,
     /// offset, in the vCPU's block, of the table of remembered translations for this unit's privilege level
     tlb: u64,
     /// what is known, where code is being emitted, about the flags record in the locals: its kind and size
@@ -91,23 +91,29 @@ pub struct Emitter<'a> {
     /// (or marked as written) before the instruction: it is translated again with that done first
     redo_use: u32,
     redo_def: u32,
-    frames: Vec<Frame>,
-    n64: u32,
-    n32: u32,
     nx: u32,
-    /// the instruction being translated does something this engine does not translate
-    unsupported: bool,
     /// depth of conditional parts (if_then, rep_loop) of the instruction being translated
     conditional: u32,
     /// the instruction being translated is locked (LOCK prefix, XCHG with memory): the frame of its retry loop,
     /// and (address, size, value) of what it read, once it has read
     locked: Option<(usize, Option<(TV, u32, TV)>)>,
     is_locked: bool,
-    cur_ip: u64,
-    has_store: bool,
     slot_for: &'a mut dyn FnMut(u64) -> Option<(u32, u64)>,
     /// the index of an operation in the runtime's list
     op_index: &'a mut dyn FnMut(Op) -> u32,
+}
+
+impl std::ops::Deref for Emitter<'_> {
+    type Target = Base;
+    fn deref(&self) -> &Base {
+        &self.base
+    }
+}
+
+impl std::ops::DerefMut for Emitter<'_> {
+    fn deref_mut(&mut self) -> &mut Base {
+        &mut self.base
+    }
 }
 
 fn ma(offset: u64, align: u32) -> MemArg {
@@ -120,36 +126,17 @@ fn ma(offset: u64, align: u32) -> MemArg {
 
 impl Sink for Emitter<'_> {
     fn e(&mut self, i: W) {
-        i.encode(&mut self.code);
+        self.base.e(i);
     }
     fn at(&self) -> u32 {
-        self.code.len() as u32
+        self.base.at()
     }
     fn hint(&mut self, likely: u32) {
-        self.hints.push((self.code.len() as u32, likely as u8));
+        self.base.hint(likely);
     }
 }
 
 impl<'a> Emitter<'a> {
-    fn e(&mut self, i: W) {
-        i.encode(&mut self.code);
-    }
-    fn t64(&mut self) -> u32 {
-        if self.n64 >= N64 {
-            self.unsupported = true;
-            return T64;
-        }
-        self.n64 += 1;
-        T64 + self.n64 - 1
-    }
-    fn t32(&mut self) -> u32 {
-        if self.n32 >= N32 {
-            self.unsupported = true;
-            return T32;
-        }
-        self.n32 += 1;
-        T32 + self.n32 - 1
-    }
     fn tx(&mut self) -> u32 {
         if self.nx >= NX {
             self.unsupported = true;
@@ -157,63 +144,6 @@ impl<'a> Emitter<'a> {
         }
         self.nx += 1;
         TX + self.nx - 1
-    }
-    fn push(&mut self, v: TV) {
-        match v {
-            TV::C(c) => self.e(W::I64Const(c as i64)),
-            TV::L(l) => self.e(W::LocalGet(l)),
-            TV::A(a) => {
-                self.e(W::I64Const(a as i64));
-                self.e(W::LocalGet(L_DELTA));
-                self.e(W::I64Add);
-            }
-        }
-    }
-    fn push_b(&mut self, b: TB) {
-        match b {
-            TB::C(c) => self.e(W::I32Const(c as i32)),
-            TB::L(l) => self.e(W::LocalGet(l)),
-        }
-    }
-    /// pop an i64 into a fresh temporary
-    fn set64(&mut self) -> TV {
-        let t = self.t64();
-        self.e(W::LocalSet(t));
-        TV::L(t)
-    }
-    fn set32(&mut self) -> TB {
-        let t = self.t32();
-        self.e(W::LocalSet(t));
-        TB::L(t)
-    }
-    fn ctx_addr(&mut self) {
-        self.e(W::LocalGet(L_CTX));
-    }
-    fn ctx_load64(&mut self, off: u64) {
-        self.ctx_addr();
-        self.e(W::I64Load(ma(off, 3)));
-    }
-    fn ctx_load32(&mut self, off: u64) {
-        self.ctx_addr();
-        self.e(W::I32Load(ma(off, 2)));
-    }
-    /// branch depth of the frame at index `k`
-    fn depth_of(&self, k: usize) -> u32 {
-        (self.frames.len() - 1 - k) as u32
-    }
-    fn open(&mut self, what: W<'static>, f: Frame) {
-        self.e(what);
-        self.frames.push(f);
-    }
-    /// An `if` whose condition is almost always true (`likely`) or almost never: the engine that compiles the code
-    /// keeps the other arm out of the way, and keeps what only that arm needs out of the common path.
-    fn open_if(&mut self, likely: bool) {
-        self.hints.push((self.code.len() as u32, likely as u8));
-        self.open(W::If(BlockType::Empty), Frame::Inner);
-    }
-    fn close(&mut self) {
-        self.e(W::End);
-        self.frames.pop();
     }
 
     /// Leave the unit: the dispatcher (or the calling unit) continues at `rip`.
@@ -248,26 +178,6 @@ impl<'a> Emitter<'a> {
             .position(|f| *f == Frame::Exit)
             .expect("exit frame");
         self.e(W::Br(self.depth_of(k)));
-    }
-    /// After a runtime function that can raise an exception or notice a write to code.
-    fn after_rt(&mut self) {
-        self.ctx_load32(ctx::EXC);
-        self.e(W::LocalTee(L_E));
-        self.open_if(false);
-        self.e(W::LocalGet(L_E));
-        self.e(W::I32Const(1));
-        self.e(W::I32Eq);
-        self.open(W::If(BlockType::Empty), Frame::Inner);
-        // an exception: the dispatcher delivers it with the state before this instruction
-        self.exit(TV::A(self.cur_ip), EXITED, why::EXCEPTION);
-        self.close();
-        // code was written: finish this instruction, then leave
-        self.e(W::I32Const(1));
-        self.e(W::LocalSet(L_LEAVE));
-        self.ctx_addr();
-        self.e(W::I32Const(0));
-        self.e(W::I32Store(ma(ctx::EXC, 2)));
-        self.close();
     }
     /// Load these locals from the context block.
     fn load_bits(&mut self, bits: u32) {
@@ -350,12 +260,6 @@ impl<'a> Emitter<'a> {
         self.valid |= bits;
         self.dirty |= bits;
     }
-    fn attention_check(&mut self, at: u64) {
-        self.ctx_load32(ctx::ATTN);
-        self.open_if(false);
-        self.exit(TV::A(at), EXITED, why::ATTENTION);
-        self.close();
-    }
     /// The arithmetic flags of the recorded operation, as an i64 on the stack.
     fn flags_value(&mut self) {
         self.need(FLAGS);
@@ -374,29 +278,13 @@ impl<'a> Emitter<'a> {
 }
 
 impl<'a> Emitter<'a> {
-    /// Leaves on the stack whether the access of `size` bytes at `addr` is covered by a remembered translation
-    /// (`write`: one that allows writing); the entry's offset is left in the returned local.
-    fn tlb_hit(&mut self, addr: TV, size: u32, write: bool) -> u32 {
-        let e = self.t32();
-        let table = self.tlb;
-        // the page of the last byte: the entry's page only if the whole access is inside that page
-        self.push(addr);
-        tm_engine::wasm::tlb_last_page(self, size);
-        self.push(addr);
-        tm_engine::wasm::tlb_slot(self, L_CTX, e, table, write);
-        e
-    }
-    /// The offset in linear memory of `addr`, for the entry in local `e`.
-    fn tlb_address(&mut self, addr: TV, e: u32) {
-        let table = self.tlb;
-        self.push(addr);
-        tm_engine::wasm::tlb_address(self, e, table);
-    }
     fn load_inline(&mut self, addr: TV, size: u32, for_write: bool) -> TV {
         let v = self.t64();
-        let e = self.tlb_hit(addr, size, for_write);
+        let tlb_table = self.tlb;
+
+        let e = self.tlb_hit(addr, size, tlb_table, for_write);
         self.open_if(true);
-        self.tlb_address(addr, e);
+        self.tlb_address(addr, e, tlb_table);
         self.e(match size {
             1 => W::I64Load8U(ma(0, 0)),
             2 => W::I64Load16U(ma(0, 0)),
@@ -517,7 +405,9 @@ impl<'a> Emitter<'a> {
         }
         self.has_store = true;
         let ok = self.t32();
-        let e = self.tlb_hit(addr, size, true);
+        let tlb_table = self.tlb;
+
+        let e = self.tlb_hit(addr, size, tlb_table, true);
         // (the atomic instructions of wasm need an aligned address)
         self.push(addr);
         self.e(W::I32WrapI64);
@@ -526,7 +416,7 @@ impl<'a> Emitter<'a> {
         self.e(W::I32Eqz);
         self.e(W::I32And);
         self.open_if(true);
-        self.tlb_address(addr, e);
+        self.tlb_address(addr, e, tlb_table);
         self.push(old);
         self.push(v);
         self.e(match size {
@@ -764,9 +654,11 @@ impl<'a> Ops for Emitter<'a> {
             return self.locked_store(addr, size, v);
         }
         self.has_store = true;
-        let e = self.tlb_hit(addr, size, true);
+        let tlb_table = self.tlb;
+
+        let e = self.tlb_hit(addr, size, tlb_table, true);
         self.open_if(true);
-        self.tlb_address(addr, e);
+        self.tlb_address(addr, e, tlb_table);
         self.push(v);
         self.e(match size {
             1 => W::I64Store8(ma(0, 0)),
@@ -784,9 +676,11 @@ impl<'a> Ops for Emitter<'a> {
     }
     fn load128(&mut self, addr: TV) -> TX_ {
         let t = self.tx();
-        let e = self.tlb_hit(addr, 16, false);
+        let tlb_table = self.tlb;
+
+        let e = self.tlb_hit(addr, 16, tlb_table, false);
         self.open_if(true);
-        self.tlb_address(addr, e);
+        self.tlb_address(addr, e, tlb_table);
         self.e(W::V128Load(ma(0, 0)));
         self.e(W::LocalSet(t));
         self.e(W::Else);
@@ -801,9 +695,11 @@ impl<'a> Ops for Emitter<'a> {
     }
     fn store128(&mut self, addr: TV, v: TX_) {
         self.has_store = true;
-        let e = self.tlb_hit(addr, 16, true);
+        let tlb_table = self.tlb;
+
+        let e = self.tlb_hit(addr, 16, tlb_table, true);
         self.open_if(true);
-        self.tlb_address(addr, e);
+        self.tlb_address(addr, e, tlb_table);
         self.e(W::LocalGet(v.0));
         self.e(W::V128Store(ma(0, 0)));
         self.e(W::Else);
@@ -1276,9 +1172,6 @@ impl Lowering for Emitter<'_> {
             Flow::Unsupported | Flow::Exception(..) | Flow::Syscall | Flow::Halt => unreachable!(),
         })
     }
-    fn has_store(&self) -> bool {
-        self.has_store
-    }
     fn valid(&self) -> u64 {
         self.valid as u64
     }
@@ -1308,48 +1201,6 @@ impl Lowering for Emitter<'_> {
     }
     fn sync(&mut self) {
         Emitter::sync(self);
-    }
-    fn attention_check(&mut self, at: u64) {
-        Emitter::attention_check(self, at);
-    }
-    fn frames(&self) -> &[Frame] {
-        &self.frames
-    }
-    fn depth_of(&self, k: usize) -> u32 {
-        Emitter::depth_of(self, k)
-    }
-    fn open(&mut self, what: W<'static>, f: Frame) {
-        Emitter::open(self, what, f);
-    }
-    fn open_if(&mut self, likely: bool) {
-        Emitter::open_if(self, likely);
-    }
-    fn close(&mut self) {
-        Emitter::close(self);
-    }
-    fn push(&mut self, v: TV) {
-        Emitter::push(self, v);
-    }
-    fn push_b(&mut self, b: TB) {
-        Emitter::push_b(self, b);
-    }
-    fn t32(&mut self) -> u32 {
-        Emitter::t32(self)
-    }
-    fn t64(&mut self) -> u32 {
-        Emitter::t64(self)
-    }
-    fn set64(&mut self) -> TV {
-        Emitter::set64(self)
-    }
-    fn ctx_addr(&mut self) {
-        Emitter::ctx_addr(self);
-    }
-    fn ctx_load64(&mut self, off: u64) {
-        Emitter::ctx_load64(self, off);
-    }
-    fn ctx_load32(&mut self, off: u64) {
-        Emitter::ctx_load32(self, off);
     }
     fn exit(&mut self, pc: TV, status: u32, why: u32) {
         Emitter::exit(self, pc, status, why);
@@ -1384,8 +1235,14 @@ pub fn emit(
     op_index: &mut dyn FnMut(Op) -> u32,
 ) -> Emitted {
     let em = Emitter {
-        code: Vec::new(),
-        hints: Vec::new(),
+        base: Base::new(Places {
+            t64: T64,
+            n64: N64,
+            t32: T32,
+            n32: N32,
+            ctx: L_CTX,
+            delta: L_DELTA,
+        }),
         tlb: TLB_OFF + user as u64 * TLB_BYTES,
         known: None,
         valid: 0,
@@ -1393,16 +1250,10 @@ pub fn emit(
         start_dirty: 0,
         redo_use: 0,
         redo_def: 0,
-        frames: Vec::new(),
-        n64: 0,
-        n32: 0,
         nx: 0,
-        unsupported: false,
         conditional: 0,
         locked: None,
         is_locked: false,
-        cur_ip: 0,
-        has_store: false,
         slot_for,
         op_index,
     };

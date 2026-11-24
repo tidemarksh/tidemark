@@ -3,6 +3,7 @@
 //! decoding and its lowering to wasm) from `isa/<name>`.
 
 pub mod dispatch;
+pub mod emit;
 pub mod flow;
 pub mod hash;
 pub mod host;
