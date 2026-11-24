@@ -573,6 +573,7 @@ impl Interpret for Interpreting {
         st.seg[seg::CS].base.wrapping_add(st.rip)
     }
     fn forget(_: &mut ()) {}
+    #[inline]
     fn step(
         st: &mut ArchState,
         _: &mut (),

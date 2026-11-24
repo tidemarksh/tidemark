@@ -427,6 +427,7 @@ impl Interpret for Interpreting {
     fn forget(tlb: &mut tlb::Tlb) {
         tlb.flush();
     }
+    #[inline]
     fn step(
         st: &mut ArchState,
         tlb: &mut tlb::Tlb,

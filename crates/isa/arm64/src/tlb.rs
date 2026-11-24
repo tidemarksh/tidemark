@@ -6,57 +6,23 @@ use crate::exc::{Fault, FaultKind};
 use crate::mem::{Memory, Priv};
 use crate::mmu::{Access, translate, untag};
 use crate::platform::Platform;
+use tm_engine::interp_tlb::{Hit, NOT_RAM, Table};
 use tm_memory::PhysMem;
 
-/// (small enough to stay in the host's L2 cache: a larger one was slower)
-const ENTRIES: usize = 512;
 /// read, write, fetch, each at EL1 and at EL0
 const KINDS: usize = 6;
 
-#[derive(Clone, Copy)]
-struct Entry {
-    /// the virtual page + 1 (0: empty)
-    tag: u64,
-    /// the TLB's generation when it was made: older ones are forgotten
-    generation: u64,
-    pa_page: u64,
-    device: bool,
-    /// where the page is in the backing store (`NOT_RAM`: not RAM)
-    ram: u64,
-}
-
-const NOT_RAM: u64 = u64::MAX;
-
-const EMPTY: Entry = Entry {
-    tag: 0,
-    generation: 0,
-    pa_page: 0,
-    device: false,
-    ram: NOT_RAM,
-};
-
-/// A translated address: physical, whether device memory, and the byte's place in the backing store.
-#[derive(Clone, Copy)]
-struct Hit {
-    pa: u64,
-    device: bool,
-    ram: u64,
-}
-
 pub struct Tlb {
-    entries: Vec<Entry>,
-    /// forgetting every entry is a new generation (not a pass over the entries)
-    generation: u64,
-    /// the page instructions were last fetched from: (virtual page + 1, whether EL0's, the generation, its place in
-    /// the backing store)
+    table: Table,
+    /// the page instructions were last fetched from: (virtual page + 1, whether EL0's, the table's generation, its
+    /// place in the backing store)
     fetch_page: (u64, bool, u64, u64),
 }
 
 impl Default for Tlb {
     fn default() -> Tlb {
         Tlb {
-            entries: vec![EMPTY; ENTRIES * KINDS],
-            generation: 1,
+            table: Table::new(KINDS),
             fetch_page: (0, false, 0, 0),
         }
     }
@@ -64,7 +30,7 @@ impl Default for Tlb {
 
 impl Tlb {
     pub fn flush(&mut self) {
-        self.generation += 1;
+        self.table.flush();
     }
 
     /// The physical address `va` is fetched from, as remembered or walked.
@@ -77,42 +43,11 @@ impl Tlb {
         Ok(self.lookup(st, mem, va, a)?.pa)
     }
 
-    fn slot(kind: usize, va: u64) -> usize {
-        kind * ENTRIES + ((va >> 12) as usize & (ENTRIES - 1))
-    }
-
     /// The translation of `va` (untagged already) for the access `a`, remembered or walked.
     fn lookup(&mut self, st: &ArchState, mem: &PhysMem, va: u64, a: Access) -> Result<Hit, Fault> {
         let kind = (if a.fetch { 2 } else { a.write as usize }) + if a.el0 { 3 } else { 0 };
-        let i = Self::slot(kind, va);
-        let e = self.entries[i];
-        let page = va >> 12;
-        let low = va & 0xfff;
-        if e.tag == page + 1 && e.generation == self.generation {
-            return Ok(Hit {
-                pa: e.pa_page << 12 | low,
-                device: e.device,
-                ram: if e.ram == NOT_RAM {
-                    NOT_RAM
-                } else {
-                    e.ram + low
-                },
-            });
-        }
-        let t = translate(st, mem, va, a)?;
-        let pa_page = t.pa >> 12;
-        let ram = mem.locate(pa_page << 12, 4096).unwrap_or(NOT_RAM);
-        self.entries[i] = Entry {
-            tag: page + 1,
-            generation: self.generation,
-            pa_page,
-            device: t.device,
-            ram,
-        };
-        Ok(Hit {
-            pa: t.pa,
-            device: t.device,
-            ram: if ram == NOT_RAM { NOT_RAM } else { ram + low },
+        self.table.lookup(kind, va, mem, || {
+            translate(st, mem, va, a).map(|t| (t.pa, t.device))
         })
     }
 }
@@ -277,7 +212,7 @@ impl Memory for TlbMem<'_> {
     fn fetch(&mut self, st: &ArchState, va: u64) -> Result<u32, Fault> {
         let a = access(st, false, true, Priv::Current);
         let (page, el0, generation, ram) = self.tlb.fetch_page;
-        if page == (va >> 12) + 1 && el0 == a.el0 && generation == self.tlb.generation {
+        if page == (va >> 12) + 1 && el0 == a.el0 && generation == self.tlb.table.generation() {
             // SAFETY: as in `read_phys` (an aligned word inside the page)
             return Ok(unsafe {
                 (self.mem.host_ptr().add((ram + (va & 0xfff)) as usize) as *const u32)
@@ -289,7 +224,7 @@ impl Memory for TlbMem<'_> {
             self.tlb.fetch_page = (
                 (va >> 12) + 1,
                 a.el0,
-                self.tlb.generation,
+                self.tlb.table.generation(),
                 h.ram - (va & 0xfff),
             );
             // SAFETY: as in `read_phys` (an aligned word inside the page)

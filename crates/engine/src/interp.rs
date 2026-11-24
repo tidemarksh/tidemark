@@ -172,6 +172,9 @@ impl<I: Interpret> Vcpu for InterpVcpu<I> {
                 {
                     a.store(I::at(&self.st), Ordering::Relaxed);
                 }
+                if self.said.is_empty() {
+                    continue;
+                }
                 for s in self.said.drain(..) {
                     match s {
                         Said::Flush { broadcast, .. } => {
