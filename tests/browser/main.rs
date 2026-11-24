@@ -78,6 +78,7 @@ async fn browser(test: &str, arch: &str) -> (Web, PathBuf) {
     .await;
     web.set_relay(&env_or("TM_BROWSER_RELAY", "ws://127.0.0.1:8765/"))
         .await;
+    web.enable_internet().await;
     (web, dir)
 }
 
@@ -114,11 +115,12 @@ async fn a_cloud_machine_works() {
                 Duration::from_secs(300),
             )
             .await;
-        assert_eq!(
+        m.expect(
+            &format!("{arch}: the guest's answers"),
             answers,
             [uname, "status: done", "2", SHA],
-            "{arch}: the guest's answers"
-        );
+        )
+        .await;
 
         // the internet through the relay
         let net = m
@@ -131,11 +133,12 @@ async fn a_cloud_machine_works() {
                 Duration::from_secs(1200),
             )
             .await;
-        assert_eq!(
+        m.expect(
+            &format!("{arch}: the network"),
             net,
             ["DNS-OK", "APT-OK", "install ok installed"],
-            "{arch}: the network"
-        );
+        )
+        .await;
 
         // both processors at once: a shared counter under a lock, a parallel build faster than a serial one
         let counter = m
@@ -148,7 +151,12 @@ async fn a_cloud_machine_works() {
                 Duration::from_secs(600),
             )
             .await;
-        assert_eq!(counter, ["counter 40000"], "{arch}: the shared counter");
+        m.expect(
+            &format!("{arch}: the shared counter"),
+            counter,
+            ["counter 40000"],
+        )
+        .await;
         let build = m
             .run(
                 4,
@@ -176,7 +184,8 @@ async fn a_cloud_machine_works() {
         m.start().await;
         m.line("").await;
         let resumed = m.run(5, "echo RESUMED", Duration::from_secs(120)).await;
-        assert_eq!(resumed, ["RESUMED"], "{arch}: after resuming");
+        m.expect(&format!("{arch}: after resuming"), resumed, ["RESUMED"])
+            .await;
 
         m.screenshot(&dir.join("end.png")).await;
         std::fs::write(dir.join("log.txt"), m.log().await).unwrap();

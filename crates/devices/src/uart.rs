@@ -11,6 +11,9 @@ pub struct Uart {
     fcr: u8,
     rx: std::collections::VecDeque<u8>,
     thre_pending: bool,
+    /// the byte at the head of `rx` was received with a break (a Magic SysRq request follows)
+    #[serde(default)]
+    break_at_head: bool,
     #[serde(skip)]
     pub out: Vec<u8>,
 }
@@ -33,6 +36,7 @@ impl Uart {
             fcr: 0,
             rx: Default::default(),
             thre_pending: false,
+            break_at_head: false,
             out: Vec::new(),
         }
     }
@@ -64,6 +68,13 @@ impl Uart {
     pub fn irq(&self) -> bool {
         self.iir_cause() != 0x01 && self.mcr & 0x08 != 0
     }
+    /// A break on the line, received before what comes next (Linux takes the next key as a Magic SysRq request).
+    pub fn input_break(&mut self) {
+        if self.rx.is_empty() {
+            self.rx.push_back(0);
+            self.break_at_head = true;
+        }
+    }
     pub fn push_input(&mut self, b: &[u8]) {
         self.rx.extend(b.iter().copied());
     }
@@ -71,7 +82,10 @@ impl Uart {
         let dlab = self.lcr & 0x80 != 0;
         match off {
             0 if dlab => self.dll,
-            0 => self.rx.pop_front().unwrap_or(0),
+            0 => {
+                self.break_at_head = false;
+                self.rx.pop_front().unwrap_or(0)
+            }
             1 if dlab => self.dlm,
             1 => self.ier,
             2 => {
@@ -83,7 +97,8 @@ impl Uart {
             }
             3 => self.lcr,
             4 => self.mcr,
-            5 => 0x60 | (!self.rx.is_empty()) as u8,
+            // THR empty, transmitter empty, a break at the head (BI), data ready
+            5 => 0x60 | ((self.break_at_head as u8) << 4) | (!self.rx.is_empty()) as u8,
             6 => {
                 if self.mcr & 0x10 != 0 {
                     // loopback: DTR->DSR, RTS->CTS, OUT1->RI, OUT2->DCD

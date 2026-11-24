@@ -17,8 +17,9 @@
 //!   back when the run ends.
 //! - `--nic`: a network card on a network of its own (DHCP and DNS from tm-netstack's services, no internet).
 //! - `--seconds`: stop after that many seconds; `--power-at`: press the power button after that many.
-//! - The terminal's input goes to the guest's serial console (a newline as a carriage return). On arm64, Ctrl-\ is
-//!   a break on the serial line (with the next key, a Magic SysRq request).
+//! - The terminal's input goes to the guest's serial console (a newline as a carriage return). Ctrl-\ is a break on
+//!   the serial line: with the next key, a Magic SysRq request (on x86 to the 16550 even when the guest's virtio
+//!   console takes the keys).
 //! - When the console stays silent for `TM_SILENT` seconds (default 120), the machine's state is written to stderr
 //!   (each processor's last exit, the interrupt controllers, the serial port, the virtio queues), and again every
 //!   ten minutes while it lasts.

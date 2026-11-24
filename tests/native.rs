@@ -12,7 +12,7 @@
 //! ```
 //!
 //! `TM_NATIVE_ARCHES` (default `x86_64,arm64`) and `TM_NATIVE_ENGINES` (default `fn,interp`) choose the runs;
-//! `TM_NATIVE_TIMEOUT` (seconds, default 7200) bounds each. Each run boots a copy of the image, made in
+//! `TM_NATIVE_CPUS` (default 2) sets the processors, `TM_NATIVE_TIMEOUT` (seconds, default 7200) bounds each. Each run boots a copy of the image, made in
 //! `target/native/` (its console and the tool's stderr stay there).
 
 use std::io::{Read, Write};
@@ -25,6 +25,14 @@ const PASSWORD: &str = "tidemark-test-1";
 /// What the guest is asked, between markers.
 const QUESTIONS: &str = "echo BEGIN-CHECK; uname -m; cloud-init status; nproc; \
      python3 -c 'import hashlib; print(hashlib.sha256(b\"tidemark\").hexdigest())'; echo END-CHECK";
+
+/// The machine's processors (`TM_NATIVE_CPUS`, default 2).
+fn cpus() -> usize {
+    std::env::var("TM_NATIVE_CPUS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2)
+}
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -161,7 +169,14 @@ fn run(arch: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<Strin
         .arg(&disk)
         .arg("--seed")
         .arg(root().join("tests/fixtures/cloud-init"))
-        .args(["--nic", "--mem", "2000", "--cpus", "2", "--seconds"])
+        .args([
+            "--nic",
+            "--mem",
+            "2000",
+            "--cpus",
+            &cpus().to_string(),
+            "--seconds",
+        ])
         .arg(timeout.as_secs().to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -279,7 +294,7 @@ fn every_engine_answers_alike() {
             let (answers, _) = run(&arch, &engine, &images, timeout);
             assert_eq!(
                 answers,
-                [uname, "status: done", "2", sha],
+                [uname, "status: done", &cpus().to_string(), sha],
                 "{arch} {engine}: the guest's answers"
             );
         }

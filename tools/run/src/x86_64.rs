@@ -23,6 +23,9 @@ struct TermHost {
     input: Mutex<Receiver<u8>>,
     /// when the console last wrote
     heard: Arc<std::sync::atomic::AtomicU64>,
+    /// Ctrl-\ came: the next key is a Magic SysRq request (`sysrq` holds it, plus 0x100, for the device loop)
+    break_next: bool,
+    sysrq: Arc<AtomicU32>,
 }
 
 impl Host for TermHost {
@@ -45,6 +48,11 @@ impl Host for TermHost {
         let mut n = 0;
         while n < buf.len() {
             match rx.try_recv() {
+                Ok(0x1c) => self.break_next = true,
+                Ok(b) if self.break_next => {
+                    self.break_next = false;
+                    self.sysrq.store(0x100 | b as u32, SeqCst);
+                }
                 Ok(b) => {
                     buf[n] = b;
                     n += 1;
@@ -289,10 +297,13 @@ fn go<E: Engine<Isa = X86_64> + Sync>(engine: E, a: Args, at: Option<Arc<[Atomic
     );
     let mem = engine.new_ram(layout.backing(), layout.regions());
     let mut silence = crate::Silence::new();
+    let sysrq = Arc::new(AtomicU32::new(0));
     let host = Box::new(TermHost {
         start: Instant::now(),
         input: Mutex::new(crate::terminal()),
         heard: silence.marker(),
+        break_next: false,
+        sysrq: sysrq.clone(),
     });
     let signal = Arc::new(Signal::default());
 
@@ -455,6 +466,11 @@ fn go<E: Engine<Isa = X86_64> + Sync>(engine: E, a: Args, at: Option<Arc<[Atomic
                 power_at = None;
                 eprintln!("\n[the power button]");
                 smp.with_machine(|pc| pc.power_button());
+            }
+            let k = sysrq.swap(0, SeqCst);
+            if k != 0 {
+                eprintln!("\n[Magic SysRq {:?} on the serial line]", (k as u8) as char);
+                smp.with_machine(|pc| pc.serial_sysrq(k as u8));
             }
             if let Some(quiet) = silence.due() {
                 eprintln!(

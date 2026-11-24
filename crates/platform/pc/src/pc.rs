@@ -538,6 +538,14 @@ impl Pc {
         }
     }
 
+    /// A break on the serial line and then `key`, to the 16550 even when the terminal's keys go to the virtio console:
+    /// a Magic SysRq request to the guest's serial console (for diagnosis).
+    pub fn serial_sysrq(&mut self, key: u8) {
+        self.uart.input_break();
+        self.uart.push_input(&[key]);
+        self.update_irqs();
+    }
+
     /// The interrupt controllers, the serial port and the virtio devices' queues as they stand, for diagnosis.
     pub fn describe(&self) -> String {
         let mut s = String::new();

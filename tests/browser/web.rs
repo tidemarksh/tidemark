@@ -134,6 +134,49 @@ impl Web {
             ),
         )
         .await;
+        let saved = js(
+            &self.page,
+            "return localStorage.getItem('tidemark.relay') ?? '';",
+        )
+        .await;
+        assert!(
+            saved.as_str().is_some_and(|s| s.contains(url)),
+            "the relay setting was not saved: {saved}"
+        );
+    }
+
+    /// Let the default network out to the internet through the relay (the Network page's dialog).
+    pub async fn enable_internet(&self) {
+        js(&self.page, "location.hash = '#/network';").await;
+        self.wait_for(
+            "the networks",
+            "!!document.querySelector('table.grid tbody tr')",
+        )
+        .await;
+        js(
+            &self.page,
+            r#"const row = tm.byText("table.grid tbody tr", "Default");
+               row.click();
+               await new Promise((f) => setTimeout(f, 300));
+               tm.click(".toolbar button", "Edit");
+               await new Promise((f) => setTimeout(f, 500));
+               const d = [...document.querySelectorAll("dialog.form-dialog")].find((d) => d.open);
+               const box = tm.byText("label", "Out to the internet through the relay", d).querySelector("input");
+               if (!box.checked) box.click();
+               await new Promise((f) => setTimeout(f, 300));
+               tm.click("footer button", "Save", d);"#,
+        )
+        .await;
+        until("the network to go out through the relay", Duration::from_secs(30), || async {
+            js(
+                &self.page,
+                r#"return tm.byText("table.grid tbody tr", "Default")?.innerText.includes("Through the relay");"#,
+            )
+            .await
+            .as_bool()
+            .filter(|b| *b)
+        })
+        .await;
     }
 
     /// Create a machine, not started, with the start card `card` ("From a cloud image", "Install from an ISO") and
@@ -273,6 +316,22 @@ impl Machine {
         );
         let _ = std::fs::write(self.dir.join(format!("{name}-log.txt")), self.log().await);
         self.screenshot(&self.dir.join(format!("{name}.png"))).await;
+    }
+
+    /// Fail (keeping what the tab shows) unless `got` is `want`.
+    pub async fn expect<T: PartialEq<U> + std::fmt::Debug, U: std::fmt::Debug>(
+        &self,
+        what: &str,
+        got: T,
+        want: U,
+    ) {
+        if got != want {
+            self.keep("failed").await;
+            panic!(
+                "{what}: got {got:?}, want {want:?} (kept in {})",
+                self.dir.display()
+            );
+        }
     }
 
     /// Wait until a line of the terminal satisfies `want`; that line. Fails (keeping what the tab shows) after
@@ -429,19 +488,33 @@ impl Machine {
         panic!("could not log in: {:?}", self.terminal().await);
     }
 
-    /// Run a shell command (its output must fit the terminal); its output's lines.
+    /// Run a shell command (its output must fit the terminal); its output's lines: those between the markers the
+    /// command prints before and after it (whole lines: the command as typed may wrap anywhere). The terminal as it
+    /// was is kept as `command-<n>.txt`.
     pub async fn run(&self, n: u32, command: &str, timeout: Duration) -> Vec<String> {
-        let end = format!("TM-END-{n}");
-        self.line(&format!("clear; {command}; echo {end}")).await;
-        let lines = until(&format!("the end of {command:?}"), timeout, || async {
+        let (begin, end) = (format!("TM-BEGIN-{n}"), format!("TM-END-{n}"));
+        self.line(&format!("clear; echo {begin}; {command}; echo {end}"))
+            .await;
+        let t = Instant::now();
+        let lines = loop {
             let lines = self.terminal().await;
-            lines.contains(&end).then_some(lines)
-        })
-        .await;
+            if lines.contains(&end) {
+                break lines;
+            }
+            if t.elapsed() > timeout {
+                self.keep("failed").await;
+                panic!(
+                    "timed out waiting for the end of {command:?} (kept in {})",
+                    self.dir.display()
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        let _ = std::fs::write(self.dir.join(format!("command-{n}.txt")), lines.join("\n"));
         let last = lines.iter().rposition(|l| *l == end).unwrap();
         let first = lines[..last]
             .iter()
-            .rposition(|l| l.ends_with(&format!("echo {end}")))
+            .rposition(|l| *l == begin)
             .map_or(0, |k| k + 1);
         lines[first..last].to_vec()
     }
