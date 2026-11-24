@@ -114,7 +114,7 @@ impl Machine for Virt {
         self.restore_state(saved)
     }
     fn decode(bytes: &[u8]) -> Result<SavedState, String> {
-        SavedState::decode(bytes)
+        crate::state::decode(bytes)
     }
 
     fn with_port<R>(cpu: Cpu<'_, Virt>, f: impl FnOnce(&mut (dyn Platform + '_)) -> R) -> R {

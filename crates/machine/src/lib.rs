@@ -6,6 +6,7 @@
 pub mod config;
 pub mod fdt;
 pub mod smbios;
+pub mod state;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, MutexGuard};

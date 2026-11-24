@@ -1,6 +1,6 @@
-//! The machine's state for Suspend: every processor's architectural state, every device's registers, the machine's
-//! time and its own few latches, as one self-describing document (CBOR, through serde). Guest memory is not in it (the
-//! host saves the RAM and the frame buffer itself). What a device holds that is not state (the signal to the thread
+//! The machine's state for Suspend: every device's registers and the machine's own few latches, in the saved form
+//! every machine kind shares ([`tm_machine::state`]: with the machine's time and every processor's state). Guest
+//! memory is not in it (the host saves the RAM and the frame buffer itself). What a device holds that is not state (the signal to the thread
 //! that serves it, the fw_cfg items, the variable store's contents) is the fresh machine's: a saved state is taken
 //! onto a machine built anew from the same configuration.
 
@@ -22,16 +22,15 @@ use crate::pic::Pics;
 use crate::pit::Pit;
 use crate::q35::{Lpc, Mch, Pm};
 
-/// The version of the saved form: raised whenever a saved type changes, so an older state is refused instead of
-/// read wrongly.
-pub const STATE_FORMAT: u32 = 2;
+/// The version of the saved form of this machine's devices: raised whenever a saved type changes, so an older state
+/// is refused instead of read wrongly.
+pub const STATE_FORMAT: u32 = 3;
+
+/// The machine kind in the saved form.
+const KIND: &str = "x86_64";
 
 #[derive(Serialize)]
 struct Saving<'a> {
-    format: u32,
-    now: u64,
-    /// per processor: its state, or none for one that waits to be started (a startup IPI starts it)
-    cpus: &'a [Option<ArchState>],
     lapic: &'a Lapics,
     ioapic: &'a Ioapic,
     pics: &'a Pics,
@@ -57,13 +56,12 @@ struct Saving<'a> {
     port92: u8,
 }
 
-/// A saved state, read back.
+/// A saved state, read back (none for a processor that waits for a startup IPI).
+pub type SavedState = tm_machine::state::Saved<ArchState, Devices>;
+
+/// The devices of a saved state.
 #[derive(Deserialize)]
-pub struct SavedState {
-    pub format: u32,
-    /// the machine's time when it was saved (ns since it booted)
-    pub now: u64,
-    pub cpus: Vec<Option<ArchState>>,
+pub struct Devices {
     lapic: Lapics,
     ioapic: Ioapic,
     pics: Pics,
@@ -89,32 +87,15 @@ pub struct SavedState {
     port92: u8,
 }
 
-impl SavedState {
-    /// Read a saved state; why it cannot be used, if it cannot.
-    pub fn decode(bytes: &[u8]) -> Result<SavedState, String> {
-        #[derive(Deserialize)]
-        struct Format {
-            format: u32,
-        }
-        let f: Format =
-            ciborium::from_reader(bytes).map_err(|e| format!("not a saved machine state ({e})"))?;
-        if f.format != STATE_FORMAT {
-            return Err(format!(
-                "saved by another version of Tidemark (state format {}, this one reads {STATE_FORMAT})",
-                f.format
-            ));
-        }
-        ciborium::from_reader(bytes).map_err(|e| format!("the saved state cannot be read ({e})"))
-    }
+/// Read a saved state; why it cannot be used, if it cannot.
+pub fn decode(bytes: &[u8]) -> Result<SavedState, String> {
+    tm_machine::state::read(bytes, KIND, STATE_FORMAT)
 }
 
 impl Pc {
-    /// The machine's state with its processors' (as `SavedState::decode` reads it back).
+    /// The machine's state with its processors' (as [`decode`] reads it back).
     pub fn save_state(&self, cpus: &[Option<ArchState>]) -> Vec<u8> {
         let saving = Saving {
-            format: STATE_FORMAT,
-            now: self.now,
-            cpus,
             lapic: &self.lapic,
             ioapic: &self.ioapic,
             pics: &self.pics,
@@ -139,17 +120,16 @@ impl Pc {
             reset_control: self.reset_control,
             port92: self.port92,
         };
-        let mut out = Vec::new();
-        ciborium::into_writer(&saving, &mut out).expect("a machine's state can be written");
-        out
+        tm_machine::state::save(KIND, STATE_FORMAT, self.now, cpus, &saving)
     }
 
     /// Take a saved state onto this machine, built anew from the same configuration and not run yet. The machine's
     /// time goes on from the saved one. Returns the processors' states, for their vCPUs (none: the processor waits for
     /// a startup IPI); why not, if the state does not fit this machine (its devices differ).
-    pub fn restore_state(&mut self, s: SavedState) -> Result<Vec<Option<ArchState>>, String> {
+    pub fn restore_state(&mut self, saved: SavedState) -> Result<Vec<Option<ArchState>>, String> {
+        let (now, cpus, s) = (saved.now, saved.cpus, saved.devices);
         let differs = [
-            ("processors", s.cpus.len(), self.cpus),
+            ("processors", cpus.len(), self.cpus),
             ("disks", s.blk.len(), self.blk.len()),
             ("network cards", s.nics.len(), self.nics.len()),
             (
@@ -178,8 +158,8 @@ impl Pc {
                 "the machine's hardware changed since its state was saved ({what}: {saved} then, {now} now)"
             ));
         }
-        self.now = s.now;
-        self.boot_host_ns = (self.clock)() - s.now;
+        self.now = now;
+        self.boot_host_ns = (self.clock)() - now;
         self.lapic = s.lapic;
         self.ioapic = s.ioapic;
         self.pics = s.pics;
@@ -216,7 +196,7 @@ impl Pc {
         self.reset_control = s.reset_control;
         self.port92 = s.port92;
         self.place_frame_buffer();
-        Ok(s.cpus)
+        Ok(cpus)
     }
 }
 
@@ -303,7 +283,7 @@ mod tests {
         let saved = a.save_state(&cpus);
 
         let mut b = machine(90_000_000_000);
-        let state = SavedState::decode(&saved).unwrap();
+        let state = decode(&saved).unwrap();
         assert_eq!(state.cpus[0].as_ref().unwrap().rip, 0xffff_8000_1234_5678);
         assert!(state.cpus[1].is_none());
         let cpus_back = b.restore_state(state).unwrap();
@@ -322,13 +302,9 @@ mod tests {
         let at = other.windows(6).position(|w| w == b"format").unwrap() + 6;
         other[at] = 0x18;
         other.insert(at + 1, 99);
-        assert!(matches!(SavedState::decode(&other), Err(why) if why.contains("another version")));
+        assert!(matches!(decode(&other), Err(why) if why.contains("another version")));
         let mut fewer = machine(1);
         fewer.nics.clear();
-        assert!(
-            fewer
-                .restore_state(SavedState::decode(&saved).unwrap())
-                .is_err()
-        );
+        assert!(fewer.restore_state(decode(&saved).unwrap()).is_err());
     }
 }

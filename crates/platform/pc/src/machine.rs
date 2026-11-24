@@ -111,7 +111,7 @@ impl Machine for Pc {
         self.restore_state(saved)
     }
     fn decode(bytes: &[u8]) -> Result<SavedState, String> {
-        SavedState::decode(bytes)
+        crate::pc::decode_state(bytes)
     }
 
     fn with_port<R>(cpu: Cpu<'_, Pc>, f: impl FnOnce(&mut (dyn Platform + '_)) -> R) -> R {

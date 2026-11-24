@@ -1,6 +1,6 @@
-//! The machine's state for Suspend (as the pc's, `tm_platform_pc::pc::state`): every processor's architectural state
-//! and power, every device's registers, the machine's time, as one self-describing document (CBOR, through serde).
-//! Guest memory is not in it (the host saves the RAM and the firmware's code). What a device holds that is not state
+//! The machine's state for Suspend: every processor's power and every device's registers, in the saved form every
+//! machine kind shares ([`tm_machine::state`]: with the machine's time and every processor's state). Guest memory is
+//! not in it (the host saves the RAM and the firmware's code). What a device holds that is not state
 //! (the signal to the disks' thread, a network card's wake, the fw_cfg items, the variable store's contents) is the
 //! fresh machine's: a saved state is taken onto a machine built anew from the same configuration.
 
@@ -16,19 +16,15 @@ use tm_devices::pl011::Pl011;
 use tm_devices::pl031::Pl031;
 use tm_devices::pl061::Pl061;
 
-/// The version of the saved form: raised whenever a saved type changes, so an older state is refused instead of
-/// read wrongly. (The arm64 machine's form; `arch` tells it from the pc's.)
-pub const STATE_FORMAT: u32 = 1;
+/// The version of the saved form of this machine's devices: raised whenever a saved type changes, so an older state
+/// is refused instead of read wrongly.
+pub const STATE_FORMAT: u32 = 2;
 
-const ARCH: &str = "arm64";
+/// The machine kind in the saved form.
+const KIND: &str = "arm64";
 
 #[derive(Serialize)]
 struct Saving<'a> {
-    format: u32,
-    arch: &'static str,
-    now: u64,
-    /// per processor: its state, or none for one that is off (PSCI's CPU_ON starts it)
-    cpus: &'a [Option<ArchState>],
     power: &'a [CpuPower],
     gic: &'a Gic,
     timers: &'a [Timer],
@@ -40,14 +36,12 @@ struct Saving<'a> {
     flash: &'a Option<Flash>,
 }
 
-/// A saved state, read back.
+/// A saved state, read back (none for a processor that is off: PSCI's CPU_ON starts it).
+pub type SavedState = tm_machine::state::Saved<ArchState, Devices>;
+
+/// The devices of a saved state.
 #[derive(Deserialize)]
-pub struct SavedState {
-    pub format: u32,
-    pub arch: String,
-    /// the machine's time when it was saved (ns since it booted)
-    pub now: u64,
-    pub cpus: Vec<Option<ArchState>>,
+pub struct Devices {
     power: Vec<CpuPower>,
     gic: Gic,
     timers: Vec<Timer>,
@@ -59,41 +53,15 @@ pub struct SavedState {
     flash: Option<Flash>,
 }
 
-impl SavedState {
-    /// Read a saved state; why it cannot be used, if it cannot.
-    pub fn decode(bytes: &[u8]) -> Result<SavedState, String> {
-        #[derive(Deserialize)]
-        struct Head {
-            format: u32,
-            #[serde(default)]
-            arch: String,
-        }
-        let h: Head =
-            ciborium::from_reader(bytes).map_err(|e| format!("not a saved machine state ({e})"))?;
-        if h.arch != ARCH {
-            return Err(format!(
-                "saved by another kind of machine ({}), not an arm64 one",
-                if h.arch.is_empty() { "x86-64" } else { &h.arch }
-            ));
-        }
-        if h.format != STATE_FORMAT {
-            return Err(format!(
-                "saved by another version of Tidemark (state format {}, this one reads {STATE_FORMAT})",
-                h.format
-            ));
-        }
-        ciborium::from_reader(bytes).map_err(|e| format!("the saved state cannot be read ({e})"))
-    }
+/// Read a saved state; why it cannot be used, if it cannot.
+pub fn decode(bytes: &[u8]) -> Result<SavedState, String> {
+    tm_machine::state::read(bytes, KIND, STATE_FORMAT)
 }
 
 impl Virt {
-    /// The machine's state with its processors' (as `SavedState::decode` reads it back).
+    /// The machine's state with its processors' (as [`decode`] reads it back).
     pub fn save_state(&self, cpus: &[Option<ArchState>]) -> Vec<u8> {
         let saving = Saving {
-            format: STATE_FORMAT,
-            arch: ARCH,
-            now: self.now().saturating_sub(self.boot_ns),
-            cpus,
             power: &self.cpus,
             gic: &self.gic,
             timers: &self.timers,
@@ -104,15 +72,15 @@ impl Virt {
             fw_cfg: &self.fw_cfg,
             flash: &self.flash,
         };
-        let mut out = Vec::new();
-        ciborium::into_writer(&saving, &mut out).expect("a machine's state can be written");
-        out
+        let now = self.now().saturating_sub(self.boot_ns);
+        tm_machine::state::save(KIND, STATE_FORMAT, now, cpus, &saving)
     }
 
     /// Take a saved state onto this machine, built anew from the same configuration and not run yet. The machine's
     /// time goes on from the saved one. Returns the processors' states, for their vCPUs (none: the processor is
     /// off); why not, if the state does not fit this machine (its devices differ).
-    pub fn restore_state(&mut self, s: SavedState) -> Result<Vec<Option<ArchState>>, String> {
+    pub fn restore_state(&mut self, saved: SavedState) -> Result<Vec<Option<ArchState>>, String> {
+        let (now, cpus, s) = (saved.now, saved.cpus, saved.devices);
         let kinds = |fs: &[Function]| -> Vec<&'static str> {
             fs.iter()
                 .map(|f| match f {
@@ -125,10 +93,10 @@ impl Virt {
                 })
                 .collect()
         };
-        if s.cpus.len() != self.cpus.len() {
+        if cpus.len() != self.cpus.len() {
             return Err(format!(
                 "the machine's hardware changed since its state was saved (processors: {} then, {} now)",
-                s.cpus.len(),
+                cpus.len(),
                 self.cpus.len()
             ));
         }
@@ -145,7 +113,7 @@ impl Virt {
                     .into(),
             );
         }
-        self.boot_ns = (self.clock)().wrapping_sub(s.now);
+        self.boot_ns = (self.clock)().wrapping_sub(now);
         self.cpus = s.power;
         self.gic = s.gic;
         self.timers = s.timers;
@@ -159,7 +127,7 @@ impl Virt {
         let mem = self.mem.clone();
         self.pci.restore(s.pci, &mem);
         self.changed();
-        Ok(s.cpus)
+        Ok(cpus)
     }
 }
 
@@ -216,7 +184,7 @@ mod tests {
         let saved = a.save_state(&cpus);
 
         let mut b = machine(90_000_000_000);
-        let state = SavedState::decode(&saved).unwrap();
+        let state = decode(&saved).unwrap();
         assert_eq!(state.cpus[0].as_ref().unwrap().pc, 0xffff_8000_1234_5678);
         let back = b.restore_state(state).unwrap();
         let again = b.save_state(&back);
@@ -241,11 +209,7 @@ mod tests {
 
         let mut fewer = machine(1);
         fewer.pci.functions.pop();
-        assert!(
-            fewer
-                .restore_state(SavedState::decode(&saved).unwrap())
-                .is_err()
-        );
+        assert!(fewer.restore_state(decode(&saved).unwrap()).is_err());
         // a pc's state (no `arch`) is refused
         let mut pc = Vec::new();
         #[derive(Serialize)]
@@ -253,6 +217,6 @@ mod tests {
             format: u32,
         }
         ciborium::into_writer(&Pc { format: 2 }, &mut pc).unwrap();
-        assert!(matches!(SavedState::decode(&pc), Err(why) if why.contains("another kind")));
+        assert!(matches!(decode(&pc), Err(why) if why.contains("another kind")));
     }
 }

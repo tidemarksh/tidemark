@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 mod state;
-pub use state::{STATE_FORMAT, SavedState};
+pub use state::{Devices as SavedDevices, STATE_FORMAT, SavedState, decode as decode_state};
 
 use crate::acpi;
 use crate::apic::{IOAPIC_BASE, Ioapic, LAPIC_BASE, Lapics};
