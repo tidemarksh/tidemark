@@ -1,4 +1,4 @@
-//! An engine whose unit of translation is the activation of a guest function.
+//! The translating engine for x86-64: the shared dispatcher ([`tm_engine::dispatch`]) with what is x86's.
 //!
 //! One guest function (the code reachable from the target of a CALL, up to its returns) becomes one wasm function.
 //! A guest CALL is a wasm call, a guest RET a wasm return. The general registers and the flags of the last
@@ -14,13 +14,13 @@ pub mod unit;
 /// (the ISA-independent part, shared with the other instruction sets' engines)
 pub use tm_engine::host;
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64};
 
-use tm_engine::world::{Attn, Key, Outside, Peer, Recipe, Stop, Written};
-/// What the vCPUs of an x86 engine share (its vector and floating-point operations by index).
-pub type World = tm_engine::world::World<rt::Op>;
-use std::sync::{Arc, Mutex};
+use iced_x86::{FlowControl, Instruction};
+use tm_engine::dispatch::{Before, Reference, Said, Target};
+use tm_engine::rt::Core;
+use tm_engine::shape::EntryTable;
+use tm_engine_api::Exit;
 
 use crate::arch::{Activity, rflags, seg};
 use crate::effect::{Access, SysEffect};
@@ -28,195 +28,23 @@ use crate::flags::materialize;
 use crate::paging::{self, PagingMode};
 use crate::step::{Step, deliver_exception, deliver_interrupt, step};
 use crate::sys::insn::is_sys_cached;
-use crate::{ArchState, Platform as Machine, X86_64};
-use crate::{LinearMem, WalkMem};
-use host::{CodeHost, EXITED};
-use iced_x86::Instruction;
-use rt::{ATTN_STOP, Runtime, ctx};
-use tm_engine_api::{Engine, Exit, Kick, PhysMem, Region, Vcpu, VcpuId, WriteObserver};
+use crate::{ArchState, Platform as Machine, WalkMem, X86_64};
+use rt::{Runtime, ctx};
+use unit::{Unit, X86};
 
-/// By default a unit is translated when its entry has been reached this many times.
-pub const HOT: u32 = 64;
+pub use tm_engine::dispatch::{HOT, Stats};
 
-/// How many arrivals at places that are not yet entries of a translated function are waited for before it is
-/// translated again for the first time.
-const FIRST_RETRANSLATION: u32 = 1;
+/// What the vCPUs of an x86 engine share (its vector and floating-point operations by index).
+pub type World = tm_engine::world::World<rt::Op>;
 
-/// Size of the dispatcher's table of recently found entries.
-const RECENT: usize = 1 << 14;
+/// The translating engine for x86-64.
+pub type FnEngine = tm_engine::dispatch::FnEngine<Translating>;
+pub type FnVcpu = tm_engine::dispatch::FnVcpu<Translating>;
 
-struct UnitInfo {
-    key: Key,
-    /// the linear address of the entry when the unit was made: the unit's code is translated as if it were
-    /// there, and runs wherever it is mapped (`ctx::DELTA`)
-    orig: u64,
-    /// offset of the verification word: the mapping epoch in which the unit was last verified (0: never, or dead)
-    cell: u64,
-    /// (linear page, physical page, first byte of code on the page, one past the last)
-    pages: Vec<(u64, u64, u16, u16)>,
-    translated: bool,
-    /// extent of the code and the entries, as translated
-    lo: u64,
-    hi: u64,
-    entries: Vec<u64>,
-    /// targets of this unit's indirect jumps seen by the dispatcher that are inside it but were not entries
-    jump_targets: Vec<u64>,
-    /// such arrivals since the unit was last translated, and how many make it worth translating again
-    misses: u32,
-    retranslate_at: u32,
-    /// jump targets learned since the unit was last translated
-    fresh_targets: u32,
-    /// the keys under which the unit's entries are registered
-    entry_keys: Vec<Key>,
-    /// guest instructions and bytes of wasm of the current translation
-    insns: u32,
-    wasm: u32,
-    /// the recipe the translation was made from
-    version: u32,
-    /// this vCPU's table of entries by address: (offset, cells it has room for)
-    table: (u64, u64),
-}
+/// x86-64, as the translating engine sees it.
+pub struct Translating;
 
-pub struct FnEngine {
-    world: std::sync::OnceLock<Arc<World>>,
-    /// makes the space once the size of the RAM is known
-    make_space: Mutex<Option<Box<dyn FnOnce(u64) -> Arc<dyn host::Space> + Send>>>,
-    hot: u32,
-}
-
-impl FnEngine {
-    /// `make_space(ram_bytes)` creates the linear memory (with room for the RAM and the engine's data). A unit is
-    /// translated when its entry has been reached `hot` times.
-    pub fn new(
-        make_space: Box<dyn FnOnce(u64) -> Arc<dyn host::Space> + Send>,
-        hot: u32,
-    ) -> FnEngine {
-        FnEngine {
-            world: Default::default(),
-            make_space: Mutex::new(Some(make_space)),
-            hot: hot.max(1),
-        }
-    }
-}
-
-impl Engine for FnEngine {
-    type Isa = X86_64;
-    type Vcpu = FnVcpu;
-
-    fn name(&self) -> &'static str {
-        "fn"
-    }
-
-    fn new_ram(&self, bytes: u64, regions: Vec<Region>) -> PhysMem {
-        let make = self
-            .make_space
-            .lock()
-            .unwrap()
-            .take()
-            .expect("new_ram is called once");
-        let space = make(bytes);
-        let top = regions.iter().map(|r| r.guest + r.len).max().unwrap_or(0);
-        let world = Arc::new(World {
-            next: Mutex::new(space.arena().0),
-            store: Mutex::new((0, HashMap::new())),
-            arena_used: Default::default(),
-            code: (0..top.div_ceil(4096)).map(|_| AtomicU8::new(0)).collect(),
-            generation: AtomicU64::new(0),
-            code_log: Mutex::new(Vec::new()),
-            peers: Mutex::new(Vec::new()),
-            slots: Mutex::new(HashMap::new()),
-            ops: Default::default(),
-            recipes: Mutex::new(HashMap::new()),
-            versions: (0..rt::MAX_SLOTS).map(|_| AtomicU32::new(0)).collect(),
-            space,
-        });
-        // SAFETY: the space has `bytes` at `ram_at`, lives as long as the engine, and is only reached through raw
-        // pointers and atomics
-        let mem = unsafe {
-            PhysMem::from_raw(
-                world
-                    .space
-                    .base()
-                    .wrapping_add(world.space.ram_at() as usize),
-                bytes,
-                regions,
-                Some(Arc::new(Outside(world.clone())) as Arc<dyn WriteObserver>),
-            )
-        };
-        assert!(self.world.set(world).is_ok());
-        mem
-    }
-
-    /// (To be called on the thread that will run the vCPU: the code host belongs to the thread.)
-    fn new_vcpu(&self, id: VcpuId, mem: PhysMem, state: ArchState) -> FnVcpu {
-        let world = self.world.get().expect("new_ram comes first").clone();
-        let mut host = world.space.code_host();
-        // this vCPU's block: context, tables, verification words (rt::BLOCK_BYTES)
-        let ctx_at = world.alloc(rt::BLOCK_BYTES, 4096);
-        world.arena_used[0].fetch_add(rt::BLOCK_BYTES, Ordering::SeqCst);
-        host.set_base(ctx_at as u32);
-        let (tlb_at, calls_at) = (ctx_at + rt::TLB_OFF, ctx_at + rt::CALLS_OFF);
-        let base = world.space.base();
-        let written: Arc<Written> = Arc::default();
-        let seen = Arc::new(AtomicU64::new(u64::MAX));
-        let me = {
-            let mut peers = world.peers.lock().unwrap();
-            peers.push(Peer {
-                written: written.clone(),
-                attn: Attn(base.wrapping_add((ctx_at + ctx::ATTN) as usize) as *const AtomicU32),
-                seen: seen.clone(),
-            });
-            peers.len() - 1
-        };
-        let rt = Box::new(Runtime {
-            core: tm_engine::rt::Core {
-                mem,
-                world: world.clone(),
-                me,
-                base,
-                ctx: ctx_at,
-                code_pages: Default::default(),
-                by_pa: Default::default(),
-                dirty_units: Vec::new(),
-                tlb: tm_engine::tlb::TlbTables::new(base, tlb_at),
-                calls: [calls_at, calls_at + rt::CALLS_BYTES],
-                tbase: host.table_base(),
-            },
-            st: state,
-            machine: std::ptr::null_mut::<NoMachine>() as *mut dyn Machine,
-            pending: None,
-            tlb_mode: None,
-        });
-        unsafe { *rt.ctx32(ctx::EPOCH) = 1 };
-        let rt = rt;
-        FnVcpu {
-            id,
-            hot: self.hot,
-            host,
-            world,
-            me,
-            written,
-            seen,
-            taken_note: 0,
-            map_seen: 0,
-            rt,
-            units: Vec::new(),
-            by_key: HashMap::new(),
-            known_fn: Default::default(),
-            entry_of: HashMap::new(),
-            heat: HashMap::new(),
-            effects: Vec::new(),
-            at_call: false,
-            straight: false,
-            written_spare: Vec::new(),
-            by_jump: false,
-            no_heat: false,
-            recent: vec![(1, 0, 0, 0, 0, 0, 0); RECENT],
-        }
-    }
-}
-
-/// (only to give a null machine pointer a type)
+/// The machine while no translated code runs (the runtime's pointer is never null).
 struct NoMachine;
 impl crate::Platform for NoMachine {
     fn mmio_read(&mut self, _: u64, _: u32) -> u64 {
@@ -252,126 +80,119 @@ impl crate::Platform for NoMachine {
     fn acknowledge_interrupt(&mut self, _: u8) {}
 }
 
-pub struct FnVcpu {
-    id: VcpuId,
-    hot: u32,
-    /// compiles and calls this vCPU's translated code (it belongs to the vCPU's thread)
-    host: Box<dyn CodeHost>,
-    world: Arc<World>,
-    me: usize,
-    /// writes to guest RAM by others, until the dispatcher looks
-    written: Arc<Written>,
-    seen: Arc<AtomicU64>,
-    /// the generation of code pages at which the remembered translations were last forgotten
-    taken_note: u64,
-    /// the generation of the guest-physical map the TLB was filled under (`PhysMem::generation`)
-    map_seen: u64,
-    rt: Box<Runtime>,
-    /// by slot
-    units: Vec<Option<UnitInfo>>,
-    /// the unit of a function, by the key of its entry
-    by_key: HashMap<Key, u32>,
-    /// (privilege level, linear address) of what is known to be a function entry: the target of a call
-    known_fn: std::collections::BTreeSet<(u8, u64)>,
-    /// where translated code can be entered: (slot, entry index), by the key of the address
-    entry_of: HashMap<Key, (u32, u32)>,
-    heat: HashMap<Key, u32>,
-    effects: Vec<SysEffect>,
-    /// RIP is the target of a call (or the start of a handler): the entry of a function
-    at_call: bool,
-    /// the reference has just run an instruction that goes on to the next one: RIP is not the target of anything,
-    /// so it is neither looked up among the entries nor counted
-    straight: bool,
-    written_spare: Vec<(u64, u64)>,
-    /// ... and it is the target of a jump out of a function, not of a call
-    by_jump: bool,
-    /// the reference is running code inside a translated function, from a jump target just learned
-    no_heat: bool,
-    /// entries found recently, by linear address: (address, privilege level, slot, entry index, verification word,
-    /// the unit's translation count when found: the entry indices are those of that translation)
-    recent: Vec<(u64, u8, u32, u32, u64, u32, u64)>,
+/// What the system semantics said, as the dispatcher takes it.
+fn said(effects: &mut Vec<SysEffect>, out: &mut Vec<Said>) {
+    for e in effects.drain(..) {
+        match e {
+            SysEffect::TlbFlushAll | SysEffect::TlbFlushNonGlobal => out.push(Said::Flush {
+                page: None,
+                broadcast: false,
+            }),
+            // one page: the other remembered translations stay
+            SysEffect::TlbFlushPage(va) => out.push(Said::Flush {
+                page: Some(va),
+                broadcast: false,
+            }),
+            // (the interrupts are looked at on every turn)
+            SysEffect::ModeChanged | SysEffect::InterruptWindow => {}
+        }
+    }
 }
 
-/// Instructions a unit does not translate: the reference runs them, one at a time.
-fn is_terminal(i: &Instruction) -> bool {
-    is_sys_cached(i)
+fn exit_of(r: Step, st: &ArchState) -> Result<(), Exit> {
+    match r {
+        Step::Done | Step::Halted => Ok(()),
+        Step::Shutdown => Err(Exit::Shutdown),
+        Step::Unsupported(what) => Err(Exit::Unsupported { rip: st.rip, what }),
+    }
 }
 
-impl FnVcpu {
-    /// The guest's memory, without counting one more holder of it. (The count is one word that every vCPU's thread
-    /// would write on every turn of its dispatcher.)
-    fn mem<'a>(&self) -> &'a PhysMem {
-        // SAFETY: the runtime (boxed, never moved) holds the memory for as long as the vCPU exists, and nothing
-        // replaces it; the reference is used within one turn of the dispatcher
-        unsafe { &*(&self.rt.mem as *const PhysMem) }
-    }
-    fn epoch(&self) -> u32 {
-        unsafe { *self.rt.ctx32(ctx::EPOCH) }
-    }
-    fn cell64(&self, at: u64) -> *mut u64 {
-        self.rt.base.wrapping_add(at as usize) as *mut u64
-    }
-    fn cell(&self, at: u64) -> *mut u32 {
-        self.rt.base.wrapping_add(at as usize) as *mut u32
-    }
+fn walk(rt: &Runtime, va: u64, access: Access) -> Option<u64> {
+    let st = &rt.st;
+    paging::walk(&PagingMode::of(st), &rt.mem, va, access, st.cpl() == 3)
+        .ok()
+        .map(|l| l.page | (va & 0xfff))
+}
 
-    /// The key of the code at `va` under the current mapping, if it can be fetched.
-    fn key_at(&self, va: u64) -> Option<Key> {
-        let st = &self.rt.st;
-        let cpl = st.cpl();
-        let l = paging::walk(
-            &PagingMode::of(st),
-            &self.rt.mem,
-            va,
-            Access::Execute,
-            cpl == 3,
+impl Target for Translating {
+    type Isa = X86_64;
+    type Op = rt::Op;
+    type Set = X86;
+    type Rt = Runtime;
+    const NAME: &'static str = "fn";
+    const PC: u64 = ctx::RIP;
+    const PC_SHIFT: u32 = 1;
+    const MAX_INSN: usize = 15;
+    const BROADCAST_TLBI: bool = false;
+
+    fn new_rt(core: Core<rt::Op>, state: ArchState) -> Runtime {
+        Runtime {
+            core,
+            st: state,
+            machine: std::ptr::null_mut::<NoMachine>() as *mut dyn Machine,
+            pending: None,
+            tlb_mode: None,
+        }
+    }
+    fn state(rt: &Runtime) -> &ArchState {
+        &rt.st
+    }
+    fn state_mut(rt: &mut Runtime) -> &mut ArchState {
+        &mut rt.st
+    }
+    fn pc(st: &ArchState) -> u64 {
+        st.rip
+    }
+    fn level(st: &ArchState) -> u8 {
+        st.cpl()
+    }
+    fn user(level: u8) -> bool {
+        level == 3
+    }
+    fn set(_level: u8) -> X86 {
+        X86
+    }
+    fn code_pa(rt: &mut Runtime, va: u64) -> Option<u64> {
+        walk(rt, va, Access::Execute)
+    }
+    fn walk_code(rt: &Runtime, va: u64) -> Option<u64> {
+        walk(rt, va, Access::Execute)
+    }
+    fn walk_data(rt: &Runtime, va: u64) -> Option<u64> {
+        walk(rt, va, Access::Read)
+    }
+    fn decode(bytes: &[u8], va: u64) -> Option<Instruction> {
+        let i = iced_x86::Decoder::with_ip(64, bytes, va, iced_x86::DecoderOptions::NONE).decode();
+        (!i.is_invalid()).then_some(i)
+    }
+    fn settle_entries(unit: &mut Unit, _level: u8) {
+        emit::settle_entries(unit);
+    }
+    fn emit(
+        unit: &mut Unit,
+        level: u8,
+        slot: u32,
+        tbase: u32,
+        table: Option<EntryTable>,
+        shared_memory: bool,
+        slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
+        world: &World,
+    ) -> Vec<u8> {
+        emit::emit(
+            unit,
+            level == 3,
+            slot,
+            tbase,
+            table,
+            shared_memory,
+            slot_for,
+            &mut |op| world.op_index(op),
         )
-        .ok()?;
-        Some(Key {
-            pa: l.page | (va & 0xfff),
-            cpl,
-        })
+        .wasm
     }
 
-    /// The slot of the unit with this key (allocated if new; empty until the unit is translated).
-    /// The slot of the unit with this key (`va`: where its code is now; if this makes the slot, the unit is
-    /// translated as if its code were there for good).
-    fn slot_of(&mut self, key: Key, va: u64) -> u32 {
-        if let Some(&s) = self.by_key.get(&key) {
-            return s;
-        }
-        let (slot, orig) = self.world.slot_of(key, va);
-        if self.units.len() <= slot as usize {
-            self.units.resize_with(slot as usize + 1, || None);
-        }
-        let cell = self.rt.ctx + rt::CELLS_OFF + slot as u64 * rt::CELL_BYTES;
-        self.host.reserve(slot);
-        self.units[slot as usize] = Some(UnitInfo {
-            key,
-            orig,
-            cell,
-            pages: Vec::new(),
-            translated: false,
-            lo: 0,
-            hi: 0,
-            entries: Vec::new(),
-            jump_targets: Vec::new(),
-            misses: 0,
-            retranslate_at: FIRST_RETRANSLATION,
-            fresh_targets: 0,
-            entry_keys: Vec::new(),
-            insns: 0,
-            wasm: 0,
-            version: 0,
-            table: (0, 0),
-        });
-        self.by_key.insert(key, slot);
-        slot
-    }
-
-    /// The context block from the architectural state, before translated code runs.
-    fn to_ctx(&mut self) {
-        let (rt, st) = (&*self.rt, &self.rt.st);
+    fn to_ctx(rt: &mut Runtime) {
+        let st = &rt.st;
         unsafe {
             for r in 0..16 {
                 *rt.ctx64(ctx::GPR + 8 * r as u64) = st.gpr[r];
@@ -383,12 +204,6 @@ impl FnVcpu {
             *rt.ctx64(ctx::RFLAGS_OTHER) = st.rflags & !rflags::ARITH;
             *rt.ctx64(ctx::FS_BASE) = st.seg[seg::FS].base;
             *rt.ctx64(ctx::GS_BASE) = st.seg[seg::GS].base;
-            *rt.ctx32(ctx::EXC) = 0;
-            *rt.ctx32(ctx::STEP) = 0;
-            *rt.ctx32(ctx::DEPTH) = 0;
-            *rt.ctx32(ctx::CALLT) = 0;
-            *rt.ctx32(ctx::JSLOT) = 0;
-            *rt.ctx32(ctx::WHY) = 0;
             std::ptr::copy_nonoverlapping(
                 st.fpu.xmm.as_ptr() as *const u8,
                 rt.ctx64(ctx::XMM) as *mut u8,
@@ -397,9 +212,7 @@ impl FnVcpu {
         }
     }
 
-    /// The architectural state from the context block, after translated code left.
-    fn from_ctx(&mut self) {
-        let rt = &mut *self.rt;
+    fn from_ctx(rt: &mut Runtime) {
         unsafe {
             for r in 0..16 {
                 rt.st.gpr[r] = *rt.ctx64(ctx::GPR + 8 * r as u64);
@@ -423,813 +236,114 @@ impl FnVcpu {
         }
     }
 
-    /// Forget the translation in a slot (the slot stays the unit's).
-    fn kill(&mut self, slot: u32) {
-        let Some(Some(u)) = self.units.get_mut(slot as usize) else {
-            return;
-        };
-        if !u.translated {
-            return;
-        }
-        u.translated = false;
-        unsafe { *(self.rt.base.wrapping_add(u.cell as usize) as *mut u32) = 0 };
-        for (_, pa, _, _) in std::mem::take(&mut u.pages) {
-            if let Some(v) = self.rt.code_pages.get_mut(&pa) {
-                v.retain(|e| e.0 != slot);
-                if v.is_empty() {
-                    self.rt.code_pages.remove(&pa);
-                }
-            }
-        }
-        // (the dispatcher's table of recent entries needs nothing: its entries check the verification word)
-        for k in std::mem::take(&mut u.entry_keys) {
-            if self.entry_of.get(&k).is_some_and(|e| e.0 == slot) {
-                self.entry_of.remove(&k);
-            }
-        }
-        self.host.clear(slot);
+    /// 64-bit code, outside an interrupt shadow.
+    fn translatable(st: &ArchState) -> bool {
+        st.long_mode_code() && !st.interrupt_shadow
     }
 
-    /// Units whose code was written, by translated code or by anyone else, are dead.
-    fn drop_written(&mut self) {
-        // (looked at on every turn of the dispatcher: mostly there is nothing)
-        if self.rt.dirty_units.is_empty() && !self.written.1.load(Ordering::SeqCst) {
-            return;
-        }
-        self.written.1.store(false, Ordering::SeqCst);
-        // (the two lists change places, so that neither is allocated again each time)
-        let mut written = std::mem::take(&mut self.written_spare);
-        written.clear();
-        std::mem::swap(&mut written, &mut *self.written.0.lock().unwrap());
-        for &(addr, len) in &written {
-            if self.rt.code_pages.is_empty() {
-                break;
-            }
-            let (mut a, end) = (addr, addr + len);
-            while a < end {
-                let n = (4096 - (a & 0xfff)).min(end - a);
-                self.rt.code_written(a, n);
-                a += n;
-            }
-        }
-        self.written_spare = written;
-        for slot in std::mem::take(&mut self.rt.dirty_units) {
-            if self.units[slot as usize]
-                .as_ref()
-                .is_some_and(|u| u.translated)
-            {
-                self.kill(slot);
-                // what was built from the old bytes is nobody's any more
-                {
-                    let version = self.units[slot as usize].as_ref().unwrap().version;
-                    let mut recipes = self.world.recipes.lock().unwrap();
-                    if recipes.get(&slot).is_some_and(|r| r.version <= version) {
-                        recipes.remove(&slot);
-                    }
-                }
-                // what was learned about its jumps was learned from the old code
-                let u = self.units[slot as usize].as_mut().unwrap();
-                u.jump_targets.clear();
-                u.misses = 0;
-                u.retranslate_at = FIRST_RETRANSLATION;
-                self.heat.remove(&u.key);
-            }
+    fn enter(rt: &mut Runtime, machine: &mut (dyn Machine + '_)) {
+        rt.machine = unsafe { std::mem::transmute::<&mut dyn Machine, *mut dyn Machine>(machine) };
+        rt::CURRENT.with(|c| c.set(rt));
+    }
+    fn leave(rt: &mut Runtime) {
+        rt::CURRENT.with(|c| c.set(std::ptr::null_mut()));
+        rt.machine = std::ptr::null_mut::<NoMachine>() as *mut dyn Machine;
+    }
+
+    fn flush(rt: &mut Runtime, page: Option<u64>) {
+        match page {
+            Some(va) => rt.tlb_flush_page(va),
+            None => rt.tlb_flush(),
         }
     }
 
-    /// Can the unit run under the current mapping, with its code at its original place plus `delta`?
-    fn verify(&mut self, slot: u32, delta: u64) -> bool {
-        let u = self.units[slot as usize].as_ref().unwrap();
-        if !u.translated {
-            return false;
+    fn before(
+        rt: &mut Runtime,
+        machine: &mut (dyn Machine + '_),
+        _look: &mut bool,
+        out: &mut Vec<Said>,
+    ) -> Before {
+        if rt.st.activity == Activity::Shutdown {
+            return Before::Exit(Exit::Shutdown);
         }
-        let cell = u.cell;
-        let st = &self.rt.st;
-        let mode = PagingMode::of(st);
-        let user = st.cpl() == 3;
-        let ok = u.pages.iter().all(|&(va, pa, _, _)| {
-            paging::walk(
-                &mode,
-                &self.rt.mem,
-                va.wrapping_add(delta),
-                Access::Execute,
-                user,
-            )
-            .is_ok_and(|l| l.page == pa)
-        });
-        if ok {
-            unsafe {
-                *self.cell(cell) = self.epoch();
-                *self.cell64(cell + 8) = delta;
-            }
-        }
-        ok
-    }
-
-    /// The unit is verified for the current mapping with this delta.
-    fn verified(&self, slot: u32, delta: u64) -> bool {
-        let cell = self.units[slot as usize].as_ref().unwrap().cell;
-        unsafe { *self.cell(cell) == self.epoch() && *self.cell64(cell + 8) == delta }
-    }
-
-    /// Translate (or translate again) the function of this slot, whose code is now at its original place plus
-    /// `delta`. `inside` (an address as if the code were at its original place): translate only if this address is
-    /// inside the function's code; it becomes an entry.
-    fn translate(
-        &mut self,
-        slot: u32,
-        machine: &mut dyn Machine,
-        inside: Option<u64>,
-        delta: u64,
-    ) -> bool {
-        let (key, orig) = {
-            let u = self.units[slot as usize].as_ref().unwrap();
-            (u.key, u.orig)
-        };
-        // How another vCPU translated this unit, if one has: translated the same way, the bytes are the same, and
-        // the host compiles them once for all. That is possible when the recipe has every entry this vCPU has
-        // learned; otherwise this vCPU makes a new recipe, with the entries of both.
-        let own = self.units[slot as usize]
-            .as_ref()
-            .unwrap()
-            .jump_targets
-            .clone();
-        let recipe = self.world.recipes.lock().unwrap().get(&slot).cloned();
-        if let Some(r) = recipe
-            .as_ref()
-            .filter(|r| own.iter().chain(inside.iter()).all(|a| r.more.contains(a)))
+        if rt.st.rflags & rflags::IF != 0
+            && !rt.st.interrupt_shadow
+            && let Some(v) = machine.pending_interrupt()
         {
-            // what another vCPU built is this vCPU's too, if the same code is mapped here
-            let (mode, user) = (PagingMode::of(&self.rt.st), self.rt.st.cpl() == 3);
-            if r.pages.iter().all(|&(va, pa, _, _)| {
-                paging::walk(
-                    &mode,
-                    &self.rt.mem,
-                    va.wrapping_add(delta),
-                    Access::Execute,
-                    user,
-                )
-                .is_ok_and(|l| l.page == pa)
-            }) {
-                self.kill(slot);
-                self.units[slot as usize].as_mut().unwrap().jump_targets = r.more.clone();
-                self.install(slot, r, delta);
-                return true;
-            }
-        }
-        let mut more: Vec<u64> = match &recipe {
-            Some(r) => r
-                .more
-                .iter()
-                .chain(own.iter().filter(|a| !r.more.contains(a)))
-                .copied()
-                .collect(),
-            None => own,
-        };
-        let st = self.rt.st.clone();
-        let mem = self.rt.mem.clone();
-        // per linear page: the physical page and the bytes of code on it
-        let mut pages: Vec<(u64, u64, u16, u16)> = Vec::new();
-        let mode = PagingMode::of(&st);
-        let user = st.cpl() == 3;
-        let (world, me) = (self.world.clone(), self.me);
-        let mut decode = |va: u64| -> Option<Instruction> {
+            machine.acknowledge_interrupt(v);
             let mut wm = WalkMem {
-                mem: &mem,
-                platform: &mut *machine,
-            };
-            let mut buf = [0u8; 15];
-            let n = wm.fetch(&st, va.wrapping_add(delta), &mut buf).ok()?;
-            let i = iced_x86::Decoder::with_ip(64, &buf[..n], va, iced_x86::DecoderOptions::NONE)
-                .decode();
-            if i.is_invalid() {
-                return None;
-            }
-            let end = va + i.len() as u64;
-            let mut a = va;
-            while a < end {
-                let page = a & !0xfff;
-                let upto = end.min(page + 4096);
-                let (first, last) = ((a - page) as u16, (upto - page) as u16);
-                match pages.iter_mut().find(|p| p.0 == page) {
-                    Some(p) => {
-                        p.2 = p.2.min(first);
-                        p.3 = p.3.max(last);
-                    }
-                    None => {
-                        let l = paging::walk(
-                            &mode,
-                            &mem,
-                            page.wrapping_add(delta),
-                            Access::Execute,
-                            user,
-                        )
-                        .ok()?;
-                        // code must be in RAM
-                        mem.locate(l.page, 4096)?;
-                        // (before the bytes are read: from now on a write to the page is heard of)
-                        world.protect(me, l.page);
-                        pages.push((page, l.page, first, last));
-                    }
-                }
-                a = upto;
-            }
-            Some(i)
-        };
-        // (the jump tables of the function: read-only data of the program, read as it is now)
-        let (mem3, st3) = (self.rt.mem.clone(), self.rt.st.clone());
-        let mut read32 = |va: u64| -> Option<u32> {
-            let mode = PagingMode::of(&st3);
-            let at = va.wrapping_add(delta);
-            if at & 0xfff > 0xffc {
-                return None;
-            }
-            let l = paging::walk(&mode, &mem3, at, Access::Read, st3.cpl() == 3).ok()?;
-            let mut b = [0u8; 4];
-            mem3.read(l.page | (at & 0xfff), &mut b).ok()?;
-            Some(u32::from_le_bytes(b))
-        };
-        // a direct jump to a known function, to before this function's entry or far beyond it, is a tail call
-        let known = &self.known_fn;
-        let leaves = |t: u64| {
-            t != orig
-                && (known.contains(&(key.cpl, t.wrapping_add(delta)))
-                    || t < orig
-                    || t - orig > 0x1_0000)
-        };
-        // (The whole function is taken, not only the code that has run: the units are larger, but they are translated
-        // again far less often, and every vCPU's units are the same.)
-        let mut found = unit::discover(orig, &more, &mut decode, &leaves, &mut read32);
-        if let Some(a) = inside {
-            // an instruction found from the entry, or an address between the function's instructions that the
-            // search did not reach (it is reached through a jump table) with no known function entry in between
-            let has = found.as_ref().is_some_and(|u| (u.lo..u.hi).contains(&a));
-            if !has {
-                return false;
-            }
-            if !more.contains(&a) {
-                more.push(a);
-                found = unit::discover(orig, &more, &mut decode, &leaves, &mut read32);
-            }
-        }
-        drop(decode);
-        self.kill(slot);
-        self.units[slot as usize].as_mut().unwrap().jump_targets = more;
-        let Some(mut unit) = found else {
-            return false;
-        };
-        let shared_memory = self.world.space.shared_memory();
-        let cpl = key.cpl;
-        // direct callees: their slots (a callee whose entry cannot be fetched now is reached through the dispatcher)
-        let mut callees: Vec<u64> = Vec::new();
-        let mut calls: std::collections::HashSet<u64> = Default::default();
-        for b in &unit.blocks {
-            for (_, i) in &b.insns {
-                use iced_x86::FlowControl as F;
-                let fc = i.flow_control();
-                if is_terminal(i) {
-                    continue;
-                }
-                if fc == F::Call {
-                    calls.insert(i.near_branch_target());
-                }
-                if fc == F::Call
-                    || (matches!(fc, F::UnconditionalBranch | F::ConditionalBranch)
-                        && !unit.index.contains_key(&i.near_branch_target()))
-                {
-                    callees.push(i.near_branch_target());
-                }
-            }
-        }
-        callees.sort_unstable();
-        callees.dedup();
-        // (target as translated -> slot, and the callee's own original entry address)
-        let mut callee_slots: HashMap<u64, (u32, u64)> = HashMap::new();
-        for t in callees {
-            let now = t.wrapping_add(delta);
-            if let Ok(l) = paging::walk(&mode, &mem, now, Access::Execute, user) {
-                let s = self.slot_of(
-                    Key {
-                        pa: l.page | (t & 0xfff),
-                        cpl,
-                    },
-                    now,
-                );
-                callee_slots.insert(t, (s, self.units[s as usize].as_ref().unwrap().orig));
-                if calls.contains(&t) {
-                    self.known_fn.insert((cpl, now));
-                }
-            }
-        }
-        let mut slot_for = |t: u64| callee_slots.get(&t).copied();
-        let tbase = self.host.table_base();
-        let world = self.world.clone();
-        let mut op_index = |op: rt::Op| world.op_index(op);
-        // the entries are final from here
-        emit::settle_entries(&mut unit);
-        let table = unit
-            .has_indirect_jump
-            .then(|| emit::EntryTable::plan(&unit.entries, unit.lo));
-        let out = emit::emit(
-            &mut unit,
-            cpl == 3,
-            slot,
-            tbase,
-            table.as_ref().map(|t| t.0),
-            shared_memory,
-            &mut slot_for,
-            &mut op_index,
-        );
-        // the recipe, with what was built from it, for all vCPUs
-        let recipe = {
-            let mut recipes = self.world.recipes.lock().unwrap();
-            let version = self.world.versions[slot as usize].fetch_add(1, Ordering::SeqCst) + 1;
-            let mut callees: Vec<u32> = callee_slots.values().map(|c| c.0).collect();
-            callees.sort_unstable();
-            let at = self.world.store_alloc(out.wasm.len() as u64);
-            self.world.space.store_put(at, &out.wasm);
-            let recipe = Arc::new(Recipe {
-                version,
-                more: self.units[slot as usize]
-                    .as_ref()
-                    .unwrap()
-                    .jump_targets
-                    .clone(),
-                entries: unit.entries.clone(),
-                table,
-                wasm: (at, out.wasm.len() as u64),
-                world: Arc::downgrade(
-                    &(self.world.clone() as Arc<dyn tm_engine::world::StoreFree>),
-                ),
-                lo: unit.lo,
-                hi: unit.hi,
-                pages,
-                insns: unit.insns as u32,
-                callees,
-            });
-            recipes.insert(slot, recipe.clone());
-            recipe
-        };
-        self.install(slot, &recipe, delta);
-        true
-    }
-
-    /// Make the unit of `slot` what `r` built: hand the module to the host, and note where its code and its
-    /// entries are. The unit's code is mapped at its original place plus `delta` (checked by the caller).
-    fn install(&mut self, slot: u32, r: &Recipe, delta: u64) {
-        let (key, orig) = {
-            let u = self.units[slot as usize].as_ref().unwrap();
-            (u.key, u.orig)
-        };
-        // the slots the code calls exist in this vCPU's table
-        for &c in &r.callees {
-            self.host.reserve_once(c);
-        }
-        if let Some((_, cells)) = &r.table {
-            // this vCPU's table of entries by address
-            let u = self.units[slot as usize].as_mut().unwrap();
-            if u.table.1 < cells.len() as u64 {
-                let room = cells.len() as u64;
-                u.table = (self.world.alloc(room * 8, 8), room);
-                self.world.arena_used[1].fetch_add(room * 8, Ordering::SeqCst);
-            }
-            let (at, cell) = (u.table.0, u.cell);
-            let p = self.rt.base.wrapping_add(at as usize) as *mut (u32, u32);
-            for (k, c) in cells.iter().enumerate() {
-                // SAFETY: the table has room for the cells, in the linear memory
-                unsafe { *p.add(k) = *c };
-            }
-            unsafe { *self.cell(cell + 16) = at as u32 };
-        }
-        if let Err(e) = self.host.install(slot, r.wasm.0, r.wasm.1) {
-            panic!("the module of the unit at {:#x} was rejected: {e}", orig);
-        }
-        for &(_, pa, first, last) in &r.pages {
-            // (the page is known to all as holding code since the unit was first built)
-            self.rt
-                .code_pages
-                .entry(pa)
-                .or_default()
-                .push((slot, first, last));
-        }
-        // (nothing remembered lets a page of the unit's code be written directly: every vCPU dropped that when the
-        // page first got code, and remembers no such thing of a page that holds code)
-        let cpl = key.cpl;
-        let page_of = |va: u64| {
-            r.pages
-                .iter()
-                .find(|p| p.0 == va & !0xfff)
-                .map(|p| p.1 | (va & 0xfff))
-        };
-        let mut entry_keys = Vec::with_capacity(r.entries.len());
-        for (k, &e) in r.entries.iter().enumerate() {
-            if let Some(pa) = page_of(e) {
-                // (an address that is an entry of an older unit too goes to this one)
-                self.entry_of.insert(Key { pa, cpl }, (slot, k as u32));
-                entry_keys.push(Key { pa, cpl });
-            }
-        }
-        self.rt.by_pa.insert((key.pa, key.cpl), (slot, orig));
-        let epoch = self.epoch();
-        let u = self.units[slot as usize].as_mut().unwrap();
-        if u.hi != 0 {}
-        u.pages = r.pages.clone();
-        u.entry_keys = entry_keys;
-        u.insns = r.insns;
-        u.version = r.version;
-        u.wasm = r.wasm.1 as u32;
-        u.translated = true;
-        u.lo = r.lo;
-        u.hi = r.hi;
-        u.entries = r.entries.clone();
-        u.misses = 0;
-        let cell = u.cell;
-        unsafe {
-            *self.cell(cell) = epoch;
-            *self.cell(cell + 4) += 1;
-            *self.cell64(cell + 8) = delta;
-        }
-    }
-
-    /// A unit jumped indirectly to a place inside itself that is not one of its entries. Remember it, and translate
-    /// the function again with it as an entry when enough such jumps have been seen. False: the target is not
-    /// inside the unit.
-    /// (`target`: as if the code were at its original place; `delta`: where it is now)
-    fn learn(
-        &mut self,
-        slot: u32,
-        target: u64,
-        weight: u32,
-        delta: u64,
-        machine: &mut dyn Machine,
-    ) -> bool {
-        let u = self.units[slot as usize].as_mut().unwrap();
-        if !u.translated || !(u.lo..u.hi).contains(&target) || u.entries.contains(&target) {
-            return false;
-        }
-        let new = !u.jump_targets.contains(&target);
-        if new && u.jump_targets.len() < 4096 {
-            u.jump_targets.push(target);
-            u.fresh_targets += 1;
-        }
-        u.misses += weight;
-        // (translating a large function again is expensive, and the new code starts in the compiler's first tier:
-        // each time, four times as many arrivals are waited for.)
-        if u.fresh_targets > 0 && u.misses >= u.retranslate_at {
-            u.retranslate_at = (u.retranslate_at * 4).min(1 << 20);
-            u.fresh_targets = 0;
-            self.translate(slot, machine, None, delta);
-        }
-        true
-    }
-
-    fn apply_effects(&mut self) {
-        for e in std::mem::take(&mut self.effects) {
-            if matches!(
-                e,
-                SysEffect::TlbFlushAll | SysEffect::TlbFlushNonGlobal | SysEffect::TlbFlushPage(_)
-            ) {
-                // the mapping may have changed: every unit is verified again before it next runs
-                unsafe { *self.rt.ctx32(ctx::EPOCH) += 1 };
-                match e {
-                    // one page: the other remembered translations stay
-                    SysEffect::TlbFlushPage(va) => self.rt.tlb_flush_page(va),
-                    _ => {
-                        self.rt.tlb_flush();
-                    }
-                }
-            }
-        }
-    }
-
-    fn attention(&self) -> &AtomicU32 {
-        // SAFETY: the word is in the context block, in the linear memory
-        unsafe { &*(self.rt.ctx32(ctx::ATTN) as *const AtomicU32) }
-    }
-}
-
-impl Vcpu for FnVcpu {
-    type Isa = X86_64;
-
-    fn id(&self) -> VcpuId {
-        self.id
-    }
-
-    fn run(&mut self, machine: &mut (dyn Machine + '_)) -> Exit {
-        loop {
-            // (an exchange is a locked instruction: mostly there is nothing to take)
-            let attn = if self.attention().load(Ordering::SeqCst) != 0 {
-                self.attention().swap(0, Ordering::SeqCst)
-            } else {
-                0
-            };
-            if attn & ATTN_STOP != 0 {
-                return Exit::Stopped;
-            }
-            // the guest-physical map changed (a frame buffer moved with its BAR): the TLB's host pointers go
-            let map = self.rt.mem.generation();
-            if map != self.map_seen {
-                self.map_seen = map;
-                self.rt.tlb_flush();
-            }
-            self.drop_written();
-            if self.rt.st.activity == Activity::Shutdown {
-                return Exit::Shutdown;
-            }
-            if self.rt.st.rflags & rflags::IF != 0 && !self.rt.st.interrupt_shadow {
-                if let Some(v) = machine.pending_interrupt() {
-                    machine.acknowledge_interrupt(v);
-                    let mem = self.mem();
-                    let mut wm = WalkMem {
-                        mem,
-                        platform: machine,
-                    };
-                    let r = deliver_interrupt(&mut self.rt.st, &mut wm, v, &mut self.effects);
-                    self.apply_effects();
-                    self.at_call = true;
-                    match r {
-                        Step::Done | Step::Halted => continue,
-                        Step::Shutdown => return Exit::Shutdown,
-                        Step::Unsupported(what) => {
-                            return Exit::Unsupported {
-                                rip: self.rt.st.rip,
-                                what,
-                            };
-                        }
-                    }
-                }
-            }
-            if self.rt.st.activity == Activity::Halted {
-                return Exit::Halted;
-            }
-
-            // translated code, if RIP is an entry of a unit that can run now
-            let rip = self.rt.st.rip;
-            let at_call = std::mem::take(&mut self.at_call);
-            let by_jump = std::mem::take(&mut self.by_jump);
-            let straight = std::mem::take(&mut self.straight);
-            let mut run = None;
-            if !straight && self.rt.st.long_mode_code() && !self.rt.st.interrupt_shadow {
-                if let Some(key) = self.key_at(rip) {
-                    // (slot, entry, delta) of the entry at RIP, if RIP is one
-                    let at_entry = |me: &Self| {
-                        me.entry_of.get(&key).map(|&(slot, idx)| {
-                            (
-                                slot,
-                                idx,
-                                rip.wrapping_sub(
-                                    me.units[slot as usize].as_ref().unwrap().entries[idx as usize],
-                                ),
-                            )
-                        })
-                    };
-                    // (another vCPU has made a newer recipe of the unit: this one follows it)
-                    if let Some((slot, _, delta)) = at_entry(self) {
-                        let newest = self.world.versions[slot as usize].load(Ordering::SeqCst);
-                        if self.units[slot as usize].as_ref().unwrap().version != newest {
-                            self.translate(slot, machine, None, delta);
-                            self.units[slot as usize].as_mut().unwrap().version = newest;
-                        }
-                    }
-                    match at_entry(self) {
-                        Some((slot, idx, delta)) => {
-                            if self.verified(slot, delta) || self.verify(slot, delta) {
-                                run = Some((slot, idx, delta));
-                            }
-                        }
-                        // (inside a function whose jump there was just learned: not the start of anything)
-                        None if self.no_heat && !at_call => {}
-                        None => {
-                            // a function is translated when it has been called often enough; code that the
-                            // dispatcher keeps arriving at some other way, when that has happened much more often
-                            if at_call && !by_jump {
-                                self.known_fn.insert((key.cpl, rip));
-                            }
-                            let h = self.heat.entry(key).or_insert(0);
-                            *h += if at_call { 8 } else { 1 };
-                            if *h >= self.hot * 8 {
-                                self.heat.remove(&key);
-                                // An address that is not the target of a call is, most likely, inside a function
-                                // (the head of its hottest loop): it becomes an entry of that function's unit. Only
-                                // if no known function contains it is it translated as if a function began there.
-                                let outer = (!self.known_fn.contains(&(key.cpl, rip)))
-                                    .then(|| {
-                                        self.known_fn
-                                            .range(
-                                                (key.cpl, rip.saturating_sub(0x1_0000))
-                                                    ..(key.cpl, rip),
-                                            )
-                                            .next_back()
-                                            .copied()
-                                    })
-                                    .flatten()
-                                    .and_then(|(_, f)| self.key_at(f).map(|k| (k, f)));
-                                let mut done = false;
-                                if let Some((fkey, f)) = outer {
-                                    let fslot = self.slot_of(fkey, f);
-                                    let u = self.units[fslot as usize].as_ref().unwrap();
-                                    let delta = f.wrapping_sub(u.orig);
-                                    let inside = rip.wrapping_sub(delta);
-                                    if u.translated && (u.lo..u.hi).contains(&inside) {
-                                        // the function is translated already: the address is collected, and the
-                                        // function translated again when enough have been
-                                        self.learn(fslot, inside, self.hot * 8, delta, machine);
-                                        done = true;
-                                    } else if !u.translated {
-                                        done = self.translate(fslot, machine, Some(inside), delta);
-                                    }
-                                }
-                                if !done {
-                                    let slot = self.slot_of(key, rip);
-                                    let delta = rip.wrapping_sub(
-                                        self.units[slot as usize].as_ref().unwrap().orig,
-                                    );
-                                    self.translate(slot, machine, None, delta);
-                                }
-                                run = at_entry(self)
-                                    .filter(|&(slot, _, delta)| self.verified(slot, delta));
-                            }
-                        }
-                    }
-                }
-            }
-            if let Some((mut slot, mut idx, mut delta)) = run {
-                {
-                    let cell = self.units[slot as usize].as_ref().unwrap().cell;
-                    let generation = unsafe { *self.cell(cell + 4) };
-                    self.recent[(rip >> 1) as usize & (RECENT - 1)] =
-                        (rip, self.rt.st.cpl(), slot, idx, cell, generation, delta);
-                }
-                // Pages that got code since this vCPU last looked: what it remembers of them might let it write
-                // them directly. While it is inside translated code, the others can see that it has taken note.
-                loop {
-                    let g = self.world.generation.load(Ordering::SeqCst);
-                    if self.taken_note != g {
-                        let pages: Vec<u64> = self.world.code_log.lock().unwrap()
-                            [self.taken_note as usize..g as usize]
-                            .to_vec();
-                        if pages.len() > 64 {
-                            self.rt.tlb_flush();
-                        } else {
-                            for pa in pages {
-                                self.rt.tlb_unwrite(pa);
-                            }
-                        }
-                        self.taken_note = g;
-                    }
-                    self.seen.store(g, Ordering::SeqCst);
-                    if self.world.generation.load(Ordering::SeqCst) == g {
-                        break;
-                    }
-                }
-                self.to_ctx();
-                self.rt.machine =
-                    unsafe { std::mem::transmute::<&mut dyn Machine, *mut dyn Machine>(machine) };
-                rt::CURRENT.with(|c| c.set(&mut *self.rt));
-                let cpl = self.rt.st.cpl();
-                loop {
-                    unsafe {
-                        *self.rt.ctx32(ctx::ENTRY) = idx;
-                        *self.rt.ctx64(ctx::DELTA) = delta;
-                    }
-                    let status = self.host.call(slot);
-                    let reason = if status == EXITED {
-                        unsafe { *self.rt.ctx32(ctx::WHY) }
-                    } else {
-                        rt::why::RETURNED
-                    };
-                    // The short path: the guest function returned (or went to another known entry), nothing asks
-                    // for attention, and where it continues is an entry found recently that is still verified.
-                    // The context block stays the truth; the architectural state is not rebuilt.
-                    let simple = matches!(
-                        reason,
-                        rt::why::RETURNED
-                            | rt::why::INDIRECT_JUMP
-                            | rt::why::CALLEE_LEFT
-                            | rt::why::NO_UNIT
-                    );
-                    if !simple
-                        || unsafe {
-                            *self.rt.ctx32(ctx::ATTN)
-                                | *self.rt.ctx32(ctx::EXC)
-                                | *self.rt.ctx32(ctx::STEP)
-                        } != 0
-                    {
-                        break;
-                    }
-                    let next = unsafe { *self.rt.ctx64(ctx::RIP) };
-                    let r = self.recent[(next >> 1) as usize & (RECENT - 1)];
-                    if r.0 != next
-                        || r.1 != cpl
-                        || unsafe { *self.cell(r.4) } != self.epoch()
-                        || unsafe { *self.cell(r.4 + 4) } != r.5
-                        || unsafe { *self.cell64(r.4 + 8) } != r.6
-                    {
-                        break;
-                    }
-                    unsafe {
-                        *self.rt.ctx32(ctx::CALLT) = 0;
-                        *self.rt.ctx32(ctx::DEPTH) = 0;
-                    }
-                    (slot, idx, delta) = (r.2, r.3, r.6);
-                }
-                rt::CURRENT.with(|c| c.set(std::ptr::null_mut()));
-                self.seen.store(u64::MAX, Ordering::SeqCst);
-                self.rt.machine = std::ptr::null_mut::<NoMachine>() as *mut dyn Machine;
-                self.from_ctx();
-                self.no_heat = false;
-                if unsafe { *self.rt.ctx32(ctx::WHY) } == rt::why::INDIRECT_JUMP {
-                    let jslot = unsafe { *self.rt.ctx32(ctx::JSLOT) };
-                    // (the unit that jumped left its delta)
-                    let d = unsafe { *self.rt.ctx64(ctx::DELTA) };
-                    let target = self.rt.st.rip.wrapping_sub(d);
-                    if jslot != 0 && self.learn(jslot - 1, target, 1, d, machine) {
-                        self.no_heat = true;
-                    }
-                }
-                if let Some(e) = self.rt.pending.take() {
-                    let mem = self.mem();
-                    let mut wm = WalkMem {
-                        mem,
-                        platform: machine,
-                    };
-                    let r = deliver_exception(&mut self.rt.st, &mut wm, e, &mut self.effects);
-                    self.apply_effects();
-                    self.at_call = true;
-                    match r {
-                        Step::Done | Step::Halted => {}
-                        Step::Shutdown => return Exit::Shutdown,
-                        Step::Unsupported(what) => {
-                            return Exit::Unsupported {
-                                rip: self.rt.st.rip,
-                                what,
-                            };
-                        }
-                    }
-                    continue;
-                }
-                self.at_call = unsafe { *self.rt.ctx32(ctx::CALLT) } != 0;
-                self.by_jump = unsafe { *self.rt.ctx32(ctx::CALLT) } == 2;
-                if unsafe { *self.rt.ctx32(ctx::STEP) } == 0 {
-                    continue;
-                }
-                // the unit stopped in front of an instruction it does not translate: fall through to the reference
-            }
-
-            let mem = self.mem();
-            let mut wm = WalkMem {
-                mem,
+                mem: &rt.core.mem,
                 platform: machine,
             };
-            // (a call makes the next address the entry of a function)
-            // (only 64-bit code is translated: the hint is for it)
-            let decoded = if self.rt.st.long_mode_code() {
-                crate::step::decode(&self.rt.st, &mut wm).ok()
-            } else {
-                None
+            let mut effects = Vec::new();
+            let r = deliver_interrupt(&mut rt.st, &mut wm, v, &mut effects);
+            said(&mut effects, out);
+            return match exit_of(r, &rt.st) {
+                Ok(()) => Before::Again,
+                Err(e) => Before::Exit(e),
             };
-            let is_call = decoded.is_some_and(|i| {
-                matches!(
-                    i.flow_control(),
-                    iced_x86::FlowControl::Call | iced_x86::FlowControl::IndirectCall
-                ) && !is_terminal(&i)
-            });
-            self.at_call = is_call;
-            let next_if_straight = decoded
-                .filter(|i| i.flow_control() == iced_x86::FlowControl::Next && !is_terminal(i))
-                .map(|i| i.next_ip());
-            let mem = self.mem();
-            let mut wm = WalkMem {
-                mem,
-                platform: machine,
-            };
-            let r = step(&mut self.rt.st, &mut wm, &mut self.effects);
-            self.apply_effects();
-            // (an exception delivered by the step, or a string instruction that is not finished, goes elsewhere)
-            self.straight = matches!(r, Step::Done) && next_if_straight == Some(self.rt.st.rip);
-            match r {
-                Step::Done | Step::Halted => {}
-                Step::Shutdown => return Exit::Shutdown,
-                Step::Unsupported(what) => {
-                    return Exit::Unsupported {
-                        rip: self.rt.st.rip,
-                        what,
-                    };
-                }
-            }
         }
+        if rt.st.activity == Activity::Halted {
+            return Before::Exit(Exit::Halted);
+        }
+        Before::Run
     }
 
-    fn state(&mut self) -> ArchState {
-        self.rt.st.clone()
+    fn deliver_pending(
+        rt: &mut Runtime,
+        machine: &mut (dyn Machine + '_),
+        out: &mut Vec<Said>,
+    ) -> Option<Result<(), Exit>> {
+        let e = rt.pending.take()?;
+        let mut wm = WalkMem {
+            mem: &rt.core.mem,
+            platform: machine,
+        };
+        let mut effects = Vec::new();
+        let r = deliver_exception(&mut rt.st, &mut wm, e, &mut effects);
+        said(&mut effects, out);
+        Some(exit_of(r, &rt.st))
     }
-    fn set_state(&mut self, state: &ArchState) {
-        self.rt.st = state.clone();
-        // whatever was assumed about the mapping is void
-        unsafe { *self.rt.ctx32(ctx::EPOCH) += 1 };
-        self.rt.tlb_flush();
-    }
-    fn kicker(&self) -> Arc<dyn Kick> {
-        Arc::new(Stop(self.rt.ctx32(ctx::ATTN) as *const AtomicU32))
+
+    /// The instruction at RIP.
+    fn reference(
+        rt: &mut Runtime,
+        machine: &mut (dyn Machine + '_),
+        out: &mut Vec<Said>,
+        _attention: &AtomicU32,
+        _tlbi: (&AtomicU64, &mut u64),
+    ) -> Reference {
+        let mut wm = WalkMem {
+            mem: &rt.core.mem,
+            platform: machine,
+        };
+        // (a call makes the next address the entry of a function; only 64-bit code is translated: the hint is
+        // for it)
+        let decoded = if rt.st.long_mode_code() {
+            crate::step::decode(&rt.st, &mut wm).ok()
+        } else {
+            None
+        };
+        let at_call = decoded.is_some_and(|i| {
+            matches!(
+                i.flow_control(),
+                FlowControl::Call | FlowControl::IndirectCall
+            ) && !is_sys_cached(&i)
+        });
+        let next_if_straight = decoded
+            .filter(|i| i.flow_control() == FlowControl::Next && !is_sys_cached(i))
+            .map(|i| i.next_ip());
+        let mut effects = Vec::new();
+        let r = step(&mut rt.st, &mut wm, &mut effects);
+        said(&mut effects, out);
+        // (an exception delivered by the step, or a string instruction that is not finished, goes elsewhere)
+        let straight = matches!(r, Step::Done) && next_if_straight == Some(rt.st.rip);
+        Reference {
+            result: exit_of(r, &rt.st),
+            at_call,
+            straight,
+            steps: 1,
+            flushed: false,
+        }
     }
 }

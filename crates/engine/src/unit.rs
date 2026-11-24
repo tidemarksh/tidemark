@@ -14,8 +14,8 @@ pub const MAX_INSNS: usize = 20000;
 pub enum Flow {
     /// goes on to the next instruction
     Next,
-    /// a call (direct or not): the function goes on after it, when the callee returns
-    Call,
+    /// a call (to this address if it is direct): the function goes on after it, when the callee returns
+    Call(Option<u64>),
     /// a direct jump to this address
     Branch(u64),
     /// a conditional direct jump to this address, or on to the next instruction
@@ -133,7 +133,7 @@ pub fn discover<S: Insns>(
             match set.flow(a, &i) {
                 Flow::Next => a = next,
                 // (after a call, and after what the reference runs, the function is entered again)
-                Flow::Call
+                Flow::Call(_)
                 | Flow::Reference {
                     falls_through: true,
                 } => {
@@ -236,7 +236,7 @@ pub fn successors<S: Insns>(set: &S, u: &Unit<S::Insn>, b: usize) -> Vec<usize> 
     let (at, last) = blk.insns.last().unwrap();
     let inside = |a: u64| u.index.get(&a).copied();
     match set.flow(*at, last) {
-        Flow::Next | Flow::Call => inside(blk.end).into_iter().collect(),
+        Flow::Next | Flow::Call(_) => inside(blk.end).into_iter().collect(),
         Flow::Branch(t) => inside(t).into_iter().collect(),
         Flow::CondBranch(t) => {
             let mut v: Vec<usize> = inside(t).into_iter().collect();

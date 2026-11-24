@@ -24,7 +24,8 @@ impl Insns for A64 {
     fn flow(&self, at: u64, i: &u32) -> Flow {
         match probe(*i, at, self.el0).kind {
             Kind::Next => Flow::Next,
-            Kind::Call(_) | Kind::CallInd => Flow::Call,
+            Kind::Call(t) => Flow::Call(Some(t)),
+            Kind::CallInd => Flow::Call(None),
             Kind::Branch(t) => Flow::Branch(t),
             Kind::CondBranch(t) => Flow::CondBranch(t),
             Kind::Jump => Flow::Jump,

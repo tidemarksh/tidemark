@@ -27,7 +27,8 @@ impl Insns for X86 {
         }
         match i.flow_control() {
             FlowControl::Next => Flow::Next,
-            FlowControl::Call | FlowControl::IndirectCall => Flow::Call,
+            FlowControl::Call => Flow::Call(Some(i.near_branch_target())),
+            FlowControl::IndirectCall => Flow::Call(None),
             FlowControl::UnconditionalBranch => Flow::Branch(i.near_branch_target()),
             FlowControl::ConditionalBranch => Flow::CondBranch(i.near_branch_target()),
             FlowControl::IndirectBranch => Flow::Jump,
