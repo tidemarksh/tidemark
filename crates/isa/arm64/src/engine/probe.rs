@@ -148,6 +148,10 @@ pub enum SysOp {
     DcZva { rt: u32 },
     /// a write to DAIF: DAIFSet (0), DAIFClr (1) with these bits, or MSR DAIF, Xt (2)
     Daif { op: u32, bits: u32, rt: u32 },
+    /// MSR <reg>, Xt at EL1, of a register whose write changes neither the translation nor the stack pointer in
+    /// use: the reference writes it, called from translated code (`machine`: the timer's or the GIC's, after which
+    /// the interrupts are looked at)
+    Msr { rt: u32, machine: bool },
 }
 
 /// What translated code at EL0 (`el0`) or EL1 does with the system instruction `i`, if it does it itself. (The
@@ -199,6 +203,27 @@ pub fn sys_op(i: u32, el0: bool) -> Option<SysOp> {
             rt: i & 31,
         });
     }
+    // MSR at EL1
+    if !el0 && i & 0xfff0_0000 == 0xd510_0000 {
+        let reg = crate::platform::SysReg(((i >> 5) & 0xffff) as u16);
+        let machine = crate::sys::machine_reg(reg);
+        return (machine
+            || matches!(
+                reg,
+                SPSR_EL1
+                    | ELR_EL1
+                    | SP_EL0
+                    | TPIDR_EL0
+                    | TPIDRRO_EL0
+                    | TPIDR_EL1
+                    | CONTEXTIDR_EL1
+                    | VBAR_EL1
+            ))
+        .then_some(SysOp::Msr {
+            rt: i & 31,
+            machine,
+        });
+    }
     // MRS
     if i & 0xfff0_0000 == 0xd530_0000 {
         let reg = crate::platform::SysReg(((i >> 5) & 0xffff) as u16);
@@ -229,7 +254,7 @@ pub fn probe(i: u32, pc: u64, el0: bool) -> Info {
             SysOp::Nop => (0, 0, false),
             SysOp::Mrs { rt, src } => (if src == SysSrc::Nzcv { FLAGS } else { 0 }, reg(rt), false),
             SysOp::DcZva { rt } => (reg(rt), 0, true),
-            SysOp::Daif { rt, .. } => (reg(rt), 0, false),
+            SysOp::Daif { rt, .. } | SysOp::Msr { rt, .. } => (reg(rt), 0, false),
         };
         return Info {
             kind: Kind::Next,
@@ -360,6 +385,24 @@ mod tests {
         assert_eq!(sys_op(0xd503_42df, true), None);
         // msr ttbr0_el1, x0: the reference's
         assert_eq!(probe(0xd518_2000, 0x1000, false).kind, Kind::Other);
+        // msr elr_el1, x21 and msr cntv_ctl_el0, x1 at EL1; not at EL0
+        assert_eq!(
+            sys_op(0xd518_4035, false),
+            Some(SysOp::Msr {
+                rt: 21,
+                machine: false
+            })
+        );
+        assert_eq!(
+            sys_op(0xd51b_e321, false),
+            Some(SysOp::Msr {
+                rt: 1,
+                machine: true
+            })
+        );
+        assert_eq!(sys_op(0xd518_4035, true), None);
+        // msr spsel, #1 and msr sctlr_el1: the reference's
+        assert_eq!(sys_op(0xd518_1000, false), None);
         // dc zva, x1
         assert!(probe(0xd50b_7421, 0x1000, false).stores);
     }

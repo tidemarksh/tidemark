@@ -65,10 +65,11 @@ const F_DCZVA: u32 = 8;
 const F_MRS: u32 = 9;
 const F_DAIF: u32 = 10;
 const F_FP: u32 = 11;
+const F_MSR: u32 = 12;
 
 /// Names, parameters and results of the runtime functions a unit imports (module "rt"), in order (`rt.rs`'s
 /// `rta_*`).
-pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 12] = {
+pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 13] = {
     use ValType::{I32, I64};
     [
         ("load", &[I64, I32], &[I64]),
@@ -83,6 +84,7 @@ pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 12] = {
         ("mrs", &[I32], &[I64]),
         ("daif", &[I32, I64], &[]),
         ("fp", &[I32, I64], &[]),
+        ("msr", &[I32, I64], &[]),
     ]
 };
 
@@ -698,6 +700,17 @@ impl<'a> Emitter<'a> {
                 self.e(W::Call(F_DAIF));
                 // (an interrupt unmasked and pending: leave after this instruction)
                 self.attention_check(self.cur_ip.wrapping_add(4));
+            }
+            SysOp::Msr { rt, machine } => {
+                self.e(W::I32Const(self.cur_insn as i32));
+                let v = if rt == 31 { TV::C(0) } else { self.x(rt) };
+                self.push(v);
+                self.e(W::Call(F_MSR));
+                self.after_rt();
+                // (an interrupt the write let through: leave after this instruction)
+                if machine {
+                    self.attention_check(self.cur_ip.wrapping_add(4));
+                }
             }
             SysOp::DcZva { rt } => {
                 self.has_store = true;

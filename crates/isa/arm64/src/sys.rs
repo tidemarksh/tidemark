@@ -381,7 +381,8 @@ fn timer_el0(st: &ArchState, reg: SysReg) -> bool {
 }
 
 /// A register the machine provides: the generic timer (op0 3, op1 3, CRn 14) and the GIC CPU interface.
-fn machine_reg(reg: SysReg) -> bool {
+/// A register the machine provides (the generic timer's, the GIC's CPU interface's).
+pub fn machine_reg(reg: SysReg) -> bool {
     let timer = reg.op0() == 3 && reg.op1() == 3 && reg.crn() == 14;
     let icc = reg.op0() == 3
         && reg.op1() == 0

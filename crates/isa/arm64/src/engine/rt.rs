@@ -503,6 +503,36 @@ pub extern "C" fn rta_mrs(insn: u32) -> u64 {
     if t == 31 { 0 } else { r.st.x[t] }
 }
 
+/// MSR at EL1 (the instruction `insn`, of a register `probe::sys_op` lets translated code write), the value `v`: the
+/// reference writes it; the words of the context block that copy registers translated code reads follow.
+#[unsafe(no_mangle)]
+pub extern "C" fn rta_msr(insn: u32, v: u64) {
+    let r = rt();
+    let t = insn as usize & 31;
+    if t != 31 {
+        r.st.x[t] = v;
+    }
+    let machine = r.machine;
+    let mut fx = Vec::new();
+    let (res, _) = r.with_memory(unsafe { &mut *machine }, |m, st| {
+        crate::sys::exec(st, m, insn, &mut fx)
+    });
+    match res {
+        crate::sys::Sys::Next => {}
+        crate::sys::Sys::Raise { exc, next: false } => return r.raise(exc),
+        _ => return r.raise(Exception::undefined()),
+    }
+    unsafe {
+        *r.ctx64(ctx::SP_EL0) = r.st.sp_el0;
+        *r.ctx64(ctx::TPIDR_EL0) = r.st.sys.tpidr_el0;
+        *r.ctx64(ctx::TPIDRRO_EL0) = r.st.sys.tpidrro_el0;
+        *r.ctx64(ctx::TPIDR_EL1) = r.st.sys.tpidr_el1;
+    }
+    if fx.contains(&crate::step::SysEffect::InterruptWindow) {
+        unsafe { *r.ctx32(ctx::ATTN) |= ATTN_CHECK };
+    }
+}
+
 /// A write to DAIF at EL1: `op` 0 sets the mask bits `v`, 1 clears them, 2 writes `v`. An interrupt now unmasked
 /// and pending makes translated code leave after the instruction (the dispatcher takes it).
 #[unsafe(no_mangle)]
