@@ -360,7 +360,10 @@ impl Pc {
             low: self.layout.low,
             high: self.layout.high,
             mhz: (TSC_HZ / 1_000_000) as u16,
-            cpuid_1: (eax, edx),
+            processor_id: eax as u64 | (edx as u64) << 32,
+            // ("other", as QEMU's)
+            processor_family: 0x01,
+            processor_version: "Tidemark x86-64",
             oem_strings: self.oem_strings.clone(),
         }
     }

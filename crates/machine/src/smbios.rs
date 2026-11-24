@@ -15,9 +15,12 @@ pub struct System {
     /// RAM below and above 4 GiB
     pub low: u64,
     pub high: u64,
-    /// the processor's speed (MHz) and its CPUID leaf 1 EAX and EDX
+    /// the processor: its speed (MHz), its ID (type 4's: x86's CPUID leaf 1 EAX and EDX), its family (type 4's
+    /// code) and its version string
     pub mhz: u16,
-    pub cpuid_1: (u32, u32),
+    pub processor_id: u64,
+    pub processor_family: u8,
+    pub processor_version: &'static str,
     /// the OEM strings (type 11), as the user gave them (QEMU's `-smbios type=11`): systemd's credentials, for one
     pub oem_strings: Vec<String>,
 }
@@ -133,10 +136,10 @@ pub fn tables(s: &System) -> Vec<u8> {
     let mut t4 = Structure::new(4, 0x400);
     t4.str("CPU 0")
         .u8(3)
-        .u8(0x01)
+        .u8(s.processor_family)
         .str(MAKER)
-        .u64(s.cpuid_1.0 as u64 | (s.cpuid_1.1 as u64) << 32);
-    t4.str("Tidemark x86-64")
+        .u64(s.processor_id);
+    t4.str(s.processor_version)
         .u8(0)
         .u16(0)
         .u16(s.mhz)
@@ -298,7 +301,9 @@ mod tests {
             low: 2 << 30,
             high: 6 << 30,
             mhz: 2000,
-            cpuid_1: (0xf06e0, 0x178bfbff),
+            processor_id: 0xf06e0 | 0x178bfbff << 32,
+            processor_family: 0x01,
+            processor_version: "Tidemark test",
             oem_strings: Vec::new(),
         }
     }
