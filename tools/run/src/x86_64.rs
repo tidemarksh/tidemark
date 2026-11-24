@@ -1,17 +1,15 @@
 //! The x86-64 PC (q35) on the terminal (its serial port is the 16550 at 0x3f8).
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tm_devices::{Disk, Signal};
-use tm_engine_api::{Engine, Exit, Kick, KickReason, Region, Vcpu, VcpuId};
-use tm_isa_x86_64::arch::{Activity, ArchState, rflags};
-use tm_isa_x86_64::engine::{FnEngine, HOT};
-use tm_isa_x86_64::step::{Step, deliver_interrupt, step};
-use tm_isa_x86_64::{Platform as Machine, WalkMem, X86_64};
-use tm_memory::PhysMem;
+use tm_engine_api::{Engine, Vcpu, VcpuId};
+use tm_isa_x86_64::X86_64;
+use tm_isa_x86_64::arch::ArchState;
+use tm_isa_x86_64::engine::{FnEngine, HOT, InterpEngine};
 use tm_platform_pc::{BootKind, DiskSpec, Firmware, Host, Layout, NicSpec, Pc, ScreenDevice, boot};
 use tm_vmm::End;
 use tm_vmm::smp::Smp;
@@ -71,151 +69,6 @@ impl Host for TermHost {
         if std::env::var_os("TM_FIRMWARE_LOG").is_some() {
             eprintln!("[firmware] {line}");
         }
-    }
-}
-
-/// The interpreting engine: the reference runs every instruction. (It is to join the arm64 one in `tm_engine`.)
-struct InterpEngine {
-    /// where each processor is (linear address of the instruction), for `TM_WHERE`
-    at: Arc<[AtomicU64; 64]>,
-}
-
-impl Default for InterpEngine {
-    fn default() -> InterpEngine {
-        InterpEngine {
-            at: Arc::new(std::array::from_fn(|_| AtomicU64::new(0))),
-        }
-    }
-}
-
-/// A request for a running processor's attention.
-struct InterpKick {
-    stop: AtomicU32,
-    interrupt: AtomicBool,
-}
-
-impl Kick for InterpKick {
-    fn kick(&self, reason: KickReason) {
-        match reason {
-            KickReason::Stop => self.stop.store(1, SeqCst),
-            KickReason::Interrupt => self.interrupt.store(true, SeqCst),
-        }
-    }
-    fn stop_word(&self) -> *const AtomicU32 {
-        &self.stop
-    }
-}
-
-struct Interp {
-    id: VcpuId,
-    mem: PhysMem,
-    st: ArchState,
-    kick: Arc<InterpKick>,
-    steps: u64,
-    at: Arc<[AtomicU64; 64]>,
-}
-
-impl Engine for InterpEngine {
-    type Isa = X86_64;
-    type Vcpu = Interp;
-    fn name(&self) -> &'static str {
-        "interp"
-    }
-    fn new_ram(&self, bytes: u64, regions: Vec<Region>) -> PhysMem {
-        PhysMem::alloc(bytes, regions, None)
-    }
-    fn new_vcpu(&self, id: VcpuId, mem: PhysMem, st: ArchState) -> Interp {
-        Interp {
-            id,
-            mem,
-            st,
-            kick: Arc::new(InterpKick {
-                stop: AtomicU32::new(0),
-                interrupt: AtomicBool::new(false),
-            }),
-            steps: 0,
-            at: self.at.clone(),
-        }
-    }
-}
-
-impl Vcpu for Interp {
-    type Isa = X86_64;
-
-    fn id(&self) -> VcpuId {
-        self.id
-    }
-    fn run(&mut self, machine: &mut (dyn Machine + '_)) -> Exit {
-        let mut fx = Vec::new();
-        loop {
-            if self.kick.stop.swap(0, SeqCst) != 0 {
-                return Exit::Stopped;
-            }
-            if self.st.activity == Activity::Shutdown {
-                return Exit::Shutdown;
-            }
-            // (interrupts are looked for when a kick says so, and every 64 instructions: the processor's own timer
-            // and the 8259s raise them without a kick)
-            let look = self.kick.interrupt.swap(false, SeqCst)
-                || self.steps.is_multiple_of(64)
-                || self.st.activity == Activity::Halted;
-            if look
-                && self.st.rflags & rflags::IF != 0
-                && !self.st.interrupt_shadow
-                && let Some(v) = machine.pending_interrupt()
-            {
-                machine.acknowledge_interrupt(v);
-                let mut wm = WalkMem {
-                    mem: &self.mem,
-                    platform: machine,
-                };
-                match deliver_interrupt(&mut self.st, &mut wm, v, &mut fx) {
-                    Step::Shutdown => return Exit::Shutdown,
-                    Step::Unsupported(what) => {
-                        return Exit::Unsupported {
-                            rip: self.st.rip,
-                            what,
-                        };
-                    }
-                    _ => {}
-                }
-            }
-            if self.st.activity == Activity::Halted || self.st.activity == Activity::WaitForSipi {
-                return Exit::Halted;
-            }
-            let mut wm = WalkMem {
-                mem: &self.mem,
-                platform: machine,
-            };
-            let r = step(&mut self.st, &mut wm, &mut fx);
-            fx.clear();
-            self.steps += 1;
-            if self.steps.is_multiple_of(65536)
-                && let Some(a) = self.at.get(self.id.0 as usize)
-            {
-                let cs = &self.st.seg[tm_isa_x86_64::arch::seg::CS];
-                a.store(cs.base.wrapping_add(self.st.rip), SeqCst);
-            }
-            match r {
-                Step::Done | Step::Halted => {}
-                Step::Shutdown => return Exit::Shutdown,
-                Step::Unsupported(what) => {
-                    return Exit::Unsupported {
-                        rip: self.st.rip,
-                        what,
-                    };
-                }
-            }
-        }
-    }
-    fn state(&mut self) -> ArchState {
-        self.st.clone()
-    }
-    fn set_state(&mut self, state: &ArchState) {
-        self.st = state.clone();
-    }
-    fn kicker(&self) -> Arc<dyn Kick> {
-        self.kick.clone()
     }
 }
 

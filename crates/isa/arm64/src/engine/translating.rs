@@ -53,8 +53,8 @@ fn may_branch(i: u32) -> bool {
     (i >> 26) & 0b111 == 0b101
 }
 
-/// What the system semantics said, as the dispatcher takes it.
-fn said(effects: &[SysEffect], out: &mut Vec<Said>) {
+/// What the system semantics said, as the engines take it.
+pub(crate) fn said(effects: &[SysEffect], out: &mut Vec<Said>) {
     for e in effects {
         out.push(match e {
             // (a TLBI: every processor must have seen it)

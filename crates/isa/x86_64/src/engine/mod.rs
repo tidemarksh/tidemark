@@ -8,6 +8,7 @@
 //! translated.
 
 pub mod emit;
+pub mod interp;
 pub mod rt;
 pub mod unit;
 
@@ -32,6 +33,7 @@ use crate::{ArchState, Platform as Machine, WalkMem, X86_64};
 use rt::{Runtime, ctx};
 use unit::{Unit, X86};
 
+pub use interp::InterpEngine;
 pub use tm_engine::dispatch::{HOT, Stats};
 
 /// What the vCPUs of an x86 engine share (its vector and floating-point operations by index).

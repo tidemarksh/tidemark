@@ -6,6 +6,7 @@ pub mod dispatch;
 pub mod flow;
 pub mod hash;
 pub mod host;
+pub mod interp;
 pub mod layout;
 pub mod rt;
 pub mod shape;
