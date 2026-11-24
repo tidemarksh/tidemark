@@ -1,0 +1,196 @@
+# How `cargo xtask third-party` builds virglrenderer, the guest's OpenGL renderer, to wasm for the machine tab's GPU
+# worker: the project and the toolchain are fetched at fixed commits into target/; what is ours (the configuration, a
+# small epoxy, the glue, the stubs for what WebGL2 lacks) is in glue/ and include/. The output goes to
+# packages/webui/public/third_party/virglrenderer/.
+
+what = "The guest's OpenGL renderer"
+
+[source]
+name = "virglrenderer"
+url = "https://gitlab.freedesktop.org/virgl/virglrenderer.git"
+# its tag 1.3.0
+commit = "ca50e008863837e094747a69974dde3ae148aeaa"
+about = "1.3.0"
+
+[toolchain]
+kind = "emscripten"
+# the Emscripten SDK: its release 7.0.1 (2026-11-21)
+commit = "a7c808831a666cc903fedb906c171a718cd97341"
+version = "7.0.1"
+
+# The files meson would make: the format table (Python with PyYAML). `{source}`: the project's checkout.
+[[generate]]
+out = "u_format_gen.h"
+command = [
+  "python3",
+  "{source}/src/gallium/auxiliary/util/u_format_table.py",
+  "{source}/src/gallium/auxiliary/util/u_format.yaml",
+  "--enums",
+]
+[[generate]]
+out = "u_format_table.c"
+command = [
+  "python3",
+  "{source}/src/gallium/auxiliary/util/u_format_table.py",
+  "{source}/src/gallium/auxiliary/util/u_format.yaml",
+]
+
+[compile]
+flags = [
+  "-O2",
+  "-sSHARED_MEMORY",
+  "-fvisibility=hidden",
+  "-fno-strict-aliasing",
+  "-Wno-missing-field-initializers",
+  "-DHAVE_CONFIG_H=1",
+  "-imacros",
+  "{glue}/config.h",
+]
+# (our files are ours: every warning counts, but parameters the callbacks do not use are fine)
+glue_flags = ["-Wall", "-Wno-unused-parameter"]
+# `{glue}`, `{include}`: our directories; `{generated}`: the generated files'; `{source}`: the project's
+includes = [
+  "{glue}",
+  "{include}",
+  "{generated}",
+  "{source}",
+  "{source}/src",
+  "{source}/src/gallium/include",
+  "{source}/src/gallium/auxiliary",
+  "{source}/src/gallium/auxiliary/util",
+  "{source}/src/mesa",
+  "{source}/src/mesa/compat",
+  "{source}/src/mesa/pipe",
+  "{source}/src/mesa/util",
+  "{source}/src/drm",
+  "{source}/src/drm/drm-uapi",
+  "{source}/src/venus",
+]
+# What of virglrenderer goes into the renderer (meson's lists in src/meson.build, src/mesa and src/gallium, without
+# Venus, the DRM renderers, video, EGL, GLX, GBM and the render server).
+sources = [
+  "src/mesa/util/bitscan.c",
+  "src/mesa/util/hash_table.c",
+  "src/mesa/util/os_file.c",
+  "src/mesa/util/os_misc.c",
+  "src/mesa/util/ralloc.c",
+  "src/mesa/util/u_cpu_detect.c",
+  "src/mesa/util/u_debug.c",
+  "src/mesa/util/u_math.c",
+  "src/gallium/auxiliary/util/u_format.c",
+  "src/gallium/auxiliary/util/u_texture.c",
+  "src/gallium/auxiliary/util/u_hash_table.c",
+  "src/gallium/auxiliary/util/u_debug_describe.c",
+  "src/gallium/auxiliary/cso_cache/cso_cache.c",
+  "src/gallium/auxiliary/cso_cache/cso_hash.c",
+  "src/gallium/auxiliary/tgsi/tgsi_dump.c",
+  "src/gallium/auxiliary/tgsi/tgsi_build.c",
+  "src/gallium/auxiliary/tgsi/tgsi_scan.c",
+  "src/gallium/auxiliary/tgsi/tgsi_info.c",
+  "src/gallium/auxiliary/tgsi/tgsi_parse.c",
+  "src/gallium/auxiliary/tgsi/tgsi_text.c",
+  "src/gallium/auxiliary/tgsi/tgsi_strings.c",
+  "src/gallium/auxiliary/tgsi/tgsi_sanity.c",
+  "src/gallium/auxiliary/tgsi/tgsi_iterate.c",
+  "src/gallium/auxiliary/tgsi/tgsi_util.c",
+  "src/virgl_context.c",
+  "src/virgl_fence.c",
+  "src/virgl_resource.c",
+  "src/virgl_util.c",
+  "src/vrend/iov.c",
+  "src/vrend/vrend_blitter.c",
+  "src/vrend/vrend_debug.c",
+  "src/vrend/vrend_decode.c",
+  "src/vrend/vrend_formats.c",
+  "src/vrend/vrend_object.c",
+  "src/vrend/vrend_renderer.c",
+  "src/vrend/vrend_shader.c",
+  "src/vrend/vrend_tweaks.c",
+  "src/vrend/vrend_winsys.c",
+  "src/virglrenderer.c",
+]
+generated = ["u_format_table.c"]
+glue = ["tm_virgl.c", "vctx.c", "epoxy.c", "heap.c", "missing.c"]
+
+# (mesa's OS detection does not know Emscripten; its libc answers sysconf as Linux's does)
+[[compile.per_file]]
+file = "src/mesa/util/os_misc.c"
+flags = ["-DDETECT_OS_LINUX=1", "-DDETECT_OS_UNIX=1"]
+
+[link]
+# the module the GPU worker loads (its wasm beside it)
+out = "virgl.mjs"
+pre_js = "pre.js"
+# into the room the VM's memory leaves the renderer: from 64 MiB to 256 MiB (glue/tm_virgl.h says the same)
+flags = [
+  "-O2",
+  "-sMODULARIZE",
+  "-sEXPORT_ES6",
+  "-sENVIRONMENT=worker",
+  "-sGLOBAL_BASE=67108864",
+  "-sIMPORTED_MEMORY",
+  "-sSHARED_MEMORY",
+  "-sINITIAL_MEMORY=268435456",
+  "-sMAXIMUM_MEMORY=4294967296",
+  "-sALLOW_MEMORY_GROWTH=0",
+  "-sSTACK_SIZE=4194304",
+  "-sMALLOC=dlmalloc",
+  "-sMIN_WEBGL_VERSION=2",
+  "-sMAX_WEBGL_VERSION=2",
+  "-sFULL_ES3",
+]
+# what the GPU worker calls
+exports = [
+  "tm_virgl_init",
+  "tm_virgl_switch_stats",
+  "tm_virgl_present",
+  "tm_virgl_base",
+  "tm_virgl_end",
+  "tm_virgl_take_fences",
+  "tm_virgl_log_level",
+  "virgl_renderer_poll",
+  "virgl_renderer_get_cap_set",
+  "virgl_renderer_fill_caps",
+  "virgl_renderer_context_create",
+  "virgl_renderer_context_destroy",
+  "virgl_renderer_resource_create",
+  "virgl_renderer_resource_unref",
+  "virgl_renderer_resource_attach_iov",
+  "virgl_renderer_resource_detach_iov",
+  "virgl_renderer_ctx_attach_resource",
+  "virgl_renderer_ctx_detach_resource",
+  "virgl_renderer_submit_cmd",
+  "virgl_renderer_transfer_read_iov",
+  "virgl_renderer_transfer_write_iov",
+  "virgl_renderer_create_fence",
+  "virgl_renderer_resource_get_info",
+  "virgl_renderer_force_ctx_0",
+  "virgl_renderer_get_cursor_data",
+  "virgl_renderer_reset",
+  "malloc",
+  "free",
+]
+
+# NOTICE.txt: virglrenderer's license and the notices of the files in it under other permissive licenses, and those
+# of what Emscripten links in (its runtime and libc). `whole`: the file; `header`: its leading comment block.
+# `{source}`, `{toolchain}`: the checkouts.
+[[notice]]
+title = "virglrenderer (MIT)"
+file = "{source}/COPYING"
+part = "whole"
+[[notice]]
+title = "virglrenderer's src/vrend/iov.c (BSD-3-Clause)"
+file = "{source}/src/vrend/iov.c"
+part = "header"
+[[notice]]
+title = "virglrenderer's src/mesa/util/xxhash.h (BSD-2-Clause)"
+file = "{source}/src/mesa/util/xxhash.h"
+part = "header"
+[[notice]]
+title = "Emscripten's runtime (MIT, or University of Illinois/NCSA)"
+file = "{toolchain}/upstream/emscripten/LICENSE"
+part = "whole"
+[[notice]]
+title = "musl, Emscripten's libc (MIT)"
+file = "{toolchain}/upstream/emscripten/system/lib/libc/musl/COPYRIGHT"
+part = "whole"

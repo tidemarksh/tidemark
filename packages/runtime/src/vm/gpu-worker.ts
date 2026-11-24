@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
-// A VirGL GPU's renderer: virglrenderer, built to wasm by `cargo xtask virgl`
-// (packages/webui/public/virgl/), on a WebGL2 context of this worker's own canvas and on the VM's own memory. The
+// A VirGL GPU's renderer: virglrenderer, built to wasm by `cargo xtask third-party`
+// (packages/webui/public/third_party/virglrenderer/), on a WebGL2 context of this worker's own canvas and on the VM's own memory. The
 // device (crates/devices/src/virtio/gpu/virgl.rs) puts the guest's 3D commands into a ring in that memory; this worker
 // runs them in order, says which fences passed, fills the capability sets the guest asks for, and sends each flushed
 // scanout to the page as a picture.
@@ -142,7 +142,7 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
     });
     if (start.debug !== null) r._tm_virgl_log_level(0);
   } catch (error) {
-    fail(`the renderer could not be loaded (build it with \`cargo xtask virgl\`): ${String(error)}`);
+    fail(`the renderer could not be loaded (build it with \`cargo xtask third-party\`): ${String(error)}`);
     return;
   }
   if (memory.buffer.byteLength < r._tm_virgl_end()) {

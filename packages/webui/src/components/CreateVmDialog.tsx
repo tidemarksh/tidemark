@@ -7,11 +7,6 @@
 import { useNavigate } from "@solidjs/router";
 import { For, Loading, Show, createMemo, createSignal, createStore, onSettled, snapshot, useContext } from "solid-js";
 import {
-  type Arch,
-  CPU_FEATURES,
-  CPU_MODELS,
-  type CpuFeature,
-  type CpuModel,
   type DisplayMode,
   type ScreenDevice,
   type Firmware,
@@ -48,11 +43,11 @@ import {
   ExpandedIcon,
   IsoIcon,
 } from "../icons.ts";
-import { DOWNLOAD_WASM_URL, WASM_URL } from "../wasm.ts";
+import { DOWNLOAD_WASM_URL, machineKind, machineKinds, wasmUrl } from "../wasm.ts";
 import { DisplayField } from "./DisplayField.tsx";
 import { CloudInitFilesEditor } from "./CloudInitFields.tsx";
 import { GuestDataFields } from "./GuestDataFields.tsx";
-import { ARM64_CONSOLE, FROM_DEVICE, KernelBootFields, NEW_KERNEL_BOOT } from "./KernelBootFields.tsx";
+import { FROM_DEVICE, KernelBootFields, newKernelBoot } from "./KernelBootFields.tsx";
 import { NicEditor } from "./NicEditor.tsx";
 import {
   type Source,
@@ -136,9 +131,10 @@ interface Draft {
   kernelBoot: KernelBoot | null;
   kernelFile: File | null;
   initrdFile: File | null;
-  arch: Arch;
-  cpuModel: CpuModel;
-  features: CpuFeature[];
+  /** the machine kind (`MachineKind.kind`) */
+  arch: string;
+  cpuModel: string;
+  features: string[];
   firmware: Firmware;
   /** null until the first change, meaning one card on the first network. */
   nics: Nic[] | null;
@@ -159,7 +155,7 @@ type PickedStart = keyof typeof WHAT;
 export function CreateVmDialog(props: { onClose: () => void; initial?: { start: Start; file: File } }) {
   const app = useContext(AppContext);
   const navigate = useNavigate();
-  const defaults = newVmConfig("", "");
+  const defaults = newVmConfig("", "", machineKinds()[0]);
   const medium = SIZES[1];
   const [step, setStep] = createSignal<"start" | "details">(props.initial ? "details" : "start");
   const [start, setStart] = createSignal<Start>(props.initial?.start ?? "iso");
@@ -220,7 +216,9 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
     return which === undefined ? null : chosenSource(sourceState(which));
   };
   const cloud = () => start() === "cloud";
-  const arm64 = () => draft.arch === "arm64";
+  const kind = () => machineKind(draft.arch);
+  /** the firmware, when the kind has only one */
+  const onlyFirmware = () => (kind().firmware.length === 1 ? kind().firmware[0] : null);
   const newDisk = () => start() === "cloud" || ((start() === "iso" || start() === "empty") && draft.newDisk);
 
   const suggestedName = createMemo(() => {
@@ -259,11 +257,11 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
     const isoId = start() !== "iso" || chosen === null ? null : chosen.type === "kept" ? chosen.id : PENDING_ISO;
     const diskId = start() === "disk" && chosen?.type === "kept" ? chosen.id : PENDING_DISK;
     return {
-      ...newVmConfig("preview", name()),
+      ...newVmConfig("preview", name(), kind()),
       arch: draft.arch,
       osType: draft.osType,
-      // (a cloud image boots through UEFI: BIOS is not there yet; an arm64 machine has UEFI only)
-      firmware: cloud() || arm64() ? "uefi" : draft.firmware,
+      // (a cloud image boots through UEFI: BIOS is not there yet; some kinds have UEFI only)
+      firmware: cloud() ? "uefi" : (onlyFirmware() ?? draft.firmware),
       cpu: { model: draft.cpuModel, features: [...draft.features], count: draft.cpuCount },
       memoryMib: draft.memoryMib,
       disks: newDisk() || (start() === "disk" && chosen !== null) ? [diskId] : [],
@@ -293,6 +291,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
       hostMemoryMib: app.host.memoryGib === undefined ? undefined : app.host.memoryGib * 1024,
       networkIds: app.networks().map((network) => network.config.id),
       otherMacs: otherMacs(),
+      kind: kind(),
     });
     const which = picked();
     // (the source's own problem says more than the machine's "nothing to boot from"; one the picker shows under the
@@ -391,7 +390,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
         let cloudInit: VmConfig["cloudInit"] = null;
         if (kind === "iso") iso = await keep("iso", "ISO");
         if ((kind === "iso" || kind === "empty") && chosen.newDisk) {
-          diskIds.push((await createDisk(store, WASM_URL, `${machineName} disk`, chosen.diskSizeGib * GIB)).id);
+          diskIds.push((await createDisk(store, wasmUrl(), `${machineName} disk`, chosen.diskSizeGib * GIB)).id);
         }
         if (kind === "cloud") {
           // the image is kept as it came; the machine's disk is its own copy, as large as the size's disk (the guest
@@ -399,12 +398,12 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
           const image = await keep("cloud", "Cloud image");
           if (image === null) throw new Error("No cloud image was chosen.");
           diskIds.push(
-            (await diskFromImage(store, WASM_URL, image, `${machineName} disk`, chosen.diskSizeGib * GIB, converting))
+            (await diskFromImage(store, wasmUrl(), image, `${machineName} disk`, chosen.diskSizeGib * GIB, converting))
               .id,
           );
           cloudInit = {
             user: chosen.user.trim(),
-            passwordHash: chosen.password === "" ? null : await hashPassword(WASM_URL, chosen.password),
+            passwordHash: chosen.password === "" ? null : await hashPassword(wasmUrl(), chosen.password),
             sshKeys: sshKeys(chosen.sshKey),
             custom: { ...chosen.custom },
           };
@@ -414,7 +413,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
           if (from.type === "kept") diskIds.push(from.id);
           else if (from.type === "file") {
             diskIds.push(
-              (await importDisk(store, WASM_URL, from.file, converting, { name: `${machineName} disk` })).id,
+              (await importDisk(store, wasmUrl(), from.file, converting, { name: `${machineName} disk` })).id,
             );
           }
         }
@@ -430,11 +429,13 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
             cmdline: chosen.kernelBoot.cmdline,
           };
         }
+        const chosenKind = machineKind(chosen.arch);
         const config: VmConfig = {
-          ...newVmConfig(crypto.randomUUID(), machineName),
+          ...newVmConfig(crypto.randomUUID(), machineName, chosenKind),
           arch: chosen.arch,
           osType: chosen.osType,
-          firmware: kind === "cloud" || chosen.arch === "arm64" ? "uefi" : chosen.firmware,
+          firmware:
+            kind === "cloud" ? "uefi" : chosenKind.firmware.length === 1 ? chosenKind.firmware[0] : chosen.firmware,
           cpu: { model: chosen.cpuModel, features: chosen.features, count: chosen.cpuCount },
           memoryMib: chosen.memoryMib,
           disks: diskIds,
@@ -661,16 +662,13 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
             </button>
             <Show when={!advanced()}>
               <p class="hint">
-                {arm64() ? "arm64, " : ""}
+                {machineKinds().length > 1 ? `${kind().name}, ` : ""}
                 {cloud()
                   ? "UEFI, cloud-init"
                   : draft.kernelBoot === null
-                    ? arm64()
-                      ? "UEFI"
-                      : draft.firmware.toUpperCase()
+                    ? (onlyFirmware() ?? draft.firmware).toUpperCase()
                     : "Linux kernel booted directly"}
-                , {arm64() ? "Armv8.0-A" : draft.cpuModel}, {nics().length} network{" "}
-                {nics().length === 1 ? "card" : "cards"},{" "}
+                , {draft.cpuModel}, {nics().length} network {nics().length === 1 ? "card" : "cards"},{" "}
                 {draft.display === "terminal"
                   ? "terminal only"
                   : draft.screenDevice === "virtio"
@@ -771,9 +769,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
                   bootFiles={bootFiles()}
                   onToggle={(on) =>
                     setDraft((d) => {
-                      d.kernelBoot = on
-                        ? { ...NEW_KERNEL_BOOT, cmdline: d.arch === "arm64" ? ARM64_CONSOLE : NEW_KERNEL_BOOT.cmdline }
-                        : null;
+                      d.kernelBoot = on ? newKernelBoot(machineKind(d.arch)) : null;
                       // the console of a machine booted this way is the serial port
                       if (on) d.display = "terminal";
                     })
@@ -789,63 +785,57 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
 
                 <div class="field-row">
                   <label class="field">
-                    <span>Architecture</span>
+                    <span>Machine</span>
                     <select
                       value={draft.arch}
+                      title={kind().description}
                       onChange={(event) =>
                         setDraft((d) => {
-                          d.arch = event.currentTarget.value as Arch;
-                          // (an arm64 machine has no standard VGA; its serial console is ttyAMA0)
-                          if (d.arch === "arm64" && d.screenDevice === "vga") d.screenDevice = "virtio";
-                          const console = d.arch === "arm64" ? ARM64_CONSOLE : NEW_KERNEL_BOOT.cmdline;
-                          if (
-                            d.kernelBoot !== null &&
-                            [ARM64_CONSOLE, NEW_KERNEL_BOOT.cmdline].includes(d.kernelBoot.cmdline)
-                          ) {
-                            d.kernelBoot.cmdline = console;
+                          // (what the new kind does not offer becomes its usual choice)
+                          const old = machineKind(d.arch);
+                          const k = machineKind(event.currentTarget.value);
+                          d.arch = k.kind;
+                          if (!k.screens.includes(d.screenDevice)) d.screenDevice = k.screens[0];
+                          if (!k.cpuModels.includes(d.cpuModel)) d.cpuModel = k.cpuModel;
+                          d.features = d.features.filter((f) => k.cpuFeatures.includes(f));
+                          if (!k.firmware.includes(d.firmware)) d.firmware = k.firmware[0];
+                          if (d.kernelBoot !== null && d.kernelBoot.cmdline === old.kernelConsole) {
+                            d.kernelBoot.cmdline = k.kernelConsole;
                           }
                         })
                       }
                     >
-                      <option value="x86_64">x86-64</option>
-                      <option value="arm64">arm64</option>
+                      <For each={machineKinds()}>{(k) => <option value={k.kind}>{k.name}</option>}</For>
                     </select>
                   </label>
                   <label class="field">
                     <span>CPU model</span>
-                    <Show
-                      when={!arm64()}
-                      fallback={
-                        <select disabled>
-                          <option>Armv8.0-A</option>
-                        </select>
-                      }
+                    <select
+                      value={draft.cpuModel}
+                      disabled={kind().cpuModels.length < 2}
+                      onChange={(event) => setDraft((d) => void (d.cpuModel = event.currentTarget.value))}
                     >
-                      <select
-                        value={draft.cpuModel}
-                        onChange={(event) => setDraft((d) => void (d.cpuModel = event.currentTarget.value as CpuModel))}
-                      >
-                        <For each={CPU_MODELS}>{(model) => <option value={model}>{model}</option>}</For>
-                      </select>
-                    </Show>
+                      <For each={kind().cpuModels}>{(model) => <option value={model}>{model}</option>}</For>
+                    </select>
                   </label>
                   <label class="field">
                     <span>Firmware</span>
                     <select
-                      value={cloud() || arm64() ? "uefi" : draft.firmware}
-                      disabled={cloud() || arm64()}
+                      value={cloud() ? "uefi" : (onlyFirmware() ?? draft.firmware)}
+                      disabled={cloud() || onlyFirmware() !== null}
                       onChange={(event) => setDraft((d) => void (d.firmware = event.currentTarget.value as Firmware))}
                     >
-                      <option value="uefi">UEFI</option>
-                      <option value="bios">BIOS</option>
+                      <For each={kind().firmware}>
+                        {(f) => <option value={f}>{f === "uefi" ? "UEFI" : "BIOS"}</option>}
+                      </For>
                     </select>
                   </label>
                 </div>
 
-                <fieldset class="field" hidden={arm64()}>
+                <fieldset class="field" hidden={kind().cpuFeatures.length === 0}>
                   <legend>Additional CPU features</legend>
                   <div class="inline-options">
-                    <For each={CPU_FEATURES}>
+                    <For each={kind().cpuFeatures}>
                       {(feature) => (
                         <label>
                           <input
@@ -880,7 +870,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
 
                 <div class="field-row">
                   <DisplayField
-                    arch={draft.arch}
+                    kind={kind()}
                     display={draft.display}
                     screenDevice={draft.screenDevice}
                     onChange={(display, screenDevice) =>

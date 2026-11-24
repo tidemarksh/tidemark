@@ -5,6 +5,7 @@
 
 pub mod config;
 pub mod fdt;
+pub mod info;
 pub mod smbios;
 pub mod state;
 

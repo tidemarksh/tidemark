@@ -3,12 +3,14 @@ import { VmStore } from "@tidemarksh/runtime";
 
 import { AppProvider } from "./app.tsx";
 import { Router } from "./router.tsx";
+import { loadKinds } from "./wasm.ts";
 import "./styles.css";
 
 const root = document.getElementById("app")!;
 
-VmStore.open().then(
-  (store) =>
+// (the store, and the machine kinds this page runs)
+Promise.all([VmStore.open(), loadKinds()]).then(
+  ([store]) =>
     render(
       () => (
         <AppProvider store={store}>
@@ -18,6 +20,6 @@ VmStore.open().then(
       root,
     ),
   (error: unknown) => {
-    root.textContent = `This browser's storage cannot be opened: ${String(error)}`;
+    root.textContent = `This page cannot start: ${String(error)}`;
   },
 );

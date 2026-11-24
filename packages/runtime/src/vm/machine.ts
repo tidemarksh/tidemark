@@ -1,10 +1,11 @@
 // A machine that runs: the VM's wasm module in workers (a thread per processor, one for the devices, one for the
-// machine's files), on one shared memory. It starts through UEFI (EDK2's OVMF; its variable store is a file of the
+// machine's files), on one shared memory. It starts through UEFI (EDK2; its variable store is a file of the
 // machine) or boots a Linux kernel directly (`KernelBoot`), with its disks (qcow2 images in the browser's storage)
 // and, if it has cloud-init settings, their seed disk; its console is the serial port. There is no screen, keyboard or mouse yet, CD/DVD drives are not
 // attached, and pausing and suspending are not implemented.
 
 import { type VmConfig, cloudInitFiles } from "../config.ts";
+import type { KindFiles } from "../machines.ts";
 import { parseSubnet } from "../network.ts";
 import { readRelaySettings } from "../relay.ts";
 import { SUSPEND_FILES, type VmStore } from "../store.ts";
@@ -180,8 +181,8 @@ export class VmMachine implements Machine {
         return new Uint8Array(await blob.arrayBuffer());
       };
       const none = Promise.resolve(new Uint8Array());
-      // (each instruction set has its own module and firmware)
-      const files = this.archFiles();
+      // (each machine kind has its own module and firmware)
+      const files = this.kindFiles();
       const [wasm, kernel, initrd, firmware, firmwareVars] = await Promise.all([
         fetchBytes(files.wasm, "VM's module (build it with `cargo xtask wasm`)"),
         boot === null ? none : bootFile(boot.kernel, "kernel"),
@@ -199,7 +200,7 @@ export class VmMachine implements Machine {
       if (restore) this.log("Resuming from the saved state.");
       this.run({
         role: "first",
-        arch: this.config.arch,
+        runtime: files.runtime,
         id: this.config.id,
         cpus: this.config.cpu.count,
         wasm,
@@ -264,14 +265,14 @@ export class VmMachine implements Machine {
     );
   }
 
-  /** The module and the firmware of the machine's instruction set. */
-  private archFiles(): ArchFiles {
-    return this.config.arch === "arm64" ? this.files.arm64 : this.files;
+  /** The module and the firmware of the machine's kind (the first kind's for a machine saved before kinds were). */
+  private kindFiles(): KindFiles {
+    return this.files.kinds[this.config.arch] ?? Object.values(this.files.kinds)[0];
   }
 
   /** The machine's UEFI variable store, made from the firmware's empty one the first time. */
   private async variableStore(): Promise<Uint8Array> {
-    const empty = await fetchBytes(this.archFiles().firmwareVars, "UEFI firmware's variable store");
+    const empty = await fetchBytes(this.kindFiles().firmwareVars, "UEFI firmware's variable store");
     const saved = await this.store.readVmFile(this.config.id, UEFI_VARS);
     if (saved === undefined) {
       await this.store.writeVmFile(this.config.id, UEFI_VARS, empty);
@@ -317,7 +318,7 @@ export class VmMachine implements Machine {
     this.diskOpen = false;
     this.endWaiting = undefined;
     const common = {
-      arch: first.arch,
+      runtime: first.runtime,
       store: first.store,
       disks: first.disks,
       cds: first.cds,
@@ -771,16 +772,9 @@ export class VmMachine implements Machine {
   }
 }
 
-/** The files of one instruction set: the VM's module, the UEFI firmware's code and its empty variable store. */
-export interface ArchFiles {
-  wasm: string;
-  firmwareCode: string;
-  firmwareVars: string;
-}
-
-/** Where the files a machine runs on are served: x86-64's at the top, arm64's in `arm64`. */
-export interface MachineFiles extends ArchFiles {
-  arm64: ArchFiles;
+/** Where the files a machine runs on are served: each machine kind's (by its name), and the renderer's. */
+export interface MachineFiles {
+  kinds: Record<string, KindFiles>;
   /** the guest OpenGL renderer's module (a VirGL GPU's; its wasm beside it) */
   virgl: string;
 }

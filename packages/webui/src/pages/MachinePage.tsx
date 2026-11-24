@@ -14,7 +14,7 @@ import {
   createMachine,
 } from "@tidemarksh/runtime";
 
-import { MACHINE_FILES } from "../wasm.ts";
+import { machineFiles } from "../wasm.ts";
 import { AppContext } from "../app.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
 import { POWER_OFF_HINT, SHUT_DOWN_HINT, START_ASKED, nicsText } from "../format.ts";
@@ -141,7 +141,7 @@ function MachineView(props: { vm: VmSummary }) {
         return;
       }
       document.title = `${config.name} - Tidemark`;
-      const running = createMachine(config, { files: MACHINE_FILES, store: app.store });
+      const running = createMachine(config, { files: machineFiles(), store: app.store });
       machine = running;
       cleanups.push(
         running.onState((next) => {

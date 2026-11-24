@@ -1,0 +1,28 @@
+# How `cargo xtask firmware` builds this machine kind's UEFI firmware (EDK2, with the tools of this directory's
+# flake), and what it says of it. The code and the empty variable store go to packages/webui/public/<kind>/firmware/
+# (code.fd, vars.fd), with NOTICE.txt and LICENSES/.
+
+what = "The UEFI firmware of the x86-64 machine: EDK2's OvmfPkgX64"
+
+[edk2]
+# unmodified: master of 2026-11-17, after edk2-stable202608, for the fix of CVE-2026-97631 (PXE, critical; edk2 PR
+# 13302) that no stable tag has yet
+commit = "556dcfb466e9f05affeaff881d738807f8156d3c"
+about = "master of 2026-11-17, after edk2-stable202608"
+arch = "X64"
+platform = "OvmfPkg/OvmfPkgX64.dsc"
+build = "OvmfX64"
+code = "OVMF_CODE.fd"
+vars = "OVMF_VARS.fd"
+defines = [
+  # without SMM, EDK2 with Secure Boot stops instead of using the flash that keeps the variables; Secure Boot comes
+  # with SMM (the variables' layout does not change, so stored variables stay usable)
+  "SECURE_BOOT_ENABLE=FALSE",
+  # the machine has no SMM (the CPU's SMI and RSM, SMRAM seen only in SMM, the chipset's TSEG): only the guest's own
+  # Secure Boot would be weaker with it off, never the isolation from the browser and the host
+  "SMM_REQUIRE=FALSE",
+  # a TPM device, once there is one, is used without rebuilding the firmware; without one OVMF does nothing
+  "TPM2_ENABLE=TRUE",
+  # network boot is PXE only; HTTP boot can be turned on later by rebuilding (nothing stored depends on it)
+  "NETWORK_HTTP_BOOT_ENABLE=FALSE",
+]

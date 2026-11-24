@@ -237,7 +237,7 @@ impl Web {
                    tm.fill(tm.field(d, "Name"), {name:?});
                    tm.click("button", "Advanced", d);
                    await new Promise((f) => setTimeout(f, 300));
-                   tm.fill(tm.field(d, "Architecture"), {arch:?});
+                   tm.fill(tm.field(d, "Machine"), {arch:?});
                    await new Promise((f) => setTimeout(f, 300));
                    tm.fill(tm.field(d, "vCPUs"), "2");
                    tm.fill(tm.field(d, "Memory (MiB)"), "2000");

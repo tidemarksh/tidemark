@@ -12,7 +12,7 @@ import { AppContext } from "../app.tsx";
 import { ImportImageDialog } from "../components/ImportImageDialog.tsx";
 import { GIB, formatBytes, formatDate } from "../format.ts";
 import { DeleteIcon, ExportIcon, GrowIcon, ImportFileIcon } from "../icons.ts";
-import { WASM_URL } from "../wasm.ts";
+import { wasmUrl } from "../wasm.ts";
 
 /** Files dropped on the page become ISOs by their extension and disk images otherwise. */
 function kindOf(file: File): ImageKind {
@@ -56,7 +56,7 @@ export function StoragePage() {
           progress(total ? bytes / total : undefined, `${formatBytes(bytes)} of ${formatBytes(total ?? file.size)}`);
         // (a disk is converted to the format machines use; ISOs and boot files are kept as they are)
         return kind === "disk"
-          ? importDisk(app.store, WASM_URL, file, report)
+          ? importDisk(app.store, wasmUrl(), file, report)
           : app.store.importImage(kind, { file }, report);
       })
       .catch(() => {});
@@ -101,7 +101,7 @@ export function StoragePage() {
     };
     await app
       .runTask(`Export ${image.name}`, (progress) =>
-        exportDiskRaw(app.store, WASM_URL, image.id, target, (bytes, total) =>
+        exportDiskRaw(app.store, wasmUrl(), image.id, target, (bytes, total) =>
           progress(bytes / total, `${formatBytes(bytes)} of ${formatBytes(total)}`),
         ),
       )
@@ -122,7 +122,7 @@ export function StoragePage() {
       return;
     }
     await app
-      .runTask(`Grow ${image.name}`, () => growDisk(app.store, WASM_URL, image.id, Math.round(gib * GIB)))
+      .runTask(`Grow ${image.name}`, () => growDisk(app.store, wasmUrl(), image.id, Math.round(gib * GIB)))
       .catch(() => {});
     app.reload();
   };

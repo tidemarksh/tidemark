@@ -47,20 +47,15 @@ fn root() -> PathBuf {
 
 /// The machine as each instruction set has it: its name for itself (uname -m), the image's name, the firmware.
 fn machine(arch: &str) -> (&'static str, &'static str, PathBuf, PathBuf) {
-    let fw = root().join("packages/webui/public/firmware");
+    // (where `cargo xtask firmware` puts each machine kind's firmware)
+    let fw = root()
+        .join("packages/webui/public")
+        .join(arch)
+        .join("firmware");
+    let (code, vars) = (fw.join("code.fd"), fw.join("vars.fd"));
     match arch {
-        "x86_64" => (
-            "x86_64",
-            "debian-13-genericcloud-amd64.qcow2",
-            fw.join("OVMF_CODE.fd"),
-            fw.join("OVMF_VARS.fd"),
-        ),
-        "arm64" => (
-            "aarch64",
-            "debian-13-genericcloud-arm64.qcow2",
-            fw.join("arm64/QEMU_EFI.fd"),
-            fw.join("arm64/QEMU_VARS.fd"),
-        ),
+        "x86_64" => ("x86_64", "debian-13-genericcloud-amd64.qcow2", code, vars),
+        "arm64" => ("aarch64", "debian-13-genericcloud-arm64.qcow2", code, vars),
         _ => panic!("no machine for {arch}"),
     }
 }

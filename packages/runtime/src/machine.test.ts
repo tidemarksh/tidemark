@@ -2,12 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { newVmConfig } from "./config.ts";
 import { FakeMachine, type MachineState } from "./machine.ts";
+import { FULL_KIND } from "./test-kinds.ts";
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 
 function startedMachine() {
-  const machine = new FakeMachine(newVmConfig("vm-1", "debian"));
+  const machine = new FakeMachine(newVmConfig("vm-1", "debian", FULL_KIND));
   const states: MachineState[] = [];
   let output = "";
   machine.onState((state) => states.push(state));

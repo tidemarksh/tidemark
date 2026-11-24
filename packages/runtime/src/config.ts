@@ -7,17 +7,7 @@
 /** Version of the saved shape. Bump it when the shape changes, and migrate old saves when reading them. */
 export const VM_CONFIG_VERSION = 10;
 
-/** The instruction sets a machine can have: each runs on its own module (`tidemark.wasm`, `tidemark-arm64.wasm`). */
-export const ARCHES = ["x86_64", "arm64"] as const;
-export type Arch = (typeof ARCHES)[number];
-
-/** The CPU models a machine can present: the x86-64 microarchitecture levels. */
-export const CPU_MODELS = ["x86-64-v1", "x86-64-v2", "x86-64-v3", "x86-64-v4"] as const;
-export type CpuModel = (typeof CPU_MODELS)[number];
-
-/** CPU features outside the levels that a machine may add to its model. */
-export const CPU_FEATURES = ["aes", "pclmulqdq", "sha"] as const;
-export type CpuFeature = (typeof CPU_FEATURES)[number];
+import type { MachineKind } from "./machines.ts";
 
 export type OsType = "linux" | "other";
 export type Firmware = "uefi" | "bios";
@@ -79,12 +69,13 @@ export interface VmConfig {
   version: typeof VM_CONFIG_VERSION;
   id: string;
   name: string;
-  /** The instruction set: x86-64 (the pc machine), or arm64 (Armv8.0-A on QEMU's virt machine, described to the
-   *  guest by a device tree; UEFI or a kernel started directly). The CPU model applies to x86-64 only. */
-  arch: Arch;
+  /** The machine kind (`MachineKind.kind`: its machine and instruction set). "" in a machine saved before kinds were
+   *  stored: the first kind. */
+  arch: string;
   osType: OsType;
   firmware: Firmware;
-  cpu: { model: CpuModel; features: CpuFeature[]; count: number };
+  /** a CPU model and features of the kind's (`MachineKind.cpuModels`, `cpuFeatures`) */
+  cpu: { model: string; features: string[]; count: number };
   memoryMib: number;
   /** Ids of disk images, in the order the guest sees them. */
   disks: string[];
@@ -144,21 +135,21 @@ const INSTALLER_MEMORY_MIB = 2048;
  * A new machine with the product's current defaults. The default CPU model is provisional: the requirements leave it
  * to be decided by measurement.
  */
-export function newVmConfig(id: string, name: string): VmConfig {
+export function newVmConfig(id: string, name: string, kind: MachineKind): VmConfig {
   return {
     version: VM_CONFIG_VERSION,
     id,
     name,
-    arch: "x86_64",
+    arch: kind.kind,
     osType: "linux",
-    firmware: "uefi",
-    cpu: { model: "x86-64-v2", features: [], count: 2 },
+    firmware: kind.firmware.includes("uefi") ? "uefi" : kind.firmware[0],
+    cpu: { model: kind.cpuModel, features: [], count: 2 },
     memoryMib: 2048,
     disks: [],
     cdroms: [null],
     nics: [],
     display: "screen",
-    screenDevice: "vga",
+    screenDevice: kind.screens[0],
     kernelBoot: null,
     cloudInit: null,
     fwCfg: [],
@@ -180,6 +171,8 @@ export interface ValidationContext {
   networkIds?: string[];
   /** MAC addresses of the other machines' cards (a MAC must be unique on this browser). */
   otherMacs?: string[];
+  /** What the machine's kind offers (its firmware, screens, CPU models), when it is known. */
+  kind?: MachineKind;
 }
 
 export interface Validation {
@@ -215,15 +208,20 @@ export function validateVmConfig(config: VmConfig, context: ValidationContext): 
   }
 
   const hasIso = config.cdroms.some((iso) => iso !== null);
-  if (config.arch === "arm64") {
-    if (config.firmware !== "uefi" && config.kernelBoot === null) {
-      errors.push("An arm64 machine starts through UEFI or boots a kernel directly; it has no BIOS.");
+  const kind = context.kind;
+  if (kind !== undefined) {
+    if (config.kernelBoot === null && !kind.firmware.includes(config.firmware)) {
+      errors.push(
+        `The ${kind.name} machine starts through ${kind.firmware.map(firmwareName).join(" or ")}, or boots a kernel directly.`,
+      );
     }
-    if (config.display === "screen" && config.screenDevice === "vga") {
-      errors.push("An arm64 machine has no standard VGA: choose VirtIO-GPU, VirGL or the text terminal.");
+    if (config.display === "screen" && !kind.screens.includes(config.screenDevice)) {
+      errors.push(
+        `The ${kind.name} machine has no ${screenName(config.screenDevice)}: choose another screen or the text terminal.`,
+      );
     }
-    if (config.smbiosStrings.length > 0) {
-      warnings.push("The arm64 machine has no SMBIOS: its OEM strings are not given to the guest.");
+    if (config.smbiosStrings.length > 0 && !kind.smbios) {
+      warnings.push(`The ${kind.name} machine has no SMBIOS: its OEM strings are not given to the guest.`);
     }
   }
   if (config.disks.length === 0 && !hasIso && config.kernelBoot === null) {
@@ -306,7 +304,7 @@ export function newMac(taken: string[]): string {
   }
 }
 
-/** The shape saved by version 9, before the instruction set (every machine was x86-64). */
+/** The shape saved by version 9, before the machine kind (every machine was of the first kind, the PC). */
 type VmConfigV9 = Omit<VmConfig, "version" | "arch"> & { version: 9 };
 
 /** The shape saved by version 8, before the display device (it had the standard VGA). */
@@ -362,8 +360,8 @@ export function migrateVmConfig(
   takenMacs: string[],
 ): VmConfig {
   if (saved.version === VM_CONFIG_VERSION) return saved;
-  if (saved.version === 9) return { ...saved, version: VM_CONFIG_VERSION, arch: "x86_64" };
-  if (saved.version === 8) return { ...saved, version: VM_CONFIG_VERSION, arch: "x86_64", screenDevice: "vga" };
+  if (saved.version === 9) return { ...saved, version: VM_CONFIG_VERSION, arch: "" };
+  if (saved.version === 8) return { ...saved, version: VM_CONFIG_VERSION, arch: "", screenDevice: "vga" };
   const v7: VmConfigV7 =
     saved.version === 7
       ? saved
@@ -371,7 +369,7 @@ export function migrateVmConfig(
   return {
     ...v7,
     version: VM_CONFIG_VERSION,
-    arch: "x86_64",
+    arch: "",
     bootOrder: [...DEFAULT_BOOT_ORDER],
     screenDevice: "vga",
   };
@@ -457,4 +455,14 @@ export function madeCloudInitFiles(config: VmConfig, ci: CloudInit): { metaData:
   if (ci.user !== "root") lines.push("users:", "  - default");
   lines.push("");
   return { metaData: meta, userData: lines.join("\n") };
+}
+
+/** A firmware's name for people. */
+function firmwareName(f: Firmware): string {
+  return f === "uefi" ? "UEFI" : "BIOS";
+}
+
+/** A screen's name for people. */
+function screenName(d: ScreenDevice): string {
+  return d === "vga" ? "standard VGA" : d === "virtio" ? "VirtIO-GPU" : "VirGL";
 }

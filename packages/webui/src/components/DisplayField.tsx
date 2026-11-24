@@ -1,13 +1,14 @@
 // A machine's display, as one list (as Proxmox VE's Display): a screen through the standard VGA or a virtio GPU, or
-// the serial terminal only. (An arm64 machine has no standard VGA.)
+// the serial terminal only, as the machine's kind offers them.
 
 import { Show } from "solid-js";
-import type { Arch, DisplayMode, ScreenDevice } from "@tidemarksh/runtime";
+import type { DisplayMode, MachineKind, ScreenDevice } from "@tidemarksh/runtime";
 
 type Choice = "vga" | "virtio" | "virgl" | "terminal";
 
 export function DisplayField(props: {
-  arch?: Arch;
+  /** the machine's kind: the screens it has */
+  kind: MachineKind;
   display: DisplayMode;
   screenDevice: ScreenDevice;
   onChange: (display: DisplayMode, screenDevice: ScreenDevice) => void;
@@ -24,11 +25,15 @@ export function DisplayField(props: {
           else props.onChange("screen", choice);
         }}
       >
-        <Show when={props.arch !== "arm64"}>
+        <Show when={props.kind.screens.includes("vga")}>
           <option value="vga">Standard VGA</option>
         </Show>
-        <option value="virtio">VirtIO-GPU</option>
-        <option value="virgl">VirGL GPU</option>
+        <Show when={props.kind.screens.includes("virtio")}>
+          <option value="virtio">VirtIO-GPU</option>
+        </Show>
+        <Show when={props.kind.screens.includes("virgl")}>
+          <option value="virgl">VirGL GPU</option>
+        </Show>
         <option value="terminal">Serial terminal only</option>
       </select>
       <span class="hint">

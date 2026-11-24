@@ -19,4 +19,5 @@ export {
   hashPassword,
   importDisk,
 } from "./vm/images.ts";
-export { type ArchFiles, type MachineFiles, VmMachine, createMachine } from "./vm/machine.ts";
+export { type MachineFiles, VmMachine, createMachine } from "./vm/machine.ts";
+export { type KindFiles, type MachineKind, kindFiles, kindOf, loadMachineKinds } from "./machines.ts";

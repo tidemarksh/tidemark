@@ -5,8 +5,6 @@
 // empty, as a machine's disk is before it first starts. Running the samples again adds only what is missing.
 
 import {
-  type CpuFeature,
-  type CpuModel,
   type DisplayMode,
   type Firmware,
   type NetworkConfig,
@@ -18,7 +16,7 @@ import {
   newVmConfig,
   createDisk,
 } from "@tidemarksh/runtime";
-import { WASM_URL } from "../wasm.ts";
+import { machineKinds, wasmUrl } from "../wasm.ts";
 
 const GIB = 2 ** 30;
 
@@ -51,7 +49,8 @@ interface SampleVm {
   name: string;
   osType: OsType;
   firmware: Firmware;
-  cpu: { model: CpuModel; features: CpuFeature[]; count: number };
+  /** the CPU model by its place among the kind's (later: newer), the first so many of its features, the count */
+  cpu: { model: number; features: number; count: number };
   memoryMib: number;
   diskGib: number | null;
   iso: string | null;
@@ -67,7 +66,7 @@ const VMS: SampleVm[] = [
     name: "debian-dev",
     osType: "linux",
     firmware: "uefi",
-    cpu: { model: "x86-64-v3", features: [], count: 4 },
+    cpu: { model: 2, features: 0, count: 4 },
     memoryMib: 8192,
     diskGib: 64,
     iso: "debian-13.2.0-amd64-netinst.iso",
@@ -80,7 +79,7 @@ const VMS: SampleVm[] = [
     name: "ubuntu-build",
     osType: "linux",
     firmware: "uefi",
-    cpu: { model: "x86-64-v3", features: ["aes", "pclmulqdq"], count: 8 },
+    cpu: { model: 2, features: 2, count: 8 },
     memoryMib: 16384,
     diskGib: 128,
     iso: null,
@@ -93,7 +92,7 @@ const VMS: SampleVm[] = [
     name: "alpine-router",
     osType: "linux",
     firmware: "uefi",
-    cpu: { model: "x86-64-v2", features: [], count: 1 },
+    cpu: { model: 1, features: 0, count: 1 },
     memoryMib: 512,
     diskGib: 1,
     iso: "alpine-virt-3.22.2-x86_64.iso",
@@ -106,7 +105,7 @@ const VMS: SampleVm[] = [
     name: "fedora-test",
     osType: "linux",
     firmware: "uefi",
-    cpu: { model: "x86-64-v2", features: [], count: 2 },
+    cpu: { model: 1, features: 0, count: 2 },
     memoryMib: 4096,
     diskGib: 40,
     iso: "Fedora-Server-netinst-x86_64-43.iso",
@@ -119,7 +118,7 @@ const VMS: SampleVm[] = [
     name: "arch-scratch",
     osType: "linux",
     firmware: "uefi",
-    cpu: { model: "x86-64-v4", features: ["sha"], count: 4 },
+    cpu: { model: 3, features: 1, count: 4 },
     memoryMib: 4096,
     diskGib: null,
     iso: "archlinux-2026.11.01-x86_64.iso",
@@ -132,7 +131,7 @@ const VMS: SampleVm[] = [
     name: "legacy-bios",
     osType: "other",
     firmware: "bios",
-    cpu: { model: "x86-64-v1", features: [], count: 1 },
+    cpu: { model: 0, features: 0, count: 1 },
     memoryMib: 1024,
     diskGib: 8,
     iso: null,
@@ -180,17 +179,23 @@ export async function addSampleData(store: VmStore, progress: (line: string) => 
     const disks =
       sample.diskGib === null
         ? []
-        : [(await createDisk(store, WASM_URL, `${sample.name} disk`, sample.diskGib * GIB)).id];
+        : [(await createDisk(store, wasmUrl(), `${sample.name} disk`, sample.diskGib * GIB)).id];
     const nics = sample.networks.map((network) => {
       const mac = newMac(macs);
       macs.push(mac);
       return { network: networks.get(network)!.id, mac };
     });
+    // (the samples are machines of the first kind)
+    const kind = machineKinds()[0];
     const config: VmConfig = {
-      ...newVmConfig(crypto.randomUUID(), sample.name),
+      ...newVmConfig(crypto.randomUUID(), sample.name, kind),
       osType: sample.osType,
-      firmware: sample.firmware,
-      cpu: sample.cpu,
+      firmware: kind.firmware.includes(sample.firmware) ? sample.firmware : kind.firmware[0],
+      cpu: {
+        model: kind.cpuModels[Math.min(sample.cpu.model, kind.cpuModels.length - 1)],
+        features: kind.cpuFeatures.slice(0, sample.cpu.features),
+        count: sample.cpu.count,
+      },
       memoryMib: sample.memoryMib,
       disks,
       cdroms: [sample.iso === null ? null : isos.get(sample.iso)!],

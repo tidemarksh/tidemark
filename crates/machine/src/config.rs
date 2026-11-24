@@ -102,6 +102,8 @@ pub trait Build: Machine + Sized {
     /// The kernel's arguments for its console on the machine's serial port (a kernel started directly, when none
     /// are given).
     const KERNEL_CONSOLE: &'static str;
+    /// What the machine kind offers.
+    fn info() -> crate::info::Info;
     /// The guest memory this configuration needs: the length of its store, and the guest-physical regions in it (for
     /// the engine, which makes the store).
     fn memory(cfg: &Config) -> (u64, Vec<Region>);

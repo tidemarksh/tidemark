@@ -1,0 +1,17 @@
+# How `cargo xtask firmware` builds this machine kind's UEFI firmware (EDK2, with the tools of this directory's
+# flake), and what it says of it. The code and the empty variable store go to packages/webui/public/<kind>/firmware/
+# (code.fd, vars.fd), with NOTICE.txt and LICENSES/.
+
+what = "The UEFI firmware of the arm64 machine: EDK2's ArmVirtQemu (AARCH64)"
+
+[edk2]
+# the same commit as the x86-64 machine's
+commit = "556dcfb466e9f05affeaff881d738807f8156d3c"
+about = "master of 2026-11-17, after edk2-stable202608"
+arch = "AARCH64"
+platform = "ArmVirtPkg/ArmVirtQemu.dsc"
+build = "ArmVirtQemu-AArch64"
+code = "QEMU_EFI.fd"
+vars = "QEMU_VARS.fd"
+# as the x86-64 machine's where ArmVirtQemu has them (it has no SMM)
+defines = ["SECURE_BOOT_ENABLE=FALSE", "TPM2_ENABLE=TRUE", "NETWORK_HTTP_BOOT_ENABLE=FALSE"]

@@ -3,13 +3,13 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-mod virgl;
+mod third_party;
 
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("wasm") => wasm(),
         Some("firmware") => firmware(std::env::args().nth(2).as_deref()),
-        Some("virgl") => virgl::virgl(),
+        Some("third-party") => third_party::third_party(std::env::args().nth(2).as_deref()),
         None | Some("help" | "-h" | "--help") => {
             print_usage();
             ExitCode::SUCCESS
@@ -26,13 +26,14 @@ fn print_usage() {
     eprintln!(
         "usage: cargo xtask <command>\n\n\
          commands:\n  \
-         wasm       build the VM's wasm modules (crates/wasm) into packages/webui/public/tidemark.wasm (x86-64)\n             \
-                    and tidemark-arm64.wasm\n  \
-         firmware   build the UEFI firmware (EDK2's OVMF and ArmVirtQemu, with the tools of firmware/x86_64 and\n             \
-         firmware/arm64) into packages/webui/public/firmware/ and firmware/arm64/; `firmware x86_64` or\n             \
-         `firmware arm64` builds one\n  \
-         virgl      build the guest's OpenGL renderer (virglrenderer, with Emscripten; both fetched) into\n             \
-         packages/webui/public/virgl/"
+         wasm       build the VM's wasm module for each machine kind (each feature of crates/wasm) into\n             \
+         packages/webui/public/<kind>/tidemark.wasm, with what the kind offers (machine.json) and the list of\n             \
+         kinds (machines.json)\n  \
+         firmware   build the UEFI firmware of each machine kind (firmware/<kind>/firmware.toml) into\n             \
+         packages/webui/public/<kind>/firmware/; `firmware <kind>` builds one\n  \
+         third-party  build the external projects the browser side uses (third_party/<project>/build.toml;\n             \
+         the project and its toolchain fetched) into packages/webui/public/third_party/<project>/;\n             \
+         `third-party <project>` builds one"
     );
 }
 
@@ -69,10 +70,9 @@ fn wasm() -> ExitCode {
     let out = root.join("packages/webui/public");
     std::fs::create_dir_all(&out).expect("create packages/webui/public");
     // one module per machine kind: the same crate with that kind's feature
-    for (features, name) in [
-        ("x86_64", "tidemark.wasm"),
-        ("arm64", "tidemark-arm64.wasm"),
-    ] {
+    let kinds = machine_kinds(&root);
+    for kind in &kinds {
+        let name = format!("{kind}/tidemark.wasm");
         let mut cargo = Command::new("cargo");
         cargo.current_dir(&root).env("RUSTFLAGS", &rustflags).args([
             "build",
@@ -86,19 +86,56 @@ fn wasm() -> ExitCode {
             "--target-dir",
             "target/wasm",
         ]);
-        cargo.args(["--features", features]);
+        cargo.args(["--features", kind]);
         let status = cargo.status().expect("run cargo");
         if !status.success() {
             eprintln!("the wasm build ({name}) failed");
             return ExitCode::FAILURE;
         }
         let built = root.join("target/wasm/wasm32-unknown-unknown/release/tm_wasm.wasm");
-        std::fs::copy(&built, out.join(name)).expect("copy the module");
+        std::fs::create_dir_all(out.join(kind)).expect("create the kind's directory");
+        std::fs::copy(&built, out.join(&name)).expect("copy the module");
+        // what the kind offers, as its crate says (through the native tool, which has every kind built in)
+        let info = Command::new("cargo")
+            .current_dir(&root)
+            .args([
+                "run",
+                "-q",
+                "--release",
+                "-p",
+                "tm-run",
+                "--",
+                "--arch",
+                kind,
+                "--machine-info",
+            ])
+            .output()
+            .expect("run tm-run");
+        if !info.status.success() {
+            eprintln!(
+                "what the machine kind {kind} offers could not be had: {}",
+                String::from_utf8_lossy(&info.stderr)
+            );
+            return ExitCode::FAILURE;
+        }
+        std::fs::write(out.join(kind).join("machine.json"), &info.stdout)
+            .expect("write machine.json");
         println!(
             "packages/webui/public/{name}: {} bytes",
             std::fs::metadata(&built).unwrap().len()
         );
     }
+    // the machine kinds, for the web UI to find them
+    let list = format!(
+        "[{}]\n",
+        kinds
+            .iter()
+            .map(|k| format!("\"{k}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    std::fs::write(out.join("machines.json"), list).expect("write machines.json");
+    println!("packages/webui/public/machines.json: {}", kinds.join(", "));
     // the download module (TLS and the relay's protocol), for WASI: std's clock and randomness come from the page
     let status = Command::new("cargo")
         .current_dir(&root)
@@ -127,31 +164,6 @@ fn wasm() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The EDK2 commit the firmware is built from, unmodified: master of 2026-11-17, after
-/// edk2-stable202608, for the fix of CVE-2026-97631 (PXE, critical; edk2 PR 13302) that no stable tag has yet.
-const EDK2_COMMIT: &str = "556dcfb466e9f05affeaff881d738807f8156d3c";
-const EDK2_WHAT: &str = "master of 2026-11-17, after edk2-stable202608";
-/// The settings it is built with.
-const EDK2_DEFINES: [&str; 4] = [
-    // without SMM, EDK2 with Secure Boot stops instead of using the flash that keeps the variables; Secure Boot comes
-    // with SMM (the variables' layout does not change, so stored variables stay usable)
-    "SECURE_BOOT_ENABLE=FALSE",
-    // the machine has no SMM (the CPU's SMI and RSM, SMRAM seen only in SMM, the chipset's TSEG): only the guest's own
-    // Secure Boot would be weaker with it off, never the isolation from the browser and the host
-    "SMM_REQUIRE=FALSE",
-    // a TPM device, once there is one, is used without rebuilding the firmware; without one OVMF does nothing
-    "TPM2_ENABLE=TRUE",
-    // network boot is PXE only; HTTP boot can be turned on later by rebuilding (nothing stored depends on it)
-    "NETWORK_HTTP_BOOT_ENABLE=FALSE",
-];
-
-/// The settings of the arm64 firmware: as the x86-64 one's where ArmVirtQemu has them (it has no SMM).
-const EDK2_DEFINES_ARM64: [&str; 3] = [
-    "SECURE_BOOT_ENABLE=FALSE",
-    "TPM2_ENABLE=TRUE",
-    "NETWORK_HTTP_BOOT_ENABLE=FALSE",
-];
-
 pub(crate) fn run(what: &str, cmd: &mut Command) -> bool {
     match cmd.status() {
         Ok(s) if s.success() => true,
@@ -166,61 +178,87 @@ pub(crate) fn run(what: &str, cmd: &mut Command) -> bool {
     }
 }
 
-/// EDK2's OVMF for the x86-64 machine: the code and the empty variable store, and the notices of what is in them.
-/// What a firmware is built from and into.
-struct FirmwareTarget {
-    /// the instruction set's name here (`firmware/<name>`, the argument of `cargo xtask firmware`)
-    name: &'static str,
-    /// EDK2's: the architecture, the platform, its build directory
-    arch: &'static str,
-    platform: &'static str,
-    build: &'static str,
-    defines: &'static [&'static str],
-    /// the built files (in the build's FV/) and where they go, below packages/webui/public/
-    files: &'static [&'static str],
-    out: &'static str,
-    what: &'static str,
+/// The machine kinds: the features of crates/wasm (each brings its machine crate).
+fn machine_kinds(root: &Path) -> Vec<String> {
+    // (in the order the file lists them: the first is the web UI's usual one)
+    let text = std::fs::read_to_string(root.join("crates/wasm/Cargo.toml"))
+        .expect("read crates/wasm/Cargo.toml");
+    let m: toml::Table = toml::from_str(&text).expect("crates/wasm/Cargo.toml");
+    m.get("features")
+        .and_then(|f| f.as_table())
+        .map(|f| f.keys().filter(|k| *k != "default").cloned().collect())
+        .unwrap_or_default()
 }
 
-const FIRMWARE_TARGETS: [FirmwareTarget; 2] = [
-    FirmwareTarget {
-        name: "x86_64",
-        arch: "X64",
-        platform: "OvmfPkg/OvmfPkgX64.dsc",
-        build: "OvmfX64",
-        defines: &EDK2_DEFINES,
-        files: &["OVMF_CODE.fd", "OVMF_VARS.fd"],
-        out: "firmware",
-        what: "The UEFI firmware of the x86-64 machine: EDK2's OvmfPkgX64",
-    },
-    FirmwareTarget {
-        name: "arm64",
-        arch: "AARCH64",
-        platform: "ArmVirtPkg/ArmVirtQemu.dsc",
-        build: "ArmVirtQemu-AArch64",
-        defines: &EDK2_DEFINES_ARM64,
-        files: &["QEMU_EFI.fd", "QEMU_VARS.fd"],
-        out: "firmware/arm64",
-        what: "The UEFI firmware of the arm64 machine: EDK2's ArmVirtQemu (AARCH64)",
-    },
-];
+/// How a machine kind's firmware is built (`firmware/<kind>/firmware.toml`).
+#[derive(serde::Deserialize)]
+struct FirmwareTarget {
+    /// the machine kind (its directory under firmware/), not in the file
+    #[serde(skip)]
+    name: String,
+    /// what it is, for its notice
+    what: String,
+    edk2: Edk2,
+}
+
+/// EDK2's part: the commit, its platform and architecture, the settings, the files built.
+#[derive(serde::Deserialize)]
+struct Edk2 {
+    commit: String,
+    about: String,
+    arch: String,
+    platform: String,
+    build: String,
+    code: String,
+    vars: String,
+    defines: Vec<String>,
+}
+
+/// The machine kinds whose firmware is built: the directories of firmware/ with a firmware.toml.
+fn firmware_targets(root: &Path) -> Vec<FirmwareTarget> {
+    let mut targets = Vec::new();
+    for entry in std::fs::read_dir(root.join("firmware")).expect("read firmware/") {
+        let dir = entry.expect("read firmware/").path();
+        let Ok(text) = std::fs::read_to_string(dir.join("firmware.toml")) else {
+            continue;
+        };
+        let mut t: FirmwareTarget = toml::from_str(&text)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.join("firmware.toml").display()));
+        t.name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        targets.push(t);
+    }
+    targets.sort_by(|a, b| a.name.cmp(&b.name));
+    targets
+}
 
 fn firmware(only: Option<&str>) -> ExitCode {
-    let targets: Vec<&FirmwareTarget> = FIRMWARE_TARGETS
-        .iter()
+    let root = root();
+    let all = firmware_targets(&root);
+    let names: Vec<String> = all.iter().map(|t| t.name.clone()).collect();
+    let targets: Vec<FirmwareTarget> = all
+        .into_iter()
         .filter(|t| only.is_none_or(|o| o == t.name))
         .collect();
     if targets.is_empty() {
         eprintln!(
-            "no firmware is called {}: x86_64 or arm64",
-            only.unwrap_or("")
+            "no firmware is called {}: {}",
+            only.unwrap_or(""),
+            names.join(" or ")
         );
         return ExitCode::FAILURE;
     }
-    let root = root();
+    // (every firmware is built from one EDK2 checkout)
+    let commit = targets[0].edk2.commit.clone();
+    if let Some(t) = targets.iter().find(|t| t.edk2.commit != commit) {
+        eprintln!(
+            "the firmware of {} is built from another EDK2 commit: one at a time",
+            t.name
+        );
+        return ExitCode::FAILURE;
+    }
     let src = root
         .join("target/firmware")
-        .join(format!("edk2-{}", &EDK2_COMMIT[..12]));
+        .join(format!("edk2-{}", &commit[..12]));
     if !src.join(".git").exists() {
         std::fs::create_dir_all(&src).expect("create target/firmware");
         // (the one commit and its submodules, without the history)
@@ -237,7 +275,7 @@ fn firmware(only: Option<&str>) -> ExitCode {
                     "--quiet",
                     "--depth=1",
                     "https://github.com/tianocore/edk2",
-                    EDK2_COMMIT,
+                    &commit,
                 ]),
             )
             && run(
@@ -266,52 +304,52 @@ fn firmware(only: Option<&str>) -> ExitCode {
         .output()
         .expect("run git");
     let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
-    if head != EDK2_COMMIT {
-        eprintln!("{} is at {head}, not {EDK2_COMMIT}", src.display());
+    if head != commit {
+        eprintln!("{} is at {head}, not {commit}", src.display());
         return ExitCode::FAILURE;
     }
     for t in targets {
         let jobs = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
-        let defines: String = t.defines.iter().map(|d| format!(" -D {d}")).collect();
+        let defines: String = t.edk2.defines.iter().map(|d| format!(" -D {d}")).collect();
         let script = format!(
             "set -eo pipefail\n\
              export WORKSPACE=\"$PWD\"\n\
              make -C BaseTools -j{jobs} >/dev/null\n\
              . ./edksetup.sh BaseTools >/dev/null\n\
              build -q -a {} -t GCC -b RELEASE -p {} -n {jobs}{defines}\n",
-            t.arch, t.platform
+            t.edk2.arch, t.edk2.platform
         );
         let built = run(
-            &format!("building {}", t.platform),
+            &format!("building {}", t.edk2.platform),
             Command::new("nix")
                 .current_dir(&src)
                 .arg("develop")
                 .arg(format!(
                     "path:{}",
-                    root.join("firmware").join(t.name).display()
+                    root.join("firmware").join(&t.name).display()
                 ))
                 .args(["--command", "bash", "-c", &script]),
         );
         if !built {
             return ExitCode::FAILURE;
         }
-        let build = src.join("Build").join(t.build).join("RELEASE_GCC");
-        let out = root.join("packages/webui/public").join(t.out);
+        let build = src.join("Build").join(&t.edk2.build).join("RELEASE_GCC");
+        let out = root
+            .join("packages/webui/public")
+            .join(&t.name)
+            .join("firmware");
         // (the files are replaced in place, and only the stale ones removed: a development server that serves the
         // directory keeps seeing it)
         std::fs::create_dir_all(out.join("LICENSES")).expect("create the firmware's directory");
-        for f in t.files {
-            std::fs::copy(build.join("FV").join(f), out.join(f)).expect("copy the firmware");
+        // (under names every kind shares)
+        for (built, to) in [(&t.edk2.code, "code.fd"), (&t.edk2.vars, "vars.fd")] {
+            std::fs::copy(build.join("FV").join(built), out.join(to)).expect("copy the firmware");
         }
-        if let Err(e) = notices(t, &src, &build, &out) {
+        if let Err(e) = notices(&t, &src, &build, &out) {
             eprintln!("the notices: {e}");
             return ExitCode::FAILURE;
         }
-        eprintln!(
-            "{}: {}, NOTICE.txt, LICENSES/",
-            out.display(),
-            t.files.join(", ")
-        );
+        eprintln!("{}: code.fd, vars.fd, NOTICE.txt, LICENSES/", out.display());
     }
     ExitCode::SUCCESS
 }
@@ -320,10 +358,13 @@ fn firmware(only: Option<&str>) -> ExitCode {
 /// into the firmware: a submodule counts when the library around it was built for the machine.
 fn notices(t: &FirmwareTarget, src: &Path, build: &Path, out: &Path) -> std::io::Result<()> {
     let mut notice = format!(
-        "{}, built unmodified from {EDK2_COMMIT}\n\
-         ({EDK2_WHAT}), RELEASE, GCC, with{}.\n\nEDK2: BSD-2-Clause-Patent, LICENSES/edk2-License.txt\n",
+        "{}, built unmodified from {}\n\
+         ({}), RELEASE, GCC, with{}.\n\nEDK2: BSD-2-Clause-Patent, LICENSES/edk2-License.txt\n",
         t.what,
-        t.defines
+        t.edk2.commit,
+        t.edk2.about,
+        t.edk2
+            .defines
             .iter()
             .map(|d| format!(" {d}"))
             .collect::<String>()
@@ -340,7 +381,7 @@ fn notices(t: &FirmwareTarget, src: &Path, build: &Path, out: &Path) -> std::io:
     {
         let path = path.trim();
         let library = Path::new(path).parent().unwrap_or(Path::new(path));
-        if !build.join(t.arch).join(library).is_dir() {
+        if !build.join(&t.edk2.arch).join(library).is_dir() {
             continue;
         }
         let dir = src.join(path);

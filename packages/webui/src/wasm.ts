@@ -1,19 +1,39 @@
-import type { MachineFiles } from "@tidemarksh/runtime";
+import { type MachineFiles, type MachineKind, kindFiles, kindOf, loadMachineKinds } from "@tidemarksh/runtime";
 
-// Where the VM's wasm module and the UEFI firmware are served (built by `cargo xtask wasm` and
-// `cargo xtask firmware` into public/).
-export const WASM_URL = `${import.meta.env.BASE_URL}tidemark.wasm`;
+// Where the VM's modules and the UEFI firmware are served (built by `cargo xtask wasm` and `cargo xtask firmware`
+// into public/: each machine kind's in `<kind>/`).
+const BASE = import.meta.env.BASE_URL;
+
 /** The download module (TLS and the relay's protocol), for downloads through the relay. */
-export const DOWNLOAD_WASM_URL = `${import.meta.env.BASE_URL}tidemark-download.wasm`;
-export const MACHINE_FILES: MachineFiles = {
-  wasm: WASM_URL,
-  firmwareCode: `${import.meta.env.BASE_URL}firmware/OVMF_CODE.fd`,
-  virgl: `${import.meta.env.BASE_URL}virgl/virgl.mjs`,
-  firmwareVars: `${import.meta.env.BASE_URL}firmware/OVMF_VARS.fd`,
-  // (EDK2's ArmVirtQemu, built by `cargo xtask firmware` into firmware/arm64/)
-  arm64: {
-    wasm: `${import.meta.env.BASE_URL}tidemark-arm64.wasm`,
-    firmwareCode: `${import.meta.env.BASE_URL}firmware/arm64/QEMU_EFI.fd`,
-    firmwareVars: `${import.meta.env.BASE_URL}firmware/arm64/QEMU_VARS.fd`,
-  },
-};
+export const DOWNLOAD_WASM_URL = `${BASE}tidemark-download.wasm`;
+
+/** The machine kinds this page runs, the usual one first (loaded before the page renders). */
+let kinds: MachineKind[] = [];
+
+/** Read the machine kinds this page serves (`machines.json` and each kind's `machine.json`). */
+export async function loadKinds(): Promise<void> {
+  kinds = await loadMachineKinds(BASE);
+  if (kinds.length === 0) throw new Error("no machine kind is served (build them with `cargo xtask wasm`)");
+}
+
+export function machineKinds(): MachineKind[] {
+  return kinds;
+}
+
+/** The kind of a machine's configuration (the first kind for one that names none or one not served). */
+export function machineKind(name: string): MachineKind {
+  return kindOf(kinds, name);
+}
+
+/** A VM module, for the disk tools every module has (images, hashes): the first kind's. */
+export function wasmUrl(): string {
+  return kindFiles(BASE, kinds[0]).wasm;
+}
+
+/** Where the files machines run on are served. */
+export function machineFiles(): MachineFiles {
+  return {
+    kinds: Object.fromEntries(kinds.map((k) => [k.kind, kindFiles(BASE, k)])),
+    virgl: `${BASE}third_party/virglrenderer/virgl.mjs`,
+  };
+}

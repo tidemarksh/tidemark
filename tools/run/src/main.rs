@@ -23,6 +23,8 @@
 //! - When the console stays silent for `TM_SILENT` seconds (default 120), the machine's state is written to stderr
 //!   (each processor's last exit, the interrupt controllers, the serial port, the virtio queues), and again every
 //!   ten minutes while it lasts.
+//! - `--machine-info`: print what the machine kind offers (JSON, as `machine.json` beside its browser module) and
+//!   stop.
 //! - Diagnosis: `TM_FIRMWARE_LOG` (the firmware's debug log on stderr, where the machine has one), `TM_WHERE` (the
 //!   interpreter: where each processor is, every 5 s), the machine kinds' own (`TM_DUMP_DTB=<file>`,
 //!   `TM_TRACE_FLASH`), and the engine's `TM_REFERENCE_STATS`, `TM_WASM_OPT`, `TM_DUMP_WASM`.
@@ -67,6 +69,8 @@ pub struct Args {
     pub cpus: usize,
     pub seconds: Option<u64>,
     pub power_at: Option<u64>,
+    /// print what the machine kind offers, and stop
+    pub info: bool,
 }
 
 fn usage() -> ! {
@@ -102,6 +106,7 @@ fn main() {
         cpus: 1,
         seconds: None,
         power_at: None,
+        info: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -139,10 +144,13 @@ fn main() {
             "--cpus" => a.cpus = v().parse().unwrap_or_else(|_| usage()),
             "--seconds" => a.seconds = Some(v().parse().unwrap_or_else(|_| usage())),
             "--power-at" => a.power_at = Some(v().parse().unwrap_or_else(|_| usage())),
+            "--machine-info" => a.info = true,
             _ => usage(),
         }
     }
-    if a.firmware.is_some() != a.vars.is_some() || a.firmware.is_some() == a.kernel.is_some() {
+    if !a.info
+        && (a.firmware.is_some() != a.vars.is_some() || a.firmware.is_some() == a.kernel.is_some())
+    {
         usage();
     }
     // the machine kinds this tool runs: one line each

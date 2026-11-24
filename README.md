@@ -8,31 +8,32 @@ Only the scaffold exists so far (the directory layout and the tool settings); th
 
 The top level is split by language: Rust in `crates/`, TypeScript in `packages/`.
 
-| Path                                | Contents                                                                                                                                                                  |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `crates/engine-api`                 | The boundary between the engine (which runs guest code) and everything else                                                                                               |
-| `crates/engine`                     | The part of the engine that does not depend on the instruction set: where translated code lives and runs, a vCPU's block, the TLB tables, the structuring of control flow |
-| `crates/isa/x86_64`                 | x86-64 as the guest sees it: state, instruction semantics, exceptions, page tables, CPU models and CPUID; its translating engine                                          |
-| `crates/isa/arm64`                  | arm64 (Armv8.0-A) as the guest sees it, and its engines (interpreting, translating)                                                                                       |
-| `crates/memory`                     | Guest physical memory, the port for devices and DMA, ordering, self-modifying code detection                                                                              |
-| `crates/machine`                    | Contracts for device placement and interrupt wiring, building a machine from its configuration, boot, clock, reset and power                                              |
-| `crates/platform/pc`                | The x86-64 PC: APIC, PIC, PIT, HPET, ACPI, RTC, PS/2, BIOS, boot                                                                                                          |
-| `crates/platform/arm64-virt`        | QEMU's arm64 virt machine: GICv3, generic timer, PL011, PL031, PL061, PCI Express with virtio, fw_cfg, flash                                                              |
-| `crates/devices`                    | Devices that do not depend on the instruction set: disks and image formats, CD-ROM, network, display, input, serial                                                       |
-| `crates/vmm`                        | Running the machine: how vCPUs run, time, pause and resume, saving and restoring state                                                                                    |
-| `crates/netstack`                   | Termination of the guest's network, the virtual switch                                                                                                                    |
-| `crates/relay-proto`                | The protocol spoken with the relay                                                                                                                                        |
-| `crates/relay`                      | The relay server (runs outside the browser)                                                                                                                               |
-| `crates/wasm`                       | The browser build (the crates above as one wasm module)                                                                                                                   |
-| `packages/runtime`                  | Workers, storage (OPFS, export and import), display and input, clipboard, connection to the relay                                                                         |
-| `packages/portal`                   | Opens servers running in the guest in the browser (served from an origin separate from the app)                                                                           |
-| `packages/webui`                    | The management screens and the machine screen, offline support, and the service worker that adds the isolation headers where the server cannot                            |
-| `firmware/x86_64`, `firmware/arm64` | How the UEFI firmware (OVMF, ArmVirtQemu) is built, and its license notices                                                                                               |
-| `guest/linux/x86_64`                | Helpers installed inside the guest                                                                                                                                        |
-| `tools`                             | Development tools (not part of the product): native runners of the machines, a wasmtime host for translated code                                                          |
-| `tests`                             | Tests                                                                                                                                                                     |
-| `docs`                              | Public documentation, including how to host the app yourself                                                                                                              |
-| `xtask`                             | The entry point: `cargo xtask`, including assembling the static files to deploy (built into `target/`, never committed)                                                   |
+| Path                                | Contents                                                                                                                                                                                                                                                  |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `crates/engine-api`                 | The boundary between the engine (which runs guest code) and everything else                                                                                                                                                                               |
+| `crates/engine`                     | The engines, whatever the instruction set: the translating engine's dispatcher, the search for a function's code, the assembly of a unit's wasm function, the runtime's common part, the interpreting engine; what an instruction set plugs in (`isa.rs`) |
+| `crates/isa/x86_64`                 | x86-64 as the guest sees it: state, instruction semantics, exceptions, page tables, CPU models and CPUID; what it plugs into the engines (`engine/`)                                                                                                      |
+| `crates/isa/arm64`                  | arm64 (Armv8.0-A) as the guest sees it, and what it plugs into the engines (`engine/`)                                                                                                                                                                    |
+| `crates/memory`                     | Guest physical memory, the port for devices and DMA, ordering, self-modifying code detection                                                                                                                                                              |
+| `crates/machine`                    | What every machine kind provides to whoever runs it (the scheduler, the files thread, the entry points), its configuration and build, what it offers (`machine.json`), the saved state's form, SMBIOS, the device tree writer                             |
+| `crates/platform/pc`                | The x86-64 PC: APIC, PIC, PIT, HPET, ACPI, RTC, PS/2, BIOS, boot                                                                                                                                                                                          |
+| `crates/platform/arm64-virt`        | QEMU's arm64 virt machine: GICv3, generic timer, PL011, PL031, PL061, PCI Express with virtio, fw_cfg, flash                                                                                                                                              |
+| `crates/devices`                    | Devices that do not depend on the machine kind: disks and image formats, CD-ROM, network, display, input, serial (16550, PL011), clocks (MC146818, PL031), GPIO (PL061)                                                                                   |
+| `crates/vmm`                        | Running a machine of any kind: one scheduler (a thread per processor, time, pause and resume, Suspend), the thread that holds the files                                                                                                                   |
+| `crates/netstack`                   | Termination of the guest's network, the virtual switch                                                                                                                                                                                                    |
+| `crates/relay-proto`                | The protocol spoken with the relay                                                                                                                                                                                                                        |
+| `crates/relay`                      | The relay server (runs outside the browser)                                                                                                                                                                                                               |
+| `crates/wasm`                       | The browser build: one module per machine kind (a feature each), the same entry points                                                                                                                                                                    |
+| `packages/runtime`                  | Workers, storage (OPFS, export and import), display and input, clipboard, connection to the relay                                                                                                                                                         |
+| `packages/portal`                   | Opens servers running in the guest in the browser (served from an origin separate from the app)                                                                                                                                                           |
+| `packages/webui`                    | The management screens and the machine screen, offline support, and the service worker that adds the isolation headers where the server cannot                                                                                                            |
+| `firmware/x86_64`, `firmware/arm64` | How each machine kind's UEFI firmware is built (`firmware.toml`, the tools' flake)                                                                                                                                                                        |
+| `guest/linux/x86_64`                | Helpers installed inside the guest                                                                                                                                                                                                                        |
+| `third_party/<project>`             | External projects the browser side uses, built by `cargo xtask third-party` (`build.toml`, our glue): virglrenderer                                                                                                                                       |
+| `tools`                             | Development tools (not part of the product): native runners of the machines, a wasmtime host for translated code                                                                                                                                          |
+| `tests`                             | Tests                                                                                                                                                                                                                                                     |
+| `docs`                              | Public documentation, including how to host the app yourself                                                                                                                                                                                              |
+| `xtask`                             | The entry point: `cargo xtask`, including assembling the static files to deploy (built into `target/`, never committed)                                                                                                                                   |
 
 ## Usage
 
@@ -53,8 +54,9 @@ to boot.
 
 ```
 pnpm install
-cargo xtask wasm       # the VM's wasm module, into packages/webui/public/tidemark.wasm
-cargo xtask firmware   # the UEFI firmware (needs nix and git), into packages/webui/public/firmware
+cargo xtask wasm         # each machine kind's wasm module, into packages/webui/public/<kind>/ (with machine.json)
+cargo xtask firmware     # the UEFI firmware (needs nix and git), into packages/webui/public/<kind>/firmware/
+cargo xtask third-party  # the external projects (virglrenderer, with Emscripten), into public/third_party/
 pnpm dev               # the web UI's development server (Vite+)
 pnpm build             # the web UI's static files, into target/webui
 pnpm check             # formatting, lint and type checks (vp check)
@@ -64,9 +66,9 @@ QEMU_IMG=/path/to/qemu-img cargo test -p tm-devices   # also checks the qcow2 im
 ```
 
 The Rust toolchain is pinned in `rust-toolchain.toml`, pnpm in `package.json` (`packageManager`), and the tools that
-build the firmware in `firmware/x86_64/flake.lock`; the firmware is the EDK2 commit named in `xtask`, built unmodified,
-with its license notices next to it (`NOTICE.txt`, `LICENSES/`). `tools/run` runs a machine on the terminal with the
-processors interpreted (slow, for checking the machine and the firmware without the engine). The TypeScript
+build the firmware in each `firmware/<kind>/flake.lock`; the firmware is the EDK2 commit named in its
+`firmware.toml`, built unmodified, with its license notices next to it (`NOTICE.txt`, `LICENSES/`). `tools/run` runs
+a machine of any kind on the terminal, interpreted or translated (wasmtime), for development and the native tests. The TypeScript
 side uses Vite+ (`vp`) for building, checking and testing, and Solid 2.0 for the web UI.
 
 ## License

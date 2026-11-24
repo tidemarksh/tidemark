@@ -13,7 +13,7 @@ import {
 } from "@tidemarksh/runtime";
 
 import { CollapsedIcon, ExpandedIcon } from "../icons.ts";
-import { WASM_URL } from "../wasm.ts";
+import { wasmUrl } from "../wasm.ts";
 
 export const NEW_CLOUD_INIT: CloudInit = {
   user: "user",
@@ -39,7 +39,7 @@ export function CloudInitFields(props: {
   const setNewPassword = async () => {
     setHashing(true);
     try {
-      props.onEdit({ passwordHash: await hashPassword(WASM_URL, password()) });
+      props.onEdit({ passwordHash: await hashPassword(wasmUrl(), password()) });
       setPassword("");
     } finally {
       setHashing(false);

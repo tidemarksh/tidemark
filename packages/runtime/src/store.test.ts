@@ -4,6 +4,7 @@ import { VM_CONFIG_VERSION, newVmConfig } from "./config.ts";
 import { newNetworkConfig } from "./network.ts";
 import { memoryDirectory } from "./directory.ts";
 import { StoreError, VmStore } from "./store.ts";
+import { FULL_KIND } from "./test-kinds.ts";
 
 async function freshStore() {
   return VmStore.open(memoryDirectory());
@@ -21,7 +22,7 @@ describe("VmStore", () => {
   it("creates, lists, updates and deletes machines", async () => {
     const store = await freshStore();
     const disk = await standInDisk(store, "debian disk", 8 * 2 ** 30);
-    await store.createVm({ ...newVmConfig("vm-1", "debian"), disks: [disk.id] });
+    await store.createVm({ ...newVmConfig("vm-1", "debian", FULL_KIND), disks: [disk.id] });
 
     const [vm] = await store.listVms();
     expect(vm.config.name).toBe("debian");
@@ -43,8 +44,8 @@ describe("VmStore", () => {
 
   it("refuses a second machine with the same name", async () => {
     const store = await freshStore();
-    await store.createVm(newVmConfig("vm-1", "debian"));
-    await expect(store.createVm(newVmConfig("vm-2", "Debian"))).rejects.toBeInstanceOf(StoreError);
+    await store.createVm(newVmConfig("vm-1", "debian", FULL_KIND));
+    await expect(store.createVm(newVmConfig("vm-2", "Debian", FULL_KIND))).rejects.toBeInstanceOf(StoreError);
   });
 
   it("imports an ISO, reports its use, and refuses to delete it while attached", async () => {
@@ -56,7 +57,7 @@ describe("VmStore", () => {
     expect(iso).toMatchObject({ kind: "iso", name: "installer.iso", sizeBytes: 4096 });
     expect(progress.at(-1)).toBe(4096);
 
-    await store.createVm({ ...newVmConfig("vm-1", "debian"), cdroms: [iso.id] });
+    await store.createVm({ ...newVmConfig("vm-1", "debian", FULL_KIND), cdroms: [iso.id] });
     const [summary] = await store.listImages();
     expect(summary.usedBy).toEqual(["vm-1"]);
     expect(summary.usedBytes).toBe(4096);
@@ -73,7 +74,7 @@ describe("VmStore", () => {
     const kernel = await store.importImage("boot", { file: new File([new Uint8Array(512)], "vmlinuz") });
     const initrd = await store.importImage("boot", { file: new File([new Uint8Array(256)], "initrd.img") });
     await store.createVm({
-      ...newVmConfig("vm-1", "direct"),
+      ...newVmConfig("vm-1", "direct", FULL_KIND),
       kernelBoot: { kernel: kernel.id, initrd: initrd.id, cmdline: "console=ttyS0" },
     });
     const images = await store.listImages();
@@ -108,7 +109,7 @@ describe("VmStore", () => {
     await expect(store.createNetwork(newNetworkConfig("net-x", "lab", []))).rejects.toBeInstanceOf(StoreError);
 
     await store.createVm({
-      ...newVmConfig("vm-1", "router"),
+      ...newVmConfig("vm-1", "router", FULL_KIND),
       nics: [
         { network: first.config.id, mac: "02:00:00:00:00:01" },
         { network: "net-lab", mac: "02:00:00:00:00:02" },
@@ -121,7 +122,10 @@ describe("VmStore", () => {
     ]);
     await expect(store.deleteNetwork("net-lab")).rejects.toBeInstanceOf(StoreError);
     await expect(
-      store.createVm({ ...newVmConfig("vm-2", "lost"), nics: [{ network: "nowhere", mac: "02:00:00:00:00:03" }] }),
+      store.createVm({
+        ...newVmConfig("vm-2", "lost", FULL_KIND),
+        nics: [{ network: "nowhere", mac: "02:00:00:00:00:03" }],
+      }),
     ).rejects.toBeInstanceOf(StoreError);
 
     await store.deleteVm("vm-1");
@@ -132,7 +136,7 @@ describe("VmStore", () => {
   it("migrates a version 1 machine when it is read", async () => {
     const root = memoryDirectory();
     const store = await VmStore.open(root);
-    const { nics: _nics, kernelBoot: _boot, ...rest } = newVmConfig("vm-old", "old");
+    const { nics: _nics, kernelBoot: _boot, ...rest } = newVmConfig("vm-old", "old", FULL_KIND);
     const directory = (await (await root.directory("vms", { create: true }))!.directory("vm-old", { create: true }))!;
     await directory.write("config.json", JSON.stringify({ ...rest, version: 1, network: "local" }));
     const [vm] = await store.listVms();

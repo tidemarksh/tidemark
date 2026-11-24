@@ -14,8 +14,6 @@ import {
   useContext,
 } from "solid-js";
 import {
-  CPU_MODELS,
-  type CpuModel,
   type Firmware,
   LIMITS,
   type ImageSummary,
@@ -30,11 +28,12 @@ import { DisplayField } from "../components/DisplayField.tsx";
 import { BootOrderFields } from "../components/BootOrderFields.tsx";
 import { CloudInitFields, NEW_CLOUD_INIT } from "../components/CloudInitFields.tsx";
 import { GuestDataFields } from "../components/GuestDataFields.tsx";
-import { KernelBootFields, NEW_KERNEL_BOOT } from "../components/KernelBootFields.tsx";
+import { KernelBootFields, newKernelBoot } from "../components/KernelBootFields.tsx";
 import { NicEditor } from "../components/NicEditor.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
 import { VmActions } from "../components/VmActions.tsx";
 import { formatBytes, formatDate, nicsText, openMachineTab } from "../format.ts";
+import { machineKind, machineKinds } from "../wasm.ts";
 import {
   AddIcon,
   CloudInitIcon,
@@ -164,12 +163,9 @@ function Summary(props: { vm: VmSummary }) {
         </dd>
         <dt>CPU</dt>
         <dd>
-          <Show when={props.vm.config.arch !== "arm64"} fallback={`${props.vm.config.cpu.count} x Armv8.0-A (arm64)`}>
-            {props.vm.config.cpu.count} x {props.vm.config.cpu.model}
-            {props.vm.config.cpu.features.length > 0
-              ? ` + ${props.vm.config.cpu.features.join(", ").toUpperCase()}`
-              : ""}
-          </Show>
+          {props.vm.config.cpu.count} x {cpuModelOf(props.vm.config.arch, props.vm.config.cpu.model)}
+          {props.vm.config.cpu.features.length > 0 ? ` + ${props.vm.config.cpu.features.join(", ").toUpperCase()}` : ""}
+          {machineKinds().length > 1 ? ` (${machineKind(props.vm.config.arch).name})` : ""}
         </dd>
         <dt>Memory</dt>
         <dd>{props.vm.config.memoryMib} MiB</dd>
@@ -268,6 +264,7 @@ function useEditor(vm: () => VmSummary): Editor {
   const locked = () => app.stateOf(vm()) !== "stopped";
   const messages = createMemo(() =>
     validateVmConfig(draft, {
+      kind: machineKind(draft.arch),
       otherNames: app
         .vms()
         .filter((other) => other.config.id !== vm().config.id)
@@ -344,21 +341,15 @@ function Hardware(props: { vm: VmSummary }) {
         <fieldset class="form" disabled={editor.locked()}>
           <label class="field">
             <span>CPU model</span>
-            <Show
-              when={editor.draft.arch !== "arm64"}
-              fallback={
-                <select disabled>
-                  <option>Armv8.0-A (arm64)</option>
-                </select>
-              }
+            <select
+              value={cpuModelOf(editor.draft.arch, editor.draft.cpu.model)}
+              disabled={machineKind(editor.draft.arch).cpuModels.length < 2}
+              onChange={(event) => editor.change((d) => void (d.cpu.model = event.currentTarget.value))}
             >
-              <select
-                value={editor.draft.cpu.model}
-                onChange={(event) => editor.change((d) => void (d.cpu.model = event.currentTarget.value as CpuModel))}
-              >
-                <For each={CPU_MODELS}>{(model) => <option value={model}>{model}</option>}</For>
-              </select>
-            </Show>
+              <For each={machineKind(editor.draft.arch).cpuModels}>
+                {(model) => <option value={model}>{model}</option>}
+              </For>
+            </select>
           </label>
           <label class="field">
             <span>vCPUs</span>
@@ -404,7 +395,7 @@ function Hardware(props: { vm: VmSummary }) {
             />
           </fieldset>
           <DisplayField
-            arch={editor.draft.arch}
+            kind={machineKind(editor.draft.arch)}
             display={editor.draft.display}
             screenDevice={editor.draft.screenDevice}
             onChange={(display, screenDevice) =>
@@ -439,11 +430,12 @@ function Options(props: { vm: VmSummary }) {
             <span>Firmware</span>
             <select
               value={editor.draft.firmware}
-              disabled={editor.draft.arch === "arm64"}
+              disabled={machineKind(editor.draft.arch).firmware.length < 2}
               onChange={(event) => editor.change((d) => void (d.firmware = event.currentTarget.value as Firmware))}
             >
-              <option value="uefi">UEFI</option>
-              <option value="bios">BIOS</option>
+              <For each={machineKind(editor.draft.arch).firmware}>
+                {(f) => <option value={f}>{f === "uefi" ? "UEFI" : "BIOS"}</option>}
+              </For>
             </select>
           </label>
           <BootOrderFields
@@ -453,7 +445,9 @@ function Options(props: { vm: VmSummary }) {
           <KernelBootFields
             boot={editor.draft.kernelBoot}
             bootFiles={app.images().filter((image) => image.kind === "boot")}
-            onToggle={(on) => editor.change((d) => void (d.kernelBoot = on ? { ...NEW_KERNEL_BOOT } : null))}
+            onToggle={(on) =>
+              editor.change((d) => void (d.kernelBoot = on ? newKernelBoot(machineKind(d.arch)) : null))
+            }
             onEdit={(change) => editor.change((d) => void Object.assign(d.kernelBoot!, change))}
           />
           <GuestDataFields
@@ -569,4 +563,11 @@ function CdromEditor(props: {
       </Show>
     </div>
   );
+}
+
+/** The CPU model a machine presents: its own, or its kind's usual one if its kind has no such model (a machine saved
+ *  before CPU models were the kind's). */
+function cpuModelOf(kind: string, model: string): string {
+  const k = machineKind(kind);
+  return k.cpuModels.includes(model) ? model : k.cpuModel;
 }

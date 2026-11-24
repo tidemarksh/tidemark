@@ -13,6 +13,7 @@ x86_64 = ["dep:tm-platform-pc"]
 arm64 = ["dep:tm-platform-arm64-virt"]
 
 [dependencies]
+serde_json = "1"
 tm-devices = { path = "../../crates/devices" }
 tm-engine = { path = "../../crates/engine" }
 tm-engine-api = { path = "../../crates/engine-api" }

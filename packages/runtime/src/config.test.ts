@@ -9,9 +9,10 @@ import {
   newVmConfig,
   validateVmConfig,
 } from "./config.ts";
+import { FULL_KIND, SMALL_KIND } from "./test-kinds.ts";
 
 function bootable() {
-  return { ...newVmConfig("id-1", "debian"), cdroms: ["iso-1"] };
+  return { ...newVmConfig("id-1", "debian", FULL_KIND), cdroms: ["iso-1"] };
 }
 
 describe("validateVmConfig", () => {
@@ -20,7 +21,7 @@ describe("validateVmConfig", () => {
   });
 
   it("refuses a machine with nothing to boot", () => {
-    const { errors } = validateVmConfig(newVmConfig("id-1", "empty"), { otherNames: [] });
+    const { errors } = validateVmConfig(newVmConfig("id-1", "empty", FULL_KIND), { otherNames: [] });
     expect(errors).toEqual(["The machine has nothing to boot: attach a disk or an ISO, or boot a kernel directly."]);
   });
 
@@ -43,7 +44,7 @@ describe("validateVmConfig", () => {
 
   it("warns about what starts but is likely to fail", () => {
     const { errors, warnings } = validateVmConfig(
-      { ...bootable(), memoryMib: 1024, cpu: { model: "x86-64-v2", features: [], count: 8 } },
+      { ...bootable(), memoryMib: 1024, cpu: { model: "model-1", features: [], count: 8 } },
       { otherNames: [], hostThreads: 4, hostMemoryMib: 1536 },
     );
     expect(errors).toEqual([]);
@@ -63,39 +64,47 @@ describe("validateVmConfig", () => {
   });
 });
 
-describe("validateVmConfig for arm64", () => {
-  const arm64 = () => ({
-    ...newVmConfig("id-2", "arm"),
-    arch: "arm64" as const,
-    disks: ["disk-1"],
-    screenDevice: "virtio" as const,
-  });
+describe("validateVmConfig for what the machine's kind offers", () => {
+  const small = () => ({ ...newVmConfig("id-2", "small", SMALL_KIND), disks: ["disk-1"] });
+  const context = { otherNames: [], kind: SMALL_KIND };
 
   it("accepts a machine started through UEFI from a disk, with a virtio GPU", () => {
-    expect(validateVmConfig(arm64(), { otherNames: [] })).toEqual({ errors: [], warnings: [] });
+    expect(validateVmConfig(small(), context)).toEqual({ errors: [], warnings: [] });
   });
 
-  it("refuses the BIOS and the standard VGA", () => {
-    const { errors } = validateVmConfig({ ...arm64(), firmware: "bios", screenDevice: "vga" }, { otherNames: [] });
-    expect(errors).toEqual([
-      "An arm64 machine starts through UEFI or boots a kernel directly; it has no BIOS.",
-      "An arm64 machine has no standard VGA: choose VirtIO-GPU, VirGL or the text terminal.",
-    ]);
+  it("refuses a firmware and a screen the kind does not have, and warns of SMBIOS strings it does not give", () => {
+    const config = { ...small(), firmware: "bios" as const, screenDevice: "vga" as const, smbiosStrings: ["x"] };
+    expect(validateVmConfig(config, context)).toEqual({
+      errors: [
+        "The Small machine starts through UEFI, or boots a kernel directly.",
+        "The Small machine has no standard VGA: choose another screen or the text terminal.",
+      ],
+      warnings: ["The Small machine has no SMBIOS: its OEM strings are not given to the guest."],
+    });
   });
 
   it("installs from an ISO in a CD/DVD drive, booting it first", () => {
-    const config = { ...arm64(), cdroms: ["iso-1"], bootOrder: ["cdrom" as const, "disk" as const] };
-    expect(validateVmConfig(config, { otherNames: [] })).toEqual({ errors: [], warnings: [] });
+    const config = { ...small(), cdroms: ["iso-1"], bootOrder: ["cdrom" as const, "disk" as const] };
+    expect(validateVmConfig(config, context)).toEqual({ errors: [], warnings: [] });
   });
 
   it("takes a kernel started directly, with the text terminal", () => {
     const config = {
-      ...arm64(),
+      ...small(),
       disks: [],
       display: "terminal" as const,
-      kernelBoot: { kernel: "k", initrd: null, cmdline: "console=ttyAMA0" },
+      kernelBoot: { kernel: "k", initrd: null, cmdline: SMALL_KIND.kernelConsole },
     };
-    expect(validateVmConfig(config, { otherNames: [] }).errors).toEqual([]);
+    expect(validateVmConfig(config, context).errors).toEqual([]);
+  });
+
+  it("starts a new machine with the kind's usual choices", () => {
+    expect(newVmConfig("id-3", "new", SMALL_KIND)).toMatchObject({
+      arch: "small",
+      firmware: "uefi",
+      screenDevice: "virtio",
+      cpu: { model: "model-s", features: [] },
+    });
   });
 });
 
@@ -113,8 +122,11 @@ describe("newMac", () => {
 });
 
 describe("migrateVmConfig", () => {
+  /** A machine as saved before kinds were stored: it names none. */
+  const oldVmConfig = (id: string, name: string) => ({ ...newVmConfig(id, name, FULL_KIND), arch: "" });
+
   it("gives a version 1 machine with a network one card on the default network", () => {
-    const { nics: _nics, kernelBoot: _boot, cloudInit: _ci, ...rest } = newVmConfig("vm-1", "old");
+    const { nics: _nics, kernelBoot: _boot, cloudInit: _ci, ...rest } = oldVmConfig("vm-1", "old");
     const local = migrateVmConfig({ ...rest, version: 1, network: "local" }, "net-default", []);
     expect(local.version).toBe(10);
     expect(local.fwCfg).toEqual([]);
@@ -134,7 +146,7 @@ describe("migrateVmConfig", () => {
       smbiosStrings: _s,
       bootOrder: _b,
       ...rest
-    } = newVmConfig("vm-2", "two");
+    } = oldVmConfig("vm-2", "two");
     expect(migrateVmConfig({ ...rest, version: 2 }, "net-default", [])).toEqual({
       ...rest,
       version: 10,
@@ -147,7 +159,7 @@ describe("migrateVmConfig", () => {
   });
 
   it("gives a version 5 machine's cloud-init no files of the user's own", () => {
-    const { fwCfg: _f, smbiosStrings: _s, bootOrder: _b, ...config } = newVmConfig("vm-5", "five");
+    const { fwCfg: _f, smbiosStrings: _s, bootOrder: _b, ...config } = oldVmConfig("vm-5", "five");
     const cloudInit = { user: "alice", passwordHash: null, sshKeys: ["k"] };
     const migrated = migrateVmConfig({ ...config, version: 5, cloudInit }, "net-default", []);
     expect(migrated).toEqual({
@@ -161,34 +173,34 @@ describe("migrateVmConfig", () => {
   });
 
   it("gives a version 6 machine no fw_cfg items and no SMBIOS strings", () => {
-    const { fwCfg: _f, smbiosStrings: _s, bootOrder: _b, ...config } = newVmConfig("vm-6", "six");
+    const { fwCfg: _f, smbiosStrings: _s, bootOrder: _b, ...config } = oldVmConfig("vm-6", "six");
     const migrated = migrateVmConfig({ ...config, version: 6 }, "net-default", []);
     expect(migrated).toEqual({ ...config, version: 10, fwCfg: [], smbiosStrings: [], bootOrder: DEFAULT_BOOT_ORDER });
   });
 
-  it("makes a version 9 machine x86-64", () => {
-    const { arch: _a, ...config } = newVmConfig("vm-9", "nine");
+  it("makes a version 9 machine one of the first kind (it names none)", () => {
+    const { arch: _a, ...config } = oldVmConfig("vm-9", "nine");
     expect(migrateVmConfig({ ...config, version: 9 }, "net-default", [])).toEqual({
       ...config,
       version: 10,
-      arch: "x86_64",
+      arch: "",
     });
   });
 
   it("gives a version 8 machine the standard VGA", () => {
-    const { screenDevice: _d, ...config } = newVmConfig("vm-8", "eight");
+    const { screenDevice: _d, ...config } = oldVmConfig("vm-8", "eight");
     const migrated = migrateVmConfig({ ...config, version: 8 }, "net-default", []);
     expect(migrated).toEqual({ ...config, version: 10, screenDevice: "vga" });
   });
 
   it("gives a version 7 machine the default boot order", () => {
-    const { bootOrder: _b, ...config } = newVmConfig("vm-7", "seven");
+    const { bootOrder: _b, ...config } = oldVmConfig("vm-7", "seven");
     const migrated = migrateVmConfig({ ...config, version: 7 }, "net-default", []);
     expect(migrated).toEqual({ ...config, version: 10, bootOrder: ["disk", "cdrom", "network"] });
   });
 
   it("gives a version 4 machine no cloud-init", () => {
-    const { cloudInit: _ci, fwCfg: _f, smbiosStrings: _s, bootOrder: _b, ...rest } = newVmConfig("vm-4", "four");
+    const { cloudInit: _ci, fwCfg: _f, smbiosStrings: _s, bootOrder: _b, ...rest } = oldVmConfig("vm-4", "four");
     expect(migrateVmConfig({ ...rest, version: 4 }, "net-default", [])).toEqual({
       ...rest,
       version: 10,
@@ -207,7 +219,7 @@ describe("migrateVmConfig", () => {
       smbiosStrings: _s,
       bootOrder: _b,
       ...rest
-    } = newVmConfig("vm-3", "three");
+    } = oldVmConfig("vm-3", "three");
     const saved = {
       ...rest,
       version: 3 as const,
@@ -232,11 +244,13 @@ describe("kernel boot", () => {
   const kernelBoot = { kernel: "boot-kernel", initrd: null, cmdline: "console=ttyS0" };
 
   it("is something to boot", () => {
-    expect(validateVmConfig({ ...newVmConfig("v", "k"), kernelBoot }, { otherNames: [] }).errors).toEqual([]);
+    expect(validateVmConfig({ ...newVmConfig("v", "k", FULL_KIND), kernelBoot }, { otherNames: [] }).errors).toEqual(
+      [],
+    );
   });
 
   it("needs a kernel", () => {
-    const config = { ...newVmConfig("v", "k"), kernelBoot: { ...kernelBoot, kernel: "" } };
+    const config = { ...newVmConfig("v", "k", FULL_KIND), kernelBoot: { ...kernelBoot, kernel: "" } };
     expect(validateVmConfig(config, { otherNames: [] }).errors).toEqual(["Choose the kernel to boot."]);
   });
 });

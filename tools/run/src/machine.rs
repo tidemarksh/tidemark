@@ -80,6 +80,10 @@ where
     T: Target<Isa = M::Isa>,
     I: tm_engine::interp::Interpret<Isa = M::Isa>,
 {
+    if a.info {
+        println!("{}", serde_json::to_string_pretty(&M::info()).unwrap());
+        return;
+    }
     match a.engine {
         EngineKind::Fn => {
             let engine = FnEngine::<T>::new(
