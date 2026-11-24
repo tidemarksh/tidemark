@@ -13,12 +13,13 @@ fn primecell_id(off: u64, part: [u8; 4]) -> Option<u64> {
     }
 }
 
-/// The PL011. Characters are sent at once (the transmit FIFO is always empty); received ones wait in `rx`.
+/// The PL011. Characters are sent at once (the transmit FIFO is always empty); received ones wait in `rx`, with
+/// the data register's flags (a break).
 #[derive(Default)]
 pub struct Pl011 {
     /// what the guest sent, for whoever shows it
     pub out: Vec<u8>,
-    rx: VecDeque<u8>,
+    rx: VecDeque<u16>,
     cr: u32,
     lcr_h: u32,
     ibrd: u32,
@@ -36,7 +37,13 @@ const RT_INT: u32 = 1 << 6;
 
 impl Pl011 {
     pub fn input(&mut self, bytes: &[u8]) {
-        self.rx.extend(bytes);
+        self.rx.extend(bytes.iter().map(|b| *b as u16));
+    }
+
+    /// A break on the line (DR's BE flag with a zero character): Linux's console takes the next character as a
+    /// Magic SysRq key.
+    pub fn input_break(&mut self) {
+        self.rx.push_back(1 << 10);
     }
 
     /// The raw interrupt status: transmit always (its FIFO is empty), receive and receive timeout while a

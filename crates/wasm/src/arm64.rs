@@ -10,22 +10,17 @@ use tm_devices::qcow2::Qcow2;
 use tm_devices::virtio::{VirtioBlk, VirtioGpu, VirtioInput, VirtioNet};
 use tm_engine_api::{Engine, PhysMem, VcpuId};
 use tm_isa_arm64::ArchState;
-use tm_isa_arm64::engine::InterpEngine;
+use tm_isa_arm64::engine::FnEngine;
 use tm_platform_arm64_virt::Virt;
 use tm_platform_arm64_virt::pci::{Function, NoMsi};
 use tm_vmm::End;
 use tm_vmm::arm64::Smp;
 
-use crate::{log, net, seed_volume, storage, unpack_named};
-
-/// What an empty slot of the table of units holds (the arm64 engine translates nothing yet: never called).
-#[unsafe(no_mangle)]
-pub extern "C" fn tm_stub() -> u32 {
-    0
-}
+use crate::code::{ARENA, JsSpace};
+use crate::{leak, log, net, seed_volume, storage, unpack_named};
 
 struct Vm {
-    engine: InterpEngine,
+    engine: FnEngine,
     mem: PhysMem,
     smp: Smp,
     /// the state the first processor starts in (taken by its thread)
@@ -135,11 +130,31 @@ pub unsafe extern "C" fn tm_boot(
             log("boot: the fw_cfg items are not readable");
             return -1;
         };
-        let engine = InterpEngine::default();
+        let engine = FnEngine::new(
+            Box::new(|ram| {
+                // the engine's own data first: low addresses, which the compiler of translated code folds into its
+                // instructions (above 2 GiB it cannot)
+                let arena = leak(ARENA);
+                let at = leak(ram);
+                Arc::new(JsSpace {
+                    ram_at: at,
+                    arena: (arena, arena + ARENA),
+                }) as Arc<dyn tm_engine::host::Space>
+            }),
+            tm_isa_arm64::engine::HOT,
+        );
         let mem = engine.new_ram(
             ram + code.len() as u64,
             Virt::regions(ram, code.len() as u64),
         );
+        // (as the x86 module: the heap the VM will need is taken now, so that the linear memory does not grow while
+        // the guest runs; each growth updates every instance of every unit)
+        {
+            let have = (core::arch::wasm32::memory_size(0) as u64) << 16;
+            let room = ((4u64 << 30) - have).saturating_sub(96 << 20).min(1 << 30);
+            let mut v = Vec::<u8>::new();
+            let _ = v.try_reserve_exact(room as usize);
+        }
         let epoch = crate::wall_ns() / 1_000_000_000;
         let mut virt = Virt::new(mem.clone(), ram, cpus, crate::clock(), epoch);
         for (name, data) in fw_cfg_files {

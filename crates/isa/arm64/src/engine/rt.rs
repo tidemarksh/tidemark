@@ -459,6 +459,11 @@ pub extern "C" fn rta_clrex() {
 #[unsafe(no_mangle)]
 pub extern "C" fn rta_dczva(v: u64) {
     let r = rt();
+    // (at EL0 with SCTLR_EL1.DZE only)
+    if r.st.pstate.el == 0 && r.st.sys.sctlr_el1 & (1 << 14) == 0 {
+        r.raise(Exception::undefined());
+        return;
+    }
     let at = v & !(crate::sys::ZVA_BYTES - 1);
     let mut zeros = [0u8; crate::sys::ZVA_BYTES as usize];
     if !r.access(at, &mut zeros, true, Priv::Current)
@@ -466,6 +471,56 @@ pub extern "C" fn rta_dczva(v: u64) {
     {
         // (FAR is the address the instruction named)
         e.far = Some(v);
+    }
+}
+
+/// MRS: the system register the instruction `insn` reads, as the reference reads it (from the runtime's state,
+/// whose system registers are current while translated code runs; the general registers it does not read).
+#[unsafe(no_mangle)]
+pub extern "C" fn rta_mrs(insn: u32) -> u64 {
+    let r = rt();
+    let machine = r.machine;
+    let mut fx = Vec::new();
+    let (res, _) = r.with_memory(unsafe { &mut *machine }, |m, st| {
+        crate::sys::exec(st, m, insn, &mut fx)
+    });
+    match res {
+        crate::sys::Sys::Next => {}
+        crate::sys::Sys::Raise { exc, next: false } => {
+            r.raise(exc);
+            return 0;
+        }
+        _ => {
+            r.raise(Exception::undefined());
+            return 0;
+        }
+    }
+    // (reading the interrupt controller's acknowledge register changes what may be taken next)
+    if !fx.is_empty() {
+        unsafe { *r.ctx32(ctx::ATTN) |= ATTN_CHECK };
+    }
+    let t = insn as usize & 31;
+    if t == 31 { 0 } else { r.st.x[t] }
+}
+
+/// A write to DAIF at EL1: `op` 0 sets the mask bits `v`, 1 clears them, 2 writes `v`. An interrupt now unmasked
+/// and pending makes translated code leave after the instruction (the dispatcher takes it).
+#[unsafe(no_mangle)]
+pub extern "C" fn rta_daif(op: u32, v: u64) {
+    let r = rt();
+    let old = r.st.pstate.daif;
+    let new = match op {
+        0 => old | v as u32 & 0x3c0,
+        1 => old & !(v as u32),
+        _ => v as u32 & 0x3c0,
+    };
+    r.st.pstate.daif = new;
+    unsafe { *r.ctx64(ctx::DAIF) = new as u64 };
+    if old & !new != 0 {
+        let p = r.machine();
+        if p.irq_pending() || p.fiq_pending() {
+            unsafe { *r.ctx32(ctx::ATTN) |= ATTN_CHECK };
+        }
     }
 }
 

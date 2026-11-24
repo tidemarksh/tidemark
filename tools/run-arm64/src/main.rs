@@ -12,7 +12,8 @@
 //! `TM_FIRMWARE` and `TM_VARS` the UEFI firmware and its variable store (the store is not written back),
 //! `TM_NIC` adds a network card on a network of its own (DHCP and DNS from tm-netstack's services, no internet),
 //! `TM_SECONDS` stops the run after that many seconds, `TM_POWER_AT` presses the power button after that many,
-//! `TM_DUMP_DTB` writes the device tree to a file. `TM_ENGINE=fn` runs guest code translated to wasm (under
+//! `TM_DUMP_DTB` writes the device tree to a file. A Ctrl-\ in the input is a break on the serial line (the next
+//! key a Magic SysRq request). `TM_ENGINE=fn` runs guest code translated to wasm (under
 //! wasmtime; `TM_HOT` sets how often an entry is reached before its function is translated), instead of the
 //! interpreter.
 
@@ -126,6 +127,8 @@ fn arm64_imports() -> tm_wasm_host::Imports {
             })
             .into(),
             Func::wrap(&mut *store, |a: i64| rta_dczva(a as u64)).into(),
+            Func::wrap(&mut *store, |i: i32| rta_mrs(i as u32) as i64).into(),
+            Func::wrap(&mut *store, |op: i32, v: i64| rta_daif(op as u32, v as u64)).into(),
         ]
     })
 }
@@ -329,7 +332,13 @@ fn boot<E: Engine<Isa = Arm64> + Sync>(engine: E, steps_of: fn(&E::Vcpu) -> u64)
                 .as_millis() as u64;
             let out = smp.with_machine(|v| {
                 while let Ok(b) = rx.try_recv() {
-                    v.uart.input(&b);
+                    // (Ctrl-\ sends a break: with the next key, a Magic SysRq request to the guest's console)
+                    for (k, part) in b.split(|c| *c == 0x1c).enumerate() {
+                        if k > 0 {
+                            v.uart.input_break();
+                        }
+                        v.uart.input(part);
+                    }
                 }
                 // the network: the card's frames to the services, theirs to the card
                 if let Some(sv) = services.as_mut() {

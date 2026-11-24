@@ -62,10 +62,12 @@ const F_STX: u32 = 5;
 const F_CLREX: u32 = 6;
 const F_MULH: u32 = 7;
 const F_DCZVA: u32 = 8;
+const F_MRS: u32 = 9;
+const F_DAIF: u32 = 10;
 
 /// Names, parameters and results of the runtime functions a unit imports (module "rt"), in order (`rt.rs`'s
 /// `rta_*`).
-pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 9] = {
+pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 11] = {
     use ValType::{I32, I64};
     [
         ("load", &[I64, I32], &[I64]),
@@ -77,6 +79,8 @@ pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 9] = {
         ("clrex", &[], &[]),
         ("mulh", &[I64, I64, I32], &[I64]),
         ("dczva", &[I64], &[]),
+        ("mrs", &[I32], &[I64]),
+        ("daif", &[I32, I64], &[]),
     ]
 };
 
@@ -156,6 +160,8 @@ pub struct Emitter<'a> {
     /// the instruction being translated does something this engine does not translate
     unsupported: bool,
     cur_ip: u64,
+    /// the instruction being translated
+    cur_insn: u32,
     has_store: bool,
     /// the value last made as the complement of another of this width (SUBS is `a + !b + 1`): (complement, of)
     not: Option<(TV, TV, Width)>,
@@ -649,6 +655,13 @@ impl<'a> Emitter<'a> {
                 let v = match src {
                     SysSrc::Const(c) => TV::C(c),
                     SysSrc::Nzcv => self.nzcv_value(),
+                    SysSrc::Runtime => {
+                        self.e(W::I32Const(self.cur_insn as i32));
+                        self.e(W::Call(F_MRS));
+                        let v = self.set64();
+                        self.after_rt();
+                        v
+                    }
                     SysSrc::Ctx(off) => {
                         self.ctx_load64(off);
                         self.set64()
@@ -657,6 +670,18 @@ impl<'a> Emitter<'a> {
                 if rt != 31 {
                     self.set_x(rt, v);
                 }
+            }
+            SysOp::Daif { op, bits, rt } => {
+                self.e(W::I32Const(op as i32));
+                let v = if op == 2 {
+                    if rt == 31 { TV::C(0) } else { self.x(rt) }
+                } else {
+                    TV::C(bits as u64)
+                };
+                self.push(v);
+                self.e(W::Call(F_DAIF));
+                // (an interrupt unmasked and pending: leave after this instruction)
+                self.attention_check(self.cur_ip.wrapping_add(4));
             }
             SysOp::DcZva { rt } => {
                 self.has_store = true;
@@ -1601,6 +1626,7 @@ impl<'u, 'a> Body<'u, 'a> {
             self.em.unsupported = false;
             self.em.has_store = false;
             self.em.cur_ip = here;
+            self.em.cur_insn = i;
             self.em.not = None;
             let flow = match sys_op(i, self.unit.el0) {
                 Some(op) => {
@@ -1970,6 +1996,7 @@ pub fn emit(
         n32: 0,
         unsupported: false,
         cur_ip: 0,
+        cur_insn: 0,
         has_store: false,
         not: None,
         slot_for,

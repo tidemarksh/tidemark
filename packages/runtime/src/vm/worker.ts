@@ -143,22 +143,37 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   table = x.__indirect_function_table;
   stub = x.tm_stub;
   tableBase = table.length;
-  unitImports = {
-    env: { memory, table },
-    rt: {
-      load: x.rt_load,
-      store: x.rt_store,
-      load128: x.rt_load128,
-      store128: x.rt_store128,
-      flags: x.rt_flags,
-      div: x.rt_div,
-      mulhi: x.rt_mulhi,
-      slot: x.rt_slot,
-      vop: x.rt_vop,
-      fop: x.rt_fop,
-      cas: x.rt_cas,
-    },
-  };
+  // the runtime functions translated code imports: the arm64 module's are its rta_* exports (both modules have both
+  // engines linked in, so the names differ), the x86 module's its rt_* ones
+  const rt: WebAssembly.ModuleImports =
+    typeof x.rta_load === "function"
+      ? {
+          load: x.rta_load,
+          store: x.rta_store,
+          flags: x.rta_flags,
+          slot: x.rta_slot,
+          ldx: x.rta_ldx,
+          stx: x.rta_stx,
+          clrex: x.rta_clrex,
+          mulh: x.rta_mulh,
+          dczva: x.rta_dczva,
+          mrs: x.rta_mrs,
+          daif: x.rta_daif,
+        }
+      : {
+          load: x.rt_load,
+          store: x.rt_store,
+          load128: x.rt_load128,
+          store128: x.rt_store128,
+          flags: x.rt_flags,
+          div: x.rt_div,
+          mulhi: x.rt_mulhi,
+          slot: x.rt_slot,
+          vop: x.rt_vop,
+          fop: x.rt_fop,
+          cas: x.rt_cas,
+        };
+  unitImports = { env: { memory, table }, rt };
 
   if (start.role === "devices") {
     // timers and the console, every millisecond; a stop, the power button, the screen size and the keys and pointer

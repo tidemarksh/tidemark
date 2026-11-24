@@ -130,6 +130,8 @@ pub enum SysSrc {
     Ctx(u64),
     Const(u64),
     Nzcv,
+    /// the reference reads it, called from translated code
+    Runtime,
 }
 
 /// The system instructions translated code does itself (the rest are left to the reference).
@@ -141,6 +143,8 @@ pub enum SysOp {
     Mrs { rt: u32, src: SysSrc },
     /// DC ZVA Xt
     DcZva { rt: u32 },
+    /// a write to DAIF: DAIFSet (0), DAIFClr (1) with these bits, or MSR DAIF, Xt (2)
+    Daif { op: u32, bits: u32, rt: u32 },
 }
 
 /// What translated code at EL0 (`el0`) or EL1 does with the system instruction `i`, if it does it itself. (The
@@ -153,9 +157,44 @@ pub fn sys_op(i: u32, el0: bool) -> Option<SysOp> {
     if i & 0xffff_f01f == 0xd503_201f {
         return (i != 0xd503_207f).then_some(SysOp::Nop);
     }
-    // DC ZVA (SYS #3, C7, C4, #1): EL0 depends on SCTLR_EL1.DZE
+    // DC ZVA (SYS #3, C7, C4, #1): at EL0 the runtime checks SCTLR_EL1.DZE
     if i & 0xffff_ffe0 == 0xd50b_7420 {
-        return (!el0).then_some(SysOp::DcZva { rt: i & 31 });
+        return Some(SysOp::DcZva { rt: i & 31 });
+    }
+    // cache maintenance, at EL1 (caches are not modelled; IC tells of code that may have changed, which the
+    // translating engine sees anyway): DC CVAC, CVAU, CIVAC, IC IVAU, DC IVAC, ISW, CSW, CISW, IC IALLUIS, IALLU
+    if !el0 && i & 0xfff8_0000 == 0xd508_0000 {
+        let (op1, crn, crm, op2) = ((i >> 16) & 7, (i >> 12) & 15, (i >> 8) & 15, (i >> 5) & 7);
+        if matches!(
+            (op1, crn, crm, op2),
+            (3, 7, 10, 1)
+                | (3, 7, 11, 1)
+                | (3, 7, 14, 1)
+                | (3, 7, 5, 1)
+                | (0, 7, 6, 1)
+                | (0, 7, 6, 2)
+                | (0, 7, 10, 2)
+                | (0, 7, 14, 2)
+        ) || (matches!((op1, crn, crm, op2), (0, 7, 1, 0) | (0, 7, 5, 0)) && i & 31 == 31)
+        {
+            return Some(SysOp::Nop);
+        }
+    }
+    // DAIFSet, DAIFClr; MSR DAIF, Xt (at EL1: EL0 depends on SCTLR_EL1.UMA)
+    if !el0 && i & 0xffff_f0df == 0xd503_40df {
+        let op = if (i >> 5) & 1 == 0 { 0 } else { 1 };
+        return Some(SysOp::Daif {
+            op,
+            bits: ((i >> 8) & 15) << 6,
+            rt: 31,
+        });
+    }
+    if !el0 && i & 0xffff_ffe0 == 0xd51b_4220 {
+        return Some(SysOp::Daif {
+            op: 2,
+            bits: 0,
+            rt: i & 31,
+        });
     }
     // MRS
     if i & 0xfff0_0000 == 0xd530_0000 {
@@ -165,14 +204,14 @@ pub fn sys_op(i: u32, el0: bool) -> Option<SysOp> {
             NZCV => SysSrc::Nzcv,
             TPIDR_EL0 => SysSrc::Ctx(ctx::TPIDR_EL0),
             TPIDRRO_EL0 => SysSrc::Ctx(ctx::TPIDRRO_EL0),
-            _ if el0 => return None,
+            _ if el0 => SysSrc::Runtime,
             SP_EL0 => SysSrc::Ctx(ctx::SP_EL0),
             TPIDR_EL1 => SysSrc::Ctx(ctx::TPIDR_EL1),
             DAIF => SysSrc::Ctx(ctx::DAIF),
             CURRENT_EL => SysSrc::Const(1 << 2),
             CTR_EL0 => SysSrc::Const(crate::sys::CTR),
             DCZID_EL0 => SysSrc::Const(crate::sys::DCZID),
-            _ => return None,
+            _ => SysSrc::Runtime,
         };
         return Some(SysOp::Mrs { rt, src });
     }
@@ -187,6 +226,7 @@ pub fn probe(i: u32, pc: u64, el0: bool) -> Info {
             SysOp::Nop => (0, 0, false),
             SysOp::Mrs { rt, src } => (if src == SysSrc::Nzcv { FLAGS } else { 0 }, reg(rt), false),
             SysOp::DcZva { rt } => (reg(rt), 0, true),
+            SysOp::Daif { rt, .. } => (reg(rt), 0, false),
         };
         return Info {
             kind: Kind::Next,
@@ -267,7 +307,43 @@ mod tests {
         assert_eq!(probe(0xd503_207f, 0x1000, false).kind, Kind::Other);
         // mrs x0, sp_el0: at EL1 only
         assert_eq!(probe(0xd538_4100, 0x1000, false).defs, 1);
-        assert_eq!(probe(0xd538_4100, 0x1000, true).kind, Kind::Other);
+        // ... and at EL0 the reference's read, called from translated code
+        assert_eq!(probe(0xd538_4100, 0x1000, true).kind, Kind::Next);
+        assert_eq!(
+            sys_op(0xd538_4100, true),
+            Some(SysOp::Mrs {
+                rt: 0,
+                src: SysSrc::Runtime
+            })
+        );
+        // msr daifset, #2; msr daifclr, #2; msr daif, x3
+        assert_eq!(
+            sys_op(0xd503_42df, false),
+            Some(SysOp::Daif {
+                op: 0,
+                bits: 0x80,
+                rt: 31
+            })
+        );
+        assert_eq!(
+            sys_op(0xd503_42ff, false),
+            Some(SysOp::Daif {
+                op: 1,
+                bits: 0x80,
+                rt: 31
+            })
+        );
+        assert_eq!(
+            sys_op(0xd51b_4223, false),
+            Some(SysOp::Daif {
+                op: 2,
+                bits: 0,
+                rt: 3
+            })
+        );
+        assert_eq!(sys_op(0xd503_42df, true), None);
+        // msr ttbr0_el1, x0: the reference's
+        assert_eq!(probe(0xd518_2000, 0x1000, false).kind, Kind::Other);
         // dc zva, x1
         assert!(probe(0xd50b_7421, 0x1000, false).stores);
     }
