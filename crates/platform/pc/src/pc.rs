@@ -9,8 +9,7 @@
 
 use std::sync::Arc;
 
-mod state;
-pub use state::{Devices as SavedDevices, STATE_FORMAT, SavedState, decode as decode_state};
+pub use crate::state::{Devices as SavedDevices, STATE_FORMAT, SavedState, decode as decode_state};
 
 use crate::acpi;
 use crate::apic::{IOAPIC_BASE, Ioapic, LAPIC_BASE, Lapics};
@@ -137,7 +136,7 @@ pub struct Pc {
     pub host: Box<dyn Host>,
     pub mem: PhysMem,
     pub layout: Layout,
-    cpus: usize,
+    pub(crate) cpus: usize,
     /// the machine's UUID (SMBIOS)
     uuid: [u8; 16],
     /// the user's SMBIOS OEM strings
@@ -164,9 +163,9 @@ pub struct Pc {
     pub pci: Bus,
     /// the SATA controller and its CD/DVD drives, at 00:1f.2
     pub ahci: Ahci,
-    pci_addr: u32,
-    reset_control: u8,
-    port92: u8,
+    pub(crate) pci_addr: u32,
+    pub(crate) reset_control: u8,
+    pub(crate) port92: u8,
     debug_line: Vec<u8>,
     /// guest time (ns since boot)
     pub now: u64,
@@ -544,7 +543,7 @@ impl Pc {
 
     /// Put the display's frame buffer where the guest put its BAR (the store's bytes become RAM there), or take it
     /// away when the guest turned decoding off.
-    fn place_frame_buffer(&mut self) {
+    pub(crate) fn place_frame_buffer(&mut self) {
         let Some(vga) = self.pci.vga_mut() else {
             return;
         };

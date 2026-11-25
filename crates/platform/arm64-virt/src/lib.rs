@@ -7,6 +7,7 @@ mod build;
 pub mod cpu;
 mod dt;
 pub mod gic;
+mod info;
 mod layout;
 mod machine;
 pub mod pci;

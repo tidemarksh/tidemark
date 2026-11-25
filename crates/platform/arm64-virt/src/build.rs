@@ -16,19 +16,7 @@ impl Build for Virt {
     const KERNEL_CONSOLE: &'static str = "console=ttyAMA0 earlycon=pl011,0x9000000";
 
     fn info() -> tm_machine::info::Info {
-        tm_machine::info::Info {
-            kind: "arm64",
-            name: "arm64",
-            description: "Armv8.0-A on QEMU's virt machine",
-            firmware: &["uefi"],
-            screens: &["virtio", "virgl"],
-            cpu_models: &["Armv8.0-A"],
-            cpu_model: "Armv8.0-A",
-            cpu_features: &[],
-            kernel_console: Self::KERNEL_CONSOLE,
-            smbios: false,
-            runtime: "rta_",
-        }
+        crate::info::info()
     }
     /// RAM, then the firmware's code (mapped at flash bank 0)
     fn memory(cfg: &Config) -> (u64, Vec<Region>) {

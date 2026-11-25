@@ -7,6 +7,7 @@ mod build;
 pub mod cpu;
 pub mod cpuid;
 pub mod hpet;
+mod info;
 pub mod kbc;
 pub mod layout;
 mod machine;
@@ -14,6 +15,7 @@ pub mod pc;
 pub mod pic;
 pub mod pit;
 pub mod q35;
+pub mod state;
 
 pub use layout::Layout;
 pub use pc::{

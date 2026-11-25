@@ -23,19 +23,7 @@ impl Build for Pc {
     const KERNEL_CONSOLE: &'static str = "console=ttyS0";
 
     fn info() -> tm_machine::info::Info {
-        tm_machine::info::Info {
-            kind: "x86_64",
-            name: "x86-64",
-            description: "the q35 PC",
-            firmware: &["uefi", "bios"],
-            screens: &["vga", "virtio", "virgl"],
-            cpu_models: &["x86-64-v1", "x86-64-v2", "x86-64-v3", "x86-64-v4"],
-            cpu_model: "x86-64-v2",
-            cpu_features: &["aes", "pclmulqdq", "sha"],
-            kernel_console: Self::KERNEL_CONSOLE,
-            smbios: true,
-            runtime: "rt_",
-        }
+        crate::info::info()
     }
     fn memory(cfg: &Config) -> (u64, Vec<Region>) {
         let l = layout(cfg);

@@ -11,7 +11,7 @@ use tm_devices::ns16550::Uart;
 use tm_isa_x86_64::arch::ArchState;
 use tm_machine::pci::Bus;
 
-use super::Pc;
+use crate::Pc;
 use crate::apic::{Ioapic, Lapics};
 use crate::flash::Flash;
 use crate::fw_cfg::FwCfg;
@@ -164,7 +164,7 @@ impl Pc {
 mod tests {
     use super::*;
     use crate::Layout;
-    use crate::pc::{DiskSpec, Firmware, GuestData, Host, NicSpec};
+    use crate::{DiskSpec, Firmware, GuestData, Host, NicSpec};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
     use tm_devices::Signal;
