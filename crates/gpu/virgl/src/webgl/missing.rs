@@ -11,7 +11,7 @@
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::rt::log;
+use tm_gpu_rt::log;
 
 type Ptr = *const c_void;
 

@@ -192,7 +192,11 @@ pub unsafe extern "C" fn tm_boot(
                 .into_iter()
                 .map(|b| String::from_utf8_lossy(b).into_owned())
                 .collect(),
-            venus: None,
+            // (with a 3D screen, the guest's Vulkan too if the page lent the renderer's memory)
+            venus: crate::renderer::HostRenderer::lent().map(|r| {
+                std::sync::Arc::new(r)
+                    as std::sync::Arc<dyn tm_devices::virtio::gpu::RendererMemory>
+            }),
             screen: match screen {
                 1 => Screen::Vga,
                 2 => Screen::VirtioGpu,

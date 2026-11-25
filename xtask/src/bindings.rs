@@ -14,47 +14,47 @@ use crate::{need, root, run};
 struct Bindings {
     headers: Vec<String>,
     includes: Vec<String>,
+    /// clang's own (definitions the headers expect)
+    #[serde(default)]
+    flags: Vec<String>,
     functions: Vec<String>,
     types: Vec<String>,
     vars: Vec<String>,
 }
 
-/// `{source:<project>}` in `s`: the checkout of that third_party project (at the commit its build.toml names).
-fn expand(root: &Path, s: &str) -> Result<String, String> {
-    let Some(at) = s.find("{source:") else {
-        return Ok(s.to_string());
-    };
-    let end = s[at..].find('}').ok_or_else(|| s.to_string())? + at;
-    let project = &s[at + 8..end];
-    let text = std::fs::read_to_string(root.join("third_party").join(project).join("build.toml"))
-        .map_err(|e| format!("third_party/{project}/build.toml: {e}"))?;
-    let t: toml::Table =
-        toml::from_str(&text).map_err(|e| format!("third_party/{project}/build.toml: {e}"))?;
-    let source = t
-        .get("source")
-        .and_then(|s| s.as_table())
-        .ok_or("no [source]")?;
-    let name = source
-        .get("name")
-        .and_then(|v| v.as_str())
-        .ok_or("no source name")?;
-    let commit = source
-        .get("commit")
-        .and_then(|v| v.as_str())
-        .ok_or("no source commit")?;
-    let dir = root.join(format!("target/third_party/{name}-{}", &commit[..8]));
-    if !dir.exists() {
-        return Err(format!(
-            "{} is not there: run cargo xtask third-party first",
-            dir.display()
-        ));
+/// The places in `s`: `{source:<project>}` and `{generated:<project>}` (a third_party project's checkout and generated
+/// files, as `cargo xtask third-party` left them), `{port:<name>}` (an Emscripten port's directory in the cache:
+/// fetched first).
+fn expand(root: &Path, cache: &Path, s: &str) -> Result<String, String> {
+    let mut s = s.to_string();
+    for kind in ["{source:", "{generated:", "{port:"] {
+        while let Some(at) = s.find(kind) {
+            let end = s[at..].find('}').ok_or_else(|| s.clone())? + at;
+            let name = s[at + kind.len()..end].to_string();
+            let place = if kind == "{port:" {
+                let ok = Command::new("embuilder")
+                    .env("EM_CACHE", cache)
+                    .args(["build", &name])
+                    .output()
+                    .is_ok_and(|o| o.status.success());
+                if !ok {
+                    return Err(format!("embuilder build {name} failed"));
+                }
+                cache.join("ports").join(&name)
+            } else {
+                let (src, made) = crate::third_party::other(root, &name)?;
+                if kind == "{source:" { src } else { made }
+            };
+            if !place.exists() {
+                return Err(format!(
+                    "{} is not there: run cargo xtask third-party first",
+                    place.display()
+                ));
+            }
+            s.replace_range(at..=end, &place.display().to_string());
+        }
     }
-    Ok(format!(
-        "{}{}{}",
-        &s[..at],
-        dir.display(),
-        expand(root, &s[end + 1..])?
-    ))
+    Ok(s)
 }
 
 pub fn bindings() -> ExitCode {
@@ -120,7 +120,7 @@ pub fn bindings() -> ExitCode {
             }
         };
         let expanded = |list: &[String]| -> Result<Vec<String>, String> {
-            list.iter().map(|s| expand(&root, s)).collect()
+            list.iter().map(|s| expand(&root, &cache, s)).collect()
         };
         let (headers, includes) = match (expanded(&b.headers), expanded(&b.includes)) {
             (Ok(h), Ok(i)) => (h, i),
@@ -173,6 +173,7 @@ pub fn bindings() -> ExitCode {
             .args(cflags.split_whitespace())
             .arg("-fvisibility=default");
         c.arg(format!("-resource-dir={}", resource.display()));
+        c.args(&b.flags);
         for i in &includes {
             let i = if Path::new(i).is_absolute() {
                 PathBuf::from(i)

@@ -36,5 +36,6 @@ export function machineFiles(): MachineFiles {
     // (by each kind's name and the names it had before: a machine's settings may name either)
     kinds: Object.fromEntries(kinds.flatMap((k) => [k.kind, ...k.formerly].map((name) => [name, kindFiles(BASE, k)]))),
     virgl: `${BASE}gpu/virgl/virgl.mjs`,
+    venus: `${BASE}gpu/venus/venus.mjs`,
   };
 }

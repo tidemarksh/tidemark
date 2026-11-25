@@ -1,0 +1,51 @@
+# How `cargo xtask bindings` makes src/bindings.rs: bindgen over the parts of Mesa's Vulkan runtime the driver builds
+# on (instances, physical devices, devices, queues, syncs, memory, logging, dispatch and extension tables, features and
+# properties) and over Vulkan's headers as Mesa has them, with the definitions Mesa's build passes.
+headers = [
+  "{source:mesa}/src/vulkan/runtime/vk_instance.h",
+  "{source:mesa}/src/vulkan/runtime/vk_physical_device.h",
+  "{source:mesa}/src/vulkan/runtime/vk_device.h",
+  "{source:mesa}/src/vulkan/runtime/vk_queue.h",
+  "{source:mesa}/src/vulkan/runtime/vk_sync.h",
+  "{source:mesa}/src/vulkan/runtime/vk_fence.h",
+  "{source:mesa}/src/vulkan/runtime/vk_semaphore.h",
+  "{source:mesa}/src/vulkan/runtime/vk_device_memory.h",
+  "{source:mesa}/src/vulkan/runtime/vk_log.h",
+  "{source:mesa}/src/vulkan/util/vk_alloc.h",
+  "{generated:mesa}/src/vulkan/runtime/vk_common_entrypoints.h",
+]
+includes = [
+  "{source:mesa}/include",
+  "{source:mesa}/src",
+  "{generated:mesa}/src",
+  "{source:mesa}/src/vulkan/runtime",
+  "{generated:mesa}/src/vulkan/runtime",
+  "{source:mesa}/src/vulkan/util",
+  "{generated:mesa}/src/vulkan/util",
+]
+flags = [
+  "-D_GNU_SOURCE",
+  "-DDETECT_OS_LINUX=1",
+  "-DDETECT_OS_POSIX=1",
+  "-DDETECT_OS_UNIX=1",
+  "-DHAVE_STRUCT_TIMESPEC",
+  "-DHAVE_PTHREAD",
+  "-DHAVE_TIMESPEC_GET",
+  "-DUSE_GCC_ATOMIC_BUILTINS",
+  "-DHAVE_ENDIAN_H",
+  "-DMAJOR_IN_SYSMACROS",
+  "-DHAVE___BUILTIN_CLZ",
+  "-DHAVE___BUILTIN_CLZLL",
+  "-DHAVE___BUILTIN_CTZ",
+  "-DHAVE___BUILTIN_FFS",
+  "-DHAVE___BUILTIN_FFSLL",
+  "-DHAVE___BUILTIN_POPCOUNT",
+  "-DHAVE___BUILTIN_POPCOUNTLL",
+  "-DHAVE___BUILTIN_UNREACHABLE",
+  "-DHAVE___BUILTIN_EXPECT",
+  "-DHAVE_FUNC_ATTRIBUTE_PACKED",
+  "-DHAVE_FUNC_ATTRIBUTE_VISIBILITY",
+]
+functions = ["vk_.*", "vk[A-Z].*"]
+types = ["vk_.*", "Vk.*", "PFN_vk.*"]
+vars = ["VK_.*", "vk_common_.*_entrypoints"]

@@ -1,0 +1,47 @@
+# How `cargo xtask wasm` makes the guest Vulkan renderer's module: this crate built for wasm (a static library, the
+# driver within), linked with Emscripten together with vkr and Mesa's libraries (built by `cargo xtask third-party`)
+# and Emscripten's WebGPU port, into packages/webui/public/<out>, with the notices beside it.
+
+out = "gpu/venus/venus.mjs"
+libraries = [
+  "virglrenderer/vkr",
+  "mesa/vulkan_lite_runtime",
+  "mesa/vulkan_lite_instance",
+  "mesa/vulkan_util",
+  "mesa/xmlconfig",
+  "mesa/mesa_util",
+  "mesa/mesa_util_c11",
+]
+pre_js = "pre.js"
+# Its own memory (the page makes it, shared, and lends it to the machine's device too): the link at 1 MiB
+# (tm_gpu_link's VENUS_LINK_BASE), the module's static data from 16 MiB, growing as the renderer needs. vkr's threads
+# are fibers (Asyncify): Asyncify instruments the functions that can be on a fiber's stack when it switches: those
+# that reach a switch by direct calls (it finds them, whatever was inlined), and those whose indirect calls reach one
+# (asyncify.json: each fiber's entry, vkr's dispatch, its queue thread's fence wait); other indirect calls cannot.
+flags = [
+  "-O2",
+  "-sMODULARIZE",
+  "-sEXPORT_ES6",
+  "-sENVIRONMENT=worker",
+  "-sGLOBAL_BASE=16777216",
+  "-sIMPORTED_MEMORY",
+  "-sSHARED_MEMORY",
+  "-sINITIAL_MEMORY=67108864",
+  "-sALLOW_MEMORY_GROWTH=1",
+  "-sMAXIMUM_MEMORY=4294967296",
+  "-sSTACK_SIZE=4194304",
+  "-sMALLOC=dlmalloc",
+  "--use-port=emdawnwebgpu",
+  # (the port is C++)
+  "-sDEFAULT_TO_CXX",
+  "-sASYNCIFY",
+  "-sASYNCIFY_STACK_SIZE=65536",
+  "-sASYNCIFY_IGNORE_INDIRECT=1",
+  "-sASYNCIFY_ADD=@asyncify.json",
+]
+# what the GPU worker calls
+exports = ["tm_gpu_venus_init", "tm_gpu_venus_turn", "tm_gpu_venus_wait_ms", "tm_gpu_venus_doorbell"]
+
+[[notices]]
+title = "Dawn's WebGPU for Emscripten (emdawnwebgpu, BSD-3-Clause)"
+file = "{port:emdawnwebgpu}/emdawnwebgpu_pkg/webgpu/src/LICENSE"

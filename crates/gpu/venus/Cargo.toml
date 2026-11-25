@@ -1,0 +1,16 @@
+[package]
+name = "tm-gpu-venus"
+description = "The guest Vulkan renderer's entry, in the machine tab's GPU worker: virglrenderer's Venus renderer (vkr) on this repository's Vulkan driver over WebGPU, run from the virtio GPU's link (a static library for wasm, linked by cargo xtask wasm; module.toml)."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+tm-gpu-link = { path = "../link" }
+tm-gpu-rt = { path = "../rt" }
+tm-gpu-vulkan = { path = "../vulkan" }
+tm-vkr-sys = { path = "../vkr-sys" }

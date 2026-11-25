@@ -11,7 +11,7 @@ use core::ffi::c_void;
 use tm_emscripten_sys::*;
 
 use super::contexts;
-use crate::rt::Global;
+use tm_gpu_rt::Global;
 
 unsafe extern "C" {
     /// Emscripten's WebGL2 getBufferSubData (desktop GL's prototype: GLES 3.0 has none)

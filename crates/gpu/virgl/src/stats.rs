@@ -5,8 +5,8 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 
-use crate::rt::log;
 use crate::webgl::contexts;
+use tm_gpu_rt::log;
 
 #[derive(Default)]
 pub struct Stats {

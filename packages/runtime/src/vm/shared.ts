@@ -92,6 +92,9 @@ export interface Common {
   events: SharedArrayBuffer;
   /** where a suspended machine's saved state is kept: its guest memory and the machine's state */
   suspend: { memory: string[]; state: string[] };
+  /** the guest Vulkan renderer's memory (a 3D screen, when the browser has WebGPU and the machine tab asked for it):
+   *  the virtio GPU reaches the renderer through it */
+  venus: WebAssembly.Memory | null;
 }
 
 /** To the first thread: it builds the machine and runs processor 0. */
@@ -185,6 +188,8 @@ export interface GpuStart {
   check: boolean;
   /** the worker's timings in the log every two seconds; the machine tab's `virgl-stats` parameter */
   stats: boolean;
+  /** the guest Vulkan renderer: its module, and its memory (the machine's device writes the link into it) */
+  venus: { renderer: string; memory: WebAssembly.Memory } | null;
 }
 
 /** What the renderer worker tells the page. */

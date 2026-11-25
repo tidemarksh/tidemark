@@ -29,7 +29,7 @@ use core::fmt::Write;
 
 use tm_emscripten_sys::*;
 
-use crate::rt::{Global, log, now};
+use tm_gpu_rt::{Global, log, now};
 
 const MAX_UNITS: usize = 64;
 const MAX_UBOS: usize = 96;

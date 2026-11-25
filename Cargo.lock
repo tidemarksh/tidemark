@@ -1861,12 +1861,39 @@ name = "tm-gpu-link"
 version = "0.1.0"
 
 [[package]]
+name = "tm-gpu-rt"
+version = "0.1.0"
+dependencies = [
+ "tm-emscripten-sys",
+]
+
+[[package]]
+name = "tm-gpu-venus"
+version = "0.1.0"
+dependencies = [
+ "tm-gpu-link",
+ "tm-gpu-rt",
+ "tm-gpu-vulkan",
+ "tm-vkr-sys",
+]
+
+[[package]]
 name = "tm-gpu-virgl"
 version = "0.1.0"
 dependencies = [
  "tm-emscripten-sys",
  "tm-gpu-link",
+ "tm-gpu-rt",
  "tm-virglrenderer-sys",
+]
+
+[[package]]
+name = "tm-gpu-vulkan"
+version = "0.1.0"
+dependencies = [
+ "tm-gpu-rt",
+ "tm-mesa-sys",
+ "tm-webgpu-sys",
 ]
 
 [[package]]
@@ -1907,6 +1934,10 @@ dependencies = [
 
 [[package]]
 name = "tm-memory"
+version = "0.1.0"
+
+[[package]]
+name = "tm-mesa-sys"
 version = "0.1.0"
 
 [[package]]
@@ -1996,6 +2027,10 @@ name = "tm-virglrenderer-sys"
 version = "0.1.0"
 
 [[package]]
+name = "tm-vkr-sys"
+version = "0.1.0"
+
+[[package]]
 name = "tm-vmm"
 version = "0.1.0"
 dependencies = [
@@ -2030,6 +2065,10 @@ dependencies = [
  "wasm-encoder 0.262.0",
  "wasmtime",
 ]
+
+[[package]]
+name = "tm-webgpu-sys"
+version = "0.1.0"
 
 [[package]]
 name = "tokio"

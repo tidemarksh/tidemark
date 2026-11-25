@@ -60,7 +60,7 @@
             EMSCRIPTEN_ROOT = '$sdk/emscripten'
             NODE_JS = '${pkgs.nodejs_26}/bin/node'
             EOF
-            for c in emcc em++ emar emranlib em-config; do
+            for c in emcc em++ emar emranlib em-config embuilder; do
               makeWrapper $sdk/emscripten/$c $out/bin/$c \
                 --set EM_CONFIG $sdk/config \
                 --prefix PATH : ${pkgs.python3}/bin \
@@ -75,8 +75,8 @@
         pkgs.nodejs_26
         pkgs.pnpm_11
         pkgs.git
-        # virglrenderer's generated files
-        (pkgs.python3.withPackages (ps: [ ps.pyyaml ]))
+        # the third_party projects' generated files (virglrenderer's, Mesa's)
+        (pkgs.python3.withPackages (ps: [ ps.pyyaml ps.mako ps.packaging ]))
         # the Rust bindings of C headers (cargo xtask bindings): unwrapped, as Nix's wrapper adds the host's headers
         pkgs.rust-bindgen-unwrapped
         emscripten

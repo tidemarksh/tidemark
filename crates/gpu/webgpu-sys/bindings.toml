@@ -1,0 +1,7 @@
+# How `cargo xtask bindings` makes src/bindings.rs: bindgen over webgpu.h of Emscripten's emdawnwebgpu port (the
+# version Emscripten names; fetched into its cache).
+headers = ["{port:emdawnwebgpu}/emdawnwebgpu_pkg/webgpu/include/webgpu/webgpu.h"]
+includes = []
+functions = ["wgpu.*", "emscripten_webgpu_get_device"]
+types = ["WGPU.*"]
+vars = ["WGPU.*"]

@@ -83,6 +83,16 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     if (index >= table.length) table.grow(Math.max(index + 1 - table.length, 4096), stub);
   };
 
+  // views of the guest Vulkan renderer's memory, made again when it has grown (its buffer object then changes)
+  let rendererViews: { buffer: ArrayBufferLike; bytes: Uint8Array; words: Int32Array } | undefined;
+  const renderer = () => {
+    const buffer = start.venus!.buffer;
+    if (rendererViews?.buffer !== buffer) {
+      rendererViews = { buffer, bytes: new Uint8Array(buffer), words: new Int32Array(buffer) };
+    }
+    return rendererViews;
+  };
+
   const host = {
     host_now_ns: () => (performance.timeOrigin + performance.now()) * 1e6,
     host_wall_ms: () => Date.now(),
@@ -104,6 +114,23 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     host_notify: (ptr: number) => Atomics.notify(new Int32Array(memory.buffer), (ptr >>> 0) / 4),
     ...storageImports(files, bytes, (error) => post({ type: "log", text: `disk: ${String(error)}` })),
     host_log: (ptr: number, len: number) => post({ type: "log", text: text(ptr, len) }),
+    // The guest Vulkan renderer's memory, which the virtio GPU reaches.
+    host_renderer: () => (start.venus !== null ? 1 : 0),
+    host_renderer_read: (addr: number, ptr: number, len: number) => {
+      bytes(ptr, len).set(renderer().bytes.subarray(addr >>> 0, (addr >>> 0) + len));
+    },
+    host_renderer_write: (addr: number, ptr: number, len: number) => {
+      renderer().bytes.set(bytes(ptr, len), addr >>> 0);
+    },
+    host_renderer_load: (addr: number) => Atomics.load(renderer().words, (addr >>> 0) / 4),
+    host_renderer_store: (addr: number, v: number) => {
+      Atomics.store(renderer().words, (addr >>> 0) / 4, v);
+    },
+    host_renderer_ring: (addr: number) => {
+      const words = renderer().words;
+      Atomics.add(words, (addr >>> 0) / 4, 1);
+      Atomics.notify(words, (addr >>> 0) / 4);
+    },
     // Translated code: compiled here, synchronously, and put into this instance's own function table.
     host_table_base: () => tableBase,
     host_set_base: (at: number) => {

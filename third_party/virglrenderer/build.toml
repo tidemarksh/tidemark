@@ -1,11 +1,13 @@
-# How `cargo xtask third-party` builds virglrenderer, the guest's OpenGL renderer, into a static library for wasm:
-# the project is fetched at a fixed commit into target/, the toolchain is the one on PATH at the version named here
-# (`nix develop` has it), with the headers in include/ (the configuration meson would write, a gl.h in place of
-# libepoxy's that points virglrenderer's GL calls at WebGL2 or at what crates/gpu/virgl answers them with, and what
-# Emscripten lacks). The library and its notice go to target/third_party/virglrenderer/; the renderer's module that
-# links it is crates/gpu/virgl (module.toml).
+# How `cargo xtask third-party` builds virglrenderer into static libraries for wasm: its OpenGL renderer (vrend:
+# `virglrenderer`) and its Vulkan renderer (Venus: `vkr`, compiled against Mesa's util, the one util library of the
+# Vulkan renderer's module). The project is fetched at a fixed commit into target/, the toolchain is the one on PATH at
+# the version named here (`nix develop` has it), with the headers in include/ (the configuration meson would write, a
+# gl.h in place of libepoxy's that points virglrenderer's GL calls at WebGL2 or at what crates/gpu/virgl answers them
+# with, and what Emscripten lacks). The libraries and their notice go to target/third_party/virglrenderer/; the modules
+# that link them are crates/gpu/virgl and crates/gpu/venus (module.toml).
 
-what = "virglrenderer"
+# (vkr builds against Mesa's util)
+after = ["mesa"]
 
 [source]
 name = "virglrenderer"
@@ -36,7 +38,8 @@ command = [
   "{source}/src/gallium/auxiliary/util/u_format.yaml",
 ]
 
-[compile]
+[[library]]
+name = "virglrenderer"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
@@ -110,9 +113,118 @@ sources = [
 generated = ["u_format_table.c"]
 
 # (mesa's OS detection does not know Emscripten; its libc answers sysconf as Linux's does)
-[[compile.per_file]]
+[[library.per_file]]
 file = "src/mesa/util/os_misc.c"
 flags = ["-DDETECT_OS_LINUX=1", "-DDETECT_OS_UNIX=1"]
+# vkr's generated object helpers (Python)
+[[generate]]
+outputs = [
+  "{generated}/venus/vkr_buffer_gen.h",
+  "{generated}/venus/vkr_command_buffer_gen.h",
+  "{generated}/venus/vkr_descriptor_set_gen.h",
+  "{generated}/venus/vkr_device_memory_gen.h",
+  "{generated}/venus/vkr_image_gen.h",
+  "{generated}/venus/vkr_pipeline_gen.h",
+  "{generated}/venus/vkr_query_pool_gen.h",
+  "{generated}/venus/vkr_queue_gen.h",
+  "{generated}/venus/vkr_render_pass_gen.h",
+]
+command = [
+  "python3",
+  "{source}/src/venus/vkr_device_object.py",
+  "-o",
+  "{generated}/venus",
+  "{source}/src/venus/vkr_device_object.json",
+]
+
+# vkr: src/meson.build's venus_sources and the log they use, with Mesa's util headers (and the definitions Mesa's meson passes them) in
+# place of virglrenderer's copy
+[[library]]
+name = "vkr"
+flags = [
+  "-O2",
+  "-sSHARED_MEMORY",
+  "-fvisibility=hidden",
+  "-fno-strict-aliasing",
+  "-DHAVE_CONFIG_H=1",
+  "-imacros",
+  "{include}/config.h",
+  "-DENABLE_VENUS=1",
+  "-D_GNU_SOURCE",
+  "-DDETECT_OS_LINUX=1",
+  "-DDETECT_OS_POSIX=1",
+  "-DDETECT_OS_UNIX=1",
+  "-DHAVE_STRUCT_TIMESPEC",
+  "-DHAVE_PTHREAD",
+  "-DHAVE_TIMESPEC_GET",
+  "-DUSE_GCC_ATOMIC_BUILTINS",
+  "-DHAVE_ENDIAN_H",
+  "-DMAJOR_IN_SYSMACROS",
+  "-DHAVE___BUILTIN_CLZ",
+  "-DHAVE___BUILTIN_CLZLL",
+  "-DHAVE___BUILTIN_CTZ",
+  "-DHAVE___BUILTIN_FFS",
+  "-DHAVE___BUILTIN_FFSLL",
+  "-DHAVE___BUILTIN_POPCOUNT",
+  "-DHAVE___BUILTIN_POPCOUNTLL",
+  "-DHAVE___BUILTIN_UNREACHABLE",
+  "-DHAVE___BUILTIN_EXPECT",
+  "-DHAVE_FUNC_ATTRIBUTE_PACKED",
+  "-DHAVE_FUNC_ATTRIBUTE_VISIBILITY",
+  "-DHAVE_FUNC_ATTRIBUTE_CONST",
+  "-DHAVE_FUNC_ATTRIBUTE_PURE",
+  "-DHAVE_FUNC_ATTRIBUTE_UNUSED",
+  "-DHAVE_FUNC_ATTRIBUTE_WARN_UNUSED_RESULT",
+  "-DHAVE_FUNC_ATTRIBUTE_MALLOC",
+  "-DHAVE_FUNC_ATTRIBUTE_FORMAT",
+  "-DHAVE_FUNC_ATTRIBUTE_NORETURN",
+]
+includes = [
+  "{source:mesa}/src",
+  "{generated:mesa}/src",
+  "{source:mesa}/include",
+  "{source:mesa}/src/util",
+  "{include}",
+  "{generated}/venus",
+  "{source}",
+  "{source}/src",
+  "{source}/src/drm",
+  "{source}/src/drm/drm-uapi",
+  "{source}/src/gallium/include",
+  "{source}/src/venus",
+  "{source}/src/venus/venus-protocol",
+]
+sources = [
+  "src/venus/vkr_acceleration_structure.c",
+  "src/venus/vkr_allocator.c",
+  "src/venus/vkr_buffer.c",
+  "src/venus/vkr_command_buffer.c",
+  "src/venus/vkr_common.c",
+  "src/venus/vkr_context.c",
+  "src/venus/vkr_cs.c",
+  "src/venus/vkr_descriptor_set.c",
+  "src/venus/vkr_device.c",
+  "src/venus/vkr_device_memory.c",
+  "src/venus/vkr_host_copy.c",
+  "src/venus/vkr_image.c",
+  "src/venus/vkr_instance.c",
+  "src/venus/vkr_library.c",
+  "src/venus/vkr_physical_device.c",
+  "src/venus/vkr_pipeline.c",
+  "src/venus/vkr_query_pool.c",
+  "src/venus/vkr_queue.c",
+  "src/venus/vkr_render_pass.c",
+  "src/venus/vkr_renderer.c",
+  "src/venus/vkr_ring.c",
+  "src/venus/vkr_transport.c",
+  # (virglrenderer's log, which vkr writes to)
+  "src/virgl_util.c",
+]
+
+# (Mesa's list.h has list_entry where virglrenderer's copy had LIST_ENTRY)
+[[library.per_file]]
+file = "src/venus/vkr_queue.c"
+flags = ["-DLIST_ENTRY(t,i,f)=list_entry(i,t,f)"]
 
 # NOTICE.txt: virglrenderer's license and the notices of the files in it under other permissive licenses, and those
 # of what Emscripten links in (its runtime and libc). `whole`: the file; `header`: its leading comment block.

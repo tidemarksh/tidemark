@@ -6,8 +6,8 @@ use tm_gpu_link::{Local, Reader, Shared, word};
 use crate::commands::Commands;
 use crate::fences::Fences;
 use crate::present::Present;
-use crate::rt::{Global, log, now};
 use crate::stats::Stats;
+use tm_gpu_rt::{Global, log, now};
 
 struct Renderer {
     link: Local,
@@ -33,7 +33,7 @@ fn link_at(link: u32) -> Local {
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_gpu_virgl_init(link: u32, debug: u32, check: u32, stats: u32) -> i32 {
     let link = link_at(link);
-    let started = crate::rt::room()
+    let started = crate::room::room()
         .and_then(|()| crate::start::start(debug != 0, check != 0))
         .and_then(|()| crate::caps::fill(&link));
     if let Err(why) = started {

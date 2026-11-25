@@ -1,0 +1,42 @@
+# How `cargo xtask bindings` makes src/bindings.rs: bindgen over virglrenderer's Vulkan renderer API (vkr_renderer.h,
+# the one its render server uses) and the Venus capability set, as vkr is built: against Mesa's util headers.
+headers = ["{source:virglrenderer}/src/venus/vkr_renderer.h", "{source:virglrenderer}/src/venus_hw.h"]
+includes = [
+  "{source:mesa}/src",
+  "{generated:mesa}/src",
+  "{source:mesa}/include",
+  "{source:mesa}/src/util",
+  "third_party/virglrenderer/include",
+  "{source:virglrenderer}",
+  "{source:virglrenderer}/src",
+  "{source:virglrenderer}/src/venus",
+  "{source:virglrenderer}/src/venus/venus-protocol",
+]
+flags = [
+  "-D_GNU_SOURCE",
+  "-DDETECT_OS_LINUX=1",
+  "-DDETECT_OS_POSIX=1",
+  "-DDETECT_OS_UNIX=1",
+  "-DHAVE_STRUCT_TIMESPEC",
+  "-DHAVE_PTHREAD",
+  "-DHAVE_TIMESPEC_GET",
+  "-DUSE_GCC_ATOMIC_BUILTINS",
+  "-DHAVE_ENDIAN_H",
+  "-DMAJOR_IN_SYSMACROS",
+  "-DHAVE___BUILTIN_CLZ",
+  "-DHAVE___BUILTIN_CLZLL",
+  "-DHAVE___BUILTIN_CTZ",
+  "-DHAVE___BUILTIN_FFS",
+  "-DHAVE___BUILTIN_FFSLL",
+  "-DHAVE___BUILTIN_POPCOUNT",
+  "-DHAVE___BUILTIN_POPCOUNTLL",
+  "-DHAVE___BUILTIN_UNREACHABLE",
+  "-DHAVE___BUILTIN_EXPECT",
+  "-DHAVE_FUNC_ATTRIBUTE_PACKED",
+  "-DHAVE_FUNC_ATTRIBUTE_VISIBILITY",
+  "-DHAVE_CONFIG_H=1",
+  "-DENABLE_VENUS=1",
+]
+functions = ["vkr_.*"]
+types = ["vkr_.*", "virgl_resource_fd_type", "virgl_resource_vulkan_info", "virgl_renderer_capset_venus"]
+vars = ["VKR_.*", "VIRGL_RESOURCE_FD_.*", "VIRGL_RENDERER_BLOB_.*", "VIRGL_RENDERER_MAP_.*"]

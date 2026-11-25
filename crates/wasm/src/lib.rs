@@ -17,6 +17,7 @@ mod code;
 mod image;
 mod internet;
 mod net;
+mod renderer;
 mod storage;
 
 mod entry;

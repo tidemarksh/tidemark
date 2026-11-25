@@ -1,0 +1,10 @@
+[package]
+name = "tm-gpu-rt"
+description = "What the renderers' no_std Rust needs inside an Emscripten module: the allocator, panic, log, clock and one-thread state."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tm-emscripten-sys = { path = "../emscripten-sys" }

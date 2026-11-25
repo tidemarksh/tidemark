@@ -1,0 +1,12 @@
+[
+  "dynCall_vi",
+  "tm_gpu_venus::wasm::fibers::trampoline",
+  "impl_thrd_routine",
+  "vkr_ring_thread",
+  "vkr_ring_submit_cmd",
+  "vkr_context_submit_cmd",
+  "vkr_renderer_submit_cmd",
+  "vn_dispatch_command",
+  "tm_gpu_venus::wasm::commands::*",
+  "vkr_queue_thread"
+]

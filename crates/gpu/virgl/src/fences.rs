@@ -12,8 +12,8 @@ use core::ffi::{c_int, c_void};
 use tm_gpu_link::{Event, Fence, Local};
 use tm_virglrenderer_sys as v;
 
-use crate::rt::Global;
 use crate::stats::Stats;
+use tm_gpu_rt::Global;
 
 /// The fences virglrenderer said passed, not yet taken (its callbacks fill it while it runs).
 static PASSED: Global<Vec<Fence>> = Global::new(Vec::new());

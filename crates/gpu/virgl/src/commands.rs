@@ -11,8 +11,8 @@ use tm_gpu_link::{Event, Local, Record, Shared, op, word};
 use tm_virglrenderer_sys as v;
 
 use crate::present::Present;
-use crate::rt::now;
 use crate::stats::Stats;
+use tm_gpu_rt::now;
 
 unsafe extern "C" {
     fn free(p: *mut c_void);

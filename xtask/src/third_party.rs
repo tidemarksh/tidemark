@@ -16,9 +16,12 @@ use crate::{root, run};
 struct BuildFile {
     source: Source,
     toolchain: Toolchain,
+    /// the projects this one builds against (built first)
+    #[serde(default)]
+    after: Vec<String>,
     #[serde(default)]
     generate: Vec<Generate>,
-    compile: Compile,
+    library: Vec<Library>,
     #[serde(default)]
     notice: Vec<Notice>,
 }
@@ -42,15 +45,28 @@ struct Toolchain {
 /// A file the project's own build would make, made by running a command.
 #[derive(Deserialize)]
 struct Generate {
-    out: String,
+    /// the file its output goes to (a name in the generated files' directory, or a path there)
+    out: Option<String>,
+    /// the files it writes itself (paths in the generated files' directory)
+    #[serde(default)]
+    outputs: Vec<String>,
     command: Vec<String>,
 }
 
+/// A static library made from the project: `lib<name>.a`.
 #[derive(Deserialize)]
-struct Compile {
+struct Library {
+    name: String,
     flags: Vec<String>,
+    /// for C sources only, and for C++ sources only
+    #[serde(default)]
+    c_flags: Vec<String>,
+    #[serde(default)]
+    cpp_flags: Vec<String>,
     includes: Vec<String>,
+    /// the project's files (paths in its checkout)
     sources: Vec<String>,
+    /// generated files (names or paths in the generated files' directory)
     #[serde(default)]
     generated: Vec<String>,
     #[serde(default)]
@@ -73,6 +89,7 @@ struct Notice {
 
 /// The places a build file's paths name.
 struct Places {
+    root: PathBuf,
     source: PathBuf,
     toolchain: PathBuf,
     include: PathBuf,
@@ -80,12 +97,39 @@ struct Places {
 }
 
 impl Places {
+    /// `{source}`, `{generated}`, `{include}` (this project's), `{toolchain}`, and `{source:<project>}`,
+    /// `{generated:<project>}` (another project's: built before this one, see `after`).
     fn expand(&self, s: &str) -> String {
+        let mut s = s.to_string();
+        while let Some(at) = s.find("{source:").or_else(|| s.find("{generated:")) {
+            let end = s[at..].find('}').map_or(s.len(), |e| at + e);
+            let (kind, project) = s[at + 1..end].split_once(':').unwrap();
+            let place = other(&self.root, project)
+                .map(|(src, made)| if kind == "source" { src } else { made })
+                .map_or_else(|e| format!("<{e}>"), |p| p.display().to_string());
+            s.replace_range(at..=end.min(s.len() - 1), &place);
+        }
         s.replace("{source}", &self.source.display().to_string())
             .replace("{toolchain}", &self.toolchain.display().to_string())
             .replace("{include}", &self.include.display().to_string())
             .replace("{generated}", &self.generated.display().to_string())
     }
+}
+
+/// Another project's checkout and generated files' directory.
+pub(crate) fn other(root: &Path, project: &str) -> Result<(PathBuf, PathBuf), String> {
+    let text = std::fs::read_to_string(root.join("third_party").join(project).join("build.toml"))
+        .map_err(|e| format!("third_party/{project}/build.toml: {e}"))?;
+    let b: BuildFile =
+        toml::from_str(&text).map_err(|e| format!("third_party/{project}/build.toml: {e}"))?;
+    Ok((
+        root.join(format!(
+            "target/third_party/{}-{}",
+            b.source.name,
+            &b.source.commit[..8]
+        )),
+        root.join(format!("target/third_party/{project}-build/gen")),
+    ))
 }
 
 /// Fetch `commit` of `url` into `dir` (one commit, no history), unless it is there.
@@ -190,7 +234,29 @@ fn projects(root: &Path) -> Vec<String> {
         })
         .unwrap_or_default();
     names.sort();
-    names
+    // each after the projects it builds against
+    let after = |name: &str| -> Vec<String> {
+        std::fs::read_to_string(root.join("third_party").join(name).join("build.toml"))
+            .ok()
+            .and_then(|t| toml::from_str::<BuildFile>(&t).ok())
+            .map_or_else(Vec::new, |b| b.after)
+    };
+    let mut ordered: Vec<String> = Vec::new();
+    while ordered.len() < names.len() {
+        let next = names
+            .iter()
+            .find(|n| {
+                !ordered.contains(n)
+                    && after(n)
+                        .iter()
+                        .all(|a| ordered.contains(a) || !names.contains(a))
+            })
+            .or_else(|| names.iter().find(|n| !ordered.contains(n)))
+            .unwrap()
+            .clone();
+        ordered.push(next);
+    }
+    ordered
 }
 
 pub fn third_party(only: Option<&str>) -> ExitCode {
@@ -253,6 +319,7 @@ fn build(root: &Path, name: &str) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let places = Places {
+        root: root.to_path_buf(),
         source: src.clone(),
         toolchain: tool_dir,
         include: dir.join("include"),
@@ -270,98 +337,130 @@ fn build(root: &Path, name: &str) -> ExitCode {
 
     // the files the project's own build would make
     std::fs::create_dir_all(&places.generated).expect("create the generated files' directory");
+    // (a name, or a path: where it is in the generated files' directory)
+    let generated = |p: &str| {
+        if p.starts_with('{') {
+            PathBuf::from(places.expand(p))
+        } else {
+            places.generated.join(p)
+        }
+    };
     for g in &b.generate {
         let argv: Vec<String> = g.command.iter().map(|a| places.expand(a)).collect();
+        let what = g.out.clone().unwrap_or_else(|| g.outputs.join(", "));
+        for o in g.out.iter().chain(&g.outputs) {
+            std::fs::create_dir_all(generated(o).parent().unwrap())
+                .expect("create a generated file's directory");
+        }
         match Command::new(&argv[0]).args(&argv[1..]).output() {
-            Ok(o) if o.status.success() => std::fs::write(places.generated.join(&g.out), o.stdout)
-                .expect("write a generated file"),
+            Ok(o) if o.status.success() => {
+                if let Some(out) = &g.out {
+                    std::fs::write(generated(out), o.stdout).expect("write a generated file");
+                }
+            }
             Ok(o) => {
                 eprintln!(
-                    "making {} failed:\n{}",
-                    g.out,
+                    "making {what} failed:\n{}",
                     String::from_utf8_lossy(&o.stderr)
                 );
                 return ExitCode::FAILURE;
             }
             Err(e) => {
-                eprintln!("making {}: {}: {e}", g.out, argv[0]);
+                eprintln!("making {what}: {}: {e}", argv[0]);
                 return ExitCode::FAILURE;
             }
         }
     }
 
-    // compile, a few at a time
-    let mut flags: Vec<String> = b.compile.flags.iter().map(|f| places.expand(f)).collect();
-    for i in &b.compile.includes {
-        flags.push(format!("-I{}", places.expand(i)));
-    }
-    // (no path of the machine it is built on in what it makes: `__FILE__` in assertions)
-    flags.extend(crate::Hidden::of(root).cflags());
-    let objects = work.join("obj");
-    let _ = std::fs::remove_dir_all(&objects);
-    std::fs::create_dir_all(&objects).expect("create the objects directory");
-    // (source, object, extra flags)
-    let mut jobs: Vec<(PathBuf, PathBuf, Vec<String>)> = Vec::new();
-    for p in &b.compile.sources {
-        let extra = b
-            .compile
-            .per_file
-            .iter()
-            .filter(|f| &f.file == p)
-            .flat_map(|f| f.flags.clone())
-            .collect();
-        jobs.push((
-            src.join(p),
-            objects.join(format!("{}.o", p.replace('/', "_"))),
-            extra,
-        ));
-    }
-    for p in &b.compile.generated {
-        jobs.push((
-            places.generated.join(p),
-            objects.join(format!("gen_{p}.o")),
-            Vec::new(),
-        ));
-    }
+    // each library: compiled a few files at a time, then archived (anew: an archive keeps what it had)
     let threads = std::env::var("CARGO_BUILD_JOBS")
         .ok()
         .and_then(|j| j.parse().ok())
         .unwrap_or(4usize)
         .max(1);
-    let queue = Mutex::new(jobs.clone());
-    let failed = Mutex::new(Vec::new());
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                loop {
-                    let Some((from, to, extra)) = queue.lock().unwrap().pop() else {
-                        return;
-                    };
-                    let mut c = cc();
-                    c.args(&flags).args(&extra);
-                    c.arg("-c").arg(&from).arg("-o").arg(&to);
-                    if !run(&format!("compiling {}", from.display()), &mut c) {
-                        failed.lock().unwrap().push(from);
-                    }
-                }
-            });
-        }
-    });
-    if !failed.lock().unwrap().is_empty() {
-        return ExitCode::FAILURE;
-    }
-
-    // the static library (anew: an archive keeps what it had)
+    // (no path of the machine it is built on in what it makes: `__FILE__` in assertions)
+    let hidden = crate::Hidden::of(root).cflags();
     std::fs::create_dir_all(&out).expect("create the project's output directory");
-    let lib = out.join(format!("lib{name}.a"));
-    let _ = std::fs::remove_file(&lib);
-    let mut archive = Command::new(ar);
-    archive.arg("rcs").arg(&lib);
-    for (_, o, _) in &jobs {
-        archive.arg(o);
-    }
-    if !run(&format!("archiving {name}"), &mut archive) {
-        return ExitCode::FAILURE;
+    for l in &b.library {
+        let mut flags: Vec<String> = l.flags.iter().map(|f| places.expand(f)).collect();
+        for i in &l.includes {
+            flags.push(format!("-I{}", places.expand(i)));
+        }
+        flags.extend(hidden.iter().cloned());
+        let objects = work.join("obj").join(&l.name);
+        let _ = std::fs::remove_dir_all(&objects);
+        std::fs::create_dir_all(&objects).expect("create the objects directory");
+        // (source, object, extra flags)
+        let mut jobs: Vec<(PathBuf, PathBuf, Vec<String>)> = Vec::new();
+        let object = |p: &Path| {
+            let key = p
+                .strip_prefix(&src)
+                .or_else(|_| p.strip_prefix(&places.generated))
+                .unwrap_or(p)
+                .to_string_lossy()
+                .replace('/', "_");
+            objects.join(format!("{key}.o"))
+        };
+        for p in &l.sources {
+            let from = if p.starts_with('{') {
+                PathBuf::from(places.expand(p))
+            } else {
+                src.join(p)
+            };
+            let mut extra: Vec<String> = l
+                .per_file
+                .iter()
+                .filter(|f| &f.file == p)
+                .flat_map(|f| f.flags.clone())
+                .collect();
+            let cpp = from.extension().is_some_and(|e| e == "cpp" || e == "cc");
+            extra.extend(if cpp {
+                l.cpp_flags.clone()
+            } else {
+                l.c_flags.clone()
+            });
+            jobs.push((from.clone(), object(&from), extra));
+        }
+        for p in &l.generated {
+            let from = generated(p);
+            // (generated headers are listed by the project too: only what compiles)
+            if from.extension().is_some_and(|e| e == "h") {
+                continue;
+            }
+            jobs.push((from.clone(), object(&from), l.c_flags.clone()));
+        }
+        let queue = Mutex::new(jobs.clone());
+        let failed = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    loop {
+                        let Some((from, to, extra)) = queue.lock().unwrap().pop() else {
+                            return;
+                        };
+                        let mut c = cc();
+                        c.args(&flags).args(&extra);
+                        c.arg("-c").arg(&from).arg("-o").arg(&to);
+                        if !run(&format!("compiling {}", from.display()), &mut c) {
+                            failed.lock().unwrap().push(from);
+                        }
+                    }
+                });
+            }
+        });
+        if !failed.lock().unwrap().is_empty() {
+            return ExitCode::FAILURE;
+        }
+        let lib = out.join(format!("lib{}.a", l.name));
+        let _ = std::fs::remove_file(&lib);
+        let mut archive = Command::new(ar);
+        archive.arg("rcs").arg(&lib);
+        for (_, o, _) in &jobs {
+            archive.arg(o);
+        }
+        if !run(&format!("archiving {}", l.name), &mut archive) {
+            return ExitCode::FAILURE;
+        }
     }
     if let Err(e) = notices(&b, &places, name, &out) {
         eprintln!("the notices: {e}");

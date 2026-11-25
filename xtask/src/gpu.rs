@@ -14,13 +14,23 @@ use crate::{Hidden, need, run};
 struct Module {
     /// where it goes under packages/webui/public (its wasm beside it)
     out: String,
-    /// the third_party projects whose static libraries it links
+    /// the third_party static libraries it links: `<project>/<library>` (or `<project>`: its library of its name)
     libraries: Vec<String>,
+    /// more notices for NOTICE.txt (what Emscripten links in by a flag, as a port): a title and a file
+    /// (`{port:<name>}`: the port's directory in Emscripten's cache)
+    #[serde(default)]
+    notices: Vec<ExtraNotice>,
     /// Emscripten's --pre-js, beside module.toml
     pre_js: Option<String>,
     flags: Vec<String>,
     /// the functions the worker calls
     exports: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ExtraNotice {
+    title: String,
+    file: String,
 }
 
 /// The crates with a module.toml.
@@ -102,15 +112,17 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
             "target/gpu/wasm32-unknown-unknown/release/lib{}.a",
             package.replace('-', "_")
         ));
-        // the libraries it links, and their notices
+        // the libraries it links, and their projects' notices (each once)
         let mut libs = Vec::new();
         let mut notice = format!(
             "{} (its module and wasm): Tidemark's {package} (Apache-2.0), linked with:\n",
             m.out
         );
+        let mut projects: Vec<&str> = Vec::new();
         for lib in &m.libraries {
-            let at = root.join("target/third_party").join(lib);
-            let a = at.join(format!("lib{lib}.a"));
+            let (project, name) = lib.split_once('/').unwrap_or((lib, lib));
+            let at = root.join("target/third_party").join(project);
+            let a = at.join(format!("lib{name}.a"));
             if !a.exists() {
                 eprintln!(
                     "{} is not there: run cargo xtask third-party first",
@@ -119,6 +131,10 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
                 return ExitCode::FAILURE;
             }
             libs.push(a);
+            if projects.contains(&project) {
+                continue;
+            }
+            projects.push(project);
             match std::fs::read_to_string(at.join("NOTICE.txt")) {
                 Ok(t) => notice.push_str(&format!("\n{t}")),
                 Err(e) => {
@@ -147,13 +163,34 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
         .args(&libs)
         .arg("-o")
         .arg(&out)
-        .args(&m.flags)
+        // (a flag `@file` names a file beside module.toml)
+        .args(m.flags.iter().map(|f| match f.split_once("=@") {
+            Some((flag, file)) => format!("{flag}=@{}", dir.join(file).display()),
+            None => f.clone(),
+        }))
         .arg(exports);
         if let Some(pre) = &m.pre_js {
             link.arg("--pre-js").arg(dir.join(pre));
         }
         if !run(&format!("linking {}", m.out), &mut link) {
             return ExitCode::FAILURE;
+        }
+        // (a port's notice: it is fetched by the link)
+        let cache = crate::third_party::emscripten_cache(root, &version);
+        for n in &m.notices {
+            let file = n
+                .file
+                .replace("{port:", &format!("{}/ports/", cache.display()))
+                .replacen('}', "", 1);
+            match std::fs::read_to_string(&file) {
+                Ok(t) => notice.push_str(&format!("\n{}\n\n{t}", n.title)),
+                Err(e) => {
+                    eprintln!(
+                        "{file}: {e} (the port is fetched when the module is linked: link it once)"
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
         }
         std::fs::write(out_dir.join("NOTICE.txt"), notice).expect("write the notice");
         let wasm = out.with_extension("wasm");

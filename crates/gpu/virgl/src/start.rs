@@ -11,8 +11,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use tm_emscripten_sys as em;
 use tm_virglrenderer_sys as v;
 
-use crate::rt::{Global, log};
 use crate::webgl::{contexts, errors};
+use tm_gpu_rt::{Global, log};
 
 /// virglrenderer's log lines below this level are not shown.
 static LOG_LEVEL: AtomicU32 = AtomicU32::new(v::virgl_log_level_flags_VIRGL_LOG_LEVEL_WARNING);
