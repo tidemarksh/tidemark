@@ -1,0 +1,176 @@
+//! The ring's records turned into virglrenderer's calls: contexts, resources and their backings, transfers, the
+//! command streams the guest submits, the scanout and its flushes (to `present`), the cursor's image, the reset.
+
+extern crate alloc;
+
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+use core::ffi::{c_char, c_int, c_void};
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use tm_gpu_link::{Record, op, word};
+use tm_virglrenderer_sys as v;
+
+use crate::present::Present;
+use crate::rt::now;
+use crate::stats::Stats;
+
+unsafe extern "C" {
+    fn free(p: *mut c_void);
+}
+
+pub struct Commands {
+    link: &'static [AtomicU32],
+    /// each resource's backing: the iovec array virglrenderer keeps a pointer to
+    backings: BTreeMap<u32, Vec<v::iovec>>,
+}
+
+impl Commands {
+    pub fn new(link: &'static [AtomicU32]) -> Commands {
+        Commands {
+            link,
+            backings: BTreeMap::new(),
+        }
+    }
+
+    fn drop_backing(&mut self, id: u32) {
+        if self.backings.remove(&id).is_some() {
+            unsafe {
+                v::virgl_renderer_resource_detach_iov(
+                    id as c_int,
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                )
+            };
+        }
+    }
+
+    /// Run one record (its fence is the caller's).
+    pub fn run(&mut self, rec: Record<'_>, present: &mut Present, mut stats: Option<&mut Stats>) {
+        let a = |k: usize| rec.arg(k);
+        // (the record's words and bytes, in the ring: virglrenderer copies what it keeps)
+        let after = |words: usize| rec.bytes_after(words).as_ptr() as *mut c_void;
+        unsafe {
+            match rec.op() {
+                op::CTX_CREATE => {
+                    v::virgl_renderer_context_create(a(0), a(1), after(2) as *const c_char);
+                }
+                op::CTX_DESTROY => v::virgl_renderer_context_destroy(a(0)),
+                op::CTX_ATTACH => {
+                    v::virgl_renderer_ctx_attach_resource(a(0) as c_int, a(1) as c_int)
+                }
+                op::CTX_DETACH => {
+                    v::virgl_renderer_ctx_detach_resource(a(0) as c_int, a(1) as c_int)
+                }
+                op::RESOURCE_CREATE => {
+                    // (the record's words are virgl_renderer_resource_create_args, in its order)
+                    v::virgl_renderer_resource_create(
+                        after(0) as *mut v::virgl_renderer_resource_create_args,
+                        core::ptr::null_mut(),
+                        0,
+                    );
+                }
+                op::RESOURCE_UNREF => {
+                    self.drop_backing(a(0));
+                    v::virgl_renderer_resource_unref(a(0));
+                    present.forget(a(0));
+                }
+                op::ATTACH_BACKING => {
+                    let (id, count) = (a(0), a(1) as usize);
+                    self.drop_backing(id);
+                    let mut iov: Vec<v::iovec> = (0..count)
+                        .map(|k| v::iovec {
+                            iov_base: a(2 + 2 * k) as usize as *mut c_void,
+                            iov_len: a(3 + 2 * k) as usize,
+                        })
+                        .collect();
+                    if v::virgl_renderer_resource_attach_iov(
+                        id as c_int,
+                        iov.as_mut_ptr(),
+                        count as c_int,
+                    ) == 0
+                    {
+                        self.backings.insert(id, iov);
+                    }
+                }
+                op::DETACH_BACKING => self.drop_backing(a(0)),
+                c @ (op::TRANSFER_TO_HOST | op::TRANSFER_FROM_HOST) => {
+                    let offset = a(11) as u64 | (a(12) as u64) << 32;
+                    let bx = after(5) as *mut v::virgl_box;
+                    if c == op::TRANSFER_TO_HOST {
+                        v::virgl_renderer_transfer_write_iov(
+                            a(0),
+                            a(1),
+                            a(2) as c_int,
+                            a(3),
+                            a(4),
+                            bx,
+                            offset,
+                            core::ptr::null_mut(),
+                            0,
+                        );
+                    } else {
+                        v::virgl_renderer_transfer_read_iov(
+                            a(0),
+                            a(1),
+                            a(2),
+                            a(3),
+                            a(4),
+                            bx,
+                            offset,
+                            core::ptr::null_mut(),
+                            0,
+                        );
+                    }
+                }
+                op::SUBMIT => {
+                    let t = now();
+                    v::virgl_renderer_submit_cmd(after(2), a(0) as c_int, (a(1) / 4) as c_int);
+                    if let Some(s) = stats.as_deref_mut() {
+                        s.submitted(now() - t);
+                    }
+                }
+                op::SCANOUT => present.scanout(a(0), a(3), a(4)),
+                op::FLUSH => present.flushed(a(0)),
+                op::CURSOR => self.cursor(a(0)),
+                op::RESET => {
+                    let ids: Vec<u32> = self.backings.keys().copied().collect();
+                    for id in ids {
+                        self.drop_backing(id);
+                    }
+                    v::virgl_renderer_reset();
+                    present.scanout(0, 0, 0);
+                }
+                _ => {}
+            }
+        }
+        if let Some(s) = stats {
+            s.records += 1;
+        }
+    }
+
+    /// The cursor's image read back into the link's (64 x 64, B, G, R, A as the guest drew it).
+    fn cursor(&mut self, resource: u32) {
+        let side = tm_gpu_link::CURSOR_SIDE;
+        let (mut width, mut height) = (0u32, 0u32);
+        let data = unsafe { v::virgl_renderer_get_cursor_data(resource, &mut width, &mut height) }
+            as *mut u32;
+        if data.is_null() {
+            return;
+        }
+        let out = self.link[word::CURSOR_ADDR].load(Ordering::Acquire) as usize as *mut u32;
+        // SAFETY: the link's cursor image (side x side words), and virglrenderer's copy (width x height), freed here
+        unsafe {
+            core::ptr::write_bytes(out, 0, side * side);
+            for y in 0..(height as usize).min(side) {
+                core::ptr::copy_nonoverlapping(
+                    data.add(y * width as usize),
+                    out.add(y * side),
+                    (width as usize).min(side),
+                );
+            }
+            free(data as *mut c_void);
+        }
+        self.link[word::CURSOR_SHAPE].fetch_add(1, Ordering::Release);
+    }
+}

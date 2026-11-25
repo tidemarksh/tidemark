@@ -1,5 +1,5 @@
 //! `cargo xtask third-party [project]`: the external projects the browser side uses, each built into a static library
-//! as its `third_party/<project>/build.toml` says (the project fetched at a fixed commit into target/, its port beside
+//! as its `third_party/<project>/build.toml` says (the project fetched at a fixed commit into target/, the headers beside
 //! the file, its toolchain from PATH at the version the file names: `nix develop` has it), with its notice, into
 //! `target/third_party/<project>/`. Our modules link those libraries (`cargo xtask wasm`). This file knows how to
 //! fetch and how to build with each kind of toolchain, not any project.
@@ -49,14 +49,10 @@ struct Generate {
 #[derive(Deserialize)]
 struct Compile {
     flags: Vec<String>,
-    #[serde(default)]
-    port_flags: Vec<String>,
     includes: Vec<String>,
     sources: Vec<String>,
     #[serde(default)]
     generated: Vec<String>,
-    #[serde(default)]
-    port: Vec<String>,
     #[serde(default)]
     per_file: Vec<PerFile>,
 }
@@ -79,7 +75,6 @@ struct Notice {
 struct Places {
     source: PathBuf,
     toolchain: PathBuf,
-    port: PathBuf,
     include: PathBuf,
     generated: PathBuf,
 }
@@ -88,7 +83,6 @@ impl Places {
     fn expand(&self, s: &str) -> String {
         s.replace("{source}", &self.source.display().to_string())
             .replace("{toolchain}", &self.toolchain.display().to_string())
-            .replace("{port}", &self.port.display().to_string())
             .replace("{include}", &self.include.display().to_string())
             .replace("{generated}", &self.generated.display().to_string())
     }
@@ -261,7 +255,6 @@ fn build(root: &Path, name: &str) -> ExitCode {
     let places = Places {
         source: src.clone(),
         toolchain: tool_dir,
-        port: dir.join("port"),
         include: dir.join("include"),
         generated: work.join("gen"),
     };
@@ -328,13 +321,6 @@ fn build(root: &Path, name: &str) -> ExitCode {
             places.generated.join(p),
             objects.join(format!("gen_{p}.o")),
             Vec::new(),
-        ));
-    }
-    for p in &b.compile.port {
-        jobs.push((
-            places.port.join(p),
-            objects.join(format!("port_{p}.o")),
-            b.compile.port_flags.clone(),
         ));
     }
     let threads = std::env::var("CARGO_BUILD_JOBS")

@@ -171,7 +171,7 @@ export const END = [
   "stopped: its disk image could not be used",
 ] as const;
 
-/** What the page gives a VirGL GPU's renderer worker (gpu-worker.ts). */
+/** What the page gives a 3D GPU's worker (gpu-worker.ts). */
 export interface GpuStart {
   memory: WebAssembly.Memory;
   /** where the device's link words are (`tm_gpu_link`) */
@@ -180,6 +180,9 @@ export interface GpuStart {
   renderer: string;
   /** virglrenderer's debug flags (`VREND_DEBUG`), and its whole log; the machine tab's `virgl-debug` parameter */
   debug: string | null;
+  /** the recorded GL state compared with WebGL's at each context switch (a difference goes to the log); the machine
+   *  tab's `virgl-check` parameter */
+  check: boolean;
   /** the worker's timings in the log every two seconds; the machine tab's `virgl-stats` parameter */
   stats: boolean;
 }

@@ -682,6 +682,10 @@ pub const GL_TEXTURE_IMMUTABLE_FORMAT: u32 = 37167;
 pub const GL_MAX_ELEMENT_INDEX: u32 = 36203;
 pub const GL_NUM_SAMPLE_COUNTS: u32 = 37760;
 pub const GL_TEXTURE_IMMUTABLE_LEVELS: u32 = 33503;
+pub const ESRCH: u32 = 71;
+pub const EAGAIN: u32 = 6;
+pub const ENOMEM: u32 = 48;
+pub const ETIMEDOUT: u32 = 73;
 unsafe extern "C" {
     pub fn emscripten_get_now() -> f64;
     pub fn emscripten_out(utf8String: *const core::ffi::c_char);

@@ -1,6 +1,7 @@
 /* In place of libepoxy's gl.h: the GL enums and functions virglrenderer names, from the Khronos headers Emscripten
- * ships (desktop GL 4.6 and the GLES extensions). Calls go to Emscripten's WebGL2 layer; what WebGL2 lacks is a
- * logging stub (port/missing.c). The context is GLES 3.0 (epoxy.c says so). */
+ * ships (desktop GL 4.6 and the GLES extensions). Calls go to Emscripten's WebGL2 layer, but for those WebGL2 does not
+ * answer as GL does, which go to the renderer's own (crates/gpu/virgl/src/webgl: the buffer maps, the errors, the
+ * calls that set the context's state, the functions WebGL2 lacks, libepoxy's answers: the context is GLES 3.0). */
 #ifndef TM_EPOXY_GL_H
 #define TM_EPOXY_GL_H
 
@@ -121,17 +122,14 @@ void *tm_map_buffer_range(GLenum target, GLintptr offset, GLsizeiptr length, GLb
 GLboolean tm_unmap_buffer(GLenum target);
 /* GL errors: virglrenderer asks after every command, and only warns (this build has no CHECK_GL_ERRORS); in WebGL each
  * ask is a round trip to the browser's GPU process. So WebGL is asked only when the renderer's log is wanted whole
- * (the renderer's log level below warnings: the machine tab's virgl-debug); otherwise there is no error to report. */
+ * (the machine tab's virgl-debug); otherwise there is no error to report. */
 GLenum tm_get_error(void);
-void tm_ask_errors(bool ask);
-#ifndef TM_EPOXY_REAL_MAP
 #define glMapBufferRange tm_map_buffer_range
 #define glUnmapBuffer tm_unmap_buffer
 #define glGetError tm_get_error
-#endif
 
-/* The calls that set the context's state go through vctx.c, which records it for the switches between virglrenderer's
- * contexts */
+/* The calls that set the context's state are recorded (webgl/contexts.rs), for the switches between virglrenderer's
+ * contexts on the one WebGL2 context */
 void tm_glBindVertexArray(GLuint array);
 void tm_glBindBuffer(GLenum target, GLuint buffer);
 void tm_glBindBufferBase(GLenum target, GLuint index, GLuint buffer);
@@ -179,9 +177,7 @@ void tm_glDeleteRenderbuffers(GLsizei n, const GLuint *ids);
 void tm_glDeleteVertexArrays(GLsizei n, const GLuint *ids);
 void tm_glDeleteSamplers(GLsizei n, const GLuint *ids);
 void tm_glDeleteTransformFeedbacks(GLsizei n, const GLuint *ids);
-GLuint tm_vctx_buffer_binding(GLenum target);
-void tm_vctx_check(bool check);
-#ifndef TM_VCTX_REAL
+void tm_glDeleteProgram(GLuint program);
 #define glBindVertexArray tm_glBindVertexArray
 #define glBindBuffer tm_glBindBuffer
 #define glBindBufferBase tm_glBindBufferBase
@@ -229,7 +225,7 @@ void tm_vctx_check(bool check);
 #define glDeleteVertexArrays tm_glDeleteVertexArrays
 #define glDeleteSamplers tm_glDeleteSamplers
 #define glDeleteTransformFeedbacks tm_glDeleteTransformFeedbacks
-#endif
+#define glDeleteProgram tm_glDeleteProgram
 
 bool epoxy_has_gl_extension(const char *extension);
 bool epoxy_is_desktop_gl(void);

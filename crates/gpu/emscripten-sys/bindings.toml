@@ -1,5 +1,6 @@
-# How `cargo xtask bindings` makes src/bindings.rs: bindgen over Emscripten's headers, for wasm32.
-headers = ["emscripten/html5_webgl.h", "emscripten/console.h", "emscripten/emscripten.h", "GLES3/gl3.h"]
+# How `cargo xtask bindings` makes src/bindings.rs: bindgen over Emscripten's headers (its libc's errno values too), for
+# wasm32.
+headers = ["emscripten/html5_webgl.h", "emscripten/console.h", "emscripten/emscripten.h", "GLES3/gl3.h", "errno.h"]
 includes = []
 functions = [
   "emscripten_webgl_init_context_attributes",
@@ -11,4 +12,4 @@ functions = [
   "gl[A-Z].*",
 ]
 types = ["EmscriptenWebGLContextAttributes"]
-vars = ["GL_.*", "EMSCRIPTEN_RESULT_.*"]
+vars = ["GL_.*", "EMSCRIPTEN_RESULT_.*", "ENOMEM", "EAGAIN", "ESRCH", "ETIMEDOUT"]

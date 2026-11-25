@@ -94,9 +94,7 @@ pub unsafe extern "C" fn sbrk(increment: isize) -> *mut c_void {
         }
         let old = *brk;
         if increment < 0 || ROOM_END - old < increment as usize {
-            unsafe {
-                *__errno_location() = 12 /* ENOMEM */
-            };
+            unsafe { *__errno_location() = tm_emscripten_sys::ENOMEM as i32 };
             return usize::MAX as *mut c_void;
         }
         *brk = old + increment as usize;
@@ -104,10 +102,16 @@ pub unsafe extern "C" fn sbrk(increment: isize) -> *mut c_void {
     })
 }
 
-/// The module's static data and stack end inside the room (the link's GLOBAL_BASE and STACK_SIZE).
-pub fn in_room() -> bool {
+/// Whether the VM's memory leaves the module its room, and its static data and stack end inside it (the link's
+/// GLOBAL_BASE and STACK_SIZE).
+pub fn room() -> Result<(), alloc::string::String> {
     let heap = unsafe { &__heap_base as *const u8 as usize };
-    (ROOM_BASE..ROOM_END).contains(&heap)
+    if (core::arch::wasm32::memory_size(0) << 16) < ROOM_END
+        || !(ROOM_BASE..ROOM_END).contains(&heap)
+    {
+        return Err("the machine's memory does not leave the renderer its room".into());
+    }
+    Ok(())
 }
 
 /// A line to the worker's log (Emscripten's `out`: the worker's `print`); `error`: to its `printErr`.

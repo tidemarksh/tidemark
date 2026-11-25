@@ -1,8 +1,8 @@
 /* virglrenderer's build configuration for the browser (meson's config.h, written by hand).
  * Emscripten's clang has every builtin and attribute meson probes for; there are no DRM, no EGL, GLX or GBM, no Venus
- * and no video. Emscripten's libc is musl, as on Linux; its pthread functions exist without threads (the renderer runs
- * on one thread: its sync thread is not asked for), and mesa's c11 threads take them. Mesa's OS detection does not know
- * Emscripten: os_misc.c alone is told Linux (xtask), for sysconf. */
+ * and no video. Emscripten's libc is musl, as on Linux; the pthread functions mesa's c11 threads name are stand-ins
+ * for one thread (the renderer runs on one: its sync thread is not asked for), in crates/gpu/virgl. Mesa's OS
+ * detection does not know Emscripten: os_misc.c alone is told Linux (build.toml), for sysconf. */
 #define VERSION "1.3.0"
 #define _GNU_SOURCE 1
 #define VIRGL_RENDERER_UNSTABLE_APIS 1

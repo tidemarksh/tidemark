@@ -21,7 +21,7 @@ const LINK_FAILED = 2;
 
 /** The module's functions (its exports, an underscore before each name). */
 interface Module {
-  _tm_gpu_virgl_init(link: number, debug: number, stats: number): number;
+  _tm_gpu_virgl_init(link: number, debug: number, check: number, stats: number): number;
   _tm_gpu_virgl_turn(now: number): number;
   _tm_gpu_virgl_present(): number;
   _tm_gpu_virgl_wait_ms(now: number): number;
@@ -50,7 +50,8 @@ export async function runVirgl(start: GpuStart, screen: Screen, log: (text: stri
     return;
   }
   // (the module says why in the log, and tells the device)
-  if (m._tm_gpu_virgl_init(start.link, start.debug !== null ? 1 : 0, start.stats ? 1 : 0) !== 0) return;
+  const on = (flag: boolean) => (flag ? 1 : 0);
+  if (m._tm_gpu_virgl_init(start.link, on(start.debug !== null), on(start.check), on(start.stats)) !== 0) return;
   ready();
   const doorbell = new Int32Array(memory.buffer, m._tm_gpu_virgl_doorbell(), 1);
   for (;;) {

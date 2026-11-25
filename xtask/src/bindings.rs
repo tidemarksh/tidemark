@@ -155,6 +155,8 @@ pub fn bindings() -> ExitCode {
                 "--merge-extern-blocks",
                 "--sort-semantically",
             ])
+            // (constants that are macros of macros, as the libc's errno values, evaluated by clang)
+            .arg("--clang-macro-fallback")
             .arg("-o")
             .arg(&out);
         for f in &b.functions {

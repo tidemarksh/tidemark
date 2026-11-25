@@ -1,8 +1,9 @@
 # How `cargo xtask third-party` builds virglrenderer, the guest's OpenGL renderer, into a static library for wasm:
 # the project is fetched at a fixed commit into target/, the toolchain is the one on PATH at the version named here
-# (`nix develop` has it), and port/ and include/ make it run under Emscripten on WebGL2 (the configuration, a small
-# epoxy, its GL contexts on one WebGL2 context, the GL functions WebGL2 lacks). The library and its notice go to
-# target/third_party/virglrenderer/; the renderer's module that links it is crates/gpu/virgl (module.toml).
+# (`nix develop` has it), with the headers in include/ (the configuration meson would write, a gl.h in place of
+# libepoxy's that points virglrenderer's GL calls at WebGL2 or at what crates/gpu/virgl answers them with, and what
+# Emscripten lacks). The library and its notice go to target/third_party/virglrenderer/; the renderer's module that
+# links it is crates/gpu/virgl (module.toml).
 
 what = "virglrenderer"
 
@@ -44,13 +45,10 @@ flags = [
   "-Wno-missing-field-initializers",
   "-DHAVE_CONFIG_H=1",
   "-imacros",
-  "{port}/config.h",
+  "{include}/config.h",
 ]
-# (our files are ours: every warning counts, but parameters the callbacks do not use are fine)
-port_flags = ["-Wall", "-Wno-unused-parameter"]
-# `{port}`, `{include}`: the port's directories; `{generated}`: the generated files'; `{source}`: the project's
+# `{include}`: the headers beside this file; `{generated}`: the generated files'; `{source}`: the project's
 includes = [
-  "{port}",
   "{include}",
   "{generated}",
   "{source}",
@@ -110,7 +108,6 @@ sources = [
   "src/virglrenderer.c",
 ]
 generated = ["u_format_table.c"]
-port = ["vctx.c", "epoxy.c", "missing.c"]
 
 # (mesa's OS detection does not know Emscripten; its libc answers sysconf as Linux's does)
 [[compile.per_file]]

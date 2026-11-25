@@ -9,8 +9,9 @@
 //! - `an_iso_boots`: a machine from Debian 13's netinst ISO boots its installer from the CD/DVD drive.
 //! - `virgl_draws`: a cloud machine with a VirGL GPU gets Debian's generic kernel (the cloud kernel has no DRM) and
 //!   the test programs, restarts on it, and draws through the browser's WebGL2: EGL's renderer is virgl, kmscube
-//!   draws (a screenshot is kept), glmark2 gives a score. Headless Chromium draws with SwiftShader; `TM_BROWSER_HEAD`
-//!   gives it a window and the real GPU.
+//!   draws (a screenshot is kept), glmark2 gives a score, and the renderer's recorded GL state matched WebGL's at
+//!   every context switch (`virgl-check`). Headless Chromium draws with SwiftShader; `TM_BROWSER_HEAD` gives it a
+//!   window and the real GPU.
 //!
 //! They need the images (`TM_IMAGES`: debian-13-genericcloud-amd64.qcow2, -arm64.qcow2,
 //! debian-13.8.0-amd64-netinst.iso, -arm64-netinst.iso) and take long, so they run only when asked:
@@ -262,7 +263,8 @@ async fn virgl_draws() {
                 Some(PASSWORD),
             )
             .await;
-        let m = web.open_machine(&id, &dir).await;
+        // (the renderer's recorded GL state checked against WebGL's at each context switch)
+        let m = web.open_machine_with(&id, &dir, &["virgl-check"]).await;
         m.click("Terminal").await;
         m.start().await;
         m.wait_line("the login prompt", Duration::from_secs(1800), |l| {
@@ -346,7 +348,16 @@ async fn virgl_draws() {
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(0);
         assert!(score > 0, "{kind}: glmark2: {glmark:?}");
-        std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
+        let log = m.log().await;
+        std::fs::write(dir.join("log.txt"), &log).unwrap();
+        let differs: Vec<&str> = log
+            .lines()
+            .filter(|l| l.contains("differs from WebGL's"))
+            .collect();
+        assert!(
+            differs.is_empty(),
+            "{kind}: the recorded GL state: {differs:?}"
+        );
         m.line("sudo poweroff").await;
         m.wait_status("Stopped", Duration::from_secs(300)).await;
         eprintln!("{kind}: {} {}; glmark2 {score}", renderer[0], renderer[2]);

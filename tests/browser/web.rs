@@ -290,9 +290,19 @@ impl Web {
 
     /// The machine's tab (in a page of its own); what it shows when something fails is kept in `dir`.
     pub async fn open_machine(&self, id: &str, dir: &Path) -> Machine {
+        self.open_machine_with(id, dir, &[]).await
+    }
+
+    /// The machine's tab with its parameters (as `virgl-check`).
+    pub async fn open_machine_with(&self, id: &str, dir: &Path, parameters: &[&str]) -> Machine {
+        let query = if parameters.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", parameters.join("&"))
+        };
         let page = self
             .browser
-            .new_page(format!("{}#/machine/{id}", self.base))
+            .new_page(format!("{}{query}#/machine/{id}", self.base))
             .await
             .expect("the machine's tab");
         let m = Machine {
