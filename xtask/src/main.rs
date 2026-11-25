@@ -48,24 +48,29 @@ pub(crate) fn root() -> PathBuf {
 fn wasm() -> ExitCode {
     let root = root();
     // shared memory needs the atomics target feature in every crate, the standard library included
-    let rustflags = [
-        "-C target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128",
-        "-C link-arg=--shared-memory",
-        "-C link-arg=--max-memory=4294967296",
+    let hidden = Hidden::of(&root);
+    let mut rustflags: Vec<String> = [
+        "-Ctarget-feature=+atomics,+bulk-memory,+mutable-globals,+simd128",
+        "-Clink-arg=--shared-memory",
+        "-Clink-arg=--max-memory=4294967296",
         // every thread instantiates the module on the one memory, with its own stack and thread-local block
-        "-C link-arg=--import-memory",
-        "-C link-arg=--initial-memory=67108864",
-        "-C link-arg=--export=__stack_pointer",
-        "-C link-arg=--export=__wasm_init_tls",
-        "-C link-arg=--export=__tls_size",
-        "-C link-arg=--export=__tls_align",
+        "-Clink-arg=--import-memory",
+        "-Clink-arg=--initial-memory=67108864",
+        "-Clink-arg=--export=__stack_pointer",
+        "-Clink-arg=--export=__wasm_init_tls",
+        "-Clink-arg=--export=__tls_size",
+        "-Clink-arg=--export=__tls_align",
         // where the allocator's first chunk ends: the page checks the guest OpenGL renderer's room is above it
-        "-C link-arg=--export=__heap_end",
+        "-Clink-arg=--export=__heap_end",
         // translated code is put into the module's own function table
-        "-C link-arg=--export-table",
-        "-C link-arg=--growable-table",
+        "-Clink-arg=--export-table",
+        "-Clink-arg=--growable-table",
     ]
-    .join(" ");
+    .iter()
+    .map(|f| f.to_string())
+    .collect();
+    rustflags.extend(hidden.rustflags());
+    let rustflags = rustflags.join("\x1f");
     // (served by the web UI as static files; built, never committed)
     let out = root.join("packages/webui/public");
     std::fs::create_dir_all(&out).expect("create packages/webui/public");
@@ -74,18 +79,22 @@ fn wasm() -> ExitCode {
     for kind in &kinds {
         let name = format!("{kind}/tidemark.wasm");
         let mut cargo = Command::new("cargo");
-        cargo.current_dir(&root).env("RUSTFLAGS", &rustflags).args([
-            "build",
-            "-Z",
-            "build-std=std,panic_abort",
-            "--target",
-            "wasm32-unknown-unknown",
-            "--release",
-            "-p",
-            "tm-wasm",
-            "--target-dir",
-            "target/wasm",
-        ]);
+        cargo
+            .current_dir(&root)
+            .env_remove("RUSTFLAGS")
+            .env("CARGO_ENCODED_RUSTFLAGS", &rustflags)
+            .args([
+                "build",
+                "-Z",
+                "build-std=std,panic_abort",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--release",
+                "-p",
+                "tm-wasm",
+                "--target-dir",
+                "target/wasm",
+            ]);
         cargo.args(["--features", kind]);
         let status = cargo.status().expect("run cargo");
         if !status.success() {
@@ -139,6 +148,17 @@ fn wasm() -> ExitCode {
     // the download module (TLS and the relay's protocol), for WASI: std's clock and randomness come from the page
     let status = Command::new("cargo")
         .current_dir(&root)
+        .env_remove("RUSTFLAGS")
+        .env("CARGO_ENCODED_RUSTFLAGS", hidden.rustflags().join("\x1f"))
+        // (its C, ring's, too)
+        .env(
+            "CFLAGS_wasm32_wasip1",
+            format!(
+                "{} {}",
+                std::env::var("CFLAGS_wasm32_wasip1").unwrap_or_default(),
+                hidden.cflags().join(" ")
+            ),
+        )
         .args([
             "build",
             "--target",
@@ -162,6 +182,42 @@ fn wasm() -> ExitCode {
         std::fs::metadata(&built).unwrap().len()
     );
     ExitCode::SUCCESS
+}
+
+/// The paths of the machine a module is built on, which the module must not carry (they name the person who built it
+/// and where): its source and target directories, cargo's home (the crates it fetched) and Rust's sysroot (the
+/// standard library's sources), each replaced by a fixed name, so that the same sources make the same bytes anywhere.
+pub(crate) struct Hidden(Vec<(PathBuf, &'static str)>);
+
+impl Hidden {
+    pub(crate) fn of(root: &Path) -> Hidden {
+        let cargo_home = std::env::var_os("CARGO_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
+        let sysroot = Command::new("rustc")
+            .current_dir(root)
+            .args(["--print", "sysroot"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+        let mut v = vec![(root.to_path_buf(), "/tidemark")];
+        v.extend(cargo_home.map(|p| (p, "/cargo")));
+        v.extend(sysroot.map(|p| (p, "/rustc")));
+        Hidden(v)
+    }
+    fn rustflags(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .map(|(from, to)| format!("--remap-path-prefix={}={to}", from.display()))
+            .collect()
+    }
+    pub(crate) fn cflags(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .map(|(from, to)| format!("-ffile-prefix-map={}={to}", from.display()))
+            .collect()
+    }
 }
 
 /// Where `cmd` is on PATH, if it is.
@@ -238,6 +294,9 @@ struct Edk2 {
     defines: Vec<String>,
     /// the commands the build runs, which must be on PATH (`${NAME}`: an environment variable's value)
     tools: Vec<String>,
+    /// build options added to EDK2's tools_def (`NAME = flags`), as a platform's DSC would set them
+    #[serde(default)]
+    build_options: Vec<String>,
 }
 
 /// `${NAME}` in `s` replaced by that environment variable's value; the name of one that is not set.
@@ -375,11 +434,20 @@ fn firmware(only: Option<&str>) -> ExitCode {
     for t in targets {
         let jobs = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
         let defines: String = t.edk2.defines.iter().map(|d| format!(" -D {d}")).collect();
+        // (tools_def anew from EDK2's template each time, with this firmware's build options)
+        let options: String = t
+            .edk2
+            .build_options
+            .iter()
+            .map(|o| format!("printf '%s\\n' '{o}' >> Conf/tools_def.txt\n"))
+            .collect();
         let script = format!(
             "set -eo pipefail\n\
              export WORKSPACE=\"$PWD\"\n\
              make -C BaseTools -j{jobs} >/dev/null\n\
+             rm -f Conf/tools_def.txt\n\
              . ./edksetup.sh BaseTools >/dev/null\n\
+             {options}\
              build -q -a {} -t GCC -b RELEASE -p {} -n {jobs}{defines}\n",
             t.edk2.arch, t.edk2.platform
         );
@@ -416,7 +484,7 @@ fn firmware(only: Option<&str>) -> ExitCode {
 fn notices(t: &FirmwareTarget, src: &Path, build: &Path, out: &Path) -> std::io::Result<()> {
     let mut notice = format!(
         "{}, built unmodified from {}\n\
-         ({}), RELEASE, GCC, with{}.\n\nEDK2: BSD-2-Clause-Patent, LICENSES/edk2-License.txt\n",
+         ({}), RELEASE, GCC, with{}{}.\n\nEDK2: BSD-2-Clause-Patent, LICENSES/edk2-License.txt\n",
         t.what,
         t.edk2.commit,
         t.edk2.about,
@@ -424,6 +492,11 @@ fn notices(t: &FirmwareTarget, src: &Path, build: &Path, out: &Path) -> std::io:
             .defines
             .iter()
             .map(|d| format!(" {d}"))
+            .collect::<String>(),
+        t.edk2
+            .build_options
+            .iter()
+            .map(|o| format!(", the build option {o}"))
             .collect::<String>()
     );
     let mut written = vec!["edk2-License.txt".to_string()];

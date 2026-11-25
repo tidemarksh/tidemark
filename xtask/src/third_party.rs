@@ -299,6 +299,8 @@ fn build(root: &Path, name: &str) -> ExitCode {
     for i in &b.compile.includes {
         flags.push(format!("-I{}", places.expand(i)));
     }
+    // (no path of the machine it is built on in what it makes: `__FILE__` in assertions)
+    flags.extend(crate::Hidden::of(root).cflags());
     let objects = work.join("obj");
     let _ = std::fs::remove_dir_all(&objects);
     std::fs::create_dir_all(&objects).expect("create the objects directory");

@@ -16,4 +16,7 @@ vars = "QEMU_VARS.fd"
 # as the x86-64 machine's where ArmVirtQemu has them (it has no SMM)
 # the commands the build runs (on PATH; `${NAME}`: an environment variable's value)
 tools = ["make", "gcc", "${GCC_AARCH64_PREFIX}gcc", "iasl", "python3"]
+# the images' debug data (the build directory's paths) and time stamps zeroed, as OVMF's DSC has its release builds do
+# (ArmVirtQemu's does not): the firmware carries no path of the machine it was built on, and the same bytes anywhere
+build_options = ["RELEASE_GCC_AARCH64_GENFW_FLAGS = --zero"]
 defines = ["SECURE_BOOT_ENABLE=FALSE", "TPM2_ENABLE=TRUE", "NETWORK_HTTP_BOOT_ENABLE=FALSE"]
