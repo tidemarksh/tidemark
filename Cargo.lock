@@ -1852,7 +1852,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tm-isa-arm64"
+name = "tm-isa-aarch64"
 version = "0.1.0"
 dependencies = [
  "rustc_apfloat",
@@ -1899,20 +1899,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "tm-platform-arm64-virt"
+name = "tm-platform-aarch64-virt"
 version = "0.1.0"
 dependencies = [
  "ciborium",
  "serde",
  "tm-devices",
  "tm-engine-api",
- "tm-isa-arm64",
+ "tm-isa-aarch64",
  "tm-machine",
  "tm-memory",
 ]
 
 [[package]]
-name = "tm-platform-pc"
+name = "tm-platform-x86_64-q35"
 version = "0.1.0"
 dependencies = [
  "acpi_tables",
@@ -1952,8 +1952,8 @@ dependencies = [
  "tm-machine",
  "tm-memory",
  "tm-netstack",
- "tm-platform-arm64-virt",
- "tm-platform-pc",
+ "tm-platform-aarch64-virt",
+ "tm-platform-x86_64-q35",
  "tm-vmm",
  "tm-wasm-host",
 ]
@@ -1967,7 +1967,7 @@ dependencies = [
  "iced-x86",
  "serde_json",
  "tm-devices",
- "tm-isa-arm64",
+ "tm-isa-aarch64",
  "tm-isa-x86_64",
  "tokio",
  "wasmparser 0.258.3",
@@ -1994,8 +1994,8 @@ dependencies = [
  "tm-machine",
  "tm-memory",
  "tm-netstack",
- "tm-platform-arm64-virt",
- "tm-platform-pc",
+ "tm-platform-aarch64-virt",
+ "tm-platform-x86_64-q35",
  "tm-relay-proto",
  "tm-vmm",
 ]

@@ -1,0 +1,16 @@
+[package]
+name = "tm-isa-aarch64"
+description = "AArch64 (Armv8.0-A, the 64-bit execution state, EL0 and EL1) as the guest sees it: architectural state, instruction semantics and the events of the system semantics. Independent of how an engine represents guest code."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+tm-memory = { path = "../../memory" }
+tm-engine-api = { path = "../../engine-api" }
+rustc_apfloat = "0.2.3"
+# the translating engine: its ISA-independent part, and the wasm it writes
+tm-engine = { path = "../../engine" }
+wasm-encoder = "0.262"

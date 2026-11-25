@@ -5,6 +5,7 @@ import type { MachineKind } from "./machines.ts";
 /** A kind with everything: both firmwares, every screen, two CPU models and some features, SMBIOS. */
 export const FULL_KIND: MachineKind = {
   kind: "full",
+  formerly: ["old-full"],
   name: "Full",
   description: "a test machine with everything",
   firmware: ["uefi", "bios"],
@@ -20,6 +21,7 @@ export const FULL_KIND: MachineKind = {
 /** A kind with UEFI only, no standard VGA, one CPU model and no features, no SMBIOS. */
 export const SMALL_KIND: MachineKind = {
   kind: "small",
+  formerly: [],
   name: "Small",
   description: "a test machine with less",
   firmware: ["uefi"],

@@ -27,7 +27,7 @@ pub trait Interpret: 'static {
     /// the system semantics say things in (kept, not made again for every instruction)
     type Own: Default + Send;
     const NAME: &'static str;
-    /// TLB invalidations reach every processor (arm64's TLBI)
+    /// TLB invalidations reach every processor (AArch64's TLBI)
     const BROADCAST_TLBI: bool;
     /// where the processor is, as an address (for diagnosis)
     fn at(st: &State<Self>) -> u64;

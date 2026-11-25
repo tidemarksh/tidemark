@@ -17,7 +17,7 @@ use crate::shape::EntryTable;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Key {
     pub pa: u64,
-    /// the privilege level (x86's CPL, arm64's exception level)
+    /// the privilege level (x86's CPL, AArch64's exception level)
     pub cpl: u8,
 }
 

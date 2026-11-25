@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   DEFAULT_BOOT_ORDER,
   NO_CUSTOM_FILES,
+  VM_CONFIG_VERSION,
   cloudInitFiles,
   migrateVmConfig,
   newMac,
@@ -100,7 +101,7 @@ describe("validateVmConfig for what the machine's kind offers", () => {
 
   it("starts a new machine with the kind's usual choices", () => {
     expect(newVmConfig("id-3", "new", SMALL_KIND)).toMatchObject({
-      arch: "small",
+      machine: "small",
       firmware: "uefi",
       screenDevice: "virtio",
       cpu: { model: "model-s", features: [] },
@@ -123,12 +124,12 @@ describe("newMac", () => {
 
 describe("migrateVmConfig", () => {
   /** A machine as saved before kinds were stored: it names none. */
-  const oldVmConfig = (id: string, name: string) => ({ ...newVmConfig(id, name, FULL_KIND), arch: "" });
+  const oldVmConfig = (id: string, name: string) => ({ ...newVmConfig(id, name, FULL_KIND), machine: "" });
 
   it("gives a version 1 machine with a network one card on the default network", () => {
     const { nics: _nics, kernelBoot: _boot, cloudInit: _ci, ...rest } = oldVmConfig("vm-1", "old");
     const local = migrateVmConfig({ ...rest, version: 1, network: "local" }, "net-default", []);
-    expect(local.version).toBe(10);
+    expect(local.version).toBe(VM_CONFIG_VERSION);
     expect(local.fwCfg).toEqual([]);
     expect(local.kernelBoot).toBeNull();
     expect(local.cloudInit).toBeNull();
@@ -149,7 +150,7 @@ describe("migrateVmConfig", () => {
     } = oldVmConfig("vm-2", "two");
     expect(migrateVmConfig({ ...rest, version: 2 }, "net-default", [])).toEqual({
       ...rest,
-      version: 10,
+      version: 11,
       kernelBoot: null,
       cloudInit: null,
       fwCfg: [],
@@ -164,7 +165,7 @@ describe("migrateVmConfig", () => {
     const migrated = migrateVmConfig({ ...config, version: 5, cloudInit }, "net-default", []);
     expect(migrated).toEqual({
       ...config,
-      version: 10,
+      version: 11,
       cloudInit: { ...cloudInit, custom: NO_CUSTOM_FILES },
       fwCfg: [],
       smbiosStrings: [],
@@ -175,35 +176,45 @@ describe("migrateVmConfig", () => {
   it("gives a version 6 machine no fw_cfg items and no SMBIOS strings", () => {
     const { fwCfg: _f, smbiosStrings: _s, bootOrder: _b, ...config } = oldVmConfig("vm-6", "six");
     const migrated = migrateVmConfig({ ...config, version: 6 }, "net-default", []);
-    expect(migrated).toEqual({ ...config, version: 10, fwCfg: [], smbiosStrings: [], bootOrder: DEFAULT_BOOT_ORDER });
+    expect(migrated).toEqual({ ...config, version: 11, fwCfg: [], smbiosStrings: [], bootOrder: DEFAULT_BOOT_ORDER });
+  });
+
+  it("keeps a version 10 machine's kind, under its new field's name", () => {
+    const { machine, ...config } = newVmConfig("vm-10", "ten", FULL_KIND);
+    expect(migrateVmConfig({ ...config, version: 10, arch: "old-full" }, "net-default", [])).toEqual({
+      ...config,
+      version: 11,
+      machine: "old-full",
+    });
+    expect(machine).toBe("full");
   });
 
   it("makes a version 9 machine one of the first kind (it names none)", () => {
-    const { arch: _a, ...config } = oldVmConfig("vm-9", "nine");
+    const { machine: _m, ...config } = oldVmConfig("vm-9", "nine");
     expect(migrateVmConfig({ ...config, version: 9 }, "net-default", [])).toEqual({
       ...config,
-      version: 10,
-      arch: "",
+      version: 11,
+      machine: "",
     });
   });
 
   it("gives a version 8 machine the standard VGA", () => {
     const { screenDevice: _d, ...config } = oldVmConfig("vm-8", "eight");
     const migrated = migrateVmConfig({ ...config, version: 8 }, "net-default", []);
-    expect(migrated).toEqual({ ...config, version: 10, screenDevice: "vga" });
+    expect(migrated).toEqual({ ...config, version: 11, screenDevice: "vga" });
   });
 
   it("gives a version 7 machine the default boot order", () => {
     const { bootOrder: _b, ...config } = oldVmConfig("vm-7", "seven");
     const migrated = migrateVmConfig({ ...config, version: 7 }, "net-default", []);
-    expect(migrated).toEqual({ ...config, version: 10, bootOrder: ["disk", "cdrom", "network"] });
+    expect(migrated).toEqual({ ...config, version: 11, bootOrder: ["disk", "cdrom", "network"] });
   });
 
   it("gives a version 4 machine no cloud-init", () => {
     const { cloudInit: _ci, fwCfg: _f, smbiosStrings: _s, bootOrder: _b, ...rest } = oldVmConfig("vm-4", "four");
     expect(migrateVmConfig({ ...rest, version: 4 }, "net-default", [])).toEqual({
       ...rest,
-      version: 10,
+      version: 11,
       cloudInit: null,
       fwCfg: [],
       smbiosStrings: [],
@@ -229,7 +240,7 @@ describe("migrateVmConfig", () => {
     const migrated = migrateVmConfig(saved, "net-default", []);
     expect(migrated).toEqual({
       ...rest,
-      version: 10,
+      version: 11,
       kernelBoot: null,
       cloudInit: null,
       fwCfg: [],

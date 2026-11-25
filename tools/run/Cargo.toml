@@ -7,10 +7,10 @@ version.workspace = true
 publish.workspace = true
 
 [features]
-# the machine kinds the tool runs (`--arch`): each brings its instruction set's engines
-default = ["x86_64", "arm64"]
-x86_64 = ["dep:tm-platform-pc"]
-arm64 = ["dep:tm-platform-arm64-virt"]
+# the machine kinds the tool runs (`--machine`): each brings its instruction set's engines
+default = ["x86_64-q35", "aarch64-virt"]
+x86_64-q35 = ["dep:tm-platform-x86_64-q35"]
+aarch64-virt = ["dep:tm-platform-aarch64-virt"]
 
 [dependencies]
 serde_json = "1"
@@ -19,8 +19,8 @@ tm-engine = { path = "../../crates/engine" }
 tm-engine-api = { path = "../../crates/engine-api" }
 tm-memory = { path = "../../crates/memory" }
 tm-netstack = { path = "../../crates/netstack" }
-tm-platform-arm64-virt = { path = "../../crates/platform/arm64-virt", optional = true }
-tm-platform-pc = { path = "../../crates/platform/pc", optional = true }
+tm-platform-aarch64-virt = { path = "../../crates/platform/aarch64-virt", optional = true }
+tm-platform-x86_64-q35 = { path = "../../crates/platform/x86_64-q35", optional = true }
 tm-machine = { path = "../../crates/machine" }
 tm-vmm = { path = "../../crates/vmm" }
 tm-wasm-host = { path = "../wasm-host" }

@@ -1,7 +1,7 @@
 //! The virtio input devices (virtio 1.2, 5.8, virtio-input). The tablet: an absolute pointer with three buttons and a
 //! wheel, as QEMU's `virtio-tablet-pci`. The page's pointer is in screen pixels; the tablet reports it in 0..32767 on
 //! each axis, so the guest's cursor is where the user's is, with no capture. The keyboard, as QEMU's
-//! `virtio-keyboard-pci`, for a machine without a PS/2 keyboard (the arm64 one): the page's keys come as the PS/2
+//! `virtio-keyboard-pci`, for a machine without a PS/2 keyboard (the AArch64 one): the page's keys come as the PS/2
 //! keyboard's scan codes (set 1) and go to the guest as Linux's key codes.
 //!
 //! Events go into the buffers the driver made available in the event queue (0); while there are none, a few wait,
@@ -58,11 +58,11 @@ pub struct VirtioInput {
     kind: InputKind,
 }
 
-/// The tablet (the pc's name for its input device).
+/// The tablet (the x86-64 Q35 machine's name for its input device).
 pub type VirtioTablet = VirtioInput;
 
 impl VirtioInput {
-    /// Take a saved state onto this device (the arm64 machine's tablet or keyboard): what kind of device it is
+    /// Take a saved state onto this device (the AArch64 machine's tablet or keyboard): what kind of device it is
     /// stays this one's.
     pub fn restore(&mut self, saved: VirtioInput) {
         let kind = self.kind;

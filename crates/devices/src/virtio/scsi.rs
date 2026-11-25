@@ -1,5 +1,5 @@
 //! The virtio SCSI host (virtio 1.2, 5.6) with one CD/DVD drive (target 0, LUN 0), for machines without SATA (the
-//! arm64 virt machine): what ArmVirtQemu (`OvmfPkg/VirtioScsiDxe`) and Linux (`virtio_scsi`, `sr`) drive. The drive
+//! AArch64 virt machine): what ArmVirtQemu (`OvmfPkg/VirtioScsiDxe`) and Linux (`virtio_scsi`, `sr`) drive. The drive
 //! runs the CD/DVD command set the AHCI controller's drives run ([`crate::mmc`]).
 //!
 //! Queues: control, event, then one request queue. Commands that need no image are answered at once; a read of the

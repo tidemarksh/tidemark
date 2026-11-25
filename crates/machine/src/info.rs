@@ -6,8 +6,11 @@ use serde::Serialize;
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Info {
-    /// the kind's name in files and settings (its module is in `public/<kind>/`)
+    /// the kind's name in files and settings (its module is in `public/<kind>/`): `<instruction set>-<QEMU's name of
+    /// the machine>`
     pub kind: &'static str,
+    /// the names it had before: a machine's settings or saved state under one of them are this kind's
+    pub formerly: &'static [&'static str],
     /// its name for people
     pub name: &'static str,
     /// one line about it

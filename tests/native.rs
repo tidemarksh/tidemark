@@ -1,7 +1,7 @@
 //! Booting a machine natively, the same way for every instruction set.
 //!
 //! `interp_and_fn_agree`: a kernel and a small initramfs (tests/fixtures/initramfs/init, run by Debian's static
-//! busybox, `busybox-<arch>` in `TM_IMAGES`, with the kernel `linux-<arch>`) started directly with each engine, two
+//! busybox, `busybox-<Debian's name>` in `TM_IMAGES`, with the kernel `linux-<Debian's name>`) started directly with each engine, two
 //! processors: the same computations, the same output, by the interpreter and by translated code. No guest timeout
 //! can intervene (a cloud image's systemd gives up on devices after 90 s, which the interpreter cannot meet).
 //!
@@ -18,7 +18,7 @@
 //!   cargo test -p tm-tests --test native -- --ignored --nocapture
 //! ```
 //!
-//! `TM_NATIVE_ARCHES` (default `x86_64,arm64`) and `TM_NATIVE_ENGINES` (default `fn,interp`) choose the runs;
+//! `TM_NATIVE_MACHINES` (default `x86_64-q35,aarch64-virt`: machine kinds) and `TM_NATIVE_ENGINES` (default `fn,interp`) choose the runs;
 //! `TM_NATIVE_CPUS` (default 2) sets the processors, `TM_NATIVE_TIMEOUT` (seconds, default 7200) bounds each. Each run boots a copy of the image, made in
 //! `target/native/` (its console and the tool's stderr stay there).
 
@@ -45,18 +45,18 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-/// The machine as each instruction set has it: its name for itself (uname -m), the image's name, the firmware.
-fn machine(arch: &str) -> (&'static str, &'static str, PathBuf, PathBuf) {
+/// What a machine kind runs: its instruction set's name for itself (uname -m), the image's name, the firmware.
+fn machine(kind: &str) -> (&'static str, &'static str, PathBuf, PathBuf) {
     // (where `cargo xtask firmware` puts each machine kind's firmware)
     let fw = root()
         .join("packages/webui/public")
-        .join(arch)
+        .join(kind)
         .join("firmware");
     let (code, vars) = (fw.join("code.fd"), fw.join("vars.fd"));
-    match arch {
-        "x86_64" => ("x86_64", "debian-13-genericcloud-amd64.qcow2", code, vars),
-        "arm64" => ("aarch64", "debian-13-genericcloud-arm64.qcow2", code, vars),
-        _ => panic!("no machine for {arch}"),
+    match kind {
+        "x86_64-q35" => ("x86_64", "debian-13-genericcloud-amd64.qcow2", code, vars),
+        "aarch64-virt" => ("aarch64", "debian-13-genericcloud-arm64.qcow2", code, vars),
+        _ => panic!("no machine kind {kind}"),
     }
 }
 
@@ -144,11 +144,11 @@ fn plain(bytes: &[u8]) -> String {
 }
 
 /// One run: boot, log in, ask, power off. The answers, and how long the login prompt took.
-fn run(arch: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<String>, Duration) {
-    let (_, image, code, vars) = machine(arch);
+fn run(kind: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<String>, Duration) {
+    let (_, image, code, vars) = machine(kind);
     // (under target/, not the system's temporary directory: each run copies a disk image)
     let dir = root().join(format!(
-        "target/native/{arch}-{engine}-{}",
+        "target/native/{kind}-{engine}-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).unwrap();
@@ -162,7 +162,7 @@ fn run(arch: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<Strin
         "build tm-run first: cargo build --release -p tm-run"
     );
     let mut child = Command::new(tool)
-        .args(["--arch", arch, "--engine", engine])
+        .args(["--machine", kind, "--engine", engine])
         .arg("--firmware")
         .arg(&code)
         .arg("--vars")
@@ -212,7 +212,7 @@ fn run(arch: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<Strin
     let t = Instant::now();
     let at = c.wait("tmnative login:", 0, timeout).unwrap_or_else(|| {
         panic!(
-            "{arch} {engine}: no login prompt (console in {})",
+            "{kind} {engine}: no login prompt (console in {})",
             dir.display()
         )
     });
@@ -241,13 +241,13 @@ fn run(arch: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<Strin
     }
     assert!(
         logged_in,
-        "{arch} {engine}: could not log in (console in {})",
+        "{kind} {engine}: could not log in (console in {})",
         dir.display()
     );
     c.send(QUESTIONS);
     let end = c
         .wait("\nEND-CHECK", from, Duration::from_secs(600))
-        .unwrap_or_else(|| panic!("{arch} {engine}: no answers (console in {})", dir.display()));
+        .unwrap_or_else(|| panic!("{kind} {engine}: no answers (console in {})", dir.display()));
     let answers: Vec<String> = {
         let out = c.out.lock().unwrap();
         let text = &out[from..end];
@@ -271,7 +271,7 @@ fn run(arch: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<Strin
     let _ = c.child.wait();
     let _ = std::fs::remove_file(&disk);
     eprintln!(
-        "{arch} {engine}: login prompt after {:.0} s; {answers:?}",
+        "{kind} {engine}: login prompt after {:.0} s; {answers:?}",
         to_login.as_secs_f64()
     );
     (answers, to_login)
@@ -296,39 +296,39 @@ fn every_engine_answers_alike() {
             .unwrap_or(7200),
     );
     let sha = "eebe38051480245b7da6d408af6748766362eedb5c0478ca15d8c477cc3f0b56";
-    for arch in list("TM_NATIVE_ARCHES", "x86_64,arm64") {
-        let (uname, ..) = machine(&arch);
+    for kind in list("TM_NATIVE_MACHINES", "x86_64-q35,aarch64-virt") {
+        let (uname, ..) = machine(&kind);
         for engine in list("TM_NATIVE_ENGINES", "fn,interp") {
-            let (answers, _) = run(&arch, &engine, &images, timeout);
+            let (answers, _) = run(&kind, &engine, &images, timeout);
             assert_eq!(
                 answers,
                 [uname, "status: done", &cpus().to_string(), sha],
-                "{arch} {engine}: the guest's answers"
+                "{kind} {engine}: the guest's answers"
             );
         }
     }
 }
 
-/// The Debian name of an instruction set (busybox-static's, the kernel's), and its serial console.
-fn debian(arch: &str) -> (&'static str, &'static str) {
-    match arch {
-        "x86_64" => ("amd64", "ttyS0"),
-        "arm64" => ("arm64", "ttyAMA0"),
-        _ => panic!("no machine for {arch}"),
+/// The Debian name of a machine kind's instruction set (busybox-static's, the kernel's), and its serial console.
+fn debian(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "x86_64-q35" => ("amd64", "ttyS0"),
+        "aarch64-virt" => ("arm64", "ttyAMA0"),
+        _ => panic!("no machine kind {kind}"),
     }
 }
 
 /// Boot the kernel and the initramfs with an engine; the lines between the markers.
 fn initramfs_run(
-    arch: &str,
+    kind: &str,
     engine: &str,
     images: &Path,
     initrd: &Path,
     timeout: Duration,
 ) -> Vec<String> {
-    let (deb, console) = debian(arch);
+    let (deb, console) = debian(kind);
     let out = Command::new(root().join("target/release/tm-run"))
-        .args(["--arch", arch, "--engine", engine])
+        .args(["--machine", kind, "--engine", engine])
         .arg("--kernel")
         .arg(images.join(format!("linux-{deb}")))
         .arg("--initrd")
@@ -346,7 +346,7 @@ fn initramfs_run(
     let text = plain(&out.stdout);
     let begin = text.find("BEGIN-CHECK\n").unwrap_or_else(|| {
         panic!(
-            "{arch} {engine}: no output from /init:\n{}\n{}",
+            "{kind} {engine}: no output from /init:\n{}\n{}",
             &text[text.len().saturating_sub(2000)..],
             String::from_utf8_lossy(&out.stderr)
         )
@@ -378,11 +378,11 @@ fn interp_and_fn_agree() {
             .unwrap_or(7200),
     );
     let init = std::fs::read(root().join("tests/fixtures/initramfs/init")).unwrap();
-    for arch in list("TM_NATIVE_ARCHES", "x86_64,arm64") {
-        let (uname, ..) = machine(&arch);
-        let (deb, _) = debian(&arch);
+    for kind in list("TM_NATIVE_MACHINES", "x86_64-q35,aarch64-virt") {
+        let (uname, ..) = machine(&kind);
+        let (deb, _) = debian(&kind);
         let busybox = std::fs::read(images.join(format!("busybox-{deb}"))).expect("busybox");
-        let dir = root().join(format!("target/native/initramfs-{arch}"));
+        let dir = root().join(format!("target/native/initramfs-{uname}"));
         std::fs::create_dir_all(&dir).unwrap();
         let initrd = dir.join("initramfs.cpio");
         std::fs::write(
@@ -398,9 +398,9 @@ fn interp_and_fn_agree() {
         let mut seen: Vec<(String, Vec<String>)> = Vec::new();
         for engine in list("TM_NATIVE_ENGINES", "fn,interp") {
             let t = Instant::now();
-            let lines = initramfs_run(&arch, &engine, &images, &initrd, timeout);
+            let lines = initramfs_run(&kind, &engine, &images, &initrd, timeout);
             eprintln!(
-                "{arch} {engine}: {:.0} s; {lines:?}",
+                "{kind} {engine}: {:.0} s; {lines:?}",
                 t.elapsed().as_secs_f64()
             );
             assert_eq!(
@@ -417,12 +417,12 @@ fn interp_and_fn_agree() {
                     "2037076108",
                     "417159104",
                 ],
-                "{arch} {engine}: the output of /init"
+                "{kind} {engine}: the output of /init"
             );
             seen.push((engine, lines));
         }
         for w in seen.windows(2) {
-            assert_eq!(w[0].1, w[1].1, "{arch}: {} and {} differ", w[0].0, w[1].0);
+            assert_eq!(w[0].1, w[1].1, "{kind}: {} and {} differ", w[0].0, w[1].0);
         }
     }
 }

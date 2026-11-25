@@ -26,7 +26,7 @@ path = "browser/main.rs"
 
 [dev-dependencies]
 tm-devices = { path = "../crates/devices" }
-tm-isa-arm64 = { path = "../crates/isa/arm64" }
+tm-isa-aarch64 = { path = "../crates/isa/aarch64" }
 tm-isa-x86_64 = { path = "../crates/isa/x86_64" }
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "fast_fmt"] }
 chromiumoxide = "0.9.1"

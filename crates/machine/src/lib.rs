@@ -74,7 +74,7 @@ pub trait Machine: Send + 'static {
     /// made yet, it has never run).
     fn take_start(&mut self, k: usize, st: Option<&State<Self>>) -> Option<State<Self>>;
     /// The processor is halted so that only a start wakes it (x86: waiting for a startup IPI, or halted with
-    /// interrupts off; arm64: turned off).
+    /// interrupts off; AArch64: turned off).
     fn dormant(st: &State<Self>) -> bool;
     /// The processor's program counter (for a report).
     fn pc(st: &State<Self>) -> u64;

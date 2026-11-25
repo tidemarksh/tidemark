@@ -163,9 +163,9 @@ function Summary(props: { vm: VmSummary }) {
         </dd>
         <dt>CPU</dt>
         <dd>
-          {props.vm.config.cpu.count} x {cpuModelOf(props.vm.config.arch, props.vm.config.cpu.model)}
+          {props.vm.config.cpu.count} x {cpuModelOf(props.vm.config.machine, props.vm.config.cpu.model)}
           {props.vm.config.cpu.features.length > 0 ? ` + ${props.vm.config.cpu.features.join(", ").toUpperCase()}` : ""}
-          {machineKinds().length > 1 ? ` (${machineKind(props.vm.config.arch).name})` : ""}
+          {machineKinds().length > 1 ? ` (${machineKind(props.vm.config.machine).name})` : ""}
         </dd>
         <dt>Memory</dt>
         <dd>{props.vm.config.memoryMib} MiB</dd>
@@ -264,7 +264,7 @@ function useEditor(vm: () => VmSummary): Editor {
   const locked = () => app.stateOf(vm()) !== "stopped";
   const messages = createMemo(() =>
     validateVmConfig(draft, {
-      kind: machineKind(draft.arch),
+      kind: machineKind(draft.machine),
       otherNames: app
         .vms()
         .filter((other) => other.config.id !== vm().config.id)
@@ -342,11 +342,11 @@ function Hardware(props: { vm: VmSummary }) {
           <label class="field">
             <span>CPU model</span>
             <select
-              value={cpuModelOf(editor.draft.arch, editor.draft.cpu.model)}
-              disabled={machineKind(editor.draft.arch).cpuModels.length < 2}
+              value={cpuModelOf(editor.draft.machine, editor.draft.cpu.model)}
+              disabled={machineKind(editor.draft.machine).cpuModels.length < 2}
               onChange={(event) => editor.change((d) => void (d.cpu.model = event.currentTarget.value))}
             >
-              <For each={machineKind(editor.draft.arch).cpuModels}>
+              <For each={machineKind(editor.draft.machine).cpuModels}>
                 {(model) => <option value={model}>{model}</option>}
               </For>
             </select>
@@ -395,7 +395,7 @@ function Hardware(props: { vm: VmSummary }) {
             />
           </fieldset>
           <DisplayField
-            kind={machineKind(editor.draft.arch)}
+            kind={machineKind(editor.draft.machine)}
             display={editor.draft.display}
             screenDevice={editor.draft.screenDevice}
             onChange={(display, screenDevice) =>
@@ -430,10 +430,10 @@ function Options(props: { vm: VmSummary }) {
             <span>Firmware</span>
             <select
               value={editor.draft.firmware}
-              disabled={machineKind(editor.draft.arch).firmware.length < 2}
+              disabled={machineKind(editor.draft.machine).firmware.length < 2}
               onChange={(event) => editor.change((d) => void (d.firmware = event.currentTarget.value as Firmware))}
             >
-              <For each={machineKind(editor.draft.arch).firmware}>
+              <For each={machineKind(editor.draft.machine).firmware}>
                 {(f) => <option value={f}>{f === "uefi" ? "UEFI" : "BIOS"}</option>}
               </For>
             </select>
@@ -446,7 +446,7 @@ function Options(props: { vm: VmSummary }) {
             boot={editor.draft.kernelBoot}
             bootFiles={app.images().filter((image) => image.kind === "boot")}
             onToggle={(on) =>
-              editor.change((d) => void (d.kernelBoot = on ? newKernelBoot(machineKind(d.arch)) : null))
+              editor.change((d) => void (d.kernelBoot = on ? newKernelBoot(machineKind(d.machine)) : null))
             }
             onEdit={(change) => editor.change((d) => void Object.assign(d.kernelBoot!, change))}
           />

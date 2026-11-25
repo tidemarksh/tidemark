@@ -19,7 +19,7 @@
 //! TM_IMAGES=<directory> cargo test -p tm-tests --test browser -- --ignored --nocapture --test-threads 1
 //! ```
 //!
-//! `TM_BROWSER_ARCHES` (default `x86_64,arm64`) chooses the instruction sets. Profiles and screenshots are kept in
+//! `TM_BROWSER_MACHINES` (default `x86_64-q35,aarch64-virt`) chooses the machine kinds. Profiles and screenshots are kept in
 //! `target/browser/`.
 
 mod web;
@@ -40,27 +40,27 @@ fn env_or(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.into())
 }
 
-fn arches() -> Vec<String> {
-    env_or("TM_BROWSER_ARCHES", "x86_64,arm64")
+fn kinds() -> Vec<String> {
+    env_or("TM_BROWSER_MACHINES", "x86_64-q35,aarch64-virt")
         .split(',')
         .map(|s| s.trim().to_string())
         .collect()
 }
 
 /// The instruction set's name for itself (uname -m), and its images' names.
-fn machine(arch: &str) -> (&'static str, &'static str, &'static str) {
-    match arch {
-        "x86_64" => (
+fn machine(kind: &str) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        "x86_64-q35" => (
             "x86_64",
             "debian-13-genericcloud-amd64.qcow2",
             "debian-13.8.0-amd64-netinst.iso",
         ),
-        "arm64" => (
+        "aarch64-virt" => (
             "aarch64",
             "debian-13-genericcloud-arm64.qcow2",
             "debian-13.8.0-arm64-netinst.iso",
         ),
-        _ => panic!("no machine for {arch}"),
+        _ => panic!("no machine kind {kind}"),
     }
 }
 
@@ -69,9 +69,9 @@ fn images() -> PathBuf {
 }
 
 /// A Chromium with a new profile for this test, on the web UI, with the relay set.
-async fn browser(test: &str, arch: &str) -> (Web, PathBuf) {
+async fn browser(test: &str, kind: &str) -> (Web, PathBuf) {
     let dir = root().join(format!(
-        "target/browser/{test}-{arch}-{}",
+        "target/browser/{test}-{kind}-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).unwrap();
@@ -89,16 +89,16 @@ async fn browser(test: &str, arch: &str) -> (Web, PathBuf) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES), the dev server and the relay, and takes long"]
 async fn a_cloud_machine_works() {
-    for arch in arches() {
-        let (uname, image, _) = machine(&arch);
-        let (web, dir) = browser("cloud", &arch).await;
-        let name = format!("cloud-{arch}");
+    for kind in kinds() {
+        let (uname, image, _) = machine(&kind);
+        let (web, dir) = browser("cloud", &kind).await;
+        let name = format!("cloud-{kind}");
         let id = web
             .create(
                 "From a cloud image",
                 &images().join(image),
                 &name,
-                &arch,
+                &kind,
                 "Serial terminal only",
                 Some(PASSWORD),
             )
@@ -124,7 +124,7 @@ async fn a_cloud_machine_works() {
             )
             .await;
         m.expect(
-            &format!("{arch}: the guest's answers"),
+            &format!("{kind}: the guest's answers"),
             answers,
             [uname, "status: done", "2", SHA],
         )
@@ -142,7 +142,7 @@ async fn a_cloud_machine_works() {
             )
             .await;
         m.expect(
-            &format!("{arch}: the network"),
+            &format!("{kind}: the network"),
             net,
             ["DNS-OK", "APT-OK", "install ok installed"],
         )
@@ -160,7 +160,7 @@ async fn a_cloud_machine_works() {
             )
             .await;
         m.expect(
-            &format!("{arch}: the shared counter"),
+            &format!("{kind}: the shared counter"),
             counter,
             ["counter 40000"],
         )
@@ -177,13 +177,13 @@ async fn a_cloud_machine_works() {
             .await;
         let ms = |k: usize| -> u64 {
             let f: Vec<&str> = build[k].split(' ').collect();
-            assert_eq!(f[1], "0", "{arch}: the build {k} failed: {build:?}");
+            assert_eq!(f[1], "0", "{kind}: the build {k} failed: {build:?}");
             f[2].parse().unwrap()
         };
         let (serial, parallel) = (ms(0), ms(1));
         assert!(
             parallel < serial * 9 / 10,
-            "{arch}: two processors build no faster than one ({serial} ms, {parallel} ms)"
+            "{kind}: two processors build no faster than one ({serial} ms, {parallel} ms)"
         );
 
         // Suspend and resume
@@ -192,7 +192,7 @@ async fn a_cloud_machine_works() {
         m.start().await;
         m.line("").await;
         let resumed = m.run(5, "echo RESUMED", Duration::from_secs(120)).await;
-        m.expect(&format!("{arch}: after resuming"), resumed, ["RESUMED"])
+        m.expect(&format!("{kind}: after resuming"), resumed, ["RESUMED"])
             .await;
 
         m.screenshot(&dir.join("end.png")).await;
@@ -200,7 +200,7 @@ async fn a_cloud_machine_works() {
         m.line("sudo poweroff").await;
         m.wait_status("Stopped", Duration::from_secs(300)).await;
         eprintln!(
-            "{arch}: login prompt after {:.0} s; build {serial} ms on one processor, {parallel} ms on two",
+            "{kind}: login prompt after {:.0} s; build {serial} ms on one processor, {parallel} ms on two",
             to_login.as_secs_f64()
         );
     }
@@ -209,16 +209,16 @@ async fn a_cloud_machine_works() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES) and the dev server, and takes long"]
 async fn an_iso_boots() {
-    for arch in arches() {
-        let (_, _, iso) = machine(&arch);
-        let (web, dir) = browser("iso", &arch).await;
-        let name = format!("iso-{arch}");
+    for kind in kinds() {
+        let (_, _, iso) = machine(&kind);
+        let (web, dir) = browser("iso", &kind).await;
+        let name = format!("iso-{kind}");
         let id = web
             .create(
                 "Install from an ISO",
                 &images().join(iso),
                 &name,
-                &arch,
+                &kind,
                 "Serial terminal only",
                 None,
             )
@@ -236,28 +236,28 @@ async fn an_iso_boots() {
         m.screenshot(&dir.join("boot.png")).await;
         std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
         m.power_off().await;
-        eprintln!("{arch}: {line}");
+        eprintln!("{kind}: {line}");
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES), the dev server and the relay, and takes long"]
 async fn virgl_draws() {
-    for arch in arches() {
-        let (_, image, _) = machine(&arch);
-        let kernel = if arch == "arm64" {
+    for kind in kinds() {
+        let (_, image, _) = machine(&kind);
+        let kernel = if kind == "aarch64-virt" {
             "linux-image-arm64"
         } else {
             "linux-image-amd64"
         };
-        let (web, dir) = browser("virgl", &arch).await;
-        let name = format!("virgl-{arch}");
+        let (web, dir) = browser("virgl", &kind).await;
+        let name = format!("virgl-{kind}");
         let id = web
             .create(
                 "From a cloud image",
                 &images().join(image),
                 &name,
-                &arch,
+                &kind,
                 "VirGL GPU",
                 Some(PASSWORD),
             )
@@ -281,7 +281,7 @@ async fn virgl_draws() {
                 Duration::from_secs(2400),
             )
             .await;
-        m.expect(&format!("{arch}: installing"), installed, ["installed 0"])
+        m.expect(&format!("{kind}: installing"), installed, ["installed 0"])
             .await;
         // the generic kernel as GRUB's default
         let grub = m
@@ -298,7 +298,7 @@ async fn virgl_draws() {
         assert!(
             grub.last()
                 .is_some_and(|l| l.starts_with("default ") && !l.contains("cloud")),
-            "{arch}: {grub:?}"
+            "{kind}: {grub:?}"
         );
         m.line("sudo reboot").await;
         tokio::time::sleep(Duration::from_secs(20)).await;
@@ -319,7 +319,7 @@ async fn virgl_draws() {
             .await;
         assert!(
             renderer.len() == 3 && renderer[1].contains("card0") && renderer[2].contains("virgl"),
-            "{arch}: the GPU: {renderer:?}"
+            "{kind}: the GPU: {renderer:?}"
         );
         // kmscube on the screen: a screenshot while it draws
         m.line("clear; sudo timeout 20 kmscube > /tmp/kms.log 2>&1; echo KMS-DONE")
@@ -345,10 +345,10 @@ async fn virgl_draws() {
             .and_then(|l| l.rsplit(' ').next())
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(0);
-        assert!(score > 0, "{arch}: glmark2: {glmark:?}");
+        assert!(score > 0, "{kind}: glmark2: {glmark:?}");
         std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
         m.line("sudo poweroff").await;
         m.wait_status("Stopped", Duration::from_secs(300)).await;
-        eprintln!("{arch}: {} {}; glmark2 {score}", renderer[0], renderer[2]);
+        eprintln!("{kind}: {} {}; glmark2 {score}", renderer[0], renderer[2]);
     }
 }

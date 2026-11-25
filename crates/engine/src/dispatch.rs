@@ -6,7 +6,7 @@
 //! ([`Target`]): its state and runtime, how code addresses translate, decoding, the emitter, the context block, the
 //! interrupts, the reference.
 //!
-//! An instruction set whose TLB invalidations reach every processor without an interrupt (arm64's TLBI) has them
+//! An instruction set whose TLB invalidations reach every processor without an interrupt (AArch64's TLBI) has them
 //! broadcast: the vCPU that runs one waits until every other vCPU inside translated code has left it and forgotten
 //! its translations.
 
@@ -97,7 +97,7 @@ pub trait Target: Sized + 'static {
     fn state(rt: &Self::Rt) -> &State<Self>;
     fn state_mut(rt: &mut Self::Rt) -> &mut State<Self>;
     fn pc(st: &State<Self>) -> u64;
-    /// the privilege level (x86's CPL, arm64's exception level)
+    /// the privilege level (x86's CPL, AArch64's exception level)
     fn level(st: &State<Self>) -> u8;
     /// the level is the lower one (its own tables of translations and call targets)
     fn user(level: u8) -> bool;

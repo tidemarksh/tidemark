@@ -101,9 +101,9 @@ mod x86_64 {
     }
 }
 
-mod arm64 {
+mod aarch64 {
     use super::*;
-    use tm_isa_arm64::engine::{self as unit, lower as emit};
+    use tm_isa_aarch64::engine::{self as unit, lower as emit};
 
     /// (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED: &[(&str, usize, u64)] = &[
@@ -151,8 +151,8 @@ mod arm64 {
     #[test]
     fn translations_are_unchanged() {
         let image = Image::new(
-            include_bytes!("fixtures/arm64/fns.bin"),
-            include_str!("fixtures/arm64/fns.syms"),
+            include_bytes!("fixtures/aarch64/fns.bin"),
+            include_str!("fixtures/aarch64/fns.syms"),
         );
         let got: Vec<(String, usize, u64)> = image
             .functions
@@ -163,6 +163,6 @@ mod arm64 {
                 (name.clone(), w.len(), fnv(&w))
             })
             .collect();
-        check("arm64", &got, EXPECTED);
+        check("aarch64", &got, EXPECTED);
     }
 }

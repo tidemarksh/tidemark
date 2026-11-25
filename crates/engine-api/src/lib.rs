@@ -18,7 +18,7 @@
 //! - A [`Kick`] must be honoured within a bounded amount of guest execution, at an instruction boundary.
 //!
 //! Everything is per vCPU, and nothing here depends on the instruction set: each one (`tm-isa-x86_64`,
-//! `tm-isa-arm64`) says what its state and its machine are by implementing [`Isa`].
+//! `tm-isa-aarch64`) says what its state and its machine are by implementing [`Isa`].
 
 use std::sync::Arc;
 
@@ -62,7 +62,7 @@ pub trait Kick: Send + Sync {
 /// Why [`Vcpu::run`] returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Exit {
-    /// The processor waits for an interrupt (x86's HLT, arm64's WFI) and none is deliverable, or is off until it is
+    /// The processor waits for an interrupt (x86's HLT, AArch64's WFI) and none is deliverable, or is off until it is
     /// started: the caller waits, then runs the vCPU again.
     Halted,
     /// A [`KickReason::Stop`] was honoured.

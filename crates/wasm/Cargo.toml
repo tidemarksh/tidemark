@@ -11,18 +11,18 @@ crate-type = ["cdylib"]
 
 [features]
 # The machine kind the module runs (one per module): its crate brings its instruction set's engine.
-x86_64 = ["dep:tm-platform-pc"]
-arm64 = ["dep:tm-platform-arm64-virt"]
+x86_64-q35 = ["dep:tm-platform-x86_64-q35"]
+aarch64-virt = ["dep:tm-platform-aarch64-virt"]
 
 [dependencies]
 tm-engine-api = { path = "../engine-api" }
 tm-engine = { path = "../engine" }
-tm-platform-pc = { path = "../platform/pc", optional = true }
+tm-platform-x86_64-q35 = { path = "../platform/x86_64-q35", optional = true }
 tm-devices = { path = "../devices" }
 tm-memory = { path = "../memory" }
 tm-netstack = { path = "../netstack" }
 tm-vmm = { path = "../vmm" }
-tm-platform-arm64-virt = { path = "../platform/arm64-virt", optional = true }
+tm-platform-aarch64-virt = { path = "../platform/aarch64-virt", optional = true }
 tm-machine = { path = "../machine" }
 # the guests' internet: Wisp to the relay
 tm-relay-proto = { path = "../relay-proto" }

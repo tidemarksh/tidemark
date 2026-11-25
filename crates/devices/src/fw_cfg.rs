@@ -4,7 +4,7 @@
 //!
 //! On a pc, ports: the selector at 0x510 (16 bits), the data at 0x511 (8 bits, sequential), and the DMA address at
 //! 0x514 (64 bits, big-endian, written as two 32-bit halves; the write of the low half starts the transfer). On the
-//! arm64 virt machine, the same registers in memory ([`mmio_read`] and [`mmio_write`]): data at 0 (up to 8 bytes at
+//! AArch64 virt machine, the same registers in memory ([`mmio_read`] and [`mmio_write`]): data at 0 (up to 8 bytes at
 //! once), the selector at 8 (16 bits, big-endian), the DMA address at 16 (64 bits, big-endian).
 //!
 //! Items are numbered; files are items named in the file directory (item 0x19). A file may be dynamic
@@ -219,7 +219,7 @@ impl FwCfg {
 
     /// A write of the memory-mapped registers at `off`: the selector (8, 16 bits big-endian), the DMA address
     /// (16, 64 bits big-endian, or two 32-bit halves of which the low one at 20 starts the transfer). Returns the
-    /// address of a transfer to run. A selected item that is made dynamically is not made here: the arm64 machine
+    /// address of a transfer to run. A selected item that is made dynamically is not made here: the AArch64 machine
     /// has none.
     pub fn mmio_write(&mut self, off: u64, size: u32, v: u64) -> Option<u64> {
         match (off, size) {

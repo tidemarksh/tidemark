@@ -1,6 +1,6 @@
-//! The VM as one wasm module per instruction set: `tidemark.wasm` (x86-64, [`x86`]) and, built with the `arm64`
-//! feature, `tidemark-arm64.wasm` ([`arm64`]). Both export the same `tm_*` functions, so the host drives either the
-//! same way.
+//! The VM as one wasm module per machine kind: the crate built with that kind's feature (`x86_64-q35`,
+//! `aarch64-virt`; `cargo xtask wasm` puts each in `packages/webui/public/<kind>/tidemark.wasm`). Every module exports
+//! the same `tm_*` functions ([`entry`]), so the host drives each the same way.
 //!
 //! The host (`packages/runtime`) instantiates the module once per thread, all on one shared memory: a Worker per
 //! processor (`tm_run_cpu`), one that looks at the devices every millisecond (`tm_poll`), and one that serves the
@@ -22,13 +22,13 @@ mod storage;
 mod entry;
 
 // The machine kind this module is built for: one feature, one machine crate (with its instruction set's engine).
-#[cfg(all(feature = "arm64", not(feature = "x86_64")))]
-use tm_platform_arm64_virt as platform;
-#[cfg(all(feature = "x86_64", not(feature = "arm64")))]
-use tm_platform_pc as platform;
-#[cfg(not(any(feature = "x86_64", feature = "arm64")))]
+#[cfg(all(feature = "aarch64-virt", not(feature = "x86_64-q35")))]
+use tm_platform_aarch64_virt as platform;
+#[cfg(all(feature = "x86_64-q35", not(feature = "aarch64-virt")))]
+use tm_platform_x86_64_q35 as platform;
+#[cfg(not(any(feature = "x86_64-q35", feature = "aarch64-virt")))]
 compile_error!("build with one machine kind's feature");
-#[cfg(all(feature = "x86_64", feature = "arm64"))]
+#[cfg(all(feature = "x86_64-q35", feature = "aarch64-virt"))]
 compile_error!("build with one machine kind's feature, not two");
 
 #[link(wasm_import_module = "host")]

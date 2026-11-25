@@ -186,7 +186,7 @@ impl Web {
         card: &str,
         image: &Path,
         name: &str,
-        arch: &str,
+        kind: &str,
         display: &str,
         password: Option<&str>,
     ) -> String {
@@ -237,7 +237,7 @@ impl Web {
                    tm.fill(tm.field(d, "Name"), {name:?});
                    tm.click("button", "Advanced", d);
                    await new Promise((f) => setTimeout(f, 300));
-                   tm.fill(tm.field(d, "Machine"), {arch:?});
+                   tm.fill(tm.field(d, "Machine"), {kind:?});
                    await new Promise((f) => setTimeout(f, 300));
                    tm.fill(tm.field(d, "vCPUs"), "2");
                    tm.fill(tm.field(d, "Memory (MiB)"), "2000");

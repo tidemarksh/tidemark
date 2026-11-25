@@ -5,7 +5,7 @@
 // (crates/machine), which builds a machine from it; this TypeScript shape is the first version of it.
 
 /** Version of the saved shape. Bump it when the shape changes, and migrate old saves when reading them. */
-export const VM_CONFIG_VERSION = 10;
+export const VM_CONFIG_VERSION = 11;
 
 import type { MachineKind } from "./machines.ts";
 
@@ -69,9 +69,9 @@ export interface VmConfig {
   version: typeof VM_CONFIG_VERSION;
   id: string;
   name: string;
-  /** The machine kind (`MachineKind.kind`: its machine and instruction set). "" in a machine saved before kinds were
-   *  stored: the first kind. */
-  arch: string;
+  /** The machine kind (`MachineKind.kind`, `<instruction set>-<QEMU's name of the machine>`), or a name it had before
+   *  (`MachineKind.formerly`). "" in a machine saved before kinds were stored: the first kind. */
+  machine: string;
   osType: OsType;
   firmware: Firmware;
   /** a CPU model and features of the kind's (`MachineKind.cpuModels`, `cpuFeatures`) */
@@ -140,7 +140,7 @@ export function newVmConfig(id: string, name: string, kind: MachineKind): VmConf
     version: VM_CONFIG_VERSION,
     id,
     name,
-    arch: kind.kind,
+    machine: kind.kind,
     osType: "linux",
     firmware: kind.firmware.includes("uefi") ? "uefi" : kind.firmware[0],
     cpu: { model: kind.cpuModel, features: [], count: 2 },
@@ -304,8 +304,11 @@ export function newMac(taken: string[]): string {
   }
 }
 
+/** The shape saved by version 10, whose machine kind was called `arch`. */
+type VmConfigV10 = Omit<VmConfig, "version" | "machine"> & { version: 10; arch: string };
+
 /** The shape saved by version 9, before the machine kind (every machine was of the first kind, the PC). */
-type VmConfigV9 = Omit<VmConfig, "version" | "arch"> & { version: 9 };
+type VmConfigV9 = Omit<VmConfig, "version" | "machine"> & { version: 9 };
 
 /** The shape saved by version 8, before the display device (it had the standard VGA). */
 type VmConfigV8 = Omit<VmConfigV9, "version" | "screenDevice"> & { version: 8 };
@@ -347,6 +350,7 @@ type VmConfigV1 = Omit<VmConfigV2, "version" | "nics"> & { version: 1; network: 
 export function migrateVmConfig(
   saved:
     | VmConfig
+    | VmConfigV10
     | VmConfigV9
     | VmConfigV8
     | VmConfigV7
@@ -360,8 +364,12 @@ export function migrateVmConfig(
   takenMacs: string[],
 ): VmConfig {
   if (saved.version === VM_CONFIG_VERSION) return saved;
-  if (saved.version === 9) return { ...saved, version: VM_CONFIG_VERSION, arch: "" };
-  if (saved.version === 8) return { ...saved, version: VM_CONFIG_VERSION, arch: "", screenDevice: "vga" };
+  if (saved.version === 10) {
+    const { arch, ...rest } = saved;
+    return { ...rest, version: VM_CONFIG_VERSION, machine: arch };
+  }
+  if (saved.version === 9) return { ...saved, version: VM_CONFIG_VERSION, machine: "" };
+  if (saved.version === 8) return { ...saved, version: VM_CONFIG_VERSION, machine: "", screenDevice: "vga" };
   const v7: VmConfigV7 =
     saved.version === 7
       ? saved
@@ -369,7 +377,7 @@ export function migrateVmConfig(
   return {
     ...v7,
     version: VM_CONFIG_VERSION,
-    arch: "",
+    machine: "",
     bootOrder: [...DEFAULT_BOOT_ORDER],
     screenDevice: "vga",
   };

@@ -3,7 +3,7 @@
 //! processor, one that looks at the devices every millisecond, one that serves the files).
 //!
 //! ```text
-//! tm-run --arch x86_64|arm64 [--engine interp|fn] [--hot N]
+//! tm-run --machine x86_64-q35|aarch64-virt [--engine interp|fn] [--hot N]
 //!        (--firmware CODE --vars VARS | --kernel KERNEL [--initrd INITRD] [--append ARGS])
 //!        [--disk FILE]... [--cd ISO]... [--seed DIR] [--nic] [--screen vga|virtio]
 //!        [--mem MiB] [--cpus N] [--seconds N] [--power-at N]
@@ -29,7 +29,7 @@
 //!   interpreter: where each processor is, every 5 s), the machine kinds' own (`TM_DUMP_DTB=<file>`,
 //!   `TM_TRACE_FLASH`), and the engine's `TM_REFERENCE_STATS`, `TM_WASM_OPT`, `TM_DUMP_WASM`.
 //!
-//! The machine is built by its crate ([`tm_machine::Build`]); this tool only chooses the kind (`--arch`).
+//! The machine is built by its crate ([`tm_machine::Build`]); this tool only chooses the kind (`--machine`).
 
 mod machine;
 
@@ -75,7 +75,7 @@ pub struct Args {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: tm-run --arch x86_64|arm64 [--engine interp|fn] [--hot N] \
+        "usage: tm-run --machine x86_64-q35|aarch64-virt [--engine interp|fn] [--hot N] \
          (--firmware CODE --vars VARS | --kernel KERNEL [--initrd INITRD] [--append ARGS]) [--disk FILE]... \
          [--cd ISO]... [--seed DIR] [--nic] [--screen vga|virtio] [--mem MiB] [--cpus N] [--seconds N] \
          [--power-at N]"
@@ -88,7 +88,7 @@ fn read(p: &str) -> Vec<u8> {
 }
 
 fn main() {
-    let mut arch = None;
+    let mut kind = None;
     let mut a = Args {
         engine: EngineKind::Interp,
         hot: None,
@@ -112,7 +112,7 @@ fn main() {
     while let Some(k) = it.next() {
         let mut v = || it.next().unwrap_or_else(|| usage());
         match k.as_str() {
-            "--arch" => arch = Some(v()),
+            "--machine" => kind = Some(v()),
             "--engine" => {
                 a.engine = match v().as_str() {
                     "interp" => EngineKind::Interp,
@@ -154,18 +154,18 @@ fn main() {
         usage();
     }
     // the machine kinds this tool runs: one line each
-    match arch.as_deref() {
-        #[cfg(feature = "x86_64")]
-        Some("x86_64") => machine::run::<
-            tm_platform_pc::Machine,
-            tm_platform_pc::Translating,
-            tm_platform_pc::Interpreting,
+    match kind.as_deref() {
+        #[cfg(feature = "x86_64-q35")]
+        Some("x86_64-q35") => machine::run::<
+            tm_platform_x86_64_q35::Machine,
+            tm_platform_x86_64_q35::Translating,
+            tm_platform_x86_64_q35::Interpreting,
         >(a),
-        #[cfg(feature = "arm64")]
-        Some("arm64") => machine::run::<
-            tm_platform_arm64_virt::Machine,
-            tm_platform_arm64_virt::Translating,
-            tm_platform_arm64_virt::Interpreting,
+        #[cfg(feature = "aarch64-virt")]
+        Some("aarch64-virt") => machine::run::<
+            tm_platform_aarch64_virt::Machine,
+            tm_platform_aarch64_virt::Translating,
+            tm_platform_aarch64_virt::Interpreting,
         >(a),
         _ => usage(),
     }

@@ -267,7 +267,7 @@ export class VmMachine implements Machine {
 
   /** The module and the firmware of the machine's kind (the first kind's for a machine saved before kinds were). */
   private kindFiles(): KindFiles {
-    return this.files.kinds[this.config.arch] ?? Object.values(this.files.kinds)[0];
+    return this.files.kinds[this.config.machine] ?? Object.values(this.files.kinds)[0];
   }
 
   /** The machine's UEFI variable store, made from the firmware's empty one the first time. */
@@ -772,7 +772,8 @@ export class VmMachine implements Machine {
   }
 }
 
-/** Where the files a machine runs on are served: each machine kind's (by its name), and the renderer's. */
+/** Where the files a machine runs on are served: each machine kind's (by its name and the names it had before), and
+ *  the renderer's. */
 export interface MachineFiles {
   kinds: Record<string, KindFiles>;
   /** the guest OpenGL renderer's module (a VirGL GPU's; its wasm beside it) */

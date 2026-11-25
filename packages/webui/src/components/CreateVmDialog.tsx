@@ -132,7 +132,7 @@ interface Draft {
   kernelFile: File | null;
   initrdFile: File | null;
   /** the machine kind (`MachineKind.kind`) */
-  arch: string;
+  machine: string;
   cpuModel: string;
   features: string[];
   firmware: Firmware;
@@ -182,7 +182,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
     kernelFile: null,
     initrdFile: null,
     diskSizeGib: medium.diskGib,
-    arch: defaults.arch,
+    machine: defaults.machine,
     cpuModel: defaults.cpu.model,
     features: [],
     firmware: defaults.firmware,
@@ -216,7 +216,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
     return which === undefined ? null : chosenSource(sourceState(which));
   };
   const cloud = () => start() === "cloud";
-  const kind = () => machineKind(draft.arch);
+  const kind = () => machineKind(draft.machine);
   /** the firmware, when the kind has only one */
   const onlyFirmware = () => (kind().firmware.length === 1 ? kind().firmware[0] : null);
   const newDisk = () => start() === "cloud" || ((start() === "iso" || start() === "empty") && draft.newDisk);
@@ -258,7 +258,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
     const diskId = start() === "disk" && chosen?.type === "kept" ? chosen.id : PENDING_DISK;
     return {
       ...newVmConfig("preview", name(), kind()),
-      arch: draft.arch,
+      machine: draft.machine,
       osType: draft.osType,
       // (a cloud image boots through UEFI: BIOS is not there yet; some kinds have UEFI only)
       firmware: cloud() ? "uefi" : (onlyFirmware() ?? draft.firmware),
@@ -429,10 +429,10 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
             cmdline: chosen.kernelBoot.cmdline,
           };
         }
-        const chosenKind = machineKind(chosen.arch);
+        const chosenKind = machineKind(chosen.machine);
         const config: VmConfig = {
           ...newVmConfig(crypto.randomUUID(), machineName, chosenKind),
-          arch: chosen.arch,
+          machine: chosen.machine,
           osType: chosen.osType,
           firmware:
             kind === "cloud" ? "uefi" : chosenKind.firmware.length === 1 ? chosenKind.firmware[0] : chosen.firmware,
@@ -769,7 +769,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
                   bootFiles={bootFiles()}
                   onToggle={(on) =>
                     setDraft((d) => {
-                      d.kernelBoot = on ? newKernelBoot(machineKind(d.arch)) : null;
+                      d.kernelBoot = on ? newKernelBoot(machineKind(d.machine)) : null;
                       // the console of a machine booted this way is the serial port
                       if (on) d.display = "terminal";
                     })
@@ -787,14 +787,14 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
                   <label class="field">
                     <span>Machine</span>
                     <select
-                      value={draft.arch}
+                      value={draft.machine}
                       title={kind().description}
                       onChange={(event) =>
                         setDraft((d) => {
                           // (what the new kind does not offer becomes its usual choice)
-                          const old = machineKind(d.arch);
+                          const old = machineKind(d.machine);
                           const k = machineKind(event.currentTarget.value);
-                          d.arch = k.kind;
+                          d.machine = k.kind;
                           if (!k.screens.includes(d.screenDevice)) d.screenDevice = k.screens[0];
                           if (!k.cpuModels.includes(d.cpuModel)) d.cpuModel = k.cpuModel;
                           d.features = d.features.filter((f) => k.cpuFeatures.includes(f));

@@ -5,8 +5,10 @@ import type { Firmware, ScreenDevice } from "./config.ts";
 
 /** What a machine kind offers. */
 export interface MachineKind {
-  /** its name in files and settings (its files are in `<kind>/`) */
+  /** its name in files and settings (its files are in `<kind>/`): `<instruction set>-<QEMU's name of the machine>` */
   kind: string;
+  /** the names it had before: a machine whose settings name one of them is of this kind */
+  formerly: string[];
   /** its name for people */
   name: string;
   /** one line about it */
@@ -58,9 +60,10 @@ export async function loadMachineKinds(base: string): Promise<MachineKind[]> {
 }
 
 /**
- * The kind of a machine: the one its configuration names, or the first if it names none (a machine saved before
- * kinds were stored was of the first kind, the PC, then the only one) or one this page does not have.
+ * The kind of a machine: the one its configuration names (by its name or one it had before), or the first if it names
+ * none (a machine saved before kinds were stored was of the first kind, the PC, then the only one) or one this page
+ * does not have.
  */
 export function kindOf(kinds: MachineKind[], name: string): MachineKind {
-  return kinds.find((k) => k.kind === name) ?? kinds[0];
+  return kinds.find((k) => k.kind === name || k.formerly.includes(name)) ?? kinds[0];
 }

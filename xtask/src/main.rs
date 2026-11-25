@@ -105,7 +105,7 @@ fn wasm() -> ExitCode {
                 "-p",
                 "tm-run",
                 "--",
-                "--arch",
+                "--machine",
                 kind,
                 "--machine-info",
             ])

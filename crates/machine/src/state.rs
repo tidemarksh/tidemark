@@ -44,10 +44,12 @@ pub fn save<S: Serialize, D: Serialize>(
     out
 }
 
-/// A saved state read back, if a machine of this kind saved it in this version of its form; why not, if not.
+/// A saved state read back, if a machine of this kind (or of the names it had before, `formerly`) saved it in this
+/// version of its form; why not, if not.
 pub fn read<S: DeserializeOwned, D: DeserializeOwned>(
     bytes: &[u8],
     kind: &str,
+    formerly: &[&str],
     format: u32,
 ) -> Result<Saved<S, D>, String> {
     #[derive(Deserialize)]
@@ -58,7 +60,7 @@ pub fn read<S: DeserializeOwned, D: DeserializeOwned>(
     }
     let h: Head =
         ciborium::from_reader(bytes).map_err(|e| format!("not a saved machine state ({e})"))?;
-    if h.kind != kind {
+    if h.kind != kind && !formerly.contains(&h.kind.as_str()) {
         return Err(format!(
             "saved by another kind of machine ({}), not this one ({kind})",
             if h.kind.is_empty() {
@@ -75,4 +77,22 @@ pub fn read<S: DeserializeOwned, D: DeserializeOwned>(
         ));
     }
     ciborium::from_reader(bytes).map_err(|e| format!("the saved state cannot be read ({e})"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A state saved by a machine kind under a name it had before reads back as its own; another kind's is refused.
+    #[test]
+    fn a_former_name_is_the_same_kind() {
+        let bytes = save("old-name", 7, 5, &[Some(1u32)], &"devices");
+        let read_as = |formerly: &[&str]| read::<u32, String>(&bytes, "new-name", formerly, 7);
+        let got = read_as(&["old-name"]).unwrap();
+        assert_eq!(
+            (got.now, got.cpus, got.devices.as_str()),
+            (5, vec![Some(1)], "devices")
+        );
+        assert!(matches!(read_as(&[]), Err(why) if why.contains("another kind")));
+    }
 }

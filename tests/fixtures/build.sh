@@ -1,12 +1,12 @@
 #!/bin/sh
-# build.sh <x86_64|arm64>: rebuild <arch>/fns.bin and <arch>/fns.syms from fns.c. Only to change the fixture: the
+# build.sh <x86_64|aarch64>: rebuild <arch>/fns.bin and <arch>/fns.syms from fns.c. Only to change the fixture: the
 # golden hashes in golden.rs are pinned to these bytes (another compiler makes other bytes; record the hashes anew).
 set -e
 cd "$(dirname "$0")"
 case "$1" in
 x86_64) target=x86_64-linux-gnu ;;
-arm64) target=aarch64-linux-gnu ;;
-*) echo "build.sh x86_64|arm64" >&2; exit 2 ;;
+aarch64) target=aarch64-linux-gnu ;;
+*) echo "build.sh x86_64|aarch64" >&2; exit 2 ;;
 esac
 LLD=$(find ~/.rustup/toolchains -name rust-lld -type f | head -1)
 tmp=$(mktemp -d)
