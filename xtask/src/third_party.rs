@@ -1,7 +1,8 @@
 //! `cargo xtask third-party [project]`: the external projects the browser side uses, each built as its
-//! `third_party/<project>/build.toml` says (the project and its toolchain fetched at fixed commits into target/, our
-//! own inputs beside the file) into `packages/webui/public/third_party/<project>/`. This file knows how to fetch and
-//! how to build with each kind of toolchain, not any project.
+//! `third_party/<project>/build.toml` says (the project fetched at a fixed commit into target/, our own inputs beside
+//! the file, its toolchain from PATH at the version the file names: `nix develop` has it) into
+//! `packages/webui/public/third_party/<project>/`. This file knows how to fetch and how to build with each kind of
+//! toolchain, not any project.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -35,9 +36,9 @@ struct Source {
 
 #[derive(Deserialize)]
 struct Toolchain {
-    /// the kind of toolchain: how it is fetched, installed and called
+    /// the kind of toolchain: how it is found and called
     kind: String,
-    commit: String,
+    /// the version it must be
     version: String,
 }
 
@@ -137,42 +138,41 @@ fn head(dir: &Path) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A toolchain, fetched and installed: its directory, and its C compiler (which also links).
+/// A toolchain from PATH, at the version the build file names: its directory (for its notices), and its C compiler
+/// (which also links).
 fn toolchain(root: &Path, t: &Toolchain) -> Option<(PathBuf, Command)> {
     match t.kind.as_str() {
         "emscripten" => {
-            let dir = root.join(format!("target/toolchain/emsdk-{}", t.version));
-            if !fetch(
-                "fetching the Emscripten SDK",
-                "https://github.com/emscripten-core/emsdk",
-                &t.commit,
-                &dir,
-            ) {
+            let tools = ["emcc".to_string(), "em-config".to_string()];
+            if !crate::need("the Emscripten toolchain", "", &tools) {
                 return None;
             }
-            if head(&dir) != t.commit {
+            let out = |cmd: &str, args: &[&str]| -> Option<String> {
+                let o = Command::new(cmd).args(args).output().ok()?;
+                o.status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            };
+            let version = out("emcc", &["--version"]).unwrap_or_default();
+            let first = version.lines().next().unwrap_or("");
+            // ("emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 7.0.1-git (<commit>)": the
+            // release says -git too)
+            let named =
+                |w: &str| w == t.version || w.strip_prefix(t.version.as_str()) == Some("-git");
+            if !first.split_whitespace().any(named) {
                 eprintln!(
-                    "{} is not at {}: remove it to fetch it again",
-                    dir.display(),
-                    t.commit
+                    "Emscripten {} is needed; emcc on PATH is: {first}",
+                    t.version
                 );
                 return None;
             }
-            let emcc = dir.join("upstream/emscripten/emcc");
-            if !emcc.exists() {
-                let sdk = |args: &[&str]| {
-                    let mut c = Command::new(dir.join("emsdk"));
-                    c.current_dir(&dir).args(args);
-                    c
-                };
-                if !run("installing Emscripten", &mut sdk(&["install", &t.version]))
-                    || !run("activating Emscripten", &mut sdk(&["activate", &t.version]))
-                {
-                    return None;
-                }
-            }
-            let mut c = Command::new(&emcc);
-            c.env("EM_CONFIG", dir.join(".emscripten"));
+            let dir = PathBuf::from(out("em-config", &["EMSCRIPTEN_ROOT"])?);
+            let mut c = Command::new("emcc");
+            // (its libraries are built once, here, for this version)
+            c.env(
+                "EM_CACHE",
+                root.join(format!("target/third_party/emscripten-cache-{}", t.version)),
+            );
             Some((dir, c))
         }
         other => {

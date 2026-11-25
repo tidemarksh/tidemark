@@ -8,7 +8,7 @@ x86_64) target=x86_64-linux-gnu ;;
 aarch64) target=aarch64-linux-gnu ;;
 *) echo "build.sh x86_64|aarch64" >&2; exit 2 ;;
 esac
-LLD=$(find ~/.rustup/toolchains -name rust-lld -type f | head -1)
+LLD=$(find "$(rustc --print sysroot)" -name rust-lld -type f | head -1)
 tmp=$(mktemp -d)
 clang --target=$target -O2 -fPIC -fno-stack-protector -ffreestanding -c -o $tmp/fns.o fns.c
 $LLD -flavor gnu -static -e 0 -z max-page-size=4096 --image-base=0x400000 -o $tmp/fns.elf $tmp/fns.o

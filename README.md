@@ -27,13 +27,14 @@ The top level is split by language: Rust in `crates/`, TypeScript in `packages/`
 | `packages/runtime`             | Workers, storage (OPFS, export and import), display and input, clipboard, connection to the relay                                                                                                                                                         |
 | `packages/portal`              | Opens servers running in the guest in the browser (served from an origin separate from the app)                                                                                                                                                           |
 | `packages/webui`               | The management screens and the machine screen, offline support, and the service worker that adds the isolation headers where the server cannot                                                                                                            |
-| `firmware/<machine kind>`      | How each machine kind's UEFI firmware is built (`firmware.toml`, the tools' flake)                                                                                                                                                                        |
+| `firmware/<machine kind>`      | How each machine kind's UEFI firmware is built (`firmware.toml`)                                                                                                                                                                                          |
 | `guest/linux/x86_64`           | Helpers installed inside the guest                                                                                                                                                                                                                        |
 | `third_party/<project>`        | External projects the browser side uses, built by `cargo xtask third-party` (`build.toml`, our glue): virglrenderer                                                                                                                                       |
 | `tools`                        | Development tools (not part of the product): native runners of the machines, a wasmtime host for translated code                                                                                                                                          |
 | `tests`                        | Tests                                                                                                                                                                                                                                                     |
 | `docs`                         | Public documentation, including how to host the app yourself                                                                                                                                                                                              |
 | `xtask`                        | The entry point: `cargo xtask`, including assembling the static files to deploy (built into `target/`, never committed)                                                                                                                                   |
+| `flake.nix`                    | Every tool the project is built and checked with, pinned (`flake.lock`): `nix develop`                                                                                                                                                                    |
 
 Names: an instruction set is named as Rust, QEMU and the guest's `uname -m` name it (`x86_64`, `aarch64`,
 `riscv64`); a machine kind is `<instruction set>-<QEMU's name of the machine>` (`x86_64-q35`, `aarch64-virt`), in
@@ -56,10 +57,18 @@ what was written; raw and qcow2 images are imported and exported on the Storage 
 an ISO are not implemented yet; a BIOS machine runs on a stand-in (`FakeMachine` in `packages/runtime`) that pretends
 to boot.
 
+Every tool is pinned in `flake.nix` and `flake.lock`: `nix develop` gives a shell with all of them, and
+`nix develop .#firmware` one with what builds the firmware. The tasks use the tools on PATH and never call Nix, so the
+same versions installed another way work too: Rust as `rust-toolchain.toml` names it, Node.js 26, pnpm as
+`package.json` names it (`packageManager`), Python 3 with PyYAML, Emscripten as `third_party/virglrenderer/build.toml`
+names it, git; for the tests Chromium (`TM_CHROMIUM` names another), qemu-img, qemu-aarch64 and clang; for the firmware
+EDK2's tools as `firmware/<kind>/firmware.toml` lists them.
+
 ```
+nix develop
 pnpm install
 cargo xtask wasm         # each machine kind's wasm module, into packages/webui/public/<kind>/ (with machine.json)
-cargo xtask firmware     # the UEFI firmware (needs nix and git), into packages/webui/public/<kind>/firmware/
+nix develop .#firmware --command cargo xtask firmware   # the UEFI firmware, into packages/webui/public/<kind>/firmware/
 cargo xtask third-party  # the external projects (virglrenderer, with Emscripten), into public/third_party/
 pnpm dev               # the web UI's development server (Vite+)
 pnpm build             # the web UI's static files, into target/webui
@@ -69,9 +78,7 @@ cargo test --workspace
 QEMU_IMG=/path/to/qemu-img cargo test -p tm-devices   # also checks the qcow2 images against QEMU's tools
 ```
 
-The Rust toolchain is pinned in `rust-toolchain.toml`, pnpm in `package.json` (`packageManager`), and the tools that
-build the firmware in each `firmware/<kind>/flake.lock`; the firmware is the EDK2 commit named in its
-`firmware.toml`, built unmodified, with its license notices next to it (`NOTICE.txt`, `LICENSES/`). `tools/run` runs
+The firmware is the EDK2 commit named in its `firmware.toml`, built unmodified, with its license notices next to it (`NOTICE.txt`, `LICENSES/`). `tools/run` runs
 a machine of any kind on the terminal, interpreted or translated (wasmtime), for development and the native tests. The TypeScript
 side uses Vite+ (`vp`) for building, checking and testing, and Solid 2.0 for the web UI.
 

@@ -70,10 +70,20 @@ pub async fn js(page: &Page, body: &str) -> Value {
 }
 
 impl Web {
-    /// Chromium (`TM_CHROMIUM`, default /usr/bin/chromium) with a new profile in `profile`, on the web UI at
-    /// `base`; headless unless `TM_BROWSER_HEAD` is set (the GPU's tests want the real GPU of a window).
+    /// Chromium (`TM_CHROMIUM`, default the `chromium` on PATH: `nix develop` has it) with a new profile in
+    /// `profile`, on the web UI at `base`; headless unless `TM_BROWSER_HEAD` is set (the GPU's tests want the real GPU
+    /// of a window: outside NixOS, Nix's Chromium may not find the host's GPU driver, and `TM_CHROMIUM` can name the
+    /// host's Chromium).
     pub async fn launch(base: &str, profile: &Path) -> Web {
-        let exe = std::env::var("TM_CHROMIUM").unwrap_or_else(|_| "/usr/bin/chromium".into());
+        let exe = std::env::var_os("TM_CHROMIUM")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                // (chromiumoxide wants a path, not a name to look up)
+                std::env::split_paths(&std::env::var_os("PATH")?)
+                    .map(|d| d.join("chromium"))
+                    .find(|p| p.is_file())
+            })
+            .expect("no chromium on PATH (`nix develop` has it), and TM_CHROMIUM is not set");
         let mut config = BrowserConfig::builder()
             .chrome_executable(exe)
             .user_data_dir(profile)

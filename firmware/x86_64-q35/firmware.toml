@@ -1,6 +1,6 @@
-# How `cargo xtask firmware` builds this machine kind's UEFI firmware (EDK2, with the tools of this directory's
-# flake), and what it says of it. The code and the empty variable store go to packages/webui/public/<kind>/firmware/
-# (code.fd, vars.fd), with NOTICE.txt and LICENSES/.
+# How `cargo xtask firmware` builds this machine kind's UEFI firmware (EDK2, with the tools of
+# `nix develop .#firmware`: the repository's flake.nix), and what it says of it. The code and the empty variable store
+# go to packages/webui/public/<kind>/firmware/ (code.fd, vars.fd), with NOTICE.txt and LICENSES/.
 
 what = "The UEFI firmware of the x86-64 machine: EDK2's OvmfPkgX64"
 
@@ -14,6 +14,8 @@ platform = "OvmfPkg/OvmfPkgX64.dsc"
 build = "OvmfX64"
 code = "OVMF_CODE.fd"
 vars = "OVMF_VARS.fd"
+# the commands the build runs (on PATH; `${NAME}`: an environment variable's value)
+tools = ["make", "gcc", "nasm", "iasl", "python3"]
 defines = [
   # without SMM, EDK2 with Secure Boot stops instead of using the flash that keeps the variables; Secure Boot comes
   # with SMM (the variables' layout does not change, so stored variables stay usable)

@@ -164,6 +164,30 @@ fn wasm() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Where `cmd` is on PATH, if it is.
+pub(crate) fn on_path(cmd: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(cmd))
+        .find(|p| p.is_file())
+}
+
+/// The tools a task needs, all on PATH; if not, what is missing and where the tools come from.
+pub(crate) fn need(task: &str, shell: &str, tools: &[String]) -> bool {
+    let missing: Vec<&String> = tools.iter().filter(|t| on_path(t).is_none()).collect();
+    if missing.is_empty() {
+        return true;
+    }
+    eprintln!(
+        "{task} needs {} on PATH: `nix develop{shell}` has every tool it needs (flake.nix), or install them (README)",
+        missing
+            .iter()
+            .map(|t| t.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    false
+}
+
 pub(crate) fn run(what: &str, cmd: &mut Command) -> bool {
     match cmd.status() {
         Ok(s) if s.success() => true,
@@ -212,6 +236,24 @@ struct Edk2 {
     code: String,
     vars: String,
     defines: Vec<String>,
+    /// the commands the build runs, which must be on PATH (`${NAME}`: an environment variable's value)
+    tools: Vec<String>,
+}
+
+/// `${NAME}` in `s` replaced by that environment variable's value; the name of one that is not set.
+fn expand_env(s: &str) -> Result<String, String> {
+    let Some(at) = s.find("${") else {
+        return Ok(s.to_string());
+    };
+    let rest = &s[at + 2..];
+    let end = rest.find('}').ok_or_else(|| s.to_string())?;
+    let name = &rest[..end];
+    let value = std::env::var(name).map_err(|_| name.to_string())?;
+    Ok(format!(
+        "{}{value}{}",
+        &s[..at],
+        expand_env(&rest[end + 1..])?
+    ))
 }
 
 /// The machine kinds whose firmware is built: the directories of firmware/ with a firmware.toml.
@@ -308,6 +350,28 @@ fn firmware(only: Option<&str>) -> ExitCode {
         eprintln!("{} is at {head}, not {commit}", src.display());
         return ExitCode::FAILURE;
     }
+    for t in &targets {
+        let mut tools = Vec::new();
+        for tool in &t.edk2.tools {
+            match expand_env(tool) {
+                Ok(tool) => tools.push(tool),
+                Err(name) => {
+                    eprintln!(
+                        "the firmware of {} needs {name} set: `nix develop .#firmware` sets it (flake.nix)",
+                        t.name
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        if !need(
+            &format!("the firmware of {}", t.name),
+            " .#firmware",
+            &tools,
+        ) {
+            return ExitCode::FAILURE;
+        }
+    }
     for t in targets {
         let jobs = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
         let defines: String = t.edk2.defines.iter().map(|d| format!(" -D {d}")).collect();
@@ -321,14 +385,7 @@ fn firmware(only: Option<&str>) -> ExitCode {
         );
         let built = run(
             &format!("building {}", t.edk2.platform),
-            Command::new("nix")
-                .current_dir(&src)
-                .arg("develop")
-                .arg(format!(
-                    "path:{}",
-                    root.join("firmware").join(&t.name).display()
-                ))
-                .args(["--command", "bash", "-c", &script]),
+            Command::new("bash").current_dir(&src).args(["-c", &script]),
         );
         if !built {
             return ExitCode::FAILURE;

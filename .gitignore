@@ -8,3 +8,5 @@ node_modules/
 
 # Session exports of the coding tool
 /dsh-tui-export-*.md
+# What `nix build` links
+/result
