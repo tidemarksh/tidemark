@@ -15,6 +15,7 @@ members = [
   "crates/gpu/venus",
   "crates/gpu/virgl",
   "crates/gpu/vulkan",
+  "crates/gpu/wgsl",
   "crates/gpu/virglrenderer-sys",
   "crates/gpu/vkr-sys",
   "crates/gpu/webgpu-sys",

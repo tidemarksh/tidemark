@@ -5,6 +5,7 @@
 use tm_mesa_sys::*;
 use tm_webgpu_sys as wgpu;
 
+use super::format::{self, Kind};
 use super::instance::{API_VERSION, zalloc, zfree};
 use super::{entry, sync};
 
@@ -12,6 +13,11 @@ use super::{entry, sync};
 pub struct PhysicalDevice {
     pub vk: vk_physical_device,
 }
+
+/// The host visible memory type's index.
+pub const HOST_TYPE: u32 = 1;
+/// The largest 2D texture (WebGPU's default limit).
+const MAX_2D: u32 = 8192;
 
 /// The memory heap's size (the module's memory holds it).
 const HEAP: u64 = 1 << 30;
@@ -264,21 +270,126 @@ pub unsafe extern "C" fn memory(
     }
 }
 
-/// (formats come with drawing)
+/// What a format can do, from what WebGPU allows of it (optimal tiling only; buffers: vertex input).
+fn features(f: VkFormat) -> VkFormatProperties {
+    let mut optimal = 0u32;
+    if let Some(t) = format::texture(f) {
+        optimal |= VkFormatFeatureFlagBits_VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        if t.filterable && t.is_color() {
+            optimal |= VkFormatFeatureFlagBits_VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        }
+        if t.renderable && t.is_color() {
+            optimal |= VkFormatFeatureFlagBits_VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+            if t.kind == Kind::Float {
+                optimal |= VkFormatFeatureFlagBits_VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;
+            }
+        }
+        if !t.is_color() {
+            optimal |= VkFormatFeatureFlagBits_VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        }
+        if t.copy_src {
+            optimal |= VkFormatFeatureFlagBits_VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+        }
+        if t.copy_dst {
+            optimal |= VkFormatFeatureFlagBits_VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        }
+    }
+    let buffer = if format::vertex(f).is_some() {
+        VkFormatFeatureFlagBits_VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT
+    } else {
+        0
+    };
+    VkFormatProperties {
+        linearTilingFeatures: 0,
+        optimalTilingFeatures: optimal,
+        bufferFeatures: buffer,
+    }
+}
+
 pub unsafe extern "C" fn format(
     _pdev: VkPhysicalDevice,
-    _format: VkFormat,
+    f: VkFormat,
     props: *mut VkFormatProperties2,
 ) {
-    unsafe { (*props).formatProperties = core::mem::zeroed() };
+    unsafe { (*props).formatProperties = features(f) };
 }
 
 pub unsafe extern "C" fn image_format(
     _pdev: VkPhysicalDevice,
-    _info: *const VkPhysicalDeviceImageFormatInfo2,
-    _props: *mut VkImageFormatProperties2,
+    info: *const VkPhysicalDeviceImageFormatInfo2,
+    props: *mut VkImageFormatProperties2,
 ) -> VkResult {
-    VkResult_VK_ERROR_FORMAT_NOT_SUPPORTED
+    unsafe {
+        let i = &*info;
+        let Some(t) = format::texture(i.format) else {
+            return VkResult_VK_ERROR_FORMAT_NOT_SUPPORTED;
+        };
+        if i.tiling != VkImageTiling_VK_IMAGE_TILING_OPTIMAL {
+            return VkResult_VK_ERROR_FORMAT_NOT_SUPPORTED;
+        }
+        let f = features(i.format).optimalTilingFeatures;
+        let need = |usage: u32, feature: u32| i.usage & usage == 0 || f & feature != 0;
+        let ok = need(
+            VkImageUsageFlagBits_VK_IMAGE_USAGE_SAMPLED_BIT,
+            VkFormatFeatureFlagBits_VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,
+        ) && need(
+            VkImageUsageFlagBits_VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            VkFormatFeatureFlagBits_VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT,
+        ) && need(
+            VkImageUsageFlagBits_VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            VkFormatFeatureFlagBits_VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT,
+        ) && need(
+            VkImageUsageFlagBits_VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            VkFormatFeatureFlagBits_VK_FORMAT_FEATURE_TRANSFER_SRC_BIT,
+        ) && need(
+            VkImageUsageFlagBits_VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            VkFormatFeatureFlagBits_VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
+        ) && i.usage & VkImageUsageFlagBits_VK_IMAGE_USAGE_STORAGE_BIT == 0;
+        if !ok {
+            return VkResult_VK_ERROR_FORMAT_NOT_SUPPORTED;
+        }
+        let max = MAX_2D;
+        let (extent, layers) = match i.type_ {
+            VkImageType_VK_IMAGE_TYPE_1D => (
+                VkExtent3D {
+                    width: max,
+                    height: 1,
+                    depth: 1,
+                },
+                256,
+            ),
+            VkImageType_VK_IMAGE_TYPE_3D => (
+                VkExtent3D {
+                    width: 2048,
+                    height: 2048,
+                    depth: 2048,
+                },
+                1,
+            ),
+            _ => (
+                VkExtent3D {
+                    width: max,
+                    height: max,
+                    depth: 1,
+                },
+                256,
+            ),
+        };
+        let multisample = i.type_ == VkImageType_VK_IMAGE_TYPE_2D && t.renderable && i.flags == 0;
+        (*props).imageFormatProperties = VkImageFormatProperties {
+            maxExtent: extent,
+            maxMipLevels: 32 - max.leading_zeros(),
+            maxArrayLayers: layers,
+            sampleCounts: if multisample {
+                VkSampleCountFlagBits_VK_SAMPLE_COUNT_1_BIT
+                    | VkSampleCountFlagBits_VK_SAMPLE_COUNT_4_BIT
+            } else {
+                VkSampleCountFlagBits_VK_SAMPLE_COUNT_1_BIT
+            },
+            maxResourceSize: 1 << 30,
+        };
+        VkResult_VK_SUCCESS
+    }
 }
 
 pub unsafe extern "C" fn sparse_image_format(

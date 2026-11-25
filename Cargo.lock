@@ -1893,8 +1893,16 @@ name = "tm-gpu-vulkan"
 version = "0.1.0"
 dependencies = [
  "tm-gpu-rt",
+ "tm-gpu-wgsl",
  "tm-mesa-sys",
  "tm-webgpu-sys",
+]
+
+[[package]]
+name = "tm-gpu-wgsl"
+version = "0.1.0"
+dependencies = [
+ "tm-mesa-sys",
 ]
 
 [[package]]

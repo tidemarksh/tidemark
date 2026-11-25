@@ -3,9 +3,12 @@
 //! tables are its own entry points, then the runtime's common ones. The browser's WebGPU device is the one the GPU worker
 //! gave the module (`emscripten_webgpu_get_device`).
 //!
-//! What it does so far: the instance, one physical device (described from WebGPU's limits), the device and its queue,
-//! memory (in the module's memory, exportable as an opaque fd: `tm_gpu_rt::fds`), and syncs on the processor. Drawing
-//! comes next.
+//! What it does: one physical device (described from WebGPU's limits), memory (in the module's memory, exportable as
+//! an opaque fd: `tm_gpu_rt::fds`), buffers and images (WebGPU's buffers and textures; host visible bytes sent to the
+//! GPU and read back around each submission), descriptors, render passes (as Mesa's dynamic rendering), graphics
+//! pipelines (Mesa's shader objects: NIR translated to WGSL by `tm-gpu-wgsl`, WebGPU's pipelines made at draw time),
+//! copies, clears and draws, recorded and replayed into WebGPU at each submission, and syncs signaled when WebGPU's
+//! work is done. Not yet: compute, push constants, queries, events, timeline semaphores, swapchain images.
 //!
 //! Built for wasm only; elsewhere it is empty.
 #![cfg_attr(target_arch = "wasm32", no_std)]

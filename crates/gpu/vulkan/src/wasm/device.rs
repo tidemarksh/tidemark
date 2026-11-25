@@ -1,11 +1,11 @@
-//! The device and its one queue. A submission runs nothing yet: its signals are signaled at once (drawing comes next).
+//! The device and its one queue (its submissions: `submit`).
 
 use core::ffi::c_char;
 
 use tm_mesa_sys::*;
 
-use super::entry;
 use super::instance::{zalloc, zfree};
+use super::{command, entry, shader, submit};
 
 #[repr(C)]
 pub struct Device {
@@ -39,6 +39,8 @@ pub unsafe extern "C" fn create(
             zfree(dev);
             return r;
         }
+        (*dev).vk.command_buffer_ops = &command::OPS;
+        (*dev).vk.shader_ops = &shader::DEVICE_OPS;
         // the one queue (family 0, index 0), if asked for
         let queues = core::slice::from_raw_parts(
             (*info).pQueueCreateInfos,
@@ -54,7 +56,7 @@ pub unsafe extern "C" fn create(
                 zfree(dev);
                 return r;
             }
-            (*dev).queue.driver_submit = Some(submit);
+            (*dev).queue.driver_submit = Some(submit::submit);
         }
         *out = dev as VkDevice;
         VkResult_VK_SUCCESS
@@ -77,19 +79,4 @@ pub unsafe extern "C" fn destroy(device: VkDevice, _alloc: *const VkAllocationCa
 
 pub unsafe extern "C" fn proc_addr(device: VkDevice, name: *const c_char) -> PFN_vkVoidFunction {
     unsafe { vk_device_get_proc_addr(device as *const vk_device, name) }
-}
-
-/// A submission: nothing runs yet, so its signals are signaled now (what it waits for was signaled when submitted).
-unsafe extern "C" fn submit(queue: *mut vk_queue, s: *mut vk_queue_submit) -> VkResult {
-    unsafe {
-        let device = (*queue).base.device;
-        let signals = core::slice::from_raw_parts((*s).signals, (*s).signal_count as usize);
-        for sig in signals {
-            let r = vk_sync_signal(device, sig.sync, sig.signal_value);
-            if r != VkResult_VK_SUCCESS {
-                return r;
-            }
-        }
-        VkResult_VK_SUCCESS
-    }
 }

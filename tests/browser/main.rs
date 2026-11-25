@@ -12,9 +12,9 @@
 //!   draws (a screenshot is kept), glmark2 gives a score, and the renderer's recorded GL state matched WebGL's at
 //!   every context switch (`virgl-check`). Headless Chromium draws with SwiftShader; `TM_BROWSER_HEAD` gives it a
 //!   window and the real GPU.
-//! - `vulkan_answers`: the same machine with the guest's Vulkan offered (the machine tab's `vulkan`): the kernel takes
-//!   the virtio GPU's blobs, context init and host visible region, and vulkaninfo finds the renderer's device (headless,
-//!   on SwiftShader's WebGPU).
+//! - `vulkan_draws`: the same machine with the guest's Vulkan offered (the machine tab's `vulkan`): the kernel takes the
+//!   virtio GPU's blobs, context init and host visible region, vulkaninfo finds the renderer's device, and a small
+//!   program draws the same pictures with it as with lavapipe (headless, on SwiftShader's WebGPU).
 //!
 //! They need the images (`TM_IMAGES`: debian-13-genericcloud-amd64.qcow2, -arm64.qcow2,
 //! debian-13.8.0-amd64-netinst.iso, -arm64-netinst.iso) and take long, so they run only when asked:
@@ -301,8 +301,11 @@ async fn on_the_generic_kernel(
             Duration::from_secs(2400),
         )
         .await;
-    m.expect(&format!("{kind}: installing"), installed, ["installed 0"])
-        .await;
+    // (systemd's messages may come between: the line is there)
+    assert!(
+        installed.iter().any(|l| l == "installed 0"),
+        "{kind}: installing: {installed:?}"
+    );
     // the generic kernel as GRUB's default
     let grub = m
         .run(
@@ -398,15 +401,16 @@ async fn virgl_draws() {
 }
 
 /// The guest's Vulkan (the virtio GPU's Venus, the machine tab's `vulkan` parameter): the kernel takes the device's
-/// blobs, context init and host visible region, and Mesa's Venus driver finds the renderer's device (vulkaninfo).
+/// blobs, context init and host visible region, Mesa's Venus driver finds the renderer's device (vulkaninfo), and a
+/// small program (`tests/guest/vkdraw.c`, built in the guest) draws the same pictures with it as with lavapipe.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES), the dev server and the relay, and takes long"]
-async fn vulkan_answers() {
+async fn vulkan_draws() {
     for kind in kinds() {
         let (_web, dir, m) = on_the_generic_kernel(
             &kind,
             "vulkan",
-            "mesa-vulkan-drivers vulkan-tools",
+            "mesa-vulkan-drivers vulkan-tools gcc libvulkan-dev",
             // (the renderer's fibers in the log, for when it stalls)
             &["vulkan", "venus-debug"],
         )
@@ -428,20 +432,60 @@ async fn vulkan_answers() {
                 Duration::from_secs(900),
             )
             .await;
+        m.upload("vkdraw.c", include_bytes!("../guest/vkdraw.c"))
+            .await;
+        let built = m
+            .run(
+                5,
+                "cc -O1 -o vkdraw vkdraw.c -lvulkan -lm 2>&1 | tail -3; echo built $?",
+                Duration::from_secs(600),
+            )
+            .await;
+        let copies = m
+            .run(
+                6,
+                "sudo ./vkdraw copies Venus v.rgba 2>&1 | tail -3; ./vkdraw copies llvmpipe l.rgba > /dev/null 2>&1; \
+                 ./vkdraw compare l.rgba v.rgba",
+                Duration::from_secs(900),
+            )
+            .await;
+        let cube = m
+            .run(
+                7,
+                "sudo ./vkdraw cube Venus vc.rgba 2>&1 | tail -3; ./vkdraw cube llvmpipe lc.rgba > /dev/null 2>&1; \
+                 ./vkdraw compare lc.rgba vc.rgba",
+                Duration::from_secs(900),
+            )
+            .await;
         let log = m.log().await;
         std::fs::write(dir.join("log.txt"), &log).unwrap();
-        eprintln!("{kind}: the kernel: {features:?}\n{kind}: vulkaninfo: {info:?}");
+        eprintln!(
+            "{kind}: the kernel: {features:?}\n{kind}: vulkaninfo: {info:?}\n{kind}: built: {built:?}\n{kind}: copies: {copies:?}\n{kind}: cube: {cube:?}"
+        );
         let kernel_ok = features
             .iter()
             .any(|l| l.contains("+resource_blob") && l.contains("+host_visible"))
             && features.iter().any(|l| l.contains("+context_init"));
         let device_ok = info.iter().any(|l| l.contains("Tidemark WebGPU"));
-        keep_on_failure(kernel_ok && device_ok, &dir).await;
+        let copies_ok = copies
+            .iter()
+            .any(|l| l.starts_with("differ 0 of 4096 max 0"));
+        // (another GPU: edges differ a little; most of the picture is drawn, and the same)
+        let cube_ok = cube.iter().any(|l| {
+            let w: Vec<&str> = l.split(' ').collect();
+            w.len() == 8
+                && w[0] == "differ"
+                && w[1].parse::<u32>().is_ok_and(|n| n < 65536 / 200)
+                && w[7].parse::<u32>().is_ok_and(|n| n > 65536 / 10)
+        });
+        keep_on_failure(kernel_ok && device_ok && copies_ok && cube_ok, &dir).await;
         assert!(
             kernel_ok,
             "{kind}: the kernel's view of the GPU: {features:?}"
         );
         assert!(device_ok, "{kind}: vulkaninfo: {info:?}");
+        assert!(copies_ok, "{kind}: clears and copies: {built:?} {copies:?}");
+        assert!(cube_ok, "{kind}: the cube: {cube:?}");
         m.line("sudo poweroff").await;
         m.wait_status("Stopped", Duration::from_secs(300)).await;
     }

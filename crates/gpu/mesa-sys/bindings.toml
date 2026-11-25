@@ -1,6 +1,7 @@
 # How `cargo xtask bindings` makes src/bindings.rs: bindgen over the parts of Mesa's Vulkan runtime the driver builds
-# on (instances, physical devices, devices, queues, syncs, memory, logging, dispatch and extension tables, features and
-# properties) and over Vulkan's headers as Mesa has them, with the definitions Mesa's build passes.
+# on (instances, devices, queues, syncs, memory, the objects, command buffers, render passes, graphics state, pipelines
+# and shader objects, dispatch and extension tables, features and properties), NIR and SPIR-V to NIR (the shader
+# compiler), and Vulkan's headers as Mesa has them, with the definitions Mesa's build passes.
 headers = [
   "{source:mesa}/src/vulkan/runtime/vk_instance.h",
   "{source:mesa}/src/vulkan/runtime/vk_physical_device.h",
@@ -13,6 +14,24 @@ headers = [
   "{source:mesa}/src/vulkan/runtime/vk_log.h",
   "{source:mesa}/src/vulkan/util/vk_alloc.h",
   "{generated:mesa}/src/vulkan/runtime/vk_common_entrypoints.h",
+  "{source:mesa}/src/vulkan/runtime/vk_buffer.h",
+  "{source:mesa}/src/vulkan/runtime/vk_buffer_view.h",
+  "{source:mesa}/src/vulkan/runtime/vk_image.h",
+  "{source:mesa}/src/vulkan/runtime/vk_sampler.h",
+  "{source:mesa}/src/vulkan/runtime/vk_descriptor_set_layout.h",
+  "{source:mesa}/src/vulkan/runtime/vk_descriptor_update_template.h",
+  "{source:mesa}/src/vulkan/runtime/vk_pipeline_layout.h",
+  "{source:mesa}/src/vulkan/runtime/vk_command_buffer.h",
+  "{source:mesa}/src/vulkan/runtime/vk_command_pool.h",
+  "{source:mesa}/src/vulkan/runtime/vk_render_pass.h",
+  "{source:mesa}/src/vulkan/runtime/vk_graphics_state.h",
+  "{source:mesa}/src/vulkan/runtime/vk_shader.h",
+  "{source:mesa}/src/vulkan/runtime/vk_pipeline.h",
+  "{source:mesa}/src/vulkan/runtime/vk_nir.h",
+  "{source:mesa}/src/vulkan/util/vk_format.h",
+  "{source:mesa}/src/compiler/nir/nir.h",
+  "{source:mesa}/src/compiler/spirv/nir_spirv.h",
+  "{source:mesa}/src/compiler/glsl_types.h",
 ]
 includes = [
   "{source:mesa}/include",
@@ -22,6 +41,11 @@ includes = [
   "{generated:mesa}/src/vulkan/runtime",
   "{source:mesa}/src/vulkan/util",
   "{generated:mesa}/src/vulkan/util",
+  "{source:mesa}/src/compiler",
+  "{generated:mesa}/src/compiler",
+  "{source:mesa}/src/compiler/nir",
+  "{generated:mesa}/src/compiler/nir",
+  "{source:mesa}/src/gallium/include",
 ]
 flags = [
   "-D_GNU_SOURCE",
@@ -46,6 +70,6 @@ flags = [
   "-DHAVE_FUNC_ATTRIBUTE_PACKED",
   "-DHAVE_FUNC_ATTRIBUTE_VISIBILITY",
 ]
-functions = ["vk_.*", "vk[A-Z].*"]
-types = ["vk_.*", "Vk.*", "PFN_vk.*"]
-vars = ["VK_.*", "vk_common_.*_entrypoints"]
+functions = ["vk_.*", "vk[A-Z].*", "nir_.*", "glsl_.*", "spirv_.*", "_mesa_.*", "ralloc_free"]
+types = ["vk_.*", "Vk.*", "PFN_vk.*", "nir_.*", "glsl_.*", "spirv_.*", "mesa_.*", "gl_.*"]
+vars = ["VK_.*", "vk_common_.*_entrypoints", "nir_.*", "MESA_.*", "NIR_.*"]

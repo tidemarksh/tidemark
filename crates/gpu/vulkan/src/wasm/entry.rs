@@ -6,7 +6,10 @@ use core::ffi::c_char;
 
 use tm_mesa_sys::*;
 
-use super::{device, instance, memory, physical, sync};
+use super::{
+    buffer, command, copy, descriptor, device, draw, image, instance, memory, physical, render,
+    sampler, sync,
+};
 
 /// The instance's entry points (the global ones too: `vkCreateInstance` and the enumerations).
 pub static INSTANCE: vk_instance_entrypoint_table = vk_instance_entrypoint_table {
@@ -43,6 +46,54 @@ pub static DEVICE: vk_device_entrypoint_table = vk_device_entrypoint_table {
     UnmapMemory2KHR: Some(memory::unmap),
     GetMemoryFdKHR: Some(memory::fd),
     WaitForFences: Some(sync::wait_for_fences),
+    CreateBuffer: Some(buffer::create),
+    DestroyBuffer: Some(buffer::destroy),
+    GetBufferMemoryRequirements2: Some(buffer::memory_requirements),
+    GetDeviceBufferMemoryRequirements: Some(buffer::device_memory_requirements),
+    BindBufferMemory2: Some(buffer::bind),
+    CreateImage: Some(image::create),
+    DestroyImage: Some(image::destroy),
+    GetImageMemoryRequirements2: Some(image::memory_requirements),
+    GetDeviceImageMemoryRequirements: Some(image::device_memory_requirements),
+    GetImageSparseMemoryRequirements2: Some(image::sparse_requirements),
+    BindImageMemory2: Some(image::bind),
+    GetImageSubresourceLayout: Some(image::subresource_layout),
+    CreateImageView: Some(image::create_view),
+    DestroyImageView: Some(image::destroy_view),
+    CreateSampler: Some(sampler::create),
+    DestroySampler: Some(sampler::destroy),
+    BeginCommandBuffer: Some(command::begin),
+    EndCommandBuffer: Some(command::end),
+    CmdPipelineBarrier2: Some(command::barrier),
+    CmdBeginRendering: Some(render::begin),
+    CmdEndRendering: Some(render::end),
+    CmdCopyBuffer2: Some(copy::copy_buffer),
+    CmdCopyBufferToImage2: Some(copy::copy_buffer_to_image),
+    CmdCopyImageToBuffer2: Some(copy::copy_image_to_buffer),
+    CmdCopyImage2: Some(copy::copy_image),
+    CmdFillBuffer: Some(copy::fill_buffer),
+    CmdUpdateBuffer: Some(copy::update_buffer),
+    CmdClearColorImage: Some(copy::clear_color_image),
+    CmdClearDepthStencilImage: Some(copy::clear_depth_stencil_image),
+    CreateDescriptorSetLayout: Some(descriptor::create_layout),
+    GetDescriptorSetLayoutSupport: Some(descriptor::layout_support),
+    CreateDescriptorPool: Some(descriptor::create_pool),
+    DestroyDescriptorPool: Some(descriptor::destroy_pool),
+    ResetDescriptorPool: Some(descriptor::reset_pool),
+    AllocateDescriptorSets: Some(descriptor::allocate),
+    FreeDescriptorSets: Some(descriptor::free),
+    UpdateDescriptorSets: Some(descriptor::update),
+    CmdBindDescriptorSets2: Some(draw::bind_sets),
+    CmdBindDescriptorSets2KHR: Some(draw::bind_sets),
+    CmdBindVertexBuffers2: Some(draw::bind_vertex_buffers),
+    CmdBindIndexBuffer2: Some(draw::bind_index_buffer),
+    CmdBindIndexBuffer2KHR: Some(draw::bind_index_buffer),
+    CmdPushConstants2: Some(draw::push_constants),
+    CmdPushConstants2KHR: Some(draw::push_constants),
+    CmdDraw: Some(draw::draw),
+    CmdDrawIndexed: Some(draw::draw_indexed),
+    CmdDrawIndirect: Some(draw::draw_indirect),
+    CmdDrawIndexedIndirect: Some(draw::draw_indexed_indirect),
     ..unsafe { core::mem::zeroed() }
 };
 

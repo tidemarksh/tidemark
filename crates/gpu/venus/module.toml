@@ -1,19 +1,24 @@
 # How `cargo xtask wasm` makes the guest Vulkan renderer's module: this crate built for wasm (a static library, the
-# driver within), linked with Emscripten together with vkr and Mesa's libraries (built by `cargo xtask third-party`)
+# driver and its shader compiler within), linked with Emscripten together with vkr and Mesa's libraries (built by `cargo xtask third-party`)
 # and Emscripten's WebGPU port, into packages/webui/public/<out>, with the notices beside it.
 
 out = "gpu/venus/venus.mjs"
 libraries = [
   "virglrenderer/vkr",
+  "mesa/vulkan_runtime",
   "mesa/vulkan_lite_runtime",
-  "mesa/vulkan_lite_instance",
+  "mesa/vulkan_instance",
   "mesa/vulkan_util",
+  "mesa/vtn",
+  "mesa/nir",
+  "mesa/compiler",
   "mesa/xmlconfig",
   "mesa/mesa_util",
   "mesa/mesa_util_c11",
+  "mesa/blake3",
 ]
 # (as Mesa's drivers link them: the runtime's common entry points are weak, and name objects nothing else does)
-whole = ["mesa/vulkan_lite_runtime", "mesa/vulkan_lite_instance"]
+whole = ["mesa/vulkan_runtime", "mesa/vulkan_lite_runtime", "mesa/vulkan_instance"]
 pre_js = "pre.js"
 # Its own memory (the page makes it, shared, and lends it to the machine's device too): the link at 1 MiB
 # (tm_gpu_link's VENUS_LINK_BASE), the module's static data from 16 MiB, growing as the renderer needs.

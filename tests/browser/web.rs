@@ -462,6 +462,35 @@ impl Machine {
         t.press_key("Enter").await.unwrap();
     }
 
+    /// Put `bytes` into the file `name` in the guest's working directory: typed as base64, in lines the terminal takes
+    /// whole (the tty's line is at most 4095 characters).
+    pub async fn upload(&self, name: &str, bytes: &[u8]) {
+        const DIGITS: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut text = String::new();
+        for c in bytes.chunks(3) {
+            let n = (c[0] as u32) << 16
+                | (*c.get(1).unwrap_or(&0) as u32) << 8
+                | *c.get(2).unwrap_or(&0) as u32;
+            for k in 0..4 {
+                text.push(if k <= c.len() {
+                    DIGITS[(n >> (18 - 6 * k) & 63) as usize] as char
+                } else {
+                    '='
+                });
+            }
+        }
+        self.line(&format!("rm -f {name}.b64")).await;
+        for piece in text.as_bytes().chunks(3000) {
+            self.line(&format!(
+                "echo {} >> {name}.b64",
+                std::str::from_utf8(piece).unwrap()
+            ))
+            .await;
+        }
+        self.line(&format!("base64 -d {name}.b64 > {name}")).await;
+    }
+
     /// Log in on the serial console.
     pub async fn login(&self, user: &str, password: &str) {
         for _ in 0..5 {

@@ -19,6 +19,11 @@ unsafe extern "C" {
     fn free(p: *mut c_void);
 }
 
+/// Whether `m` is of the host visible type.
+pub fn host_visible(m: *mut Memory) -> bool {
+    !m.is_null() && unsafe { (*m).vk.memory_type_index } == super::physical::HOST_TYPE
+}
+
 fn memory(handle: VkDeviceMemory) -> *mut Memory {
     handle as usize as *mut Memory
 }

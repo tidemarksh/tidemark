@@ -42,6 +42,10 @@ export async function runVenus(venus: NonNullable<GpuStart["venus"]>, log: (text
     if (!adapter) return failed("this worker has no WebGPU adapter");
     const device = await adapter.requestDevice();
     void device.lost.then((info) => log(`3D: the WebGPU device was lost: ${info.message}`));
+    // (what WebGPU refuses: a sign of what the renderer gets wrong)
+    device.addEventListener("uncapturederror", (event) => {
+      log(`3D: WebGPU: ${(event as GPUUncapturedErrorEvent).error.message}`);
+    });
     const url = new URL(venus.renderer, location.origin).href;
     const factory = (await import(/* @vite-ignore */ url)).default as (options: object) => Promise<Module>;
     m = await factory({

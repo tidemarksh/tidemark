@@ -1,0 +1,10 @@
+[package]
+name = "tm-gpu-wgsl"
+description = "The guest Vulkan renderer's shader compiler: Mesa's NIR (from SPIR-V) to WGSL, and how Vulkan's descriptor bindings become WebGPU's (the translation is wasm only)."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tm-mesa-sys = { path = "../mesa-sys" }

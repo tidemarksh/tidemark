@@ -1,6 +1,6 @@
 [package]
 name = "tm-gpu-vulkan"
-description = "A Vulkan driver on WebGPU, for the guest Vulkan renderer in the machine tab's GPU worker (built on Mesa's Vulkan runtime; wasm only)."
+description = "A Vulkan driver on WebGPU, for the guest Vulkan renderer in the machine tab's GPU worker (built on Mesa's Vulkan runtime, shaders through tm-gpu-wgsl; wasm only)."
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -8,5 +8,6 @@ publish.workspace = true
 
 [dependencies]
 tm-gpu-rt = { path = "../rt" }
+tm-gpu-wgsl = { path = "../wgsl" }
 tm-mesa-sys = { path = "../mesa-sys" }
 tm-webgpu-sys = { path = "../webgpu-sys" }
