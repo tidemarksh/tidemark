@@ -1,10 +1,10 @@
-# How `cargo xtask third-party` builds virglrenderer, the guest's OpenGL renderer, to wasm for the machine tab's GPU
-# worker: the project is fetched at a fixed commit into target/, the toolchain is the one on PATH at the version named
-# here (`nix develop` has it); what is ours (the configuration, a small epoxy, the glue, the stubs for what WebGL2
-# lacks) is in glue/ and include/. The output goes to
-# packages/webui/public/third_party/virglrenderer/.
+# How `cargo xtask third-party` builds virglrenderer, the guest's OpenGL renderer, into a static library for wasm:
+# the project is fetched at a fixed commit into target/, the toolchain is the one on PATH at the version named here
+# (`nix develop` has it), and port/ and include/ make it run under Emscripten on WebGL2 (the configuration, a small
+# epoxy, its GL contexts on one WebGL2 context, the GL functions WebGL2 lacks). The library and its notice go to
+# target/third_party/virglrenderer/; the renderer's module that links it is crates/gpu/virgl (module.toml).
 
-what = "The guest's OpenGL renderer"
+what = "virglrenderer"
 
 [source]
 name = "virglrenderer"
@@ -44,13 +44,13 @@ flags = [
   "-Wno-missing-field-initializers",
   "-DHAVE_CONFIG_H=1",
   "-imacros",
-  "{glue}/config.h",
+  "{port}/config.h",
 ]
 # (our files are ours: every warning counts, but parameters the callbacks do not use are fine)
-glue_flags = ["-Wall", "-Wno-unused-parameter"]
-# `{glue}`, `{include}`: our directories; `{generated}`: the generated files'; `{source}`: the project's
+port_flags = ["-Wall", "-Wno-unused-parameter"]
+# `{port}`, `{include}`: the port's directories; `{generated}`: the generated files'; `{source}`: the project's
 includes = [
-  "{glue}",
+  "{port}",
   "{include}",
   "{generated}",
   "{source}",
@@ -110,66 +110,12 @@ sources = [
   "src/virglrenderer.c",
 ]
 generated = ["u_format_table.c"]
-glue = ["tm_virgl.c", "vctx.c", "epoxy.c", "heap.c", "missing.c"]
+port = ["vctx.c", "epoxy.c", "missing.c"]
 
 # (mesa's OS detection does not know Emscripten; its libc answers sysconf as Linux's does)
 [[compile.per_file]]
 file = "src/mesa/util/os_misc.c"
 flags = ["-DDETECT_OS_LINUX=1", "-DDETECT_OS_UNIX=1"]
-
-[link]
-# the module the GPU worker loads (its wasm beside it)
-out = "virgl.mjs"
-pre_js = "pre.js"
-# into the room the VM's memory leaves the renderer: from 64 MiB to 256 MiB (glue/tm_virgl.h says the same)
-flags = [
-  "-O2",
-  "-sMODULARIZE",
-  "-sEXPORT_ES6",
-  "-sENVIRONMENT=worker",
-  "-sGLOBAL_BASE=67108864",
-  "-sIMPORTED_MEMORY",
-  "-sSHARED_MEMORY",
-  "-sINITIAL_MEMORY=268435456",
-  "-sMAXIMUM_MEMORY=4294967296",
-  "-sALLOW_MEMORY_GROWTH=0",
-  "-sSTACK_SIZE=4194304",
-  "-sMALLOC=dlmalloc",
-  "-sMIN_WEBGL_VERSION=2",
-  "-sMAX_WEBGL_VERSION=2",
-  "-sFULL_ES3",
-]
-# what the GPU worker calls
-exports = [
-  "tm_virgl_init",
-  "tm_virgl_switch_stats",
-  "tm_virgl_present",
-  "tm_virgl_base",
-  "tm_virgl_end",
-  "tm_virgl_take_fences",
-  "tm_virgl_log_level",
-  "virgl_renderer_poll",
-  "virgl_renderer_get_cap_set",
-  "virgl_renderer_fill_caps",
-  "virgl_renderer_context_create",
-  "virgl_renderer_context_destroy",
-  "virgl_renderer_resource_create",
-  "virgl_renderer_resource_unref",
-  "virgl_renderer_resource_attach_iov",
-  "virgl_renderer_resource_detach_iov",
-  "virgl_renderer_ctx_attach_resource",
-  "virgl_renderer_ctx_detach_resource",
-  "virgl_renderer_submit_cmd",
-  "virgl_renderer_transfer_read_iov",
-  "virgl_renderer_transfer_write_iov",
-  "virgl_renderer_create_fence",
-  "virgl_renderer_resource_get_info",
-  "virgl_renderer_force_ctx_0",
-  "virgl_renderer_get_cursor_data",
-  "virgl_renderer_reset",
-  "malloc",
-  "free",
-]
 
 # NOTICE.txt: virglrenderer's license and the notices of the files in it under other permissive licenses, and those
 # of what Emscripten links in (its runtime and libc). `whole`: the file; `header`: its leading comment block.

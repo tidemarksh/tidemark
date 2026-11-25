@@ -1,0 +1,8 @@
+# How `cargo xtask bindings` makes src/bindings.rs: bindgen over virglrenderer's headers, as Emscripten's clang sees
+# them for wasm32. `{source:<project>}`: that third_party project's checkout (cargo xtask third-party fetches it).
+# (sys/uio.h first: virglrenderer.h names struct iovec without defining it)
+headers = ["sys/uio.h", "{source:virglrenderer}/src/virglrenderer.h", "{source:virglrenderer}/src/virgl_hw.h"]
+includes = ["{source:virglrenderer}/src", "third_party/virglrenderer/include"]
+functions = ["virgl_renderer_.*", "virgl_set_log_callback"]
+types = ["iovec", "virgl_renderer_.*", "virgl_box", "virgl_formats", "virgl_log_level_flags"]
+vars = ["VIRGL_.*"]

@@ -3,12 +3,15 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+mod bindings;
+mod gpu;
 mod third_party;
 
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("wasm") => wasm(),
         Some("firmware") => firmware(std::env::args().nth(2).as_deref()),
+        Some("bindings") => bindings::bindings(),
         Some("third-party") => third_party::third_party(std::env::args().nth(2).as_deref()),
         None | Some("help" | "-h" | "--help") => {
             print_usage();
@@ -28,12 +31,14 @@ fn print_usage() {
          commands:\n  \
          wasm       build the VM's wasm module for each machine kind (each feature of crates/wasm) into\n             \
          packages/webui/public/<kind>/tidemark.wasm, with what the kind offers (machine.json) and the list of\n             \
-         kinds (machines.json)\n  \
+         kinds (machines.json); and the GPU renderers' modules (crates/gpu/*/module.toml, linking the\n             \
+         third_party libraries)\n  \
          firmware   build the UEFI firmware of each machine kind (firmware/<kind>/firmware.toml) into\n             \
          packages/webui/public/<kind>/firmware/; `firmware <kind>` builds one\n  \
          third-party  build the external projects the browser side uses (third_party/<project>/build.toml;\n             \
          the project and its toolchain fetched) into packages/webui/public/third_party/<project>/;\n             \
-         `third-party <project>` builds one"
+         `third-party <project>` builds one\n  \
+         bindings     make the Rust bindings of C headers (crates/gpu/*/bindings.toml) with bindgen; committed"
     );
 }
 
@@ -145,6 +150,10 @@ fn wasm() -> ExitCode {
     );
     std::fs::write(out.join("machines.json"), list).expect("write machines.json");
     println!("packages/webui/public/machines.json: {}", kinds.join(", "));
+    // the GPU renderers' modules
+    if gpu::build(&root, &hidden) != ExitCode::SUCCESS {
+        return ExitCode::FAILURE;
+    }
     // the download module (TLS and the relay's protocol), for WASI: std's clock and randomness come from the page
     let status = Command::new("cargo")
         .current_dir(&root)
@@ -206,7 +215,7 @@ impl Hidden {
         v.extend(sysroot.map(|p| (p, "/rustc")));
         Hidden(v)
     }
-    fn rustflags(&self) -> Vec<String> {
+    pub(crate) fn rustflags(&self) -> Vec<String> {
         self.0
             .iter()
             .map(|(from, to)| format!("--remap-path-prefix={}={to}", from.display()))

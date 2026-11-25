@@ -1815,6 +1815,7 @@ dependencies = [
  "miniz_oxide",
  "ruzstd",
  "serde",
+ "tm-gpu-link",
  "tm-memory",
 ]
 
@@ -1836,6 +1837,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tm-emscripten-sys"
+version = "0.1.0"
+
+[[package]]
 name = "tm-engine"
 version = "0.1.0"
 dependencies = [
@@ -1849,6 +1854,19 @@ name = "tm-engine-api"
 version = "0.1.0"
 dependencies = [
  "tm-memory",
+]
+
+[[package]]
+name = "tm-gpu-link"
+version = "0.1.0"
+
+[[package]]
+name = "tm-gpu-virgl"
+version = "0.1.0"
+dependencies = [
+ "tm-emscripten-sys",
+ "tm-gpu-link",
+ "tm-virglrenderer-sys",
 ]
 
 [[package]]
@@ -1972,6 +1990,10 @@ dependencies = [
  "tokio",
  "wasmparser 0.258.3",
 ]
+
+[[package]]
+name = "tm-virglrenderer-sys"
+version = "0.1.0"
 
 [[package]]
 name = "tm-vmm"

@@ -1,6 +1,6 @@
 /* In place of libepoxy's gl.h: the GL enums and functions virglrenderer names, from the Khronos headers Emscripten
  * ships (desktop GL 4.6 and the GLES extensions). Calls go to Emscripten's WebGL2 layer; what WebGL2 lacks is a
- * logging stub (glue/missing.c). The context is GLES 3.0 (epoxy.c says so). */
+ * logging stub (port/missing.c). The context is GLES 3.0 (epoxy.c says so). */
 #ifndef TM_EPOXY_GL_H
 #define TM_EPOXY_GL_H
 
@@ -121,7 +121,7 @@ void *tm_map_buffer_range(GLenum target, GLintptr offset, GLsizeiptr length, GLb
 GLboolean tm_unmap_buffer(GLenum target);
 /* GL errors: virglrenderer asks after every command, and only warns (this build has no CHECK_GL_ERRORS); in WebGL each
  * ask is a round trip to the browser's GPU process. So WebGL is asked only when the renderer's log is wanted whole
- * (tm_virgl_log_level below warnings: the machine tab's virgl-debug); otherwise there is no error to report. */
+ * (the renderer's log level below warnings: the machine tab's virgl-debug); otherwise there is no error to report. */
 GLenum tm_get_error(void);
 void tm_ask_errors(bool ask);
 #ifndef TM_EPOXY_REAL_MAP

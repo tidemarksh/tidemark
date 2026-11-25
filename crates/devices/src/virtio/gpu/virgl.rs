@@ -4,9 +4,9 @@
 //! order; a command is answered at once, except one with a fence, answered when the renderer's fence has passed, and
 //! the capability sets, answered once the worker has filled them.
 //!
-//! What the device and the worker share is plain memory of the device's (it lives as long as the device): the link's
-//! words, the ring, the capability sets and the cursor's image. Its layout is the worker's too
-//! (packages/runtime/src/vm/gpu-worker.ts).
+//! What the device and the renderer share is plain memory of the device's (it lives as long as the device): the link's
+//! words, the ring, the capability sets and the cursor's image, laid out as `tm_gpu_link` says (the renderer's side is
+//! `tm-gpu-virgl`).
 //!
 //! The renderer reads and writes the resources' guest pages itself (their module addresses), as a real GPU's DMA does:
 //! unlike the other devices it does not go through `PhysMem`, so an engine does not hear of those writes (read-backs
@@ -17,69 +17,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use tm_memory::PhysMem;
 
-/// The words of the link. The device writes HEAD and DOORBELL; the worker TAIL, STATE, FENCE_DONE and CURSOR_SHAPE.
-pub mod link {
-    pub const RING_ADDR: usize = 0;
-    pub const RING_SIZE: usize = 1;
-    pub const HEAD: usize = 2;
-    pub const TAIL: usize = 3;
-    /// moves whenever the device puts something into the ring (the worker waits on it)
-    pub const DOORBELL: usize = 4;
-    /// the worker: 0 starting, 1 ready (the capability sets filled), 2 failed
-    pub const STATE: usize = 5;
-    pub const CAPS_ADDR: usize = 6;
-    pub const CAPS_SIZE: usize = 7;
-    /// the last fence that passed (the renderer's fences pass in order)
-    pub const FENCE_DONE: usize = 8;
-    pub const CURSOR_ADDR: usize = 9;
-    /// moves whenever the worker has read a cursor image back
-    pub const CURSOR_SHAPE: usize = 10;
-    pub const WORDS: usize = 16;
-}
-
-/// What a ring record asks of the worker. A record: its length in bytes (a multiple of 8), its op, whether a fence
-/// follows the command (1) and the fence's id and context, then the op's words and bytes. A record that would not fit
-/// before the ring's end is preceded by WRAP, which fills the rest.
-pub mod op {
-    pub const WRAP: u32 = 0;
-    /// ctx, name length, the name's bytes
-    pub const CTX_CREATE: u32 = 1;
-    /// ctx
-    pub const CTX_DESTROY: u32 = 2;
-    /// ctx, resource
-    pub const CTX_ATTACH: u32 = 3;
-    pub const CTX_DETACH: u32 = 4;
-    /// resource, target, format, bind, width, height, depth, array size, last level, samples, flags
-    pub const RESOURCE_CREATE: u32 = 5;
-    /// resource
-    pub const RESOURCE_UNREF: u32 = 6;
-    /// resource, entries, then (module address, length) for each
-    pub const ATTACH_BACKING: u32 = 7;
-    /// resource
-    pub const DETACH_BACKING: u32 = 8;
-    /// resource, ctx, level, stride, layer stride, box (x, y, z, w, h, d), offset (low, high)
-    pub const TRANSFER_TO_HOST: u32 = 9;
-    pub const TRANSFER_FROM_HOST: u32 = 10;
-    /// ctx, length, the command stream's bytes
-    pub const SUBMIT: u32 = 11;
-    /// resource (0: off), x, y, width, height
-    pub const SCANOUT: u32 = 13;
-    /// resource, x, y, width, height
-    pub const FLUSH: u32 = 14;
-    /// resource: read the cursor's image back
-    pub const CURSOR: u32 = 15;
-    /// the driver reset the device: the renderer drops everything
-    pub const RESET: u32 = 16;
-}
+pub use tm_gpu_link::{op, word as link};
 
 /// The ring's size: a command stream the guest submits fits in it (Mesa's virgl sends at most 256 KiB at once).
 const RING: usize = 8 << 20;
-/// A record's header: length, op, fenced, fence, fence's context.
-const RECORD: usize = 20;
-/// The capability sets: four words (each set's version and size), then the sets.
+/// The capability sets' memory, in words.
 const CAPS_WORDS: usize = 2048;
-/// The cursor's image, 64 x 64.
-const CURSOR_WORDS: usize = 64 * 64;
+const CURSOR_WORDS: usize = tm_gpu_link::CURSOR_SIDE * tm_gpu_link::CURSOR_SIDE;
 
 /// The memory shared with the worker. Its addresses do not change while the device lives.
 pub struct Link {
@@ -91,7 +35,7 @@ pub struct Link {
 
 impl Link {
     fn new() -> Link {
-        let words: Box<[AtomicU32]> = (0..link::WORDS).map(|_| AtomicU32::new(0)).collect();
+        let words: Box<[AtomicU32]> = (0..link::COUNT).map(|_| AtomicU32::new(0)).collect();
         let ring = vec![0u8; RING].into_boxed_slice();
         let caps: Box<[AtomicU32]> = (0..CAPS_WORDS).map(|_| AtomicU32::new(0)).collect();
         let cursor: Box<[AtomicU32]> = (0..CURSOR_WORDS).map(|_| AtomicU32::new(0)).collect();
@@ -116,39 +60,12 @@ impl Link {
     /// Put a record into the ring, with the fence (id, context) to follow it if any. False: no room yet (the worker
     /// has not caught up).
     fn push(&mut self, op: u32, fence: Option<(u32, u32)>, words: &[u32], bytes: &[u8]) -> bool {
-        let len = (RECORD + 4 * words.len() + bytes.len()).next_multiple_of(8);
-        let head = self.words[link::HEAD].load(Ordering::Relaxed);
-        let tail = self.words[link::TAIL].load(Ordering::Acquire);
-        let used = head.wrapping_sub(tail) as usize;
-        let at = head as usize % RING;
-        let to_end = RING - at;
-        let wrap = len > to_end;
-        if used + len + if wrap { to_end } else { 0 } > RING {
+        if !tm_gpu_link::push(&self.words, &mut self.ring, op, fence, words, bytes) {
             return false;
         }
-        let mut head = head;
-        if wrap {
-            self.ring[at..at + 4].copy_from_slice(&(to_end as u32).to_le_bytes());
-            self.ring[at + 4..at + 8].copy_from_slice(&op::WRAP.to_le_bytes());
-            head = head.wrapping_add(to_end as u32);
-        }
-        let at = head as usize % RING;
-        let r = &mut self.ring[at..at + len];
-        let (fenced, id, ctx) = fence.map_or((0, 0, 0), |(id, ctx)| (1, id, ctx));
-        for (k, w) in [len as u32, op, fenced, id, ctx]
-            .iter()
-            .chain(words)
-            .enumerate()
-        {
-            r[4 * k..4 * k + 4].copy_from_slice(&w.to_le_bytes());
-        }
-        let b = RECORD + 4 * words.len();
-        r[b..b + bytes.len()].copy_from_slice(bytes);
-        self.words[link::HEAD].store(head.wrapping_add(len as u32), Ordering::Release);
-        self.words[link::DOORBELL].fetch_add(1, Ordering::Release);
         #[cfg(target_arch = "wasm32")]
         unsafe {
-            // (the worker waits on the doorbell with Atomics.waitAsync)
+            // (the renderer's worker waits on the doorbell with Atomics.waitAsync)
             core::arch::wasm32::memory_atomic_notify(
                 self.words[link::DOORBELL].as_ptr() as *mut i32,
                 1,
@@ -159,16 +76,18 @@ impl Link {
 
     /// A capability set the worker filled: its version and bytes. None: not filled yet, or no such set.
     fn capset(&self, id: u32) -> Option<(u32, Vec<u8>)> {
-        if self.word(link::STATE) != 1 || !(1..=2).contains(&id) {
+        let id = id as usize;
+        if self.word(link::STATE) != tm_gpu_link::READY || !(1..=tm_gpu_link::CAPSETS).contains(&id)
+        {
             return None;
         }
         let w = |k: usize| self.caps[k].load(Ordering::Acquire);
-        let size1 = w(1) as usize;
-        let (version, size, at) = if id == 1 {
-            (w(0), size1, 4)
-        } else {
-            (w(2), w(3) as usize, 4 + size1.div_ceil(4))
-        };
+        let sizes: [usize; tm_gpu_link::CAPSETS] = core::array::from_fn(|k| w(2 * k + 1) as usize);
+        let (version, size, at) = (
+            w(2 * (id - 1)),
+            sizes[id - 1],
+            tm_gpu_link::capset_at(&sizes, id),
+        );
         let words = size.div_ceil(4);
         if at + words > CAPS_WORDS {
             return None;

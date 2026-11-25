@@ -77,6 +77,8 @@
         pkgs.git
         # virglrenderer's generated files
         (pkgs.python3.withPackages (ps: [ ps.pyyaml ]))
+        # the Rust bindings of C headers (cargo xtask bindings): unwrapped, as Nix's wrapper adds the host's headers
+        pkgs.rust-bindgen-unwrapped
         emscripten
         # the browser tests
         pkgs.chromium

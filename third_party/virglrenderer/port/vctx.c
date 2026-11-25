@@ -24,7 +24,7 @@
 #define TM_VCTX_REAL 1
 #include <epoxy/gl.h>
 
-#include "tm_virgl.h"
+#include "vctx.h"
 
 #define MAX_UNITS 64
 #define MAX_UBOS 96
@@ -343,7 +343,7 @@ void tm_vctx_make_current(void *ctx) {
 }
 
 /* The switches since the last ask: their count, and the milliseconds they and their saves took (as 1/1000s). */
-EMSCRIPTEN_KEEPALIVE void tm_virgl_switch_stats(uint32_t *out) {
+void tm_vctx_switch_stats(uint32_t out[3]) {
   out[0] = switches;
   out[1] = (uint32_t)(switch_ms * 1000);
   out[2] = (uint32_t)(save_ms * 1000);

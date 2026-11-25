@@ -1,0 +1,15 @@
+[package]
+name = "tm-gpu-virgl"
+description = "The guest OpenGL renderer's entry, in the machine tab's GPU worker: virglrenderer on WebGL2, run from the virtio GPU's ring (a static library for wasm, linked with virglrenderer by cargo xtask wasm; module.toml)."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+tm-emscripten-sys = { path = "../emscripten-sys" }
+tm-gpu-link = { path = "../link" }
+tm-virglrenderer-sys = { path = "../virglrenderer-sys" }

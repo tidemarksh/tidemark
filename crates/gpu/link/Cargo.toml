@@ -1,0 +1,7 @@
+[package]
+name = "tm-gpu-link"
+description = "What the virtio GPU's device and the renderers in the GPU worker agree on: the link's words, the ring of commands and its records, the capability sets' place, the cursor's image."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true

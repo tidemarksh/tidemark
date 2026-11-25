@@ -1,8 +1,8 @@
-//! `cargo xtask third-party [project]`: the external projects the browser side uses, each built as its
-//! `third_party/<project>/build.toml` says (the project fetched at a fixed commit into target/, our own inputs beside
-//! the file, its toolchain from PATH at the version the file names: `nix develop` has it) into
-//! `packages/webui/public/third_party/<project>/`. This file knows how to fetch and how to build with each kind of
-//! toolchain, not any project.
+//! `cargo xtask third-party [project]`: the external projects the browser side uses, each built into a static library
+//! as its `third_party/<project>/build.toml` says (the project fetched at a fixed commit into target/, its port beside
+//! the file, its toolchain from PATH at the version the file names: `nix develop` has it), with its notice, into
+//! `target/third_party/<project>/`. Our modules link those libraries (`cargo xtask wasm`). This file knows how to
+//! fetch and how to build with each kind of toolchain, not any project.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -14,14 +14,11 @@ use crate::{root, run};
 
 #[derive(Deserialize)]
 struct BuildFile {
-    /// what it is, for its notice
-    what: String,
     source: Source,
     toolchain: Toolchain,
     #[serde(default)]
     generate: Vec<Generate>,
     compile: Compile,
-    link: Link,
     #[serde(default)]
     notice: Vec<Notice>,
 }
@@ -53,13 +50,13 @@ struct Generate {
 struct Compile {
     flags: Vec<String>,
     #[serde(default)]
-    glue_flags: Vec<String>,
+    port_flags: Vec<String>,
     includes: Vec<String>,
     sources: Vec<String>,
     #[serde(default)]
     generated: Vec<String>,
     #[serde(default)]
-    glue: Vec<String>,
+    port: Vec<String>,
     #[serde(default)]
     per_file: Vec<PerFile>,
 }
@@ -68,15 +65,6 @@ struct Compile {
 struct PerFile {
     file: String,
     flags: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct Link {
-    out: String,
-    #[serde(default)]
-    pre_js: Option<String>,
-    flags: Vec<String>,
-    exports: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -91,7 +79,7 @@ struct Notice {
 struct Places {
     source: PathBuf,
     toolchain: PathBuf,
-    glue: PathBuf,
+    port: PathBuf,
     include: PathBuf,
     generated: PathBuf,
 }
@@ -100,7 +88,7 @@ impl Places {
     fn expand(&self, s: &str) -> String {
         s.replace("{source}", &self.source.display().to_string())
             .replace("{toolchain}", &self.toolchain.display().to_string())
-            .replace("{glue}", &self.glue.display().to_string())
+            .replace("{port}", &self.port.display().to_string())
             .replace("{include}", &self.include.display().to_string())
             .replace("{generated}", &self.generated.display().to_string())
     }
@@ -138,12 +126,16 @@ fn head(dir: &Path) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A toolchain from PATH, at the version the build file names: its directory (for its notices), and its C compiler
-/// (which also links).
-fn toolchain(root: &Path, t: &Toolchain) -> Option<(PathBuf, Command)> {
+/// A toolchain from PATH, at the version the build file names: its directory (for its notices), its C compiler and
+/// its archiver.
+fn toolchain(root: &Path, t: &Toolchain) -> Option<(PathBuf, Command, &'static str)> {
     match t.kind.as_str() {
         "emscripten" => {
-            let tools = ["emcc".to_string(), "em-config".to_string()];
+            let tools = [
+                "emcc".to_string(),
+                "emar".to_string(),
+                "em-config".to_string(),
+            ];
             if !crate::need("the Emscripten toolchain", "", &tools) {
                 return None;
             }
@@ -168,18 +160,29 @@ fn toolchain(root: &Path, t: &Toolchain) -> Option<(PathBuf, Command)> {
             }
             let dir = PathBuf::from(out("em-config", &["EMSCRIPTEN_ROOT"])?);
             let mut c = Command::new("emcc");
-            // (its libraries are built once, here, for this version)
-            c.env(
-                "EM_CACHE",
-                root.join(format!("target/third_party/emscripten-cache-{}", t.version)),
-            );
-            Some((dir, c))
+            c.env("EM_CACHE", emscripten_cache(root, &t.version));
+            Some((dir, c, "emar"))
         }
         other => {
             eprintln!("no toolchain of the kind {other} is known here");
             None
         }
     }
+}
+
+/// Where Emscripten keeps what it builds for this version (its libraries, its sysroot's headers): once, here.
+pub(crate) fn emscripten_cache(root: &Path, version: &str) -> PathBuf {
+    root.join(format!("target/third_party/emscripten-cache-{version}"))
+}
+
+/// The version of the emcc on PATH ("7.0.1"), if there is one.
+pub(crate) fn emscripten_version() -> Option<String> {
+    let o = Command::new("emcc").arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&o.stdout);
+    // ("emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 7.0.1-git (<commit>)")
+    let first = text.lines().next()?;
+    let after = first.split(')').nth(1)?.split_whitespace().next()?;
+    Some(after.trim_end_matches("-git").to_string())
 }
 
 /// The projects: the directories of third_party/ with a build.toml.
@@ -235,7 +238,7 @@ fn build(root: &Path, name: &str) -> ExitCode {
         &b.source.commit[..8]
     ));
     let work = root.join(format!("target/third_party/{name}-build"));
-    let out = root.join("packages/webui/public/third_party").join(name);
+    let out = root.join("target/third_party").join(name);
     if !fetch(
         &format!("fetching {}", b.source.name),
         &b.source.url,
@@ -252,13 +255,13 @@ fn build(root: &Path, name: &str) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let Some((tool_dir, cc)) = toolchain(root, &b.toolchain) else {
+    let Some((tool_dir, cc, ar)) = toolchain(root, &b.toolchain) else {
         return ExitCode::FAILURE;
     };
     let places = Places {
         source: src.clone(),
         toolchain: tool_dir,
-        glue: dir.join("glue"),
+        port: dir.join("port"),
         include: dir.join("include"),
         generated: work.join("gen"),
     };
@@ -327,11 +330,11 @@ fn build(root: &Path, name: &str) -> ExitCode {
             Vec::new(),
         ));
     }
-    for p in &b.compile.glue {
+    for p in &b.compile.port {
         jobs.push((
-            places.glue.join(p),
-            objects.join(format!("glue_{p}.o")),
-            b.compile.glue_flags.clone(),
+            places.port.join(p),
+            objects.join(format!("port_{p}.o")),
+            b.compile.port_flags.clone(),
         ));
     }
     let threads = std::env::var("CARGO_BUILD_JOBS")
@@ -362,28 +365,16 @@ fn build(root: &Path, name: &str) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // link
+    // the static library (anew: an archive keeps what it had)
     std::fs::create_dir_all(&out).expect("create the project's output directory");
-    let exports = format!(
-        "[{}]",
-        b.link
-            .exports
-            .iter()
-            .map(|e| format!("\"_{e}\""))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-    let mut link = cc();
+    let lib = out.join(format!("lib{name}.a"));
+    let _ = std::fs::remove_file(&lib);
+    let mut archive = Command::new(ar);
+    archive.arg("rcs").arg(&lib);
     for (_, o, _) in &jobs {
-        link.arg(o);
+        archive.arg(o);
     }
-    link.arg("-o").arg(out.join(&b.link.out));
-    if let Some(pre) = &b.link.pre_js {
-        link.arg("--pre-js").arg(places.glue.join(pre));
-    }
-    link.args(b.link.flags.iter().map(|f| places.expand(f)));
-    link.arg(format!("-sEXPORTED_FUNCTIONS={exports}"));
-    if !run(&format!("linking {name}"), &mut link) {
+    if !run(&format!("archiving {name}"), &mut archive) {
         return ExitCode::FAILURE;
     }
     if let Err(e) = notices(&b, &places, name, &out) {
@@ -411,14 +402,8 @@ fn notices(b: &BuildFile, places: &Places, name: &str, out: &Path) -> std::io::R
             .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", p.display())))
     };
     let mut n = format!(
-        "{}: {} {} ({}), built with the {} toolchain {} and the build inputs in third_party/{name}/ of Tidemark's \
-         source.\n",
-        b.what,
-        b.source.name,
-        b.source.about,
-        b.source.commit,
-        b.toolchain.kind,
-        b.toolchain.version
+        "{} {} ({}), built with the {} toolchain {} and the build inputs in third_party/{name}/ of Tidemark's source.\n",
+        b.source.name, b.source.about, b.source.commit, b.toolchain.kind, b.toolchain.version
     );
     for notice in &b.notice {
         let text = read(PathBuf::from(places.expand(&notice.file)))?;
