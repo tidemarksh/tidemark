@@ -386,14 +386,14 @@ fn three_d_commands_go_to_the_worker_in_order() {
     let before = d.command(&mem, 0, &info);
     assert!(before.is_empty(), "held");
     {
-        let (words, _, caps) = d.gpu.virgl.as_ref().unwrap().test_link();
+        let (words, _, caps) = d.gpu.three_d.as_ref().unwrap().link.test_view();
         for (k, v) in [(0, 1u32), (1, 8), (2, 2), (3, 12)] {
             caps[k].store(v, SeqCst);
         }
         for (k, c) in caps.iter().enumerate().take(9).skip(4) {
             c.store(0x1000 + k as u32, SeqCst);
         }
-        words[virgl::link::STATE].store(1, SeqCst);
+        words[tm_gpu_link::word::STATE].store(1, SeqCst);
     }
     d.gpu.poll(&mem, &mut d.msis);
     // the held answer: capset 2 (VIRGL2), version 2, 12 bytes
@@ -431,18 +431,18 @@ fn three_d_commands_go_to_the_worker_in_order() {
         "held until fence 7 passes"
     );
     {
-        let (_, ring, _) = d.gpu.virgl.as_ref().unwrap().test_link();
+        let (_, ring, _) = d.gpu.three_d.as_ref().unwrap().link.test_view();
         let w = |at: usize| le32(ring, at);
         // the first record: CTX_CREATE, no fence, ctx 5, name length 3, "glx"
         assert_eq!(
             (w(4), w(8), w(20), w(24), &ring[28..31]),
-            (virgl::op::CTX_CREATE, 0, 5, 3, &b"glx"[..])
+            (tm_gpu_link::op::CTX_CREATE, 0, 5, 3, &b"glx"[..])
         );
         let next = w(0) as usize;
         // the second: SUBMIT with fence 7 of ctx 5, the stream's 8 bytes
         assert_eq!(
             (w(next + 4), w(next + 8), w(next + 12), w(next + 16)),
-            (virgl::op::SUBMIT, 1, 7, 5)
+            (tm_gpu_link::op::SUBMIT, 1, 7, 5)
         );
         assert_eq!(
             (w(next + 20), w(next + 24), w(next + 28), w(next + 32)),
@@ -456,7 +456,8 @@ fn three_d_commands_go_to_the_worker_in_order() {
         0,
         "not answered before its fence"
     );
-    d.gpu.virgl.as_ref().unwrap().test_link().0[virgl::link::FENCE_DONE].store(7, SeqCst);
+    d.gpu.three_d.as_ref().unwrap().link.test_view().0[tm_gpu_link::word::FENCE_DONE]
+        .store(7, SeqCst);
     d.gpu.poll(&mem, &mut d.msis);
     mem.read(0x1_2004 + 8 * 5, &mut used).unwrap();
     assert_eq!(

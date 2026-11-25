@@ -1,102 +1,20 @@
-//! The virtio GPU's 3D mode (virtio 1.2, 5.7: VIRTIO_GPU_F_VIRGL), as QEMU's `virtio-gpu-gl`: once the guest's driver
-//! takes the feature, every control command goes to virglrenderer, which runs in the machine tab's GPU worker on the
-//! VM's own memory. The device checks each command and puts it into a ring the worker reads, in
-//! order; a command is answered at once, except one with a fence, answered when the renderer's fence has passed, and
-//! the capability sets, answered once the worker has filled them.
-//!
-//! What the device and the renderer share is plain memory of the device's (it lives as long as the device): the link's
-//! words, the ring, the capability sets and the cursor's image, laid out as `tm_gpu_link` says (the renderer's side is
-//! `tm-gpu-virgl`).
+//! The virtio GPU's 3D mode (virtio 1.2, 5.7: VIRTIO_GPU_F_VIRGL, as QEMU's `virtio-gpu-gl`): once the guest's driver
+//! takes the feature, every control command goes to the renderer in the machine tab's GPU worker, on the VM's own
+//! memory. The device checks each command (its contexts and resources), and hands it over in order through the link
+//! (`link`); a command is answered at once, except one with a fence, answered when the renderer's fence has passed,
+//! and the capability sets, answered once the renderer has filled them. The device does not read what the guest
+//! submits (the renderer's own protocol).
 //!
 //! The renderer reads and writes the resources' guest pages itself (their module addresses), as a real GPU's DMA does:
 //! unlike the other devices it does not go through `PhysMem`, so an engine does not hear of those writes (read-backs
 //! into buffers the guest's driver allocated, never into code it runs).
 
 use std::collections::{BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicU32, Ordering};
 
+use tm_gpu_link::op;
 use tm_memory::PhysMem;
 
-pub use tm_gpu_link::{op, word as link};
-
-/// The ring's size: a command stream the guest submits fits in it (Mesa's virgl sends at most 256 KiB at once).
-const RING: usize = 8 << 20;
-/// The capability sets' memory, in words.
-const CAPS_WORDS: usize = 2048;
-const CURSOR_WORDS: usize = tm_gpu_link::CURSOR_SIDE * tm_gpu_link::CURSOR_SIDE;
-
-/// The memory shared with the worker. Its addresses do not change while the device lives.
-pub struct Link {
-    words: Box<[AtomicU32]>,
-    ring: Box<[u8]>,
-    caps: Box<[AtomicU32]>,
-    cursor: Box<[AtomicU32]>,
-}
-
-impl Link {
-    fn new() -> Link {
-        let words: Box<[AtomicU32]> = (0..link::COUNT).map(|_| AtomicU32::new(0)).collect();
-        let ring = vec![0u8; RING].into_boxed_slice();
-        let caps: Box<[AtomicU32]> = (0..CAPS_WORDS).map(|_| AtomicU32::new(0)).collect();
-        let cursor: Box<[AtomicU32]> = (0..CURSOR_WORDS).map(|_| AtomicU32::new(0)).collect();
-        let addr = |p: *const u8| p as usize as u32;
-        words[link::RING_ADDR].store(addr(ring.as_ptr()), Ordering::Relaxed);
-        words[link::RING_SIZE].store(RING as u32, Ordering::Relaxed);
-        words[link::CAPS_ADDR].store(addr(caps.as_ptr() as *const u8), Ordering::Relaxed);
-        words[link::CAPS_SIZE].store((CAPS_WORDS * 4) as u32, Ordering::Relaxed);
-        words[link::CURSOR_ADDR].store(addr(cursor.as_ptr() as *const u8), Ordering::Relaxed);
-        Link {
-            words,
-            ring,
-            caps,
-            cursor,
-        }
-    }
-
-    fn word(&self, k: usize) -> u32 {
-        self.words[k].load(Ordering::Acquire)
-    }
-
-    /// Put a record into the ring, with the fence (id, context) to follow it if any. False: no room yet (the worker
-    /// has not caught up).
-    fn push(&mut self, op: u32, fence: Option<(u32, u32)>, words: &[u32], bytes: &[u8]) -> bool {
-        if !tm_gpu_link::push(&self.words, &mut self.ring, op, fence, words, bytes) {
-            return false;
-        }
-        #[cfg(target_arch = "wasm32")]
-        unsafe {
-            // (the renderer's worker waits on the doorbell with Atomics.waitAsync)
-            core::arch::wasm32::memory_atomic_notify(
-                self.words[link::DOORBELL].as_ptr() as *mut i32,
-                1,
-            );
-        }
-        true
-    }
-
-    /// A capability set the worker filled: its version and bytes. None: not filled yet, or no such set.
-    fn capset(&self, id: u32) -> Option<(u32, Vec<u8>)> {
-        let id = id as usize;
-        if self.word(link::STATE) != tm_gpu_link::READY || !(1..=tm_gpu_link::CAPSETS).contains(&id)
-        {
-            return None;
-        }
-        let w = |k: usize| self.caps[k].load(Ordering::Acquire);
-        let sizes: [usize; tm_gpu_link::CAPSETS] = core::array::from_fn(|k| w(2 * k + 1) as usize);
-        let (version, size, at) = (
-            w(2 * (id - 1)),
-            sizes[id - 1],
-            tm_gpu_link::capset_at(&sizes, id),
-        );
-        let words = size.div_ceil(4);
-        if at + words > CAPS_WORDS {
-            return None;
-        }
-        let mut bytes: Vec<u8> = (at..at + words).flat_map(|k| w(k).to_le_bytes()).collect();
-        bytes.truncate(size);
-        Some((version, bytes))
-    }
-}
+use super::link::Link;
 
 /// A request taken from the control queue, not answered yet.
 pub(super) struct Held {
@@ -115,7 +33,8 @@ pub(super) enum Outcome {
     Wait,
 }
 
-pub(super) struct Virgl {
+/// The 3D mode's state.
+pub(super) struct ThreeD {
     pub link: Link,
     /// requests taken, in order, not handled yet
     pub pending: VecDeque<Held>,
@@ -126,13 +45,13 @@ pub(super) struct Virgl {
     pub resources: BTreeSet<u32>,
     /// the scanout, if it shows one of the renderer's resources: the resource and the rectangle
     pub scanout: Option<(u32, super::Rect)>,
-    /// a reset to tell the worker, before anything else
+    /// a reset to tell the renderer, before anything else
     pub reset: bool,
 }
 
-impl Virgl {
-    pub fn new() -> Virgl {
-        Virgl {
+impl ThreeD {
+    pub fn new() -> ThreeD {
+        ThreeD {
             link: Link::new(),
             pending: VecDeque::new(),
             fenced: VecDeque::new(),
@@ -153,29 +72,7 @@ impl Virgl {
         self.reset = true;
     }
 
-    /// (for tests: the link as the worker sees it)
-    #[cfg(test)]
-    pub fn test_link(&self) -> (&[AtomicU32], &[u8], &[AtomicU32]) {
-        (&self.link.words, &self.link.ring, &self.link.caps)
-    }
-
-    pub fn fence_done(&self) -> u32 {
-        self.link.word(link::FENCE_DONE)
-    }
-
-    pub fn cursor_shape(&self) -> u32 {
-        self.link.word(link::CURSOR_SHAPE)
-    }
-
-    pub fn cursor_image(&self) -> *const u8 {
-        self.link.cursor.as_ptr() as *const u8
-    }
-
-    pub fn link_words(&self) -> *const AtomicU32 {
-        self.link.words.as_ptr()
-    }
-
-    /// Tell the worker a pending reset. False: no room yet.
+    /// Tell the renderer a pending reset. False: no room yet.
     pub fn send_reset(&mut self) -> bool {
         if self.reset && self.link.push(op::RESET, None, &[], &[]) {
             self.reset = false;
@@ -199,7 +96,7 @@ impl Virgl {
         // (a fence's id is the renderer's 32 bits, as QEMU gives it)
         let fence = (le32(req, 4) & FLAG_FENCE != 0).then(|| (le64(req, 8) as u32, ctx));
         let err = |kind: u32| Outcome::Reply(response(req, kind, &[]));
-        // what goes to the worker: (op, words, bytes)
+        // what goes to the renderer: (op, words, bytes)
         let send: (u32, Vec<u32>, &[u8]) = match le32(req, 0) {
             CMD_GET_CAPSET_INFO => {
                 let index = le32(body, 0);
@@ -384,7 +281,7 @@ impl Virgl {
                 if !self.contexts.contains(&ctx) {
                     return err(RESP_ERR_INVALID_CONTEXT_ID);
                 }
-                if 16 + stream.len() > RING / 2 {
+                if 16 + stream.len() > self.link.largest() {
                     return err(RESP_ERR_OUT_OF_MEMORY);
                 }
                 (op::SUBMIT, vec![ctx, size as u32], stream)

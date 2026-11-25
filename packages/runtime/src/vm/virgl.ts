@@ -1,0 +1,73 @@
+// The guest OpenGL renderer in the GPU worker: its module (crates/gpu/virgl, built by `cargo xtask wasm` into
+// packages/webui/public/gpu/virgl/) on the screen's canvas and on the VM's own memory. The module runs what the device
+// (crates/devices/src/virtio/gpu/context.rs) hands it through their link; this drives it, as only a worker can: it
+// waits for the device's doorbell, gives the module its turns, and has the screen show what it draws.
+
+import type { Screen } from "./screen.ts";
+import type { GpuStart } from "./shared.ts";
+
+type WaitAsync = (
+  array: Int32Array,
+  index: number,
+  value: number,
+  timeout: number,
+) => { async: false; value: string } | { async: true; value: Promise<string> };
+const waitAsync = (Atomics as unknown as { waitAsync?: WaitAsync }).waitAsync;
+
+/** Where the link's state is and what "failed" is (tm_gpu_link's `word::STATE` and `FAILED`): written here only when
+ *  the module cannot be loaded at all (the module tells the device itself otherwise). */
+const LINK_STATE = 5;
+const LINK_FAILED = 2;
+
+/** The module's functions (its exports, an underscore before each name). */
+interface Module {
+  _tm_gpu_virgl_init(link: number, debug: number, stats: number): number;
+  _tm_gpu_virgl_turn(now: number): number;
+  _tm_gpu_virgl_present(): number;
+  _tm_gpu_virgl_wait_ms(now: number): number;
+  _tm_gpu_virgl_doorbell(): number;
+}
+
+/** Load the renderer and run it for as long as the worker lives. `ready`: it runs (the capability sets filled). */
+export async function runVirgl(start: GpuStart, screen: Screen, log: (text: string) => void, ready: () => void) {
+  const memory = start.memory;
+  let m: Module;
+  try {
+    const url = new URL(start.renderer, location.origin).href;
+    const factory = (await import(/* @vite-ignore */ url)).default as (options: object) => Promise<Module>;
+    m = await factory({
+      wasmMemory: memory,
+      canvas: screen.canvas,
+      locateFile: (file: string) => new URL(file, url).href,
+      print: (text: string) => log(text),
+      printErr: (text: string) => log(text),
+      vrendDebug: start.debug ?? "",
+    });
+  } catch (error) {
+    // (the device waits for the renderer: it is told it will not come)
+    log(`3D: the renderer could not be loaded (build it with \`cargo xtask wasm\`): ${String(error)}`);
+    Atomics.store(new Int32Array(memory.buffer, start.link, LINK_STATE + 1), LINK_STATE, LINK_FAILED);
+    return;
+  }
+  // (the module says why in the log, and tells the device)
+  if (m._tm_gpu_virgl_init(start.link, start.debug !== null ? 1 : 0, start.stats ? 1 : 0) !== 0) return;
+  ready();
+  const doorbell = new Int32Array(memory.buffer, m._tm_gpu_virgl_doorbell(), 1);
+  for (;;) {
+    const due = m._tm_gpu_virgl_turn(performance.now());
+    if (due !== 0) screen.show(due >>> 16, due & 0xffff, () => m._tm_gpu_virgl_present() === 0);
+    // wait for the device's doorbell, as long as the module says (the bell is read first: a ring after it ends the wait)
+    const bell = Atomics.load(doorbell, 0);
+    const ms = m._tm_gpu_virgl_wait_ms(performance.now());
+    if (ms === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } else if (waitAsync !== undefined) {
+      const wait = waitAsync(doorbell, 0, bell, ms);
+      // (the bell rang meanwhile: still a turn of the event loop, where WebGL's fences change)
+      await (wait.async ? wait.value : new Promise((resolve) => setTimeout(resolve, 0)));
+    } else {
+      // (a browser without Atomics.waitAsync: a look every few milliseconds)
+      await new Promise((resolve) => setTimeout(resolve, Math.min(ms, 4)));
+    }
+  }
+}
