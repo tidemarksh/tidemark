@@ -4,7 +4,8 @@
 //! The transport keeps what the virtio specification (1.2, 4.1) puts in PCI configuration space and in BAR 0: the
 //! capabilities, the common configuration (features, status, the queues' setup), the notification and ISR registers,
 //! the device's own configuration (given by the device) and the MSI-X table. A device reads and writes its queues
-//! through the transport's ring operations.
+//! through the transport's ring operations. A device may also have a shared memory region (4.1.4.7): BAR 2, whose
+//! reads and writes are the device's own.
 
 pub mod blk;
 pub mod console;
@@ -84,6 +85,19 @@ pub(crate) fn rd16(m: &PhysMem, a: u64) -> u16 {
     u16::from_le_bytes(b)
 }
 
+/// A shared memory region (virtio 1.2, 2.10 and 4.1.4.7): its id, and its BAR (2, 64-bit, prefetchable) and size.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SharedMemory {
+    pub id: u8,
+    /// where the guest placed it
+    pub bar: u64,
+    /// a power of two
+    pub size: u64,
+}
+
+/// Where the shared memory region's capability is in configuration space (after MSI-X's).
+const SHM_CAP: usize = 0x90;
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Transport {
     #[serde(with = "crate::state::bytes")]
@@ -104,6 +118,9 @@ pub(crate) struct Transport {
     pub generation: u64,
     /// the configuration's generation (`config_generation`): moves when the device's configuration changes
     config_gen: u8,
+    /// the shared memory region, if the device has one (states saved before it existed have none)
+    #[serde(default)]
+    shm: Option<SharedMemory>,
 }
 
 impl Transport {
@@ -167,7 +184,40 @@ impl Transport {
             msix: vec![[0, 0, 0, 1]; vectors],
             generation: 0,
             config_gen: 0,
+            shm: None,
         }
+    }
+
+    /// The device with a shared memory region `id` of `size` bytes (a power of two), placed at `bar` until the guest
+    /// moves it: BAR 2 and its capability (`VIRTIO_PCI_CAP_SHARED_MEMORY_CFG`, after MSI-X's).
+    pub fn with_shared_memory(mut self, id: u8, bar: u64, size: u64) -> Self {
+        assert!(size.is_power_of_two() && bar.is_multiple_of(size));
+        let c = &mut self.cfg;
+        put32(c, 0x18, bar as u32 | 0xc); // 64-bit, prefetchable memory BAR
+        put32(c, 0x1c, (bar >> 32) as u32);
+        c[0x85] = SHM_CAP as u8;
+        // struct virtio_pci_cap64: the cap (BAR 2, the region's id, offset 0 and length's low half), then the offset's
+        // and the length's high halves
+        let at = SHM_CAP;
+        c[at] = 0x09;
+        c[at + 1] = 0;
+        c[at + 2] = 24;
+        c[at + 3] = 8;
+        c[at + 4] = 2;
+        c[at + 5] = id;
+        put32(c, at + 8, 0);
+        put32(c, at + 12, size as u32);
+        put32(c, at + 16, 0);
+        put32(c, at + 20, (size >> 32) as u32);
+        self.shm = Some(SharedMemory { id, bar, size });
+        self
+    }
+
+    /// Where `pa` is in the shared memory region, if it is in it (the region answers only while memory decoding is
+    /// on, as the BAR's other side does).
+    pub fn shm_offset(&self, pa: u64) -> Option<u64> {
+        let m = self.shm?;
+        (self.mem_enabled() && pa >= m.bar && pa - m.bar < m.size).then(|| pa - m.bar)
     }
 
     pub fn cfg_read(&self, reg: u32) -> u32 {
@@ -181,6 +231,34 @@ impl Transport {
         match aligned {
             // command (memory, bus master, INTx disable)
             0x04 if r == 4 => put16(&mut self.cfg, 4, (v as u16) & 0x0406),
+            0x18 | 0x1c if self.shm.is_some() => {
+                // BAR 2: the region's; its size's low bits are hard-wired to zero
+                let region = self.shm.unwrap().size;
+                let cur = u32::from_le_bytes(
+                    self.cfg[aligned as usize..aligned as usize + 4]
+                        .try_into()
+                        .unwrap(),
+                );
+                let nv = if size == 4 {
+                    v
+                } else {
+                    let sh = (reg & 3) * 8;
+                    let m = ((1u64 << (size * 8)) - 1) as u32;
+                    (cur & !(m << sh)) | ((v & m) << sh)
+                };
+                let mask = !(region - 1);
+                let nv = if aligned == 0x18 {
+                    (nv & mask as u32) | 0xc
+                } else {
+                    nv & (mask >> 32) as u32
+                };
+                put32(&mut self.cfg, aligned as usize, nv);
+                let lo = u32::from_le_bytes(self.cfg[0x18..0x1c].try_into().unwrap()) as u64 & !0xf;
+                let hi = u32::from_le_bytes(self.cfg[0x1c..0x20].try_into().unwrap()) as u64;
+                if let Some(m) = self.shm.as_mut() {
+                    m.bar = (hi << 32) | lo;
+                }
+            }
             0x10 | 0x14 => {
                 // BAR sizing: the low bits of the size are hard-wired to zero
                 let cur = u32::from_le_bytes(

@@ -1,20 +1,26 @@
 //! The virtio GPU's 3D mode (virtio 1.2, 5.7: VIRTIO_GPU_F_VIRGL, as QEMU's `virtio-gpu-gl`): once the guest's driver
-//! takes the feature, every control command goes to the renderer in the machine tab's GPU worker, on the VM's own
-//! memory. The device checks each command (its contexts and resources), and hands it over in order through the link
-//! (`link`); a command is answered at once, except one with a fence, answered when the renderer's fence has passed,
-//! and the capability sets, answered once the renderer has filled them. The device does not read what the guest
-//! submits (the renderer's own protocol).
+//! takes the feature, every control command goes to a renderer in the machine tab's GPU worker. There are two: the
+//! OpenGL renderer (VirGL), and the Vulkan renderer (Venus) when the machine offers it. A context belongs to the
+//! renderer of the capability set it was created with (`context_init`), a resource to the renderer that made it. The
+//! device checks each command (its contexts and resources) and hands it over in order through its renderer's link
+//! (`link`). A command is answered at once, but for one with a fence, answered when its timeline has passed the fence
+//! (a context's ring, with `VIRTIO_GPU_FLAG_INFO_RING_IDX`; else the device's one timeline, answered in order); a
+//! blob's mapping, answered when the renderer has said where the blob is (`blob`); and the capability sets, answered
+//! once the renderers have filled them. The device does not read what the guest submits (each renderer's own
+//! protocol).
 //!
-//! The renderer reads and writes the resources' guest pages itself (their module addresses), as a real GPU's DMA does:
-//! unlike the other devices it does not go through `PhysMem`, so an engine does not hear of those writes (read-backs
-//! into buffers the guest's driver allocated, never into code it runs).
+//! The OpenGL renderer reads and writes the resources' guest pages itself (their module addresses), as a real GPU's
+//! DMA does: unlike the other devices it does not go through `PhysMem`, so an engine does not hear of those writes
+//! (read-backs into buffers the guest's driver allocated, never into code it runs).
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
-use tm_gpu_link::op;
+use tm_gpu_link::{Fence, event, op};
 use tm_memory::PhysMem;
 
-use super::link::Link;
+use super::blob::Window;
+use super::link::{Link, RendererMemory};
 
 /// A request taken from the control queue, not answered yet.
 pub(super) struct Held {
@@ -23,150 +29,393 @@ pub(super) struct Held {
     pub request: Vec<u8>,
 }
 
-/// What became of a held request.
-pub(super) enum Outcome {
+/// What became of a request.
+pub(super) enum Step {
     /// answer it now
-    Reply(Vec<u8>),
-    /// answer it when this fence has passed
-    Fenced(u32, Vec<u8>),
+    Reply(Held, Vec<u8>),
+    /// it is held until it can be answered (a fence, a blob's mapping)
+    Held,
     /// it cannot go yet (no room in the ring, or the capability sets are not filled): it and those after it wait
+    Wait(Held),
+}
+
+/// What a request asks for.
+enum Decision {
+    Reply(Vec<u8>),
     Wait,
+    /// its fence's timeline must pass it first
+    Fenced {
+        timeline: Timeline,
+        renderer: Renderer,
+        id: u64,
+        reply: Vec<u8>,
+    },
+    /// the blob's place must be known first: the resource, its offset in the region
+    Map(u32, u64),
+}
+
+/// A renderer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Renderer {
+    Virgl,
+    Venus,
+}
+
+/// The capability sets: their ids, by index, and whose they are (`VIRTIO_GPU_CAPSET_*`).
+const VIRGL_CAPSETS: [u32; 2] = [1, 2];
+const VENUS_CAPSET: u32 = 4;
+
+/// A timeline fences pass on: a context's ring, or the device's one timeline (whose fences are answered in order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Timeline {
+    Device,
+    Ring(u32, u8),
+}
+
+/// A held request waiting for its fence.
+struct Fenced {
+    timeline: Timeline,
+    renderer: Renderer,
+    id: u64,
+    held: Held,
+    reply: Vec<u8>,
+}
+
+/// A resource of a renderer's: whose it is, and a blob's size (0 for others).
+#[derive(Clone, Copy)]
+struct Owned {
+    owner: Renderer,
+    blob_size: u64,
 }
 
 /// The 3D mode's state.
 pub(super) struct ThreeD {
-    pub link: Link,
+    pub virgl: Link,
+    pub venus: Option<Link>,
+    /// the host visible region (with the Vulkan renderer)
+    pub window: Option<Window>,
     /// requests taken, in order, not handled yet
     pub pending: VecDeque<Held>,
     /// requests handled, waiting for their fence
-    pub fenced: VecDeque<(u32, Held, Vec<u8>)>,
-    /// the renderer's contexts and resources (the guest's ids)
-    pub contexts: BTreeSet<u32>,
-    pub resources: BTreeSet<u32>,
+    fenced: Vec<Fenced>,
+    /// `RESOURCE_MAP_BLOB`s waiting for their renderer to say where the blob is: the resource, its offset in the
+    /// region, the request
+    mapping: Vec<(u32, u64, Held)>,
+    /// the fences each timeline passed (the device's one timeline: each renderer's own)
+    passed: BTreeMap<(Renderer, Timeline), u64>,
+    contexts: BTreeMap<u32, Renderer>,
+    resources: BTreeMap<u32, Owned>,
     /// the scanout, if it shows one of the renderer's resources: the resource and the rectangle
     pub scanout: Option<(u32, super::Rect)>,
-    /// a reset to tell the renderer, before anything else
-    pub reset: bool,
+    /// a reset to tell the renderers, before anything else
+    reset: bool,
 }
 
 impl ThreeD {
-    pub fn new() -> ThreeD {
+    /// The 3D mode with the OpenGL renderer, and the Vulkan one if its memory is given (the host visible region of
+    /// `window` bytes).
+    pub fn new(venus: Option<Arc<dyn RendererMemory>>, window: u64) -> ThreeD {
         ThreeD {
-            link: Link::new(),
+            virgl: Link::local(),
+            venus: venus.as_ref().map(|m| Link::remote(m.clone())),
+            window: venus.map(|m| Window::new(m, window)),
             pending: VecDeque::new(),
-            fenced: VecDeque::new(),
-            contexts: BTreeSet::new(),
-            resources: BTreeSet::new(),
+            fenced: Vec::new(),
+            mapping: Vec::new(),
+            passed: BTreeMap::new(),
+            contexts: BTreeMap::new(),
+            resources: BTreeMap::new(),
             scanout: None,
             reset: false,
         }
     }
 
-    /// The driver reset the device: what was taken is dropped, and the renderer is told to drop everything.
+    fn link(&self, r: Renderer) -> Option<&Link> {
+        match r {
+            Renderer::Virgl => Some(&self.virgl),
+            Renderer::Venus => self.venus.as_ref(),
+        }
+    }
+
+    /// The capability sets offered, by index.
+    pub fn capsets(&self) -> Vec<(Renderer, u32)> {
+        let mut v: Vec<(Renderer, u32)> = VIRGL_CAPSETS
+            .iter()
+            .map(|&id| (Renderer::Virgl, id))
+            .collect();
+        if self.venus.is_some() {
+            v.push((Renderer::Venus, VENUS_CAPSET));
+        }
+        v
+    }
+
+    /// The renderers have resource `id`.
+    pub fn has_resource(&self, id: u32) -> bool {
+        self.resources.contains_key(&id)
+    }
+
+    /// The renderers hold something of the guest's (contexts or resources).
+    pub fn in_use(&self) -> bool {
+        !self.contexts.is_empty() || !self.resources.is_empty()
+    }
+
+    /// The driver reset the device: what was taken is dropped, and the renderers are told to drop everything.
     pub fn reset(&mut self) {
         self.pending.clear();
         self.fenced.clear();
+        self.mapping.clear();
         self.contexts.clear();
         self.resources.clear();
+        if let Some(w) = self.window.as_mut() {
+            w.clear();
+        }
         self.scanout = None;
         self.reset = true;
     }
 
-    /// Tell the renderer a pending reset. False: no room yet.
+    /// Tell the renderers a pending reset. False: no room yet.
     pub fn send_reset(&mut self) -> bool {
-        if self.reset && self.link.push(op::RESET, None, &[], &[]) {
-            self.reset = false;
+        if self.reset {
+            let venus = self
+                .venus
+                .as_ref()
+                .is_none_or(|l| l.push(op::RESET, None, &[], &[]));
+            if venus && self.virgl.push(op::RESET, None, &[], &[]) {
+                self.reset = false;
+            }
         }
         !self.reset
     }
 
     /// Read a cursor image back (best effort: without room, the cursor keeps its last image).
     pub fn cursor(&mut self, resource: u32) {
-        let _ = self.link.push(op::CURSOR, None, &[resource], &[]);
+        let _ = self.virgl.push(op::CURSOR, None, &[resource], &[]);
+    }
+
+    /// What the renderers said: the requests now answered (their fences passed, their blobs mapped), with their
+    /// replies.
+    pub fn collect(&mut self) -> Vec<(Held, Vec<u8>)> {
+        use super::*;
+        let mut events = Vec::new();
+        self.virgl.events(|e| events.push((Renderer::Virgl, e)));
+        if let Some(l) = &self.venus {
+            l.events(|e| events.push((Renderer::Venus, e)));
+        }
+        let mut done = Vec::new();
+        for (r, e) in events {
+            if let Some(f) = e.as_fence() {
+                let t = f
+                    .ring
+                    .map_or(Timeline::Device, |ring| Timeline::Ring(f.ctx, ring));
+                self.passed.insert((r, t), f.id);
+            } else if e.kind == event::MAPPED {
+                let (resource, addr, size, ok) = (
+                    e.args[0],
+                    e.args[1],
+                    e.args[2] as u64 | (e.args[3] as u64) << 32,
+                    e.args[4],
+                );
+                let Some(k) = self.mapping.iter().position(|m| m.0 == resource) else {
+                    continue;
+                };
+                let (_, offset, held) = self.mapping.remove(k);
+                let blob = self.resources.get(&resource).map_or(0, |r| r.blob_size);
+                let mapped = ok != 0
+                    && size >= blob
+                    && self
+                        .window
+                        .as_mut()
+                        .is_some_and(|w| w.map(offset, blob, resource, addr));
+                let reply = if mapped {
+                    response(
+                        &held.request,
+                        RESP_OK_MAP_INFO,
+                        &[MAP_CACHE_CACHED, 0, 0, 0, 0, 0, 0, 0],
+                    )
+                } else {
+                    response(&held.request, RESP_ERR_UNSPEC, &[])
+                };
+                done.push((held, reply));
+            }
+        }
+        // a context's ring: each fence its timeline passed; the device's one timeline: in order
+        let passed = |f: &Fenced| {
+            self.passed
+                .get(&(f.renderer, f.timeline))
+                .is_some_and(|&p| match f.timeline {
+                    // (the OpenGL renderer's fences are 32 bits, compared as a sequence)
+                    Timeline::Device => (p as u32).wrapping_sub(f.id as u32) as i32 >= 0,
+                    Timeline::Ring(..) => p >= f.id,
+                })
+        };
+        let mut k = 0;
+        let mut device_blocked = false;
+        while k < self.fenced.len() {
+            let f = &self.fenced[k];
+            let go = match f.timeline {
+                Timeline::Device if device_blocked => false,
+                Timeline::Device => {
+                    let p = passed(f);
+                    device_blocked = !p;
+                    p
+                }
+                Timeline::Ring(..) => passed(f),
+            };
+            if go {
+                let f = self.fenced.remove(k);
+                done.push((f.held, f.reply));
+            } else {
+                k += 1;
+            }
+        }
+        done
     }
 
     /// Handle one control request in 3D mode.
-    pub fn handle(&mut self, req: &[u8], mem: &PhysMem) -> Outcome {
+    pub fn handle(&mut self, held: Held, mem: &PhysMem) -> Step {
+        match self.decide(&held.request, mem) {
+            Decision::Reply(reply) => Step::Reply(held, reply),
+            Decision::Wait => Step::Wait(held),
+            Decision::Fenced {
+                timeline,
+                renderer,
+                id,
+                reply,
+            } => {
+                self.fenced.push(Fenced {
+                    timeline,
+                    renderer,
+                    id,
+                    held,
+                    reply,
+                });
+                Step::Held
+            }
+            Decision::Map(resource, offset) => {
+                self.mapping.push((resource, offset, held));
+                Step::Held
+            }
+        }
+    }
+
+    /// What request `req` asks for; what can go is handed to its renderer.
+    fn decide(&mut self, req: &[u8], mem: &PhysMem) -> Decision {
         use super::*;
         if req.len() < HEADER {
-            return Outcome::Reply(response(req, RESP_ERR_UNSPEC, &[]));
+            return Decision::Reply(response(req, RESP_ERR_UNSPEC, &[]));
         }
         let body = &req[HEADER..];
         let ctx = le32(req, 16);
-        // (a fence's id is the renderer's 32 bits, as QEMU gives it)
-        let fence = (le32(req, 4) & FLAG_FENCE != 0).then(|| (le64(req, 8) as u32, ctx));
-        let err = |kind: u32| Outcome::Reply(response(req, kind, &[]));
-        // what goes to the renderer: (op, words, bytes)
-        let send: (u32, Vec<u32>, &[u8]) = match le32(req, 0) {
+        let flags = le32(req, 4);
+        let fence = (flags & FLAG_FENCE != 0).then(|| Fence {
+            id: le64(req, 8),
+            ctx,
+            ring: (flags & FLAG_INFO_RING_IDX != 0).then_some(req[20]),
+        });
+        let err = |kind: u32| Decision::Reply(response(req, kind, &[]));
+        let owner = |id: u32| self.resources.get(&id).map(|r| r.owner);
+        // what goes to which renderer: (renderer, op, words, bytes)
+        let send: (Renderer, u32, Vec<u32>, &[u8]) = match le32(req, 0) {
             CMD_GET_CAPSET_INFO => {
-                let index = le32(body, 0);
-                if index > 1 {
+                let index = le32(body, 0) as usize;
+                let Some(&(r, id)) = self.capsets().get(index) else {
                     return err(RESP_ERR_INVALID_PARAMETER);
-                }
-                let Some((version, bytes)) = self.link.capset(index + 1) else {
-                    return Outcome::Wait;
+                };
+                let link = self.link(r).unwrap();
+                let (version, size) = match link.capset(id) {
+                    Some((version, bytes)) => (version, bytes.len() as u32),
+                    // (a renderer that could not start offers its set empty)
+                    None if link.state() == tm_gpu_link::FAILED => (0, 0),
+                    None => return Decision::Wait,
                 };
                 let mut p = Vec::with_capacity(16);
-                for v in [index + 1, version, bytes.len() as u32, 0] {
+                for v in [id, version, size, 0] {
                     p.extend_from_slice(&v.to_le_bytes());
                 }
-                return Outcome::Reply(response(req, RESP_OK_CAPSET_INFO, &p));
+                return Decision::Reply(response(req, RESP_OK_CAPSET_INFO, &p));
             }
             CMD_GET_CAPSET => {
                 let (id, version) = (le32(body, 0), le32(body, 4));
-                if !(1..=2).contains(&id) {
+                let Some(&(r, _)) = self.capsets().iter().find(|c| c.1 == id) else {
                     return err(RESP_ERR_INVALID_PARAMETER);
-                }
-                let Some((max, bytes)) = self.link.capset(id) else {
-                    return Outcome::Wait;
+                };
+                let link = self.link(r).unwrap();
+                let Some((max, bytes)) = link.capset(id) else {
+                    if link.state() == tm_gpu_link::FAILED {
+                        return err(RESP_ERR_UNSPEC);
+                    }
+                    return Decision::Wait;
                 };
                 if version > max {
                     return err(RESP_ERR_INVALID_PARAMETER);
                 }
-                return Outcome::Reply(response(req, RESP_OK_CAPSET, &bytes));
+                return Decision::Reply(response(req, RESP_OK_CAPSET, &bytes));
             }
             CMD_CTX_CREATE => {
                 let nlen = le32(body, 0).min(64);
+                let capset = le32(body, 4) & 0xff;
                 let name = body.get(8..8 + nlen as usize).unwrap_or(&[]);
-                if ctx == 0 || self.contexts.contains(&ctx) {
+                if ctx == 0 || self.contexts.contains_key(&ctx) {
                     return err(RESP_ERR_INVALID_CONTEXT_ID);
                 }
-                (op::CTX_CREATE, vec![ctx, name.len() as u32], name)
+                let r = match capset {
+                    0..=2 => Renderer::Virgl,
+                    VENUS_CAPSET
+                        if self
+                            .venus
+                            .as_ref()
+                            .is_some_and(|l| l.state() != tm_gpu_link::FAILED) =>
+                    {
+                        Renderer::Venus
+                    }
+                    _ => return err(RESP_ERR_INVALID_PARAMETER),
+                };
+                (
+                    r,
+                    op::CTX_CREATE,
+                    vec![ctx, capset, name.len() as u32],
+                    name,
+                )
             }
             CMD_CTX_DESTROY => {
-                if !self.contexts.contains(&ctx) {
+                let Some(&r) = self.contexts.get(&ctx) else {
                     return err(RESP_ERR_INVALID_CONTEXT_ID);
-                }
-                (op::CTX_DESTROY, vec![ctx], &[])
+                };
+                (r, op::CTX_DESTROY, vec![ctx], &[])
             }
             c @ (CMD_CTX_ATTACH_RESOURCE | CMD_CTX_DETACH_RESOURCE) => {
                 let id = le32(body, 0);
-                if !self.contexts.contains(&ctx) {
+                let Some(&r) = self.contexts.get(&ctx) else {
                     return err(RESP_ERR_INVALID_CONTEXT_ID);
-                }
-                if !self.resources.contains(&id) {
+                };
+                let Some(o) = owner(id) else {
                     return err(RESP_ERR_INVALID_RESOURCE_ID);
+                };
+                // (the kernel attaches every resource a context's commands name; one of the other renderer's is not
+                // shared with it yet: nothing to tell)
+                if o != r {
+                    return Decision::Reply(response(req, RESP_OK_NODATA, &[]));
                 }
                 let o = if c == CMD_CTX_ATTACH_RESOURCE {
                     op::CTX_ATTACH
                 } else {
                     op::CTX_DETACH
                 };
-                (o, vec![ctx, id], &[])
+                (r, o, vec![ctx, id], &[])
             }
             CMD_RESOURCE_CREATE_3D => {
                 let w: Vec<u32> = (0..11).map(|k| le32(body, 4 * k)).collect();
-                if w[0] == 0 || self.resources.contains(&w[0]) {
+                if w[0] == 0 || self.resources.contains_key(&w[0]) {
                     return err(RESP_ERR_INVALID_RESOURCE_ID);
                 }
-                (op::RESOURCE_CREATE, w, &[])
+                (Renderer::Virgl, op::RESOURCE_CREATE, w, &[])
             }
             CMD_RESOURCE_CREATE_2D => {
                 // (a 2D resource is a 2D texture the renderer keeps, as QEMU's virgl makes it: a render target, its
                 // first row the image's top)
                 let (id, format, width, height) =
                     (le32(body, 0), le32(body, 4), le32(body, 8), le32(body, 12));
-                if id == 0 || self.resources.contains(&id) {
+                if id == 0 || self.resources.contains_key(&id) {
                     return err(RESP_ERR_INVALID_RESOURCE_ID);
                 }
                 if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
@@ -176,6 +425,7 @@ impl ThreeD {
                 const VIRGL_BIND_RENDER_TARGET: u32 = 1 << 1;
                 const VIRGL_RESOURCE_Y_0_TOP: u32 = 1;
                 (
+                    Renderer::Virgl,
                     op::RESOURCE_CREATE,
                     vec![
                         id,
@@ -193,16 +443,90 @@ impl ThreeD {
                     &[],
                 )
             }
-            CMD_RESOURCE_UNREF => {
-                let id = le32(body, 0);
-                if !self.resources.contains(&id) {
+            CMD_RESOURCE_CREATE_BLOB => {
+                // resource, blob memory, flags, entries, blob id, size
+                let (id, blob_mem, blob_flags, entries) =
+                    (le32(body, 0), le32(body, 4), le32(body, 8), le32(body, 12));
+                let (blob_id, size) = (le64(body, 16), le64(body, 24));
+                if id == 0 || self.resources.contains_key(&id) {
                     return err(RESP_ERR_INVALID_RESOURCE_ID);
                 }
-                (op::RESOURCE_UNREF, vec![id], &[])
+                let Some(&r) = self.contexts.get(&ctx) else {
+                    return err(RESP_ERR_INVALID_CONTEXT_ID);
+                };
+                // (blobs of the renderer's own memory only, so far: one backed by the guest's pages would be read
+                // where the renderer cannot reach)
+                if blob_mem != BLOB_MEM_HOST3D || entries != 0 || size == 0 {
+                    return err(RESP_ERR_INVALID_PARAMETER);
+                }
+                (
+                    r,
+                    op::RESOURCE_CREATE_BLOB,
+                    vec![
+                        id,
+                        ctx,
+                        blob_mem,
+                        blob_flags,
+                        blob_id as u32,
+                        (blob_id >> 32) as u32,
+                        size as u32,
+                        (size >> 32) as u32,
+                        0,
+                    ],
+                    &[],
+                )
+            }
+            CMD_RESOURCE_MAP_BLOB => {
+                let (id, offset) = (le32(body, 0), le64(body, 8));
+                let Some(res) = self.resources.get(&id).copied() else {
+                    return err(RESP_ERR_INVALID_RESOURCE_ID);
+                };
+                let fits = self.window.as_ref().is_some_and(|w| !w.mapped(id));
+                if res.blob_size == 0 || res.owner != Renderer::Venus || !fits || offset % 4096 != 0
+                {
+                    return err(RESP_ERR_INVALID_PARAMETER);
+                }
+                if !self
+                    .venus
+                    .as_ref()
+                    .unwrap()
+                    .push(op::MAP_BLOB, None, &[id], &[])
+                {
+                    return Decision::Wait;
+                }
+                return Decision::Map(id, offset);
+            }
+            CMD_RESOURCE_UNMAP_BLOB => {
+                let id = le32(body, 0);
+                let Some(o) = owner(id) else {
+                    return err(RESP_ERR_INVALID_RESOURCE_ID);
+                };
+                if let Some(w) = self.window.as_mut() {
+                    w.unmap(id);
+                }
+                (o, op::UNMAP_BLOB, vec![id], &[])
+            }
+            CMD_RESOURCE_ASSIGN_UUID => {
+                let id = le32(body, 0);
+                if owner(id).is_none() {
+                    return err(RESP_ERR_INVALID_RESOURCE_ID);
+                }
+                // (the device's own: the resource's id, and this device's mark)
+                let mut uuid = [0u8; 16];
+                uuid[..4].copy_from_slice(&id.to_le_bytes());
+                uuid[8..].copy_from_slice(b"tidemark");
+                return Decision::Reply(response(req, RESP_OK_RESOURCE_UUID, &uuid));
+            }
+            CMD_RESOURCE_UNREF => {
+                let id = le32(body, 0);
+                let Some(o) = owner(id) else {
+                    return err(RESP_ERR_INVALID_RESOURCE_ID);
+                };
+                (o, op::RESOURCE_UNREF, vec![id], &[])
             }
             CMD_RESOURCE_ATTACH_BACKING => {
                 let (id, n) = (le32(body, 0), le32(body, 4));
-                if !self.resources.contains(&id) {
+                if owner(id) != Some(Renderer::Virgl) {
                     return err(RESP_ERR_INVALID_RESOURCE_ID);
                 }
                 if n > MAX_ENTRIES || body.len() < 8 + 16 * n as usize {
@@ -222,38 +546,39 @@ impl ThreeD {
                     }
                     words.extend([host as u32, len]);
                 }
-                (op::ATTACH_BACKING, words, &[])
+                (Renderer::Virgl, op::ATTACH_BACKING, words, &[])
             }
             CMD_RESOURCE_DETACH_BACKING => {
                 let id = le32(body, 0);
-                if !self.resources.contains(&id) {
+                if owner(id) != Some(Renderer::Virgl) {
                     return err(RESP_ERR_INVALID_RESOURCE_ID);
                 }
-                (op::DETACH_BACKING, vec![id], &[])
+                (Renderer::Virgl, op::DETACH_BACKING, vec![id], &[])
             }
             c @ (CMD_TRANSFER_TO_HOST_3D | CMD_TRANSFER_FROM_HOST_3D) => {
                 // box (x, y, z, w, h, d), offset, resource, level, stride, layer stride
                 let id = le32(body, 32);
-                if !self.resources.contains(&id) {
+                let Some(o) = owner(id) else {
                     return err(RESP_ERR_INVALID_RESOURCE_ID);
-                }
+                };
                 let offset = le64(body, 24);
                 let mut w = vec![id, ctx, le32(body, 36), le32(body, 40), le32(body, 44)];
                 w.extend((0..6).map(|k| le32(body, 4 * k)));
                 w.extend([offset as u32, (offset >> 32) as u32]);
-                let o = if c == CMD_TRANSFER_TO_HOST_3D {
+                let op = if c == CMD_TRANSFER_TO_HOST_3D {
                     op::TRANSFER_TO_HOST
                 } else {
                     op::TRANSFER_FROM_HOST
                 };
-                (o, w, &[])
+                (o, op, w, &[])
             }
             CMD_TRANSFER_TO_HOST_2D => {
                 let (r, offset, id) = (Rect::read(body), le64(body, 16), le32(body, 24));
-                if !self.resources.contains(&id) {
+                if owner(id) != Some(Renderer::Virgl) {
                     return err(RESP_ERR_INVALID_RESOURCE_ID);
                 }
                 (
+                    Renderer::Virgl,
                     op::TRANSFER_TO_HOST,
                     vec![
                         id,
@@ -278,50 +603,83 @@ impl ThreeD {
                 let Some(stream) = body.get(8..8 + size) else {
                     return err(RESP_ERR_INVALID_PARAMETER);
                 };
-                if !self.contexts.contains(&ctx) {
+                let Some(&r) = self.contexts.get(&ctx) else {
                     return err(RESP_ERR_INVALID_CONTEXT_ID);
-                }
-                if 16 + stream.len() > self.link.largest() {
+                };
+                if 16 + stream.len() > self.virgl.largest() {
                     return err(RESP_ERR_OUT_OF_MEMORY);
                 }
-                (op::SUBMIT, vec![ctx, size as u32], stream)
+                (r, op::SUBMIT, vec![ctx, size as u32], stream)
             }
             CMD_SET_SCANOUT => {
                 let (r, scanout, id) = (Rect::read(body), le32(body, 16), le32(body, 20));
                 if scanout != 0 {
                     return err(RESP_ERR_INVALID_SCANOUT_ID);
                 }
-                if id != 0 && !self.resources.contains(&id) {
+                // (the OpenGL renderer's resources only, so far)
+                if id != 0 && owner(id) != Some(Renderer::Virgl) {
                     return err(RESP_ERR_INVALID_RESOURCE_ID);
                 }
-                (op::SCANOUT, vec![id, r.x, r.y, r.width, r.height], &[])
+                (
+                    Renderer::Virgl,
+                    op::SCANOUT,
+                    vec![id, r.x, r.y, r.width, r.height],
+                    &[],
+                )
             }
             CMD_RESOURCE_FLUSH => {
                 let (r, id) = (Rect::read(body), le32(body, 16));
-                if !self.resources.contains(&id) {
+                if owner(id) != Some(Renderer::Virgl) {
                     return err(RESP_ERR_INVALID_RESOURCE_ID);
                 }
-                (op::FLUSH, vec![id, r.x, r.y, r.width, r.height], &[])
+                (
+                    Renderer::Virgl,
+                    op::FLUSH,
+                    vec![id, r.x, r.y, r.width, r.height],
+                    &[],
+                )
             }
             _ => return err(RESP_ERR_UNSPEC),
         };
-        let (o, words, bytes) = send;
-        if !self.link.push(o, fence, &words, bytes) {
-            return Outcome::Wait;
+        let (r, o, words, bytes) = send;
+        let Some(link) = self.link(r) else {
+            return err(RESP_ERR_UNSPEC);
+        };
+        if !link.push(o, fence, &words, bytes) {
+            return Decision::Wait;
         }
         // what the device keeps track of, now that the command went
         match o {
             op::CTX_CREATE => {
-                self.contexts.insert(ctx);
+                self.contexts.insert(ctx, r);
             }
             op::CTX_DESTROY => {
                 self.contexts.remove(&ctx);
             }
             op::RESOURCE_CREATE => {
-                self.resources.insert(words[0]);
+                self.resources.insert(
+                    words[0],
+                    Owned {
+                        owner: r,
+                        blob_size: 0,
+                    },
+                );
+            }
+            op::RESOURCE_CREATE_BLOB => {
+                let size = words[6] as u64 | (words[7] as u64) << 32;
+                self.resources.insert(
+                    words[0],
+                    Owned {
+                        owner: r,
+                        blob_size: size,
+                    },
+                );
             }
             op::RESOURCE_UNREF => {
                 self.resources.remove(&words[0]);
+                if let Some(w) = self.window.as_mut() {
+                    w.unmap(words[0]);
+                }
                 if self.scanout.is_some_and(|(s, _)| s == words[0]) {
                     self.scanout = None;
                 }
@@ -343,8 +701,15 @@ impl ThreeD {
         }
         let reply = response(req, RESP_OK_NODATA, &[]);
         match fence {
-            Some((id, _)) => Outcome::Fenced(id, reply),
-            None => Outcome::Reply(reply),
+            Some(f) => Decision::Fenced {
+                timeline: f
+                    .ring
+                    .map_or(Timeline::Device, |ring| Timeline::Ring(ctx, ring)),
+                renderer: r,
+                id: f.id,
+                reply,
+            },
+            None => Decision::Reply(reply),
         }
     }
 }

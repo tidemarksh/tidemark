@@ -16,7 +16,7 @@ const waitAsync = (Atomics as unknown as { waitAsync?: WaitAsync }).waitAsync;
 
 /** Where the link's state is and what "failed" is (tm_gpu_link's `word::STATE` and `FAILED`): written here only when
  *  the module cannot be loaded at all (the module tells the device itself otherwise). */
-const LINK_STATE = 5;
+const LINK_STATE = 3;
 const LINK_FAILED = 2;
 
 /** The module's functions (its exports, an underscore before each name). */

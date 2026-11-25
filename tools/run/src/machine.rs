@@ -179,6 +179,7 @@ fn go<M, E>(
         },
         fw_cfg: Vec::new(),
         oem_strings: Vec::new(),
+        venus: None,
         screen: match a.screen {
             None => tm_machine::Screen::None,
             Some(Screen::Vga) => tm_machine::Screen::Vga,

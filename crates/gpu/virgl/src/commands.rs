@@ -6,9 +6,8 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_int, c_void};
-use core::sync::atomic::{AtomicU32, Ordering};
 
-use tm_gpu_link::{Record, op, word};
+use tm_gpu_link::{Event, Local, Record, Shared, op, word};
 use tm_virglrenderer_sys as v;
 
 use crate::present::Present;
@@ -20,15 +19,18 @@ unsafe extern "C" {
 }
 
 pub struct Commands {
-    link: &'static [AtomicU32],
+    /// the cursor's image in the link
+    cursor: *mut u32,
     /// each resource's backing: the iovec array virglrenderer keeps a pointer to
     backings: BTreeMap<u32, Vec<v::iovec>>,
 }
 
 impl Commands {
-    pub fn new(link: &'static [AtomicU32]) -> Commands {
+    /// The commands of the link at `link`.
+    pub fn new(link: *mut u8) -> Commands {
         Commands {
-            link,
+            // SAFETY: within the link
+            cursor: unsafe { link.add(tm_gpu_link::CURSOR) } as *mut u32,
             backings: BTreeMap::new(),
         }
     }
@@ -46,14 +48,25 @@ impl Commands {
     }
 
     /// Run one record (its fence is the caller's).
-    pub fn run(&mut self, rec: Record<'_>, present: &mut Present, mut stats: Option<&mut Stats>) {
+    pub fn run(
+        &mut self,
+        rec: Record<'_>,
+        link: &Local,
+        present: &mut Present,
+        mut stats: Option<&mut Stats>,
+    ) {
         let a = |k: usize| rec.arg(k);
         // (the record's words and bytes, in the ring: virglrenderer copies what it keeps)
         let after = |words: usize| rec.bytes_after(words).as_ptr() as *mut c_void;
         unsafe {
             match rec.op() {
                 op::CTX_CREATE => {
-                    v::virgl_renderer_context_create(a(0), a(1), after(2) as *const c_char);
+                    // (a context of the VIRGL or VIRGL2 set; 0: made without context init)
+                    let name = after(3) as *const c_char;
+                    match a(1) {
+                        0 => v::virgl_renderer_context_create(a(0), a(2), name),
+                        set => v::virgl_renderer_context_create_with_flags(a(0), set, a(2), name),
+                    };
                 }
                 op::CTX_DESTROY => v::virgl_renderer_context_destroy(a(0)),
                 op::CTX_ATTACH => {
@@ -132,7 +145,13 @@ impl Commands {
                 }
                 op::SCANOUT => present.scanout(a(0), a(3), a(4)),
                 op::FLUSH => present.flushed(a(0)),
-                op::CURSOR => self.cursor(a(0)),
+                op::CURSOR => self.cursor(a(0), link),
+                // (this renderer makes no blobs: its capability sets do not offer them, so its guest driver asks for
+                // none; one it is asked to place cannot be mapped)
+                op::RESOURCE_CREATE_BLOB | op::UNMAP_BLOB => {}
+                op::MAP_BLOB => {
+                    let _ = tm_gpu_link::post(link, Event::mapped(a(0), None));
+                }
                 op::RESET => {
                     let ids: Vec<u32> = self.backings.keys().copied().collect();
                     for id in ids {
@@ -150,7 +169,7 @@ impl Commands {
     }
 
     /// The cursor's image read back into the link's (64 x 64, B, G, R, A as the guest drew it).
-    fn cursor(&mut self, resource: u32) {
+    fn cursor(&mut self, resource: u32, link: &Local) {
         let side = tm_gpu_link::CURSOR_SIDE;
         let (mut width, mut height) = (0u32, 0u32);
         let data = unsafe { v::virgl_renderer_get_cursor_data(resource, &mut width, &mut height) }
@@ -158,7 +177,7 @@ impl Commands {
         if data.is_null() {
             return;
         }
-        let out = self.link[word::CURSOR_ADDR].load(Ordering::Acquire) as usize as *mut u32;
+        let out = self.cursor;
         // SAFETY: the link's cursor image (side x side words), and virglrenderer's copy (width x height), freed here
         unsafe {
             core::ptr::write_bytes(out, 0, side * side);
@@ -171,6 +190,9 @@ impl Commands {
             }
             free(data as *mut c_void);
         }
-        self.link[word::CURSOR_SHAPE].fetch_add(1, Ordering::Release);
+        link.store(
+            word::CURSOR_SHAPE,
+            link.load(word::CURSOR_SHAPE).wrapping_add(1),
+        );
     }
 }

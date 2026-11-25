@@ -94,6 +94,7 @@ impl Build for Q35 {
                     guest,
                     Some(firmware),
                     screen,
+                    cfg.venus.clone(),
                 );
                 let line = format!(
                     "{cpus} processors, {ram_mib} MiB, UEFI firmware of {} KiB",
@@ -119,6 +120,7 @@ impl Build for Q35 {
                     guest,
                     None,
                     screen,
+                    cfg.venus.clone(),
                 );
                 let (state, info) = boot::load_linux(
                     &mem,

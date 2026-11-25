@@ -1,123 +1,167 @@
-//! The device's side of what it shares with the renderer in the machine tab's GPU worker: plain memory of the
-//! device's (it lives as long as the device), laid out as `tm_gpu_link` says: the link's words, the ring the device
-//! puts records into, the capability sets the renderer fills and the cursor's image it reads back. What goes into the
-//! ring is `context`'s; this only hands it over.
+//! The device's side of a link with one renderer in the machine tab's GPU worker (`tm_gpu_link`): commands put into
+//! its ring, its events taken, its capability sets and state read. Where the link lives is hidden behind
+//! `tm_gpu_link::Shared`: the OpenGL renderer's in the VM's memory (this device's own, which the renderer runs in), the
+//! Vulkan renderer's in that renderer's memory, reached through [`RendererMemory`].
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
-use tm_gpu_link::word as link;
+use tm_gpu_link::{Event, Fence, Local, Shared, word};
 
-/// The ring's size: a command stream the guest submits fits in it (Mesa's virgl sends at most 256 KiB at once).
-const RING: usize = 8 << 20;
-/// The capability sets' memory, in words.
-const CAPS_WORDS: usize = 2048;
-const CURSOR_WORDS: usize = tm_gpu_link::CURSOR_SIDE * tm_gpu_link::CURSOR_SIDE;
+/// A renderer's memory, as the device reaches it (the host gives it: in the browser, the Vulkan renderer's shared
+/// memory, which the page made; in tests, a buffer). Addresses are the renderer's.
+pub trait RendererMemory: Send + Sync {
+    fn read(&self, addr: u32, out: &mut [u8]);
+    fn write(&self, addr: u32, data: &[u8]);
+    /// an aligned word, as the renderer last stored it (acquire)
+    fn load(&self, addr: u32) -> u32;
+    /// (release)
+    fn store(&self, addr: u32, v: u32);
+    /// the word plus one (release), and its waiters woken
+    fn ring(&self, addr: u32);
+}
 
-/// The memory shared with the renderer. Its addresses do not change while the device lives.
+/// A link in a renderer's memory, at `base`.
+struct Remote {
+    memory: Arc<dyn RendererMemory>,
+    base: u32,
+}
+
+impl Shared for Remote {
+    fn load(&self, k: usize) -> u32 {
+        self.memory.load(self.base + 4 * k as u32)
+    }
+    fn store(&self, k: usize, v: u32) {
+        self.memory.store(self.base + 4 * k as u32, v)
+    }
+    fn ring(&self, k: usize) {
+        self.memory.ring(self.base + 4 * k as u32)
+    }
+    fn write(&self, at: usize, bytes: &[u8]) {
+        self.memory.write(self.base + at as u32, bytes)
+    }
+    fn read(&self, at: usize, out: &mut [u8]) {
+        self.memory.read(self.base + at as u32, out)
+    }
+}
+
+enum Place {
+    /// in the VM's memory: the link's memory is this device's (it lives as long as the device)
+    Local(Local, #[allow(dead_code)] Box<[u64]>),
+    Remote(Remote),
+}
+
 pub struct Link {
-    words: Box<[AtomicU32]>,
-    ring: Box<[u8]>,
-    caps: Box<[AtomicU32]>,
-    cursor: Box<[AtomicU32]>,
+    place: Place,
 }
 
 impl Link {
-    pub fn new() -> Link {
-        let words: Box<[AtomicU32]> = (0..link::COUNT).map(|_| AtomicU32::new(0)).collect();
-        let ring = vec![0u8; RING].into_boxed_slice();
-        let caps: Box<[AtomicU32]> = (0..CAPS_WORDS).map(|_| AtomicU32::new(0)).collect();
-        let cursor: Box<[AtomicU32]> = (0..CURSOR_WORDS).map(|_| AtomicU32::new(0)).collect();
-        let addr = |p: *const u8| p as usize as u32;
-        words[link::RING_ADDR].store(addr(ring.as_ptr()), Ordering::Relaxed);
-        words[link::RING_SIZE].store(RING as u32, Ordering::Relaxed);
-        words[link::CAPS_ADDR].store(addr(caps.as_ptr() as *const u8), Ordering::Relaxed);
-        words[link::CAPS_SIZE].store((CAPS_WORDS * 4) as u32, Ordering::Relaxed);
-        words[link::CURSOR_ADDR].store(addr(cursor.as_ptr() as *const u8), Ordering::Relaxed);
+    /// A link in the VM's memory (the OpenGL renderer runs inside it).
+    pub fn local() -> Link {
+        let mut memory = vec![0u64; tm_gpu_link::SIZE / 8].into_boxed_slice();
+        // SAFETY: the boxed memory, aligned to 8, kept with the link
+        let local = unsafe { Local::new(memory.as_mut_ptr() as *mut u8) };
         Link {
-            words,
-            ring,
-            caps,
-            cursor,
+            place: Place::Local(local, memory),
         }
     }
 
-    pub fn word(&self, k: usize) -> u32 {
-        self.words[k].load(Ordering::Acquire)
+    /// A link at `tm_gpu_link::VENUS_LINK_BASE` of a renderer's memory; its words start from nothing.
+    pub fn remote(memory: Arc<dyn RendererMemory>) -> Link {
+        let remote = Remote {
+            memory,
+            base: tm_gpu_link::VENUS_LINK_BASE,
+        };
+        remote.write(tm_gpu_link::WORDS, &[0; 4 * word::COUNT]);
+        Link {
+            place: Place::Remote(remote),
+        }
     }
 
-    /// Put a record into the ring, with the fence (id, context) to follow it if any. False: no room yet (the worker
-    /// has not caught up).
-    pub fn push(
-        &mut self,
-        op: u32,
-        fence: Option<(u32, u32)>,
-        words: &[u32],
-        bytes: &[u8],
-    ) -> bool {
-        if !tm_gpu_link::push(&self.words, &mut self.ring, op, fence, words, bytes) {
-            return false;
+    fn shared(&self) -> &dyn SharedDyn {
+        match &self.place {
+            Place::Local(l, _) => l,
+            Place::Remote(r) => r,
         }
-        #[cfg(target_arch = "wasm32")]
-        unsafe {
-            // (the renderer's worker waits on the doorbell with Atomics.waitAsync)
-            core::arch::wasm32::memory_atomic_notify(
-                self.words[link::DOORBELL].as_ptr() as *mut i32,
-                1,
-            );
-        }
-        true
     }
 
-    /// A capability set the renderer filled: its version and bytes. None: not filled yet, or no such set.
+    /// Where the link is in the VM's memory, for the page to hand the renderer (a link in the VM's memory only).
+    pub fn base(&self) -> Option<*const u8> {
+        match &self.place {
+            Place::Local(l, _) => Some(l.base() as *const u8),
+            Place::Remote(_) => None,
+        }
+    }
+
+    /// The renderer's state.
+    pub fn state(&self) -> u32 {
+        self.shared().load_dyn(word::STATE)
+    }
+
+    /// Put a command into the ring, with its fence if any. False: no room yet (the renderer has not caught up).
+    pub fn push(&self, op: u32, fence: Option<Fence>, args: &[u32], bytes: &[u8]) -> bool {
+        match &self.place {
+            Place::Local(l, _) => tm_gpu_link::push(l, op, fence, args, bytes),
+            Place::Remote(r) => tm_gpu_link::push(r, op, fence, args, bytes),
+        }
+    }
+
+    /// Take the events the renderer posted, in order.
+    pub fn events(&self, f: impl FnMut(Event)) {
+        match &self.place {
+            Place::Local(l, _) => tm_gpu_link::take_events(l, f),
+            Place::Remote(r) => tm_gpu_link::take_events(r, f),
+        }
+    }
+
+    /// Capability set `id`, once the renderer has filled its sets: its version and bytes. None: not filled yet, or
+    /// the renderer has no such set.
     pub fn capset(&self, id: u32) -> Option<(u32, Vec<u8>)> {
-        let id = id as usize;
-        if self.word(link::STATE) != tm_gpu_link::READY || !(1..=tm_gpu_link::CAPSETS).contains(&id)
-        {
+        if self.state() != tm_gpu_link::READY {
             return None;
         }
-        let w = |k: usize| self.caps[k].load(Ordering::Acquire);
-        let sizes: [usize; tm_gpu_link::CAPSETS] = core::array::from_fn(|k| w(2 * k + 1) as usize);
-        let (version, size, at) = (
-            w(2 * (id - 1)),
-            sizes[id - 1],
-            tm_gpu_link::capset_at(&sizes, id),
-        );
-        let words = size.div_ceil(4);
-        if at + words > CAPS_WORDS {
-            return None;
-        }
-        let mut bytes: Vec<u8> = (at..at + words).flat_map(|k| w(k).to_le_bytes()).collect();
-        bytes.truncate(size);
-        Some((version, bytes))
+        let mut out = vec![0u8; tm_gpu_link::CAPS_SIZE];
+        let found = match &self.place {
+            Place::Local(l, _) => tm_gpu_link::capset(l, id, &mut out),
+            Place::Remote(r) => tm_gpu_link::capset(r, id, &mut out),
+        };
+        let (version, size) = found?;
+        out.truncate(size);
+        Some((version, out))
     }
 
     /// The largest record the ring takes (half of it: one always fits behind another).
     pub fn largest(&self) -> usize {
-        RING / 2
+        tm_gpu_link::RING_SIZE / 2
     }
 
-    /// the last fence the renderer passed
-    pub fn fence_done(&self) -> u32 {
-        self.word(link::FENCE_DONE)
-    }
-
-    /// moves whenever the renderer has read a cursor image back
+    /// Moves whenever the renderer has read a cursor image back.
     pub fn cursor_shape(&self) -> u32 {
-        self.word(link::CURSOR_SHAPE)
+        self.shared().load_dyn(word::CURSOR_SHAPE)
     }
 
-    pub fn cursor_image(&self) -> *const u8 {
-        self.cursor.as_ptr() as *const u8
-    }
-
-    /// where the link's words are, for the renderer
-    pub fn words(&self) -> *const AtomicU32 {
-        self.words.as_ptr()
+    /// Where the cursor's image is (a link in the VM's memory only).
+    pub fn cursor_image(&self) -> Option<*const u8> {
+        // SAFETY: within the link
+        self.base().map(|b| unsafe { b.add(tm_gpu_link::CURSOR) })
     }
 
     /// (for tests: the link as the renderer sees it)
     #[cfg(test)]
-    pub fn test_view(&self) -> (&[AtomicU32], &[u8], &[AtomicU32]) {
-        (&self.words, &self.ring, &self.caps)
+    pub fn test_local(&self) -> &Local {
+        match &self.place {
+            Place::Local(l, _) => l,
+            Place::Remote(_) => panic!("a remote link"),
+        }
+    }
+}
+
+/// `Shared`'s loads, as a trait object (the ring operations take the concrete types).
+trait SharedDyn {
+    fn load_dyn(&self, k: usize) -> u32;
+}
+
+impl<T: Shared> SharedDyn for T {
+    fn load_dyn(&self, k: usize) -> u32 {
+        self.load(k)
     }
 }

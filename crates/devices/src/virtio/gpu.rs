@@ -20,6 +20,12 @@ const CURSORQ: usize = 1;
 
 const F_VIRGL: u64 = 1 << 0;
 const F_EDID: u64 = 1 << 1;
+const F_RESOURCE_UUID: u64 = 1 << 2;
+const F_RESOURCE_BLOB: u64 = 1 << 3;
+const F_CONTEXT_INIT: u64 = 1 << 4;
+/// The host visible region's id, and its size (address space only: a blob's memory is the renderer's).
+const SHM_HOST_VISIBLE: u8 = 1;
+pub const WINDOW_SIZE: u64 = 1 << 30;
 const EVENT_DISPLAY: u32 = 1;
 
 const CMD_GET_DISPLAY_INFO: u32 = 0x0100;
@@ -33,6 +39,8 @@ const CMD_RESOURCE_DETACH_BACKING: u32 = 0x0107;
 const CMD_GET_CAPSET_INFO: u32 = 0x0108;
 const CMD_GET_CAPSET: u32 = 0x0109;
 const CMD_GET_EDID: u32 = 0x010a;
+const CMD_RESOURCE_ASSIGN_UUID: u32 = 0x010b;
+const CMD_RESOURCE_CREATE_BLOB: u32 = 0x010c;
 const CMD_CTX_CREATE: u32 = 0x0200;
 const CMD_CTX_DESTROY: u32 = 0x0201;
 const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
@@ -41,6 +49,8 @@ const CMD_RESOURCE_CREATE_3D: u32 = 0x0204;
 const CMD_TRANSFER_TO_HOST_3D: u32 = 0x0205;
 const CMD_TRANSFER_FROM_HOST_3D: u32 = 0x0206;
 const CMD_SUBMIT_3D: u32 = 0x0207;
+const CMD_RESOURCE_MAP_BLOB: u32 = 0x0208;
+const CMD_RESOURCE_UNMAP_BLOB: u32 = 0x0209;
 const CMD_UPDATE_CURSOR: u32 = 0x0300;
 const CMD_MOVE_CURSOR: u32 = 0x0301;
 
@@ -49,6 +59,8 @@ const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
 const RESP_OK_CAPSET_INFO: u32 = 0x1102;
 const RESP_OK_CAPSET: u32 = 0x1103;
 const RESP_OK_EDID: u32 = 0x1104;
+const RESP_OK_RESOURCE_UUID: u32 = 0x1105;
+const RESP_OK_MAP_INFO: u32 = 0x1106;
 const RESP_ERR_UNSPEC: u32 = 0x1200;
 const RESP_ERR_OUT_OF_MEMORY: u32 = 0x1201;
 const RESP_ERR_INVALID_SCANOUT_ID: u32 = 0x1202;
@@ -57,6 +69,10 @@ const RESP_ERR_INVALID_CONTEXT_ID: u32 = 0x1204;
 const RESP_ERR_INVALID_PARAMETER: u32 = 0x1205;
 
 const FLAG_FENCE: u32 = 1;
+const FLAG_INFO_RING_IDX: u32 = 1 << 1;
+const BLOB_MEM_HOST3D: u32 = 2;
+/// A mapped blob is cached memory to the guest (it is the renderer's ordinary memory).
+const MAP_CACHE_CACHED: u8 = 1;
 const HEADER: usize = 24;
 const MAX_SCANOUTS: usize = 16;
 /// The cursor's side, in pixels (the specification's).
@@ -145,10 +161,17 @@ pub struct VirtioGpu {
     cursor_image: Vec<u8>,
     /// bytes all resources' pixels take
     used: u64,
-    /// the 3D mode (a VirGL GPU): what goes to the renderer in the GPU worker. It is not saved: a machine whose
-    /// renderer holds anything is not suspended.
+    /// the 3D mode (a VirGL GPU): what goes to the renderers in the GPU worker. It is not saved: a machine whose
+    /// renderers hold anything is not suspended.
     #[serde(skip)]
     three_d: Option<Box<context::ThreeD>>,
+}
+
+/// The Vulkan renderer a GPU offers (Venus): its memory, and where the host visible region is until the guest places
+/// it (in the machine's 64-bit PCI window).
+pub struct Venus {
+    pub memory: std::sync::Arc<dyn RendererMemory>,
+    pub window: u64,
 }
 
 /// (the cursor's image as one byte string)
@@ -213,12 +236,27 @@ fn read_backing(mem: &PhysMem, backing: &[(u64, u32)], mut at: u64, out: &mut [u
 
 impl VirtioGpu {
     /// A GPU whose BAR is at `bar` until the guest moves it, preferring a screen of `width` x `height`; with `three_d`,
-    /// it offers 3D (the guest's OpenGL, rendered by the GPU worker).
-    pub fn new(bar: u64, width: u32, height: u32, three_d: bool) -> VirtioGpu {
-        let features = if three_d { F_EDID | F_VIRGL } else { F_EDID };
+    /// it offers 3D (the guest's OpenGL, rendered by the GPU worker), and with `venus` also the guest's Vulkan (blobs,
+    /// contexts of a capability set, and the host visible region).
+    pub fn new(
+        bar: u64,
+        width: u32,
+        height: u32,
+        three_d: bool,
+        venus: Option<Venus>,
+    ) -> VirtioGpu {
+        let venus = venus.filter(|_| three_d);
+        let mut features = if three_d { F_EDID | F_VIRGL } else { F_EDID };
+        if venus.is_some() {
+            features |= F_RESOURCE_UUID | F_RESOURCE_BLOB | F_CONTEXT_INIT;
+        }
+        // device type 16, display controller (0x03, "other" 0x80): not VGA compatible, as virtio-gpu-pci
+        let mut t = Transport::new(16, 0x03, 0x80, bar, features, 2, 3);
+        if let Some(v) = &venus {
+            t = t.with_shared_memory(SHM_HOST_VISIBLE, v.window, WINDOW_SIZE);
+        }
         VirtioGpu {
-            // device type 16, display controller (0x03, "other" 0x80): not VGA compatible, as virtio-gpu-pci
-            t: Transport::new(16, 0x03, 0x80, bar, features, 2, 3),
+            t,
             events_read: 0,
             preferred: (width, height),
             resources: BTreeMap::new(),
@@ -226,7 +264,8 @@ impl VirtioGpu {
             cursor: Cursor::default(),
             cursor_image: vec![0; 4 * 64 * 64],
             used: 0,
-            three_d: three_d.then(|| Box::new(context::ThreeD::new())),
+            three_d: three_d
+                .then(|| Box::new(context::ThreeD::new(venus.map(|v| v.memory), WINDOW_SIZE))),
         }
     }
 
@@ -235,17 +274,15 @@ impl VirtioGpu {
         self.three_d.is_some() && self.t.driver_features() & F_VIRGL != 0
     }
 
-    /// The words shared with the GPU worker (a VirGL GPU's), for the page to hand it.
-    pub fn link(&self) -> Option<*const std::sync::atomic::AtomicU32> {
-        self.three_d.as_ref().map(|v| v.link.words())
+    /// Where the OpenGL renderer's link is (a VirGL GPU's, in the VM's memory), for the page to hand the GPU worker.
+    pub fn link(&self) -> Option<*const u8> {
+        self.three_d.as_ref().and_then(|v| v.virgl.base())
     }
 
     /// The renderer holds something of the guest's (contexts or resources): the machine's state cannot be saved, as
     /// what the renderer keeps in the browser's GPU is not part of it.
     pub fn renderer_in_use(&self) -> bool {
-        self.three_d
-            .as_ref()
-            .is_some_and(|v| !v.contexts.is_empty() || !v.resources.is_empty())
+        self.three_d.as_ref().is_some_and(|v| v.in_use())
     }
 
     /// The scanout shows one of the renderer's resources (the GPU worker draws it): the rectangle's size.
@@ -292,7 +329,7 @@ impl VirtioGpu {
         self.t.push_used(mem, q, head, written as u32);
     }
 
-    /// The 3D mode's requests: hand the worker what can go, in order, and answer what is done.
+    /// The 3D mode's requests: hand the renderers what can go, in order, and answer what is done.
     fn pump(&mut self, mem: &PhysMem, lapic: &mut dyn Msi) {
         let mut answered = false;
         let Some(mut v) = self.three_d.take() else {
@@ -307,28 +344,20 @@ impl VirtioGpu {
                     answered = true;
                     continue;
                 }
-                match v.handle(&held.request, mem) {
-                    context::Outcome::Reply(reply) => {
+                match v.handle(held, mem) {
+                    context::Step::Reply(held, reply) => {
                         self.complete(mem, CONTROLQ, held.head, &held.chain, &reply);
                         answered = true;
                     }
-                    context::Outcome::Fenced(fence, reply) => {
-                        v.fenced.push_back((fence, held, reply))
-                    }
-                    context::Outcome::Wait => {
+                    context::Step::Held => {}
+                    context::Step::Wait(held) => {
                         v.pending.push_front(held);
                         break;
                     }
                 }
             }
         }
-        // the renderer's fences pass in order (32-bit ids, compared as a sequence)
-        let done = v.link.fence_done();
-        while let Some((fence, _, _)) = v.fenced.front() {
-            if (done.wrapping_sub(*fence) as i32) < 0 {
-                break;
-            }
-            let (_, held, reply) = v.fenced.pop_front().unwrap();
+        for (held, reply) in v.collect() {
             self.complete(mem, CONTROLQ, held.head, &held.chain, &reply);
             answered = true;
         }
@@ -358,13 +387,20 @@ impl VirtioGpu {
         let mut c = [0u8; 16];
         c[0..4].copy_from_slice(&self.events_read.to_le_bytes());
         c[8..12].copy_from_slice(&1u32.to_le_bytes());
-        // the capability sets (VIRGL and VIRGL2) of a VirGL GPU
-        let capsets: u32 = if self.three_d.is_some() { 2 } else { 0 };
+        // the capability sets of a 3D GPU (VIRGL and VIRGL2, and VENUS with the Vulkan renderer)
+        let capsets = self
+            .three_d
+            .as_ref()
+            .map_or(0, |v| v.capsets().len() as u32);
         c[12..16].copy_from_slice(&capsets.to_le_bytes());
         c
     }
 
     pub fn mmio_read(&mut self, pa: u64, size: u32) -> Option<u64> {
+        if let Some(off) = self.t.shm_offset(pa) {
+            let w = self.three_d.as_ref().and_then(|v| v.window.as_ref());
+            return Some(w.map_or(0, |w| w.read(off, size)));
+        }
         let c = self.devcfg();
         self.t.mmio_read(pa, size, &c)
     }
@@ -378,6 +414,12 @@ impl VirtioGpu {
         mem: &PhysMem,
         lapic: &mut dyn Msi,
     ) -> bool {
+        if let Some(off) = self.t.shm_offset(pa) {
+            if let Some(w) = self.three_d.as_ref().and_then(|v| v.window.as_ref()) {
+                w.write(off, size, v);
+            }
+            return true;
+        }
         if let Some(off) = self.t.devcfg_offset(pa) {
             // events_clear: write 1 to clear
             if off == 4 {
@@ -440,8 +482,11 @@ impl VirtioGpu {
         match self.three_d.as_ref() {
             Some(v) if self.in_3d() => {
                 let mut c = self.cursor;
-                c.shape = c.shape.wrapping_add(v.link.cursor_shape());
-                (c, v.link.cursor_image())
+                c.shape = c.shape.wrapping_add(v.virgl.cursor_shape());
+                (
+                    c,
+                    v.virgl.cursor_image().unwrap_or(self.cursor_image.as_ptr()),
+                )
             }
             _ => (self.cursor, self.cursor_image.as_ptr()),
         }
@@ -644,7 +689,7 @@ impl VirtioGpu {
                     // (one of the renderer's: the worker reads its image back)
                     _ if in_3d => {
                         let v = self.three_d.as_mut().unwrap();
-                        self.cursor.visible = v.resources.contains(&id);
+                        self.cursor.visible = v.has_resource(id);
                         if self.cursor.visible {
                             v.cursor(id);
                         }
@@ -718,8 +763,11 @@ fn transfer(res: &mut Resource, r: Rect, offset: u64, mem: &PhysMem) -> bool {
     true
 }
 
+mod blob;
 mod context;
 mod link;
+
+pub use link::RendererMemory;
 
 #[cfg(test)]
 mod tests;

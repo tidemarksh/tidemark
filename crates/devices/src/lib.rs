@@ -1,7 +1,6 @@
 //! Devices of the machine. A device reaches guest RAM only through `PhysMem` (so that an engine hears of its
 //! writes), raises interrupts through [`Msi`], and reaches the outside world through the small traits here.
 // (the VirGL GPU wakes the page's GPU worker with memory.atomic.notify, a nightly intrinsic in Rust)
-#![cfg_attr(target_arch = "wasm32", feature(stdarch_wasm_atomic_wait))]
 
 use std::io;
 use std::sync::{Condvar, Mutex};

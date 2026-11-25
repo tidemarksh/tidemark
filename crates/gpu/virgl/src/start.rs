@@ -55,13 +55,14 @@ unsafe extern "C" fn log_line(
 }
 
 static CALLBACKS: Global<v::virgl_renderer_callbacks> = Global::new(v::virgl_renderer_callbacks {
-    version: 1,
+    // (3: the context fences, of a context's ring)
+    version: 3,
     write_fence: Some(crate::fences::passed),
     create_gl_context: Some(create_gl_context),
     destroy_gl_context: Some(destroy_gl_context),
     make_current: Some(make_current),
     get_drm_fd: None,
-    write_context_fence: None,
+    write_context_fence: Some(crate::fences::context_passed),
     get_server_fd: None,
     get_egl_display: None,
 });

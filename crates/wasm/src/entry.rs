@@ -192,6 +192,7 @@ pub unsafe extern "C" fn tm_boot(
                 .into_iter()
                 .map(|b| String::from_utf8_lossy(b).into_owned())
                 .collect(),
+            venus: None,
             screen: match screen {
                 1 => Screen::Vga,
                 2 => Screen::VirtioGpu,

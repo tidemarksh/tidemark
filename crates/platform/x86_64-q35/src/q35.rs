@@ -208,6 +208,7 @@ impl Q35 {
         guest: GuestData,
         firmware: Option<Firmware>,
         screen: Option<ScreenDevice>,
+        venus: Option<Arc<dyn tm_devices::virtio::gpu::RendererMemory>>,
     ) -> Q35 {
         let clock = host.clock();
         let boot_host_ns = clock();
@@ -265,6 +266,12 @@ impl Q35 {
                             1280,
                             800,
                             d == ScreenDevice::VirglGpu,
+                            venus.clone().map(|memory| tm_devices::virtio::gpu::Venus {
+                                memory,
+                                // (the host visible region, in the 64-bit PCI window: above 512 GiB, below the
+                                // processors' 1 TiB)
+                                window: 1 << 39,
+                            }),
                         )),
                     ),
                     _ => {}

@@ -66,6 +66,13 @@ impl Build for Virt {
                 1280,
                 800,
                 cfg.screen == Screen::Virgl,
+                cfg.venus
+                    .clone()
+                    .map(|memory| tm_devices::virtio::gpu::Venus {
+                        memory,
+                        // (the host visible region, at the start of the high PCI window)
+                        window: map::PCIE_MMIO_HIGH,
+                    }),
             )));
             let bar = virt.pci.next_bar();
             virt.pci.add(Function::Input(VirtioInput::new(bar)));

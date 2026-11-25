@@ -66,6 +66,9 @@ pub struct Config<'a> {
     /// SMBIOS OEM strings, as QEMU's `-smbios type=11,value=…`
     pub oem_strings: Vec<String>,
     pub screen: Screen,
+    /// the Vulkan renderer's memory, with a 3D screen whose host offers the guest's Vulkan (the page, when the browser
+    /// has WebGPU); none: OpenGL only
+    pub venus: Option<Arc<dyn tm_devices::virtio::gpu::RendererMemory>>,
     /// the machine's ID (its SMBIOS UUID is made from it)
     pub id: String,
     pub boot: Boot<'a>,
