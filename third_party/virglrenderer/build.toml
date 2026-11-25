@@ -180,6 +180,8 @@ flags = [
   "-DHAVE_FUNC_ATTRIBUTE_NORETURN",
 ]
 includes = [
+  # (vkr's own C11 threads first: vkr reads a condition's timeout as thrd_busy, which Mesa's copy calls thrd_timedout)
+  "{source}/src/mesa/compat",
   "{source:mesa}/src",
   "{generated:mesa}/src",
   "{source:mesa}/include",

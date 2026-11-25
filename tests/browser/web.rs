@@ -89,16 +89,22 @@ impl Web {
             .user_data_dir(profile)
             .window_size(1280, 900)
             .viewport(None)
+            // (keys without their dashes: chromiumoxide adds them)
             .args([
-                "--disable-background-timer-throttling",
-                "--disable-renderer-backgrounding",
-                "--disable-backgrounding-occluded-windows",
-                "--no-first-run",
+                "disable-background-timer-throttling",
+                "disable-renderer-backgrounding",
+                "disable-backgrounding-occluded-windows",
+                "no-first-run",
+                // WebGPU for the guest's Vulkan (Chromium on Linux has it behind this flag)
+                "enable-unsafe-webgpu",
             ]);
         config = if std::env::var_os("TM_BROWSER_HEAD").is_some() {
             config.with_head()
         } else {
-            config.new_headless_mode()
+            // (headless: SwiftShader's WebGPU, as WebGL is SwiftShader's there)
+            config
+                .new_headless_mode()
+                .arg(("use-webgpu-adapter", "swiftshader"))
         };
         let (browser, mut handler) =
             Browser::launch(config.build().expect("a browser configuration"))
@@ -516,16 +522,37 @@ impl Machine {
             .iter()
             .rposition(|l| *l == begin)
             .map_or(0, |k| k + 1);
-        // (the kernel's messages go to the serial port, the session may be on the virtio console: the terminal shows
-        // both)
+        // (the kernel's messages and systemd's status lines go to the serial port, the session may be on the virtio
+        // console: the terminal shows both)
         let kernel = |l: &str| {
             l.strip_prefix('[')
                 .and_then(|r| r.split_once(']'))
                 .is_some_and(|(t, _)| t.trim().parse::<f64>().is_ok())
         };
+        let systemd = |l: &str| {
+            let status = l
+                .strip_prefix('[')
+                .and_then(|r| r.split_once(']'))
+                .is_some_and(|(t, _)| {
+                    matches!(t.trim(), "OK" | "FAILED" | "DEPEND" | "TIME" | "INFO")
+                        || (!t.trim().is_empty() && t.trim().chars().all(|c| c == '*' || c == ' '))
+                });
+            let action = l.starts_with("         ")
+                && [
+                    "Starting ",
+                    "Stopping ",
+                    "Mounting ",
+                    "Unmounting ",
+                    "Activating ",
+                    "Reloading ",
+                ]
+                .iter()
+                .any(|w| l.trim_start().starts_with(w));
+            status || action
+        };
         lines[first..last]
             .iter()
-            .filter(|l| !kernel(l))
+            .filter(|l| !kernel(l) && !systemd(l))
             .cloned()
             .collect()
     }

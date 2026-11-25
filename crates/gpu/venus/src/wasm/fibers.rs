@@ -56,6 +56,8 @@ struct Task {
     /// its C stack and Asyncify's room (freed when it is joined)
     stacks: (*mut u8, *mut u8),
     wait: Wait,
+    /// its last wait ended by its time, not by its condition
+    timed_out: bool,
     done: bool,
     entry: Entry,
     arg: *mut c_void,
@@ -112,6 +114,7 @@ pub fn spawn(entry: Entry, arg: *mut c_void) -> usize {
             fiber: Box::new(Fiber([0; 64])),
             stacks: (core::ptr::null_mut(), core::ptr::null_mut()),
             wait: Wait::No,
+            timed_out: false,
             done: false,
             entry,
             arg,
@@ -186,9 +189,10 @@ fn switch(wait: Wait) {
     unsafe { emscripten_fiber_swap(fiber, main) };
 }
 
-/// Wait on condition `cond` (its address), until `until` (ms) if given.
-pub fn wait_on(cond: usize, until: Option<f64>) {
+/// Wait on condition `cond` (its address), until `until` (ms) if given. False: the time ran out first.
+pub fn wait_on(cond: usize, until: Option<f64>) -> bool {
     switch(Wait::On(cond, until));
+    with(|s| s.current.is_none_or(|k| !s.tasks[k].timed_out))
 }
 
 /// Let the others run; go on at the next turn.
@@ -202,6 +206,7 @@ pub fn wake(cond: usize) {
         for t in s.tasks.iter_mut() {
             if matches!(t.wait, Wait::On(c, _) if c == cond) {
                 t.wait = Wait::No;
+                t.timed_out = false;
             }
         }
     });
@@ -217,7 +222,10 @@ pub fn run() -> bool {
         for task in s.tasks.iter_mut() {
             match task.wait {
                 Wait::Turn => task.wait = Wait::No,
-                Wait::On(_, Some(until)) if t >= until => task.wait = Wait::No,
+                Wait::On(_, Some(until)) if t >= until => {
+                    task.wait = Wait::No;
+                    task.timed_out = true;
+                }
                 _ => {}
             }
         }
@@ -244,4 +252,24 @@ pub fn run() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_gpu_yield() {
     yield_turn();
+}
+
+/// The fibers as a line for the log: each one's state (done, runnable, waiting on a condition or for the turn).
+pub fn describe() -> alloc::string::String {
+    use core::fmt::Write;
+    let t = now();
+    with(|s| {
+        let mut out = alloc::string::String::new();
+        for (k, task) in s.tasks.iter().enumerate() {
+            let state = match (task.done, task.wait) {
+                (true, _) => alloc::string::String::from("done"),
+                (_, Wait::No) => "runnable".into(),
+                (_, Wait::Turn) => "turn".into(),
+                (_, Wait::On(c, None)) => alloc::format!("on {c:#x}"),
+                (_, Wait::On(c, Some(u))) => alloc::format!("on {c:#x} for {:.0} ms", u - t),
+            };
+            let _ = write!(out, "{}{k}: {state}", if k == 0 { "" } else { "; " });
+        }
+        out
+    })
 }

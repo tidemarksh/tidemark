@@ -84,11 +84,19 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   };
 
   // views of the guest Vulkan renderer's memory, made again when it has grown (its buffer object then changes)
-  let rendererViews: { buffer: ArrayBufferLike; bytes: Uint8Array; words: Int32Array } | undefined;
+  let rendererViews:
+    | { buffer: ArrayBufferLike; bytes: Uint8Array; halves: Int16Array; words: Int32Array; longs: BigInt64Array }
+    | undefined;
   const renderer = () => {
     const buffer = start.venus!.buffer;
     if (rendererViews?.buffer !== buffer) {
-      rendererViews = { buffer, bytes: new Uint8Array(buffer), words: new Int32Array(buffer) };
+      rendererViews = {
+        buffer,
+        bytes: new Uint8Array(buffer),
+        halves: new Int16Array(buffer),
+        words: new Int32Array(buffer),
+        longs: new BigInt64Array(buffer),
+      };
     }
     return rendererViews;
   };
@@ -116,11 +124,31 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     host_log: (ptr: number, len: number) => post({ type: "log", text: text(ptr, len) }),
     // The guest Vulkan renderer's memory, which the virtio GPU reaches.
     host_renderer: () => (start.venus !== null ? 1 : 0),
+    // (an access of the guest's processors, through the host visible region, is one aligned piece of up to 8 bytes:
+    // an atomic one, as the renderer's own are, so that each side sees the other's in order: the Venus ring's tail
+    // written then its status read, against the status written then the tail read)
     host_renderer_read: (addr: number, ptr: number, len: number) => {
-      bytes(ptr, len).set(renderer().bytes.subarray(addr >>> 0, (addr >>> 0) + len));
+      const a = addr >>> 0;
+      const v = renderer();
+      if (len === 4 && a % 4 === 0) new DataView(memory.buffer).setInt32(ptr >>> 0, Atomics.load(v.words, a / 4), true);
+      else if (len === 8 && a % 8 === 0)
+        new DataView(memory.buffer).setBigInt64(ptr >>> 0, Atomics.load(v.longs, a / 8), true);
+      else if (len === 2 && a % 2 === 0)
+        new DataView(memory.buffer).setInt16(ptr >>> 0, Atomics.load(v.halves, a / 2), true);
+      else if (len === 1) bytes(ptr, 1)[0] = Atomics.load(v.bytes, a);
+      else bytes(ptr, len).set(v.bytes.subarray(a, a + len));
     },
     host_renderer_write: (addr: number, ptr: number, len: number) => {
-      renderer().bytes.set(bytes(ptr, len), addr >>> 0);
+      const a = addr >>> 0;
+      const v = renderer();
+      if (len === 4 && a % 4 === 0)
+        Atomics.store(v.words, a / 4, new DataView(memory.buffer).getInt32(ptr >>> 0, true));
+      else if (len === 8 && a % 8 === 0)
+        Atomics.store(v.longs, a / 8, new DataView(memory.buffer).getBigInt64(ptr >>> 0, true));
+      else if (len === 2 && a % 2 === 0)
+        Atomics.store(v.halves, a / 2, new DataView(memory.buffer).getInt16(ptr >>> 0, true));
+      else if (len === 1) Atomics.store(v.bytes, a, bytes(ptr, 1)[0]);
+      else v.bytes.set(bytes(ptr, len), a);
     },
     host_renderer_load: (addr: number) => Atomics.load(renderer().words, (addr >>> 0) / 4),
     host_renderer_store: (addr: number, v: number) => {

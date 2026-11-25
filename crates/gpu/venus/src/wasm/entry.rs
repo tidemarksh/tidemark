@@ -63,3 +63,14 @@ pub extern "C" fn tm_gpu_venus_wait_ms() -> u32 {
         100
     }
 }
+
+/// The renderer's state as a line (its fibers), for the worker's log with the machine tab's `venus-debug`: written at
+/// `out` (up to `len` bytes); its length.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_gpu_venus_describe(out: *mut u8, len: usize) -> usize {
+    let text = fibers::describe();
+    let n = text.len().min(len);
+    // SAFETY: the worker's buffer of `len` bytes, from the module's malloc
+    unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), out, n) };
+    n
+}

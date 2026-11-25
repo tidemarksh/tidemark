@@ -16,6 +16,10 @@ struct Module {
     out: String,
     /// the third_party static libraries it links: `<project>/<library>` (or `<project>`: its library of its name)
     libraries: Vec<String>,
+    /// those of them linked whole (every object, as their project's own build links them: what only weak symbols
+    /// name would be left out otherwise)
+    #[serde(default)]
+    whole: Vec<String>,
     /// more notices for NOTICE.txt (what Emscripten links in by a flag, as a port): a title and a file
     /// (`{port:<name>}`: the port's directory in Emscripten's cache)
     #[serde(default)]
@@ -130,7 +134,13 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
                 );
                 return ExitCode::FAILURE;
             }
-            libs.push(a);
+            if m.whole.contains(lib) {
+                libs.push(PathBuf::from("-Wl,--whole-archive"));
+                libs.push(a);
+                libs.push(PathBuf::from("-Wl,--no-whole-archive"));
+            } else {
+                libs.push(a);
+            }
             if projects.contains(&project) {
                 continue;
             }
@@ -175,6 +185,21 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
         if !run(&format!("linking {}", m.out), &mut link) {
             return ExitCode::FAILURE;
         }
+        // an explicit Asyncify list must hold every function Asyncify finds reaching a switch by direct calls
+        if let Some(list) = m
+            .flags
+            .iter()
+            .find_map(|f| f.strip_prefix("-sASYNCIFY_ONLY=@"))
+        {
+            if let Err(missing) = asyncify_check(&dir.join(list), &link, &out) {
+                eprintln!(
+                    "{}: these functions reach a fiber's switch but are not in {list}:\n  {}",
+                    m.out,
+                    missing.join("\n  ")
+                );
+                return ExitCode::FAILURE;
+            }
+        }
         // (a port's notice: it is fetched by the link)
         let cache = crate::third_party::emscripten_cache(root, &version);
         for n in &m.notices {
@@ -202,4 +227,88 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
         );
     }
     ExitCode::SUCCESS
+}
+
+/// Link once more in Asyncify's advise mode (its own analysis, indirect calls left out), and find the functions it
+/// says can change the state that the explicit list (JSON strings; `*` matches anything) does not name.
+fn asyncify_check(list: &Path, link: &Command, out: &Path) -> Result<(), Vec<String>> {
+    let args: Vec<String> = link
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let text =
+        std::fs::read_to_string(list).map_err(|e| vec![format!("{}: {e}", list.display())])?;
+    let patterns: Vec<String> = text
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect();
+    let probe = out.with_file_name("asyncify-check.mjs");
+    let mut c = Command::new("emcc");
+    let mut skip = false;
+    for a in &args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if a == "-o" {
+            c.arg("-o").arg(&probe);
+            skip = true;
+        } else if a.starts_with("-sASYNCIFY_ONLY=") {
+            c.args(["-sASYNCIFY_IGNORE_INDIRECT=1", "-sASYNCIFY_ADVISE"]);
+        } else {
+            c.arg(a);
+        }
+    }
+    for (k, v) in link.get_envs() {
+        if let Some(v) = v {
+            c.env(k, v);
+        }
+    }
+    let output = c.output().map_err(|e| vec![format!("emcc: {e}")])?;
+    let _ = std::fs::remove_file(&probe);
+    let _ = std::fs::remove_file(probe.with_extension("wasm"));
+    let said = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    let matches = |name: &str| {
+        patterns.iter().any(|p| {
+            let parts: Vec<&str> = p.split('*').collect();
+            let mut at = 0;
+            for (k, part) in parts.iter().enumerate() {
+                if k == 0 && !p.starts_with('*') {
+                    if !name.starts_with(part) {
+                        return false;
+                    }
+                    at = part.len();
+                    continue;
+                }
+                match name[at..].find(part) {
+                    Some(i) => at += i + part.len(),
+                    None => return false,
+                }
+            }
+            p.ends_with('*') || at == name.len()
+        })
+    };
+    let mut missing: Vec<String> = said
+        .lines()
+        .filter_map(|l| l.strip_prefix("[asyncify] "))
+        // (the import that switches is not a function of the module)
+        .filter(|l| !l.contains(" is an import "))
+        .filter_map(|l| {
+            l.split(" can change the state")
+                .next()
+                .filter(|_| l.contains(" can change the state"))
+        })
+        .filter(|name| !matches(name))
+        .map(str::to_string)
+        .collect();
+    missing.sort();
+    missing.dedup();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(missing)
+    }
 }

@@ -12,12 +12,21 @@ libraries = [
   "mesa/mesa_util",
   "mesa/mesa_util_c11",
 ]
+# (as Mesa's drivers link them: the runtime's common entry points are weak, and name objects nothing else does)
+whole = ["mesa/vulkan_lite_runtime", "mesa/vulkan_lite_instance"]
 pre_js = "pre.js"
 # Its own memory (the page makes it, shared, and lends it to the machine's device too): the link at 1 MiB
-# (tm_gpu_link's VENUS_LINK_BASE), the module's static data from 16 MiB, growing as the renderer needs. vkr's threads
-# are fibers (Asyncify): Asyncify instruments the functions that can be on a fiber's stack when it switches: those
-# that reach a switch by direct calls (it finds them, whatever was inlined), and those whose indirect calls reach one
-# (asyncify.json: each fiber's entry, vkr's dispatch, its queue thread's fence wait); other indirect calls cannot.
+# (tm_gpu_link's VENUS_LINK_BASE), the module's static data from 16 MiB, growing as the renderer needs.
+#
+# vkr's threads are fibers (Asyncify). Asyncify instruments exactly the functions in asyncify.json (Binaryen's names
+# in the linked module, after inlining; `*` matches anything): those that can be on a fiber's stack when it switches,
+# with their indirect calls: vkr's dispatch reaches its waits through two tables (a command's decoder, `vn_dispatch_*`,
+# from the decoder's table; its handler, `vkr_dispatch_*`, from the context's): the commands fiber's
+# vkWaitRingSeqnoMESA, a ring's vkWaitVirtqueueSeqnoMESA and vkWaitForFences (into the driver, which yields), a queue
+# thread's vkWaitForFences. Counting
+# every indirect call instead would instrument some 4,700 functions (3.1 MB of wasm, against 1.8 MB). `cargo xtask
+# wasm` checks the list: every function Asyncify finds reaching a switch by direct calls must be in it. Names that
+# inlining has taken out (Asyncify warns of them) stay: they name the paths, and come back when inlining changes.
 flags = [
   "-O2",
   "-sMODULARIZE",
@@ -36,11 +45,17 @@ flags = [
   "-sDEFAULT_TO_CXX",
   "-sASYNCIFY",
   "-sASYNCIFY_STACK_SIZE=65536",
-  "-sASYNCIFY_IGNORE_INDIRECT=1",
-  "-sASYNCIFY_ADD=@asyncify.json",
+  "-sASYNCIFY_ONLY=@asyncify.json",
 ]
 # what the GPU worker calls
-exports = ["tm_gpu_venus_init", "tm_gpu_venus_turn", "tm_gpu_venus_wait_ms", "tm_gpu_venus_doorbell"]
+exports = [
+  "tm_gpu_venus_init",
+  "tm_gpu_venus_turn",
+  "tm_gpu_venus_wait_ms",
+  "tm_gpu_venus_doorbell",
+  "tm_gpu_venus_describe",
+  "malloc",
+]
 
 [[notices]]
 title = "Dawn's WebGPU for Emscripten (emdawnwebgpu, BSD-3-Clause)"

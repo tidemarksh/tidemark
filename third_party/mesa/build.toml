@@ -12,8 +12,9 @@
 # -Dexpat=disabled -Dxmlconfig=disabled -Ddefault_library=static, a cross file with system 'emscripten' and the c_args
 # below (-D_GNU_SOURCE and Mesa's Linux detection: it does not know Emscripten). Taken again when the commit changes.
 # include/ has the headers Emscripten lacks.
-# Left out: zlib, and the shader cache on disk (-DENABLE_SHADER_CACHE: a browser has no disk for it). Mesa's Linux
-# detection is not for the files that use what only Linux has (epoll, eventfd, auxv): they are built as plain POSIX.
+# Left out: zlib, the ASTC decoder's shader (it needs glslang: ASTC is not offered), and the shader cache on disk
+# (-DENABLE_SHADER_CACHE: a browser has no disk for it). Mesa's Linux detection is not for the files that use what only
+# Linux has (epoll, eventfd, auxv): they are built as plain POSIX.
 
 [source]
 name = "mesa"
@@ -284,22 +285,6 @@ command = [
   "{generated}/src/vulkan/runtime/vk_format_info.c",
   "--out-h",
   "{generated}/src/vulkan/runtime/vk_format_info.h",
-]
-
-[[generate]]
-outputs = ["{generated}/src/vulkan/runtime/astc_spv.h"]
-command = [
-  "/nix/store/wjmbsvrdd7n74sz5jljbzqpc96wvm30y-mesa-spike/bin/glslangValidator",
-  "-V",
-  "-S",
-  "comp",
-  "-x",
-  "-o",
-  "{generated}/src/vulkan/runtime/astc_spv.h",
-  "{source}/src/compiler/glsl/astc_decoder.glsl",
-  "--quiet",
-  "--depfile",
-  "@DEPFILE@",
 ]
 
 # (the SPIR-V tables: the runtime's headers name them)

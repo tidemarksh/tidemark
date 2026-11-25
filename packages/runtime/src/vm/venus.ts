@@ -24,10 +24,12 @@ interface Module {
   _tm_gpu_venus_turn(): void;
   _tm_gpu_venus_wait_ms(): number;
   _tm_gpu_venus_doorbell(): number;
+  _tm_gpu_venus_describe(out: number, len: number): number;
+  _malloc(size: number): number;
 }
 
 /** Load the renderer and run it for as long as the worker lives. */
-export async function runVenus(venus: NonNullable<GpuStart["venus"]>, log: (text: string) => void) {
+export async function runVenus(venus: NonNullable<GpuStart["venus"]>, log: (text: string) => void, debug: boolean) {
   const failed = (why: string) => {
     log(`3D: the Vulkan renderer could not start: ${why}`);
     // (the device waits for the renderer: it is told it will not come)
@@ -56,8 +58,33 @@ export async function runVenus(venus: NonNullable<GpuStart["venus"]>, log: (text
   if (m._tm_gpu_venus_init() !== 0) return;
   log("3D: the Vulkan renderer runs on WebGPU");
   const doorbell = new Int32Array(venus.memory.buffer, m._tm_gpu_venus_doorbell(), 1);
+  try {
+    await drive(m, doorbell, debug, venus.memory, log);
+  } catch (error) {
+    // (a trap in the module: what it was, and where)
+    log(`3D: the Vulkan renderer stopped: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+  }
+}
+
+/** Give the module its turns: when the device rings, or soon while its threads are busy. */
+async function drive(
+  m: Module,
+  doorbell: Int32Array,
+  debug: boolean,
+  memory: WebAssembly.Memory,
+  log: (text: string) => void,
+) {
+  // (with the machine tab's venus-debug: the renderer's fibers in the log every two seconds, when they change)
+  const described = debug ? { at: 0, last: "", buffer: m._malloc(4096) } : undefined;
   for (;;) {
     m._tm_gpu_venus_turn();
+    if (described !== undefined && performance.now() - described.at > 2000) {
+      described.at = performance.now();
+      const n = m._tm_gpu_venus_describe(described.buffer, 4096);
+      const text = new TextDecoder().decode(new Uint8Array(memory.buffer, described.buffer, n).slice());
+      if (text !== described.last) log(`3D: Vulkan renderer's fibers: ${text}`);
+      described.last = text;
+    }
     const bell = Atomics.load(doorbell, 0);
     const ms = m._tm_gpu_venus_wait_ms();
     if (waitAsync !== undefined) {

@@ -5,6 +5,7 @@
 
 use core::ffi::c_void;
 
+use tm_emscripten_sys::ETIMEDOUT;
 use tm_gpu_rt::{fds, now};
 
 use super::fibers;
@@ -89,7 +90,7 @@ pub extern "C" fn pthread_cond_destroy(_c: Ptr) -> i32 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_cond_wait(c: Ptr, _m: Ptr) -> i32 {
-    fibers::wait_on(c as usize, None);
+    let _ = fibers::wait_on(c as usize, None);
     0
 }
 /// (struct timespec: seconds, a 64-bit time_t, then nanoseconds; on the realtime clock)
@@ -102,8 +103,11 @@ pub extern "C" fn pthread_cond_timedwait(c: Ptr, _m: Ptr, abstime: *const i64) -
     let (sec, nsec) = unsafe { (*abstime, *(abstime.add(1) as *const i32)) };
     let wall_ms = unsafe { tm_wall_ms() };
     let left = (sec as f64 * 1000.0 + nsec as f64 / 1e6 - wall_ms).max(0.0);
-    fibers::wait_on(c as usize, Some(now() + left));
-    0
+    if fibers::wait_on(c as usize, Some(now() + left)) {
+        0
+    } else {
+        ETIMEDOUT as i32
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_cond_signal(c: Ptr) -> i32 {

@@ -10,6 +10,7 @@ publish.workspace = true
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+tm-emscripten-sys = { path = "../emscripten-sys" }
 tm-gpu-link = { path = "../link" }
 tm-gpu-rt = { path = "../rt" }
 tm-gpu-vulkan = { path = "../vulkan" }

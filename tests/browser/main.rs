@@ -12,6 +12,9 @@
 //!   draws (a screenshot is kept), glmark2 gives a score, and the renderer's recorded GL state matched WebGL's at
 //!   every context switch (`virgl-check`). Headless Chromium draws with SwiftShader; `TM_BROWSER_HEAD` gives it a
 //!   window and the real GPU.
+//! - `vulkan_answers`: the same machine with the guest's Vulkan offered (the machine tab's `vulkan`): the kernel takes
+//!   the virtio GPU's blobs, context init and host visible region, and vulkaninfo finds the renderer's device (headless,
+//!   on SwiftShader's WebGPU).
 //!
 //! They need the images (`TM_IMAGES`: debian-13-genericcloud-amd64.qcow2, -arm64.qcow2,
 //! debian-13.8.0-amd64-netinst.iso, -arm64-netinst.iso) and take long, so they run only when asked:
@@ -28,7 +31,7 @@ mod web;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use web::Web;
+use web::{Machine, Web};
 
 const PASSWORD: &str = "tidemark-test-1";
 const SHA: &str = "eebe38051480245b7da6d408af6748766362eedb5c0478ca15d8c477cc3f0b56";
@@ -241,76 +244,106 @@ async fn an_iso_boots() {
     }
 }
 
+/// With `TM_BROWSER_KEEP` set, a failed check leaves the machine running for an hour before the test fails (its
+/// browser's profile is `dir/profile`: DevToolsActivePort there), to look into it.
+async fn keep_on_failure(ok: bool, dir: &std::path::Path) {
+    if !ok && std::env::var_os("TM_BROWSER_KEEP").is_some() {
+        eprintln!(
+            "kept running for an hour: {}",
+            dir.join("profile").display()
+        );
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    }
+}
+
+/// A machine of `kind` from the cloud image with a VirGL GPU, its tab opened with `parameters`, made to boot Debian's
+/// generic kernel (the cloud kernel has no DRM) with `packages` installed, logged in again after the restart.
+async fn on_the_generic_kernel(
+    kind: &str,
+    test: &str,
+    packages: &str,
+    parameters: &[&str],
+) -> (Web, PathBuf, Machine) {
+    let (_, image, _) = machine(kind);
+    let kernel = if kind == "aarch64-virt" {
+        "linux-image-arm64"
+    } else {
+        "linux-image-amd64"
+    };
+    let (web, dir) = browser(test, kind).await;
+    let name = format!("{test}-{kind}");
+    let id = web
+        .create(
+            "From a cloud image",
+            &images().join(image),
+            &name,
+            kind,
+            "VirGL GPU",
+            Some(PASSWORD),
+        )
+        .await;
+    let m = web.open_machine_with(&id, &dir, parameters).await;
+    m.click("Terminal").await;
+    m.start().await;
+    m.wait_line("the login prompt", Duration::from_secs(1800), |l| {
+        l.contains(" login:")
+    })
+    .await;
+    m.login("alice", PASSWORD).await;
+    let installed = m
+        .run(
+            1,
+            &format!(
+                "sudo apt-get update -qq > /dev/null 2>&1; \
+                 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {kernel} {packages} \
+                 > /dev/null 2>&1; echo installed $?"
+            ),
+            Duration::from_secs(2400),
+        )
+        .await;
+    m.expect(&format!("{kind}: installing"), installed, ["installed 0"])
+        .await;
+    // the generic kernel as GRUB's default
+    let grub = m
+        .run(
+            2,
+            "K=$(ls /boot/vmlinuz-* | grep -v cloud | head -1); V=${K#/boot/vmlinuz-}; \
+             sudo sed -i 's/^GRUB_DEFAULT=.*/GRUB_DEFAULT=saved/' /etc/default/grub; \
+             sudo update-grub > /dev/null 2>&1; \
+             sudo grub-set-default \"$(grep -o 'gnulinux-advanced-[0-9a-f-]*' /boot/grub/grub.cfg | head -1)>$(grep -o \"gnulinux-$V-advanced-[0-9a-f-]*\" /boot/grub/grub.cfg | head -1)\"; \
+             echo default $V",
+            Duration::from_secs(600),
+        )
+        .await;
+    assert!(
+        grub.last()
+            .is_some_and(|l| l.starts_with("default ") && !l.contains("cloud")),
+        "{kind}: {grub:?}"
+    );
+    m.line("sudo reboot").await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    m.wait_line(
+        "the login prompt after the restart",
+        Duration::from_secs(1800),
+        |l| l.contains(" login:"),
+    )
+    .await;
+    m.login("alice", PASSWORD).await;
+    (web, dir, m)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES), the dev server and the relay, and takes long"]
 async fn virgl_draws() {
     for kind in kinds() {
-        let (_, image, _) = machine(&kind);
-        let kernel = if kind == "aarch64-virt" {
-            "linux-image-arm64"
-        } else {
-            "linux-image-amd64"
-        };
-        let (web, dir) = browser("virgl", &kind).await;
-        let name = format!("virgl-{kind}");
-        let id = web
-            .create(
-                "From a cloud image",
-                &images().join(image),
-                &name,
-                &kind,
-                "VirGL GPU",
-                Some(PASSWORD),
-            )
-            .await;
         // (the renderer's recorded GL state checked against WebGL's at each context switch)
-        let m = web.open_machine_with(&id, &dir, &["virgl-check"]).await;
-        m.click("Terminal").await;
-        m.start().await;
-        m.wait_line("the login prompt", Duration::from_secs(1800), |l| {
-            l.contains(" login:")
-        })
-        .await;
-        m.login("alice", PASSWORD).await;
-        let installed = m
-            .run(
-                1,
-                &format!(
-                    "sudo apt-get update -qq > /dev/null 2>&1; \
-                     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {kernel} kmscube mesa-utils \
-                     glmark2-es2-drm > /dev/null 2>&1; echo installed $?"
-                ),
-                Duration::from_secs(2400),
-            )
-            .await;
-        m.expect(&format!("{kind}: installing"), installed, ["installed 0"])
-            .await;
-        // the generic kernel as GRUB's default
-        let grub = m
-            .run(
-                2,
-                "K=$(ls /boot/vmlinuz-* | grep -v cloud | head -1); V=${K#/boot/vmlinuz-}; \
-                 sudo sed -i 's/^GRUB_DEFAULT=.*/GRUB_DEFAULT=saved/' /etc/default/grub; \
-                 sudo update-grub > /dev/null 2>&1; \
-                 sudo grub-set-default \"$(grep -o 'gnulinux-advanced-[0-9a-f-]*' /boot/grub/grub.cfg | head -1)>$(grep -o \"gnulinux-$V-advanced-[0-9a-f-]*\" /boot/grub/grub.cfg | head -1)\"; \
-                 echo default $V",
-                Duration::from_secs(600),
-            )
-            .await;
-        assert!(
-            grub.last()
-                .is_some_and(|l| l.starts_with("default ") && !l.contains("cloud")),
-            "{kind}: {grub:?}"
-        );
-        m.line("sudo reboot").await;
-        tokio::time::sleep(Duration::from_secs(20)).await;
-        m.wait_line(
-            "the login prompt after the restart",
-            Duration::from_secs(1800),
-            |l| l.contains(" login:"),
+        let (_web, dir, m) = on_the_generic_kernel(
+            &kind,
+            "virgl",
+            "kmscube mesa-utils glmark2-es2-drm",
+            &["virgl-check"],
         )
         .await;
-        m.login("alice", PASSWORD).await;
         let renderer = m
             .run(
                 3,
@@ -361,5 +394,55 @@ async fn virgl_draws() {
         m.line("sudo poweroff").await;
         m.wait_status("Stopped", Duration::from_secs(300)).await;
         eprintln!("{kind}: {} {}; glmark2 {score}", renderer[0], renderer[2]);
+    }
+}
+
+/// The guest's Vulkan (the virtio GPU's Venus, the machine tab's `vulkan` parameter): the kernel takes the device's
+/// blobs, context init and host visible region, and Mesa's Venus driver finds the renderer's device (vulkaninfo).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the images (TM_IMAGES), the dev server and the relay, and takes long"]
+async fn vulkan_answers() {
+    for kind in kinds() {
+        let (_web, dir, m) = on_the_generic_kernel(
+            &kind,
+            "vulkan",
+            "mesa-vulkan-drivers vulkan-tools",
+            // (the renderer's fibers in the log, for when it stalls)
+            &["vulkan", "venus-debug"],
+        )
+        .await;
+        // (all of it first, then the checks: a failure shows the whole picture)
+        let features = m
+            .run(
+                3,
+                // (without timestamps: lines that look like the kernel's own on the console are not a command's)
+                "sudo dmesg -t | grep -aE '\\[drm\\] (features|number of cap sets)' | head -6",
+                Duration::from_secs(300),
+            )
+            .await;
+        let info = m
+            .run(
+                4,
+                // (as root: the serial console's session has no seat, so no access to the render node)
+                "sudo VN_DEBUG=init,result vulkaninfo --summary 2>&1 | grep -aE 'MESA-VIRTIO|deviceName|driverName|ERROR' | head -40",
+                Duration::from_secs(900),
+            )
+            .await;
+        let log = m.log().await;
+        std::fs::write(dir.join("log.txt"), &log).unwrap();
+        eprintln!("{kind}: the kernel: {features:?}\n{kind}: vulkaninfo: {info:?}");
+        let kernel_ok = features
+            .iter()
+            .any(|l| l.contains("+resource_blob") && l.contains("+host_visible"))
+            && features.iter().any(|l| l.contains("+context_init"));
+        let device_ok = info.iter().any(|l| l.contains("Tidemark WebGPU"));
+        keep_on_failure(kernel_ok && device_ok, &dir).await;
+        assert!(
+            kernel_ok,
+            "{kind}: the kernel's view of the GPU: {features:?}"
+        );
+        assert!(device_ok, "{kind}: vulkaninfo: {info:?}");
+        m.line("sudo poweroff").await;
+        m.wait_status("Stopped", Duration::from_secs(300)).await;
     }
 }

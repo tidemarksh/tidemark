@@ -190,6 +190,8 @@ export interface GpuStart {
   stats: boolean;
   /** the guest Vulkan renderer: its module, and its memory (the machine's device writes the link into it) */
   venus: { renderer: string; memory: WebAssembly.Memory } | null;
+  /** the Vulkan renderer's state in the log every two seconds; the machine tab's `venus-debug` parameter */
+  venusDebug: boolean;
 }
 
 /** What the renderer worker tells the page. */

@@ -715,6 +715,7 @@ export class VmMachine implements Machine {
       check: new URLSearchParams(location.search).has("virgl-check"),
       stats: new URLSearchParams(location.search).has("virgl-stats"),
       venus: venus === null ? null : { renderer: new URL(this.files.venus, location.href).href, memory: venus },
+      venusDebug: new URLSearchParams(location.search).has("venus-debug"),
     } satisfies GpuStart);
     this.workers.push(worker);
   }
