@@ -30,6 +30,10 @@ pub mod word {
     pub const EVENT_TAIL: usize = 5;
     /// moves whenever the renderer has read a cursor image back
     pub const CURSOR_SHAPE: usize = 6;
+    /// the guest's reads and writes of the host visible region so far (wrapping; the device counts them, now and
+    /// then: what the window costs)
+    pub const WINDOW_READS: usize = 7;
+    pub const WINDOW_WRITES: usize = 8;
     pub const COUNT: usize = 16;
 }
 
@@ -103,6 +107,9 @@ pub mod op {
     pub const MAP_BLOB: u32 = 18;
     /// resource
     pub const UNMAP_BLOB: u32 = 19;
+    /// (to the OpenGL renderer) resource, address in the Vulkan renderer's memory, size (low, high): a Vulkan blob
+    /// the guest's OpenGL context uses (a dma-buf it imported): the renderer reads it from there
+    pub const SHARE_BLOB: u32 = 20;
 }
 
 /// A command record's header in bytes.
@@ -136,6 +143,9 @@ pub mod event {
     /// a blob's place: resource, address in the renderer's memory, size (low, high), and 1 (or 0: it cannot be
     /// mapped)
     pub const MAPPED: u32 = 2;
+    /// a blob was made: its place, as [`MAPPED`] says it (said whether or not it is mapped: another renderer may read
+    /// it from there)
+    pub const PLACED: u32 = 3;
 }
 
 /// Where a link is, as either side reaches it: the words and bytes at offsets from its start.
@@ -360,9 +370,18 @@ impl Event {
     }
     /// A blob's place (None: it cannot be mapped).
     pub fn mapped(resource: u32, place: Option<(u32, u64)>) -> Event {
+        Event::place(event::MAPPED, resource, place)
+    }
+
+    /// A new blob's place.
+    pub fn placed(resource: u32, place: Option<(u32, u64)>) -> Event {
+        Event::place(event::PLACED, resource, place)
+    }
+
+    fn place(kind: u32, resource: u32, place: Option<(u32, u64)>) -> Event {
         let (addr, size, ok) = place.map_or((0, 0, 0), |(a, s)| (a, s, 1));
         Event {
-            kind: event::MAPPED,
+            kind,
             args: [resource, addr, size as u32, (size >> 32) as u32, ok, 0, 0],
         }
     }

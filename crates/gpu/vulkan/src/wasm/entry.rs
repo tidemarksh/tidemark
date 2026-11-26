@@ -30,8 +30,6 @@ pub static PHYSICAL_DEVICE: vk_physical_device_entrypoint_table =
         GetPhysicalDeviceImageFormatProperties2: Some(physical::image_format),
         GetPhysicalDeviceSparseImageFormatProperties2: Some(physical::sparse_image_format),
         GetPhysicalDeviceExternalBufferProperties: Some(physical::external_buffer),
-        GetPhysicalDeviceExternalSemaphoreProperties: Some(physical::external_semaphore),
-        GetPhysicalDeviceExternalFenceProperties: Some(physical::external_fence),
         CreateDevice: Some(device::create),
         ..unsafe { core::mem::zeroed() }
     };
@@ -45,6 +43,8 @@ pub static DEVICE: vk_device_entrypoint_table = vk_device_entrypoint_table {
     MapMemory2KHR: Some(memory::map),
     UnmapMemory2KHR: Some(memory::unmap),
     GetMemoryFdKHR: Some(memory::fd),
+    GetMemoryFdPropertiesKHR: Some(memory::fd_properties),
+    GetImageDrmFormatModifierPropertiesEXT: Some(image::modifier_properties),
     WaitForFences: Some(sync::wait_for_fences),
     CreateBuffer: Some(buffer::create),
     DestroyBuffer: Some(buffer::destroy),

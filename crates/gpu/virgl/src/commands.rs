@@ -137,6 +137,7 @@ impl Commands {
                     }
                 }
                 op::SUBMIT => {
+                    crate::webgl::memory::next_frame();
                     let t = now();
                     v::virgl_renderer_submit_cmd(after(2), a(0) as c_int, (a(1) / 4) as c_int);
                     if let Some(s) = stats.as_deref_mut() {
@@ -151,6 +152,9 @@ impl Commands {
                 op::RESOURCE_CREATE_BLOB | op::UNMAP_BLOB => {}
                 op::MAP_BLOB => {
                     let _ = tm_gpu_link::post(link, Event::mapped(a(0), None));
+                }
+                op::SHARE_BLOB => {
+                    crate::shared::share(a(0), a(1), a(2) as u64 | (a(3) as u64) << 32)
                 }
                 op::RESET => {
                     let ids: Vec<u32> = self.backings.keys().copied().collect();

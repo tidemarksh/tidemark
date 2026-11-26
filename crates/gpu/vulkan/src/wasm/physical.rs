@@ -7,7 +7,7 @@ use tm_webgpu_sys as wgpu;
 
 use super::format::{self, Kind};
 use super::instance::{API_VERSION, zalloc, zfree};
-use super::{entry, sync};
+use super::{chain, entry, memory, sync};
 
 #[repr(C)]
 pub struct PhysicalDevice {
@@ -180,10 +180,21 @@ pub unsafe extern "C" fn enumerate(instance: *mut vk_instance) -> VkResult {
             false,
         );
         let mut ext: vk_device_extension_table = core::mem::zeroed();
-        ext.__bindgen_anon_1.__bindgen_anon_1.KHR_external_memory_fd = true;
+        let e = &mut ext.__bindgen_anon_1.__bindgen_anon_1;
+        e.KHR_external_memory_fd = true;
+        // (the guest's swapchains: its images go to its window system as dma-bufs, linear)
+        e.EXT_external_memory_dma_buf = true;
+        e.EXT_image_drm_format_modifier = true;
+        e.EXT_queue_family_foreign = true;
+        e.KHR_image_format_list = true;
+        e.KHR_external_semaphore_fd = true;
         let mut features: vk_features = core::mem::zeroed();
         // (WebGPU's accesses are always bounded)
         features.robustBufferAccess = true;
+        // (what WebGPU has without asking: anisotropic samplers, 32-bit indices, a blend for each attachment)
+        features.samplerAnisotropy = true;
+        features.fullDrawIndexUint32 = true;
+        features.independentBlend = true;
         let props = properties();
         let r = vk_physical_device_init(
             &mut (*pdev).vk,
@@ -306,12 +317,38 @@ fn features(f: VkFormat) -> VkFormatProperties {
     }
 }
 
+/// The one DRM format modifier: linear.
+pub const LINEAR: u64 = 0;
+
 pub unsafe extern "C" fn format(
     _pdev: VkPhysicalDevice,
     f: VkFormat,
     props: *mut VkFormatProperties2,
 ) {
-    unsafe { (*props).formatProperties = features(f) };
+    unsafe {
+        let p = features(f);
+        (*props).formatProperties = p;
+        // the modifiers: linear, for colour formats (what a swapchain's images are)
+        if let Some(list) = chain::find(
+            (*props).pNext,
+            VkStructureType_VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
+        ) {
+            let list = list as *mut VkDrmFormatModifierPropertiesListEXT;
+            let color = format::texture(f).is_some_and(|t| t.is_color());
+            let count = if color { 1 } else { 0 };
+            if !(*list).pDrmFormatModifierProperties.is_null()
+                && (*list).drmFormatModifierCount >= count
+                && color
+            {
+                *(*list).pDrmFormatModifierProperties = VkDrmFormatModifierPropertiesEXT {
+                    drmFormatModifier: LINEAR,
+                    drmFormatModifierPlaneCount: 1,
+                    drmFormatModifierTilingFeatures: p.optimalTilingFeatures,
+                };
+            }
+            (*list).drmFormatModifierCount = count;
+        }
+    }
 }
 
 pub unsafe extern "C" fn image_format(
@@ -324,8 +361,33 @@ pub unsafe extern "C" fn image_format(
         let Some(t) = format::texture(i.format) else {
             return VkResult_VK_ERROR_FORMAT_NOT_SUPPORTED;
         };
-        if i.tiling != VkImageTiling_VK_IMAGE_TILING_OPTIMAL {
+        // optimal, or linear by its DRM modifier (colour, 2D, one level and layer: a swapchain's image)
+        let modifier = i.tiling == VkImageTiling_VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+        if modifier {
+            let linear = chain::find(i.pNext, VkStructureType_VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT)
+                .is_some_and(|m| (*(m as *const VkPhysicalDeviceImageDrmFormatModifierInfoEXT)).drmFormatModifier == LINEAR);
+            if !linear || !t.is_color() || i.type_ != VkImageType_VK_IMAGE_TYPE_2D {
+                return VkResult_VK_ERROR_FORMAT_NOT_SUPPORTED;
+            }
+        } else if i.tiling != VkImageTiling_VK_IMAGE_TILING_OPTIMAL {
             return VkResult_VK_ERROR_FORMAT_NOT_SUPPORTED;
+        }
+        // as external memory
+        if let Some(e) = chain::find(
+            i.pNext,
+            VkStructureType_VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+        ) {
+            let ty = (*(e as *const VkPhysicalDeviceExternalImageFormatInfo)).handleType;
+            if ty != 0 && ty & memory::EXTERNAL == 0 {
+                return VkResult_VK_ERROR_FORMAT_NOT_SUPPORTED;
+            }
+            if let Some(out) = chain::find(
+                (*props).pNext,
+                VkStructureType_VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+            ) {
+                (*(out as *mut VkExternalImageFormatProperties)).externalMemoryProperties =
+                    external_memory(ty);
+            }
         }
         let f = features(i.format).optimalTilingFeatures;
         let need = |usage: u32, feature: u32| i.usage & usage == 0 || f & feature != 0;
@@ -375,11 +437,16 @@ pub unsafe extern "C" fn image_format(
                 256,
             ),
         };
-        let multisample = i.type_ == VkImageType_VK_IMAGE_TYPE_2D && t.renderable && i.flags == 0;
+        let multisample =
+            i.type_ == VkImageType_VK_IMAGE_TYPE_2D && t.renderable && i.flags == 0 && !modifier;
         (*props).imageFormatProperties = VkImageFormatProperties {
             maxExtent: extent,
-            maxMipLevels: 32 - max.leading_zeros(),
-            maxArrayLayers: layers,
+            maxMipLevels: if modifier {
+                1
+            } else {
+                32 - max.leading_zeros()
+            },
+            maxArrayLayers: if modifier { 1 } else { layers },
             sampleCounts: if multisample {
                 VkSampleCountFlagBits_VK_SAMPLE_COUNT_1_BIT
                     | VkSampleCountFlagBits_VK_SAMPLE_COUNT_4_BIT
@@ -401,47 +468,27 @@ pub unsafe extern "C" fn sparse_image_format(
     unsafe { *count = 0 };
 }
 
-/// Memory exports as an opaque fd (the module's memory descriptors); nothing else.
+/// Memory goes out and comes in as an opaque fd or a dma-buf (both the module's memory descriptors).
 pub unsafe extern "C" fn external_buffer(
     _pdev: VkPhysicalDevice,
     info: *const VkPhysicalDeviceExternalBufferInfo,
     props: *mut VkExternalBufferProperties,
 ) {
     unsafe {
-        let opaque =
-            VkExternalMemoryHandleTypeFlagBits_VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
         let p = &mut (*props).externalMemoryProperties;
-        *p = core::mem::zeroed();
-        if (*info).handleType == opaque {
-            p.externalMemoryFeatures =
-                VkExternalMemoryFeatureFlagBits_VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT
-                    | VkExternalMemoryFeatureFlagBits_VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
-            p.exportFromImportedHandleTypes = opaque;
-            p.compatibleHandleTypes = opaque;
-        }
+        *p = external_memory((*info).handleType);
     }
 }
 
-pub unsafe extern "C" fn external_semaphore(
-    _pdev: VkPhysicalDevice,
-    _info: *const VkPhysicalDeviceExternalSemaphoreInfo,
-    props: *mut VkExternalSemaphoreProperties,
-) {
-    unsafe {
-        (*props).exportFromImportedHandleTypes = 0;
-        (*props).compatibleHandleTypes = 0;
-        (*props).externalSemaphoreFeatures = 0;
+fn external_memory(handle_type: u32) -> VkExternalMemoryProperties {
+    if handle_type & memory::EXTERNAL == 0 {
+        return unsafe { core::mem::zeroed() };
     }
-}
-
-pub unsafe extern "C" fn external_fence(
-    _pdev: VkPhysicalDevice,
-    _info: *const VkPhysicalDeviceExternalFenceInfo,
-    props: *mut VkExternalFenceProperties,
-) {
-    unsafe {
-        (*props).exportFromImportedHandleTypes = 0;
-        (*props).compatibleHandleTypes = 0;
-        (*props).externalFenceFeatures = 0;
+    VkExternalMemoryProperties {
+        externalMemoryFeatures:
+            VkExternalMemoryFeatureFlagBits_VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT
+                | VkExternalMemoryFeatureFlagBits_VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
+        exportFromImportedHandleTypes: memory::EXTERNAL,
+        compatibleHandleTypes: memory::EXTERNAL,
     }
 }

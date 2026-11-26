@@ -10,6 +10,7 @@ use tm_mesa_sys::*;
 use tm_webgpu_sys::*;
 
 use super::buffer::Buffer;
+use super::image::Image;
 use super::instance::{zalloc, zfree};
 
 /// A render pass's attachments (begun by `Op::Pass`, ended by `Op::EndPass`).
@@ -119,8 +120,9 @@ pub struct Readback {
     pub rows: u64,
     pub src_pitch: u64,
     pub dst_pitch: u64,
-    /// the buffer whose bytes these are (its shadow is newer on the GPU until they come back), if a buffer's
-    pub buffer: *mut Buffer,
+    /// the count of read backs still to come of the buffer or image these bytes are of (its bytes in memory are older
+    /// than the GPU's until they come back), if any
+    pub pending: *mut u32,
 }
 
 #[derive(Default)]
@@ -133,6 +135,9 @@ pub struct Recording {
     pub buffers: Vec<WGPUBuffer>,
     pub views: Vec<WGPUTextureView>,
     pub bind_groups: Vec<WGPUBindGroup>,
+    /// linear images the commands read (their pixels sent to the GPU first) and write (read back after)
+    pub image_reads: Vec<*mut Image>,
+    pub image_writes: Vec<*mut Image>,
     pub in_pass: bool,
     /// what is bound for draws
     pub draw: super::draw::Bound,
@@ -161,8 +166,26 @@ impl Recording {
                 rows: 1,
                 src_pitch: size,
                 dst_pitch: size,
-                buffer: b,
+                pending: &mut (*b).pending,
             });
+        }
+    }
+
+    /// The commands read `img`: if linear, send its pixels to the GPU first.
+    pub fn reads_image(&mut self, img: *mut Image) {
+        if unsafe { (*img).linear.as_ref() }.is_some_and(|l| !l.shadow.is_null())
+            && !self.image_reads.contains(&img)
+        {
+            self.image_reads.push(img);
+        }
+    }
+
+    /// The commands write `img`: if linear, read its pixels back after.
+    pub fn writes_image(&mut self, img: *mut Image) {
+        if unsafe { (*img).linear.as_ref() }.is_some_and(|l| !l.shadow.is_null())
+            && !self.image_writes.contains(&img)
+        {
+            self.image_writes.push(img);
         }
     }
 

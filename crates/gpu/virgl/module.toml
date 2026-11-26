@@ -5,6 +5,7 @@
 out = "gpu/virgl/virgl.mjs"
 libraries = ["virglrenderer"]
 pre_js = "pre.js"
+js_library = "library.js"
 # Into the room the VM's memory leaves the renderer: from 64 MiB to 256 MiB (the crate's ROOM_BASE and ROOM_END say
 # the same). The memory is the VM's own, imported and shared; it is never grown from here.
 flags = [

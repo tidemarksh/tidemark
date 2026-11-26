@@ -210,7 +210,10 @@ unsafe fn prepare(handle: VkCommandBuffer, indexed: bool) -> bool {
                             rec.writes(b, offset, range);
                         }
                     }
-                    Entry::View(v) => e.textureView = (*v).view,
+                    Entry::View(v) => {
+                        e.textureView = (*v).view;
+                        rec.reads_image((*v).vk.image as *mut super::image::Image);
+                    }
                     Entry::Sampler(s) => e.sampler = (*s).gpu,
                     Entry::Empty => {
                         log(

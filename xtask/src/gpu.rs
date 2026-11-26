@@ -26,6 +26,8 @@ struct Module {
     notices: Vec<ExtraNotice>,
     /// Emscripten's --pre-js, beside module.toml
     pre_js: Option<String>,
+    /// Emscripten's --js-library (functions the module calls in JS), beside module.toml
+    js_library: Option<String>,
     flags: Vec<String>,
     /// the functions the worker calls
     exports: Vec<String>,
@@ -182,6 +184,9 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
         if let Some(pre) = &m.pre_js {
             link.arg("--pre-js").arg(dir.join(pre));
         }
+        if let Some(lib) = &m.js_library {
+            link.arg("--js-library").arg(dir.join(lib));
+        }
         if !run(&format!("linking {}", m.out), &mut link) {
             return ExitCode::FAILURE;
         }
@@ -190,15 +195,14 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
             .flags
             .iter()
             .find_map(|f| f.strip_prefix("-sASYNCIFY_ONLY=@"))
+            && let Err(missing) = asyncify_check(&dir.join(list), &link, &out)
         {
-            if let Err(missing) = asyncify_check(&dir.join(list), &link, &out) {
-                eprintln!(
-                    "{}: these functions reach a fiber's switch but are not in {list}:\n  {}",
-                    m.out,
-                    missing.join("\n  ")
-                );
-                return ExitCode::FAILURE;
-            }
+            eprintln!(
+                "{}: these functions reach a fiber's switch but are not in {list}:\n  {}",
+                m.out,
+                missing.join("\n  ")
+            );
+            return ExitCode::FAILURE;
         }
         // (a port's notice: it is fetched by the link)
         let cache = crate::third_party::emscripten_cache(root, &version);

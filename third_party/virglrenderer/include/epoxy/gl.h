@@ -124,6 +124,14 @@ GLboolean tm_unmap_buffer(GLenum target);
  * ask is a round trip to the browser's GPU process. So WebGL is asked only when the renderer's log is wanted whole
  * (the machine tab's virgl-debug); otherwise there is no error to report. */
 GLenum tm_get_error(void);
+/* Buffer writes, through the index twins (webgl/twins.rs: WebGL binds a buffer as an index buffer or as another
+ * kind, never both) */
+void tm_glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage);
+void tm_glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data);
+void tm_glCopyBufferSubData(GLenum read, GLenum write, GLintptr read_offset, GLintptr write_offset, GLsizeiptr size);
+#define glBufferData tm_glBufferData
+#define glBufferSubData tm_glBufferSubData
+#define glCopyBufferSubData tm_glCopyBufferSubData
 #define glMapBufferRange tm_map_buffer_range
 #define glUnmapBuffer tm_unmap_buffer
 #define glGetError tm_get_error
@@ -169,6 +177,7 @@ void tm_glSampleCoverage(GLfloat value, GLboolean invert);
 void tm_glScissor(GLint x, GLint y, GLsizei w, GLsizei h);
 void tm_glViewport(GLint x, GLint y, GLsizei w, GLsizei h);
 void tm_glPixelStorei(GLenum pname, GLint param);
+void tm_glTexParameteri(GLenum target, GLenum pname, GLint param);
 void tm_glHint(GLenum target, GLenum mode);
 void tm_glDeleteBuffers(GLsizei n, const GLuint *ids);
 void tm_glDeleteTextures(GLsizei n, const GLuint *ids);
@@ -217,6 +226,7 @@ void tm_glDeleteProgram(GLuint program);
 #define glScissor tm_glScissor
 #define glViewport tm_glViewport
 #define glPixelStorei tm_glPixelStorei
+#define glTexParameteri tm_glTexParameteri
 #define glHint tm_glHint
 #define glDeleteBuffers tm_glDeleteBuffers
 #define glDeleteTextures tm_glDeleteTextures

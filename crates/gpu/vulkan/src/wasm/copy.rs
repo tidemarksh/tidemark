@@ -155,6 +155,7 @@ pub unsafe extern "C" fn copy_buffer_to_image(
         let (src, img) = (buffer::from(i.srcBuffer), image::from(i.dstImage));
         let f = (*img).format;
         let rec = command::recording(handle);
+        rec.writes_image(img);
         for r in core::slice::from_raw_parts(i.pRegions, i.regionCount as usize) {
             let row_texels = if r.bufferRowLength == 0 {
                 r.imageExtent.width
@@ -218,6 +219,7 @@ pub unsafe extern "C" fn copy_image_to_buffer(
         let (img, dst) = (image::from(i.srcImage), buffer::from(i.dstBuffer));
         let f = (*img).format;
         let rec = command::recording(handle);
+        rec.reads_image(img);
         for r in core::slice::from_raw_parts(i.pRegions, i.regionCount as usize) {
             let src = texture_at(img, &r.imageSubresource, r.imageOffset);
             let size = extent_of(img, &r.imageSubresource, r.imageExtent);
@@ -267,7 +269,7 @@ pub unsafe extern "C" fn copy_image_to_buffer(
                     rows,
                     src_pitch: pitch,
                     dst_pitch,
-                    buffer: dst,
+                    pending: &mut (*dst).pending,
                 });
             } else if row.is_multiple_of(4)
                 && dst_pitch.is_multiple_of(4)
@@ -297,6 +299,8 @@ pub unsafe extern "C" fn copy_image(handle: VkCommandBuffer, info: *const VkCopy
         let i = &*info;
         let (src, dst) = (image::from(i.srcImage), image::from(i.dstImage));
         let rec = command::recording(handle);
+        rec.reads_image(src);
+        rec.writes_image(dst);
         for r in core::slice::from_raw_parts(i.pRegions, i.regionCount as usize) {
             rec.ops.push(Op::CopyTexture {
                 src: texture_at(src, &r.srcSubresource, r.srcOffset),
@@ -362,6 +366,7 @@ pub unsafe extern "C" fn clear_color_image(
             return;
         }
         let rec = command::recording(handle);
+        rec.writes_image(img);
         for range in core::slice::from_raw_parts(ranges, count as usize) {
             for view in level_views(rec, img, range) {
                 let att = render::color_attachment(

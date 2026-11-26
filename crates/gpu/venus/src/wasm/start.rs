@@ -5,11 +5,12 @@ use core::ffi::{c_char, c_void};
 use tm_gpu_rt::log;
 use tm_vkr_sys as vkr;
 
-/// virglrenderer's log levels (`enum virgl_log_level_flags`): warnings and errors are shown.
-const LOG_WARNING: u32 = 2;
+/// virglrenderer's log levels (`enum virgl_log_level_flags`): all but debugging are shown (vkr says what fails at its
+/// informational level).
+const LOG_INFO: u32 = 1;
 
 unsafe extern "C" fn log_line(level: u32, message: *const c_char, _user: *mut c_void) {
-    if level < LOG_WARNING {
+    if level < LOG_INFO {
         return;
     }
     // SAFETY: vkr's line

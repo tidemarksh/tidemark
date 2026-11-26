@@ -15,7 +15,8 @@ const waitAsync = (Atomics as unknown as { waitAsync?: WaitAsync }).waitAsync;
 
 /** Where the link's state is in the renderer's memory and what "failed" is (tm_gpu_link's `VENUS_LINK_BASE`,
  *  `word::STATE` and `FAILED`): written here only when the module cannot be loaded at all. */
-const LINK_STATE_AT = (1 << 20) + 3 * 4;
+const LINK_AT = 1 << 20;
+const LINK_STATE_AT = LINK_AT + 3 * 4;
 const LINK_FAILED = 2;
 
 /** The module's functions (its exports, an underscore before each name). */
@@ -85,7 +86,11 @@ async function drive(
     if (described !== undefined && performance.now() - described.at > 2000) {
       described.at = performance.now();
       const n = m._tm_gpu_venus_describe(described.buffer, 4096);
-      const text = new TextDecoder().decode(new Uint8Array(memory.buffer, described.buffer, n).slice());
+      // (and the guest's reads and writes of the host visible region so far: tm_gpu_link's WINDOW_READS, WINDOW_WRITES)
+      const words = new Uint32Array(memory.buffer, LINK_AT, 9);
+      const text =
+        new TextDecoder().decode(new Uint8Array(memory.buffer, described.buffer, n).slice()) +
+        `; window reads ${words[7]}, writes ${words[8]}`;
       if (text !== described.last) log(`3D: Vulkan renderer's fibers: ${text}`);
       described.last = text;
     }

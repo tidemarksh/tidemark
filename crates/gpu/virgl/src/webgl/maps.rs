@@ -10,7 +10,7 @@ use core::ffi::c_void;
 
 use tm_emscripten_sys::*;
 
-use super::contexts;
+use super::{contexts, twins};
 use tm_gpu_rt::Global;
 
 unsafe extern "C" {
@@ -30,6 +30,10 @@ struct ReadMap {
 /// The read maps open (few at a time: virglrenderer maps to read back and unmaps at once).
 static READ_MAPS: Global<Vec<ReadMap>> = Global::new(Vec::new());
 
+/// The write maps open (Emscripten's copies), by target: where, how long, the copy (its bytes go to the buffer's
+/// index twin too, at the unmap: `twins`).
+static WRITE_MAPS: Global<Vec<(GLenum, GLintptr, GLsizeiptr, usize)>> = Global::new(Vec::new());
+
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_map_buffer_range(
     target: GLenum,
@@ -38,9 +42,13 @@ pub extern "C" fn tm_map_buffer_range(
     access: GLbitfield,
 ) -> *mut c_void {
     if access & GL_MAP_READ_BIT == 0 {
-        return unsafe {
+        let p = unsafe {
             glMapBufferRange(target, offset, length, access & !GL_MAP_UNSYNCHRONIZED_BIT)
         };
+        if !p.is_null() {
+            WRITE_MAPS.with(|m| m.push((target, offset, length, p as usize)));
+        }
+        return p;
     }
     // (the buffer as the contexts recorded it: reading it back from WebGL costs a query)
     let buffer = contexts::buffer_bound(target);
@@ -77,9 +85,22 @@ pub extern "C" fn tm_unmap_buffer(target: GLenum) -> GLboolean {
                 unsafe {
                     glBufferSubData(target, m.offset, m.length, m.copy.as_ptr() as *const c_void)
                 };
+                twins::unmapping(target, m.offset as usize, &m.copy);
             }
             GL_TRUE as GLboolean
         }
-        None => unsafe { glUnmapBuffer(target) },
+        None => {
+            let write = WRITE_MAPS.with(|maps| {
+                let k = maps.iter().position(|m| m.0 == target)?;
+                Some(maps.swap_remove(k))
+            });
+            if let Some((_, offset, length, p)) = write {
+                // SAFETY: Emscripten's copy, alive until the unmap below
+                let bytes =
+                    unsafe { core::slice::from_raw_parts(p as *const u8, length.max(0) as usize) };
+                twins::unmapping(target, offset as usize, bytes);
+            }
+            unsafe { glUnmapBuffer(target) }
+        }
     }
 }

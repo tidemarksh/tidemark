@@ -210,6 +210,62 @@ pub unsafe extern "C" fn mmap(
     }
 }
 
+unsafe extern "C" {
+    fn __lseek(fd: i32, offset: i64, whence: i32) -> i64;
+    fn __syscall_fcntl64(fd: i32, cmd: i32, varargs: *const u32) -> i32;
+    fn __errno_location() -> *mut i32;
+}
+
+#[link(wasm_import_module = "wasi_snapshot_preview1")]
+unsafe extern "C" {
+    /// (Emscripten's close: WASI's)
+    fn fd_close(fd: i32) -> u16;
+}
+
+/// (a dma-buf's size is asked by seeking to its end)
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lseek(fd: i32, offset: i64, whence: i32) -> i64 {
+    const SEEK_END: i32 = 2;
+    match fds::place(fd) {
+        Some((_, size)) if whence == SEEK_END => size as i64 + offset,
+        Some(_) => offset,
+        None => unsafe { __lseek(fd, offset, whence) },
+    }
+}
+
+/// fcntl, as wasm passes C's variable arguments (a pointer to them): duplicating one of the module's descriptors names
+/// the same memory; anything else is Emscripten's.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fcntl(fd: i32, cmd: i32, varargs: *const u32) -> i32 {
+    const F_DUPFD: i32 = 0;
+    const F_DUPFD_CLOEXEC: i32 = 1030;
+    if fds::place(fd).is_some() {
+        return match cmd {
+            F_DUPFD | F_DUPFD_CLOEXEC => fds::dup(fd).unwrap_or(-1),
+            _ => 0,
+        };
+    }
+    let r = unsafe { __syscall_fcntl64(fd, cmd, varargs) };
+    if r < 0 {
+        unsafe { *__errno_location() = -r };
+        return -1;
+    }
+    r
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn close(fd: i32) -> i32 {
+    if fds::close(fd) {
+        return 0;
+    }
+    let e = unsafe { fd_close(fd) };
+    if e != 0 {
+        unsafe { *__errno_location() = e as i32 };
+        return -1;
+    }
+    0
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn munmap(addr: Ptr, len: usize) -> i32 {
     // (a descriptor's memory stays until the descriptor is closed)

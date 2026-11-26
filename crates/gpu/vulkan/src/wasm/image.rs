@@ -1,12 +1,15 @@
-//! Images and their views: each image a WebGPU texture, made with it (its memory holds nothing: optimal tiling only,
-//! the format table offers no linear image). A view is a WebGPU view as Vulkan describes it, and, for rendering, a
+//! Images and their views: each image a WebGPU texture, made with it. An optimal image's memory holds nothing; a
+//! linear one (by its DRM modifier: a swapchain's image, which the guest's window system reads) has its pixels in its
+//! memory too. A view is a WebGPU view as Vulkan describes it, and, for rendering, a
 //! view of one mip level and layer (WebGPU's attachments are those).
 
 use tm_mesa_sys::*;
 use tm_webgpu_sys::*;
 
 use super::buffer;
+use super::chain;
 use super::format::{self, Format};
+use super::memory::Memory;
 use super::webgpu;
 
 #[repr(C)]
@@ -14,6 +17,21 @@ pub struct Image {
     pub vk: vk_image,
     pub texture: WGPUTexture,
     pub format: &'static Format,
+    /// a linear image (by its DRM modifier): its pixels are in its memory too
+    pub linear: Option<Linear>,
+}
+
+/// A linear image's pixels in memory: rows `pitch` bytes apart at `shadow` (once bound); sent to the texture before a
+/// submission reads it, read back after one writes it (`pending`: read backs still to come).
+pub struct Linear {
+    pub pitch: u32,
+    pub shadow: *mut u8,
+    pub pending: u32,
+}
+
+/// A linear image's row pitch: its rows as WebGPU copies them (256 bytes apart at least).
+fn pitch(width: u32, f: &Format) -> u32 {
+    (width * f.bytes).next_multiple_of(256)
 }
 
 #[repr(C)]
@@ -97,6 +115,28 @@ pub unsafe extern "C" fn create(
         };
         (*img).texture = wgpuDeviceCreateTexture(webgpu::device(), &desc);
         (*img).format = f;
+        let linear = if i.tiling == VkImageTiling_VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT {
+            // its row pitch: the one given (an imported image's), else ours
+            let explicit = chain::find(
+                i.pNext,
+                VkStructureType_VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+            )
+            .map(|e| e as *const VkImageDrmFormatModifierExplicitCreateInfoEXT);
+            let pitch = match explicit {
+                Some(e) if (*e).drmFormatModifierPlaneCount > 0 => {
+                    (*(*e).pPlaneLayouts).rowPitch as u32
+                }
+                _ => pitch(i.extent.width, f),
+            };
+            Some(Linear {
+                pitch,
+                shadow: core::ptr::null_mut(),
+                pending: 0,
+            })
+        } else {
+            None
+        };
+        core::ptr::write(&mut (*img).linear, linear);
         *out = img as usize as VkImage;
         VkResult_VK_SUCCESS
     }
@@ -114,6 +154,7 @@ pub unsafe extern "C" fn destroy(
     unsafe {
         wgpuTextureDestroy((*img).texture);
         wgpuTextureRelease((*img).texture);
+        core::ptr::drop_in_place(&mut (*img).linear);
         vk_image_destroy(device as *mut vk_device, alloc, &mut (*img).vk);
     }
 }
@@ -141,7 +182,11 @@ pub unsafe extern "C" fn memory_requirements(
     reqs: *mut VkMemoryRequirements2,
 ) {
     unsafe {
-        let v = &(*from((*info).image)).vk;
+        let img = from((*info).image);
+        if let Some(l) = &(*img).linear {
+            return linear_requirements(l.pitch, (*img).vk.extent.height, reqs);
+        }
+        let v = &(*img).vk;
         let ci = VkImageCreateInfo {
             imageType: v.image_type,
             format: v.format,
@@ -160,7 +205,27 @@ pub unsafe extern "C" fn device_memory_requirements(
     info: *const VkDeviceImageMemoryRequirements,
     reqs: *mut VkMemoryRequirements2,
 ) {
-    unsafe { requirements_of(&*(*info).pCreateInfo, reqs) }
+    unsafe {
+        let ci = &*(*info).pCreateInfo;
+        match (
+            ci.tiling == VkImageTiling_VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+            format::texture(ci.format),
+        ) {
+            (true, Some(f)) => {
+                linear_requirements(pitch(ci.extent.width, f), ci.extent.height, reqs)
+            }
+            _ => requirements_of(ci, reqs),
+        }
+    }
+}
+
+/// A linear image's memory: its rows, in the host visible type (its window system maps it).
+unsafe fn linear_requirements(pitch: u32, height: u32, reqs: *mut VkMemoryRequirements2) {
+    unsafe {
+        buffer::requirements(pitch as u64 * height as u64, reqs);
+        (*reqs).memoryRequirements.alignment = 4096;
+        (*reqs).memoryRequirements.memoryTypeBits = 1 << super::physical::HOST_TYPE;
+    }
 }
 
 pub unsafe extern "C" fn sparse_requirements(
@@ -172,23 +237,58 @@ pub unsafe extern "C" fn sparse_requirements(
     unsafe { *count = 0 };
 }
 
-/// (an image's memory holds nothing)
+/// (an optimal image's memory holds nothing; a linear one's holds its pixels)
 pub unsafe extern "C" fn bind(
     _device: VkDevice,
-    _count: u32,
-    _infos: *const VkBindImageMemoryInfo,
+    count: u32,
+    infos: *const VkBindImageMemoryInfo,
 ) -> VkResult {
+    unsafe {
+        for i in core::slice::from_raw_parts(infos, count as usize) {
+            let img = from(i.image);
+            let m = i.memory as usize as *mut Memory;
+            if let Some(l) = &mut (*img).linear {
+                l.shadow = if super::memory::host_visible(m) {
+                    (*m).data.add(i.memoryOffset as usize)
+                } else {
+                    core::ptr::null_mut()
+                };
+            }
+        }
+    }
     VkResult_VK_SUCCESS
 }
 
-/// (optimal tiling only: no layout to tell)
-pub unsafe extern "C" fn subresource_layout(
+pub unsafe extern "C" fn modifier_properties(
     _device: VkDevice,
     _image: VkImage,
+    props: *mut VkImageDrmFormatModifierPropertiesEXT,
+) -> VkResult {
+    unsafe { (*props).drmFormatModifier = super::physical::LINEAR };
+    VkResult_VK_SUCCESS
+}
+
+/// A linear image's rows in its memory (an optimal image has no layout to tell).
+pub unsafe extern "C" fn subresource_layout(
+    _device: VkDevice,
+    image: VkImage,
     _sub: *const VkImageSubresource,
     layout: *mut VkSubresourceLayout,
 ) {
-    unsafe { *layout = core::mem::zeroed() };
+    unsafe {
+        let img = from(image);
+        *layout = core::mem::zeroed();
+        if let Some(l) = &(*img).linear {
+            let size = l.pitch as u64 * (*img).vk.extent.height as u64;
+            *layout = VkSubresourceLayout {
+                offset: 0,
+                size,
+                rowPitch: l.pitch as u64,
+                arrayPitch: size,
+                depthPitch: size,
+            };
+        }
+    }
 }
 
 pub fn aspect(aspects: VkImageAspectFlags, format: &Format) -> WGPUTextureAspect {

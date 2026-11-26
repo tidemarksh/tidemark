@@ -63,10 +63,8 @@ missing! {
     glColorMaskIndexedEXT(u32, u8, u8, u8, u8);
     glCompressedTexSubImage1D(u32, i32, i32, i32, u32, i32, Ptr);
     glCopyImageSubData(u32, u32, i32, i32, i32, i32, u32, u32, i32, i32, i32, i32, i32, i32, i32);
-    glCreateMemoryObjectsEXT(i32, Ptr);
     glDebugMessageCallback(Ptr, Ptr);
     glDebugMessageInsert(u32, u32, u32, u32, i32, Ptr);
-    glDeleteMemoryObjectsEXT(i32, Ptr);
     glDeleteProgramPipelines(i32, Ptr);
     glDepthRangeIndexed(u32, f64, f64);
     glDepthRangeIndexedfOES(u32, f32, f32);
@@ -105,11 +103,9 @@ missing! {
     glGetQueryObjectiv(u32, u32, Ptr);
     glGetQueryObjectui64v(u32, u32, Ptr);
     glGetTexImage(u32, i32, u32, u32, Ptr);
-    glImportMemoryFdEXT(u32, u64, u32, i32);
     glLineStipple(i32, u16);
     glLogicOp(u32);
     glMemoryBarrier(u32);
-    glMemoryObjectParameterivEXT(u32, u32, Ptr);
     glMinSampleShading(f32);
     glMultiDrawArraysIndirect(u32, Ptr, i32, i32);
     glMultiDrawArraysIndirectCountARB(u32, Ptr, isize, i32, i32);
@@ -143,7 +139,6 @@ missing! {
     glTexStorage1D(u32, i32, u32, i32);
     glTexStorage2DMultisample(u32, i32, u32, i32, i32, u8);
     glTexStorage3DMultisample(u32, i32, u32, i32, i32, i32, u8);
-    glTexStorageMem2DEXT(u32, i32, u32, i32, i32, u32, u64);
     glTexSubImage1D(u32, i32, i32, i32, u32, u32, Ptr);
     glTextureBarrier();
     glTextureView(u32, u32, u32, u32, u32, u32, u32, u32);

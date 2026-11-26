@@ -81,11 +81,15 @@ struct Fenced {
     reply: Vec<u8>,
 }
 
-/// A resource of a renderer's: whose it is, and a blob's size (0 for others).
+/// A resource of a renderer's: whose it is, and a blob's size (0 for others). A Vulkan blob's place in its renderer's
+/// memory (None: not said yet; Some(None): it has none), and whether the OpenGL renderer was given it (a guest's
+/// OpenGL context imported it).
 #[derive(Clone, Copy)]
 struct Owned {
     owner: Renderer,
     blob_size: u64,
+    place: Option<Option<u32>>,
+    shared: bool,
 }
 
 /// The 3D mode's state.
@@ -118,7 +122,13 @@ impl ThreeD {
         ThreeD {
             virgl: Link::local(),
             venus: venus.as_ref().map(|m| Link::remote(m.clone())),
-            window: venus.map(|m| Window::new(m, window)),
+            window: venus.map(|m| {
+                Window::new(
+                    m,
+                    window,
+                    tm_gpu_link::VENUS_LINK_BASE + 4 * tm_gpu_link::word::WINDOW_READS as u32,
+                )
+            }),
             pending: VecDeque::new(),
             fenced: Vec::new(),
             mapping: Vec::new(),
@@ -208,6 +218,10 @@ impl ThreeD {
                     .ring
                     .map_or(Timeline::Device, |ring| Timeline::Ring(f.ctx, ring));
                 self.passed.insert((r, t), f.id);
+            } else if e.kind == event::PLACED {
+                if let Some(o) = self.resources.get_mut(&e.args[0]) {
+                    o.place = Some((e.args[4] != 0).then_some(e.args[1]));
+                }
             } else if e.kind == event::MAPPED {
                 let (resource, addr, size, ok) = (
                     e.args[0],
@@ -388,13 +402,35 @@ impl ThreeD {
                 let Some(&r) = self.contexts.get(&ctx) else {
                     return err(RESP_ERR_INVALID_CONTEXT_ID);
                 };
-                let Some(o) = owner(id) else {
+                let Some(&res) = self.resources.get(&id) else {
                     return err(RESP_ERR_INVALID_RESOURCE_ID);
                 };
-                // (the kernel attaches every resource a context's commands name; one of the other renderer's is not
-                // shared with it yet: nothing to tell)
-                if o != r {
-                    return Decision::Reply(response(req, RESP_OK_NODATA, &[]));
+                // The kernel attaches every resource a context's commands name. One of the other renderer's: a
+                // Vulkan blob an OpenGL context imported (a swapchain's image its compositor shows) is given to the
+                // OpenGL renderer first, which reads it from the Vulkan renderer's memory; others mean nothing to it.
+                if res.owner != r {
+                    let vulkan_blob =
+                        res.owner == Renderer::Venus && r == Renderer::Virgl && res.blob_size > 0;
+                    if !vulkan_blob {
+                        return Decision::Reply(response(req, RESP_OK_NODATA, &[]));
+                    }
+                    if c == CMD_CTX_ATTACH_RESOURCE && !res.shared {
+                        let addr = match res.place {
+                            // (its renderer has not said where it is yet)
+                            None => return Decision::Wait,
+                            Some(None) => {
+                                return Decision::Reply(response(req, RESP_OK_NODATA, &[]));
+                            }
+                            Some(Some(a)) => a,
+                        };
+                        let words = [id, addr, res.blob_size as u32, (res.blob_size >> 32) as u32];
+                        if !self.virgl.push(op::SHARE_BLOB, None, &words, &[]) {
+                            return Decision::Wait;
+                        }
+                        self.resources.get_mut(&id).unwrap().shared = true;
+                    } else if !res.shared {
+                        return Decision::Reply(response(req, RESP_OK_NODATA, &[]));
+                    }
                 }
                 let o = if c == CMD_CTX_ATTACH_RESOURCE {
                     op::CTX_ATTACH
@@ -519,10 +555,17 @@ impl ThreeD {
             }
             CMD_RESOURCE_UNREF => {
                 let id = le32(body, 0);
-                let Some(o) = owner(id) else {
+                let Some(&res) = self.resources.get(&id) else {
                     return err(RESP_ERR_INVALID_RESOURCE_ID);
                 };
-                (o, op::RESOURCE_UNREF, vec![id], &[])
+                // (a Vulkan blob given to the OpenGL renderer: it lets it go too)
+                if res.shared {
+                    if !self.virgl.push(op::RESOURCE_UNREF, None, &[id], &[]) {
+                        return Decision::Wait;
+                    }
+                    self.resources.get_mut(&id).unwrap().shared = false;
+                }
+                (res.owner, op::RESOURCE_UNREF, vec![id], &[])
             }
             CMD_RESOURCE_ATTACH_BACKING => {
                 let (id, n) = (le32(body, 0), le32(body, 4));
@@ -662,6 +705,8 @@ impl ThreeD {
                     Owned {
                         owner: r,
                         blob_size: 0,
+                        place: Some(None),
+                        shared: false,
                     },
                 );
             }
@@ -672,6 +717,8 @@ impl ThreeD {
                     Owned {
                         owner: r,
                         blob_size: size,
+                        place: None,
+                        shared: false,
                     },
                 );
             }

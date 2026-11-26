@@ -42,6 +42,37 @@ unsafe fn replay(cb: *mut CommandBuffer, pending: &mut Pending) {
                 );
             }
         }
+        // the linear images it reads, likewise
+        for &img in &rec.image_reads {
+            let l = (*img).linear.as_ref().unwrap();
+            if l.pending == 0 {
+                let (w, h) = ((*img).vk.extent.width, (*img).vk.extent.height);
+                let dst = WGPUTexelCopyTextureInfo {
+                    texture: (*img).texture,
+                    mipLevel: 0,
+                    origin: WGPUOrigin3D { x: 0, y: 0, z: 0 },
+                    aspect: WGPUTextureAspect_WGPUTextureAspect_All,
+                };
+                let layout = WGPUTexelCopyBufferLayout {
+                    offset: 0,
+                    bytesPerRow: l.pitch,
+                    rowsPerImage: h,
+                };
+                let size = WGPUExtent3D {
+                    width: w,
+                    height: h,
+                    depthOrArrayLayers: 1,
+                };
+                wgpuQueueWriteTexture(
+                    queue,
+                    &dst,
+                    l.shadow as *const c_void,
+                    (l.pitch * h) as usize,
+                    &layout,
+                    &size,
+                );
+            }
+        }
         let mut enc = webgpu::encoder();
         let mut used = false;
         let mut pass: WGPURenderPassEncoder = core::ptr::null_mut();
@@ -204,10 +235,54 @@ unsafe fn replay(cb: *mut CommandBuffer, pending: &mut Pending) {
             let size = r.size.next_multiple_of(4);
             let staging = webgpu::buffer(size, webgpu::MAP_READ | webgpu::COPY_DST);
             wgpuCommandEncoderCopyBufferToBuffer(enc, r.src, r.offset, staging, 0, size);
-            if !r.buffer.is_null() {
-                (*r.buffer).pending += 1;
+            if !r.pending.is_null() {
+                *r.pending += 1;
             }
             pending.readbacks.push((staging, *r));
+        }
+        // the linear images it wrote: straight to buffers that can be mapped
+        for &img in &rec.image_writes {
+            let f = (*img).format;
+            let (w, h) = ((*img).vk.extent.width, (*img).vk.extent.height);
+            let row = (w * f.bytes) as u64;
+            let src_pitch = row.next_multiple_of(256);
+            let staging = webgpu::buffer(src_pitch * h as u64, webgpu::MAP_READ | webgpu::COPY_DST);
+            let src = WGPUTexelCopyTextureInfo {
+                texture: (*img).texture,
+                mipLevel: 0,
+                origin: WGPUOrigin3D { x: 0, y: 0, z: 0 },
+                aspect: WGPUTextureAspect_WGPUTextureAspect_All,
+            };
+            let dst = WGPUTexelCopyBufferInfo {
+                layout: WGPUTexelCopyBufferLayout {
+                    offset: 0,
+                    bytesPerRow: src_pitch as u32,
+                    rowsPerImage: h,
+                },
+                buffer: staging,
+            };
+            let size = WGPUExtent3D {
+                width: w,
+                height: h,
+                depthOrArrayLayers: 1,
+            };
+            wgpuCommandEncoderCopyTextureToBuffer(enc, &src, &dst, &size);
+            let l = (*img).linear.as_mut().unwrap();
+            l.pending += 1;
+            pending.readbacks.push((
+                staging,
+                Readback {
+                    src: staging,
+                    offset: 0,
+                    size: src_pitch * h as u64,
+                    dst: l.shadow,
+                    row,
+                    rows: h as u64,
+                    src_pitch,
+                    dst_pitch: l.pitch as u64,
+                    pending: &mut l.pending,
+                },
+            ));
         }
         webgpu::submit(enc);
     }
@@ -239,8 +314,8 @@ unsafe fn arrived(p: *mut Pending) {
             wgpuBufferUnmap(*staging);
             wgpuBufferDestroy(*staging);
             wgpuBufferRelease(*staging);
-            if !r.buffer.is_null() {
-                (*r.buffer).pending -= 1;
+            if !r.pending.is_null() {
+                *r.pending -= 1;
             }
         }
         for &(sync, value) in &p.signals {

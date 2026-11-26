@@ -351,11 +351,12 @@ pub unsafe fn get(
                 attributes: attrs[k].as_ptr(),
             });
         }
-        // (Vulkan's front face is seen with y down; the shaders turn y up, so the winding turns too)
+        // (both judge the winding in framebuffer coordinates, and the shaders' turning y up keeps every vertex on the
+        // same pixel: the same winding)
         let front = if state.rs.front_face == VkFrontFace_VK_FRONT_FACE_COUNTER_CLOCKWISE {
-            WGPUFrontFace_WGPUFrontFace_CW
-        } else {
             WGPUFrontFace_WGPUFrontFace_CCW
+        } else {
+            WGPUFrontFace_WGPUFrontFace_CW
         };
         let cull = match state.rs.cull_mode {
             VkCullModeFlagBits_VK_CULL_MODE_FRONT_BIT => WGPUCullMode_WGPUCullMode_Front,

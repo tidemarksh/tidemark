@@ -59,6 +59,12 @@ pub fn name(addr: usize, size: usize) -> i32 {
     add(addr, size, false)
 }
 
+/// Another descriptor naming the same memory (it does not own it).
+pub fn dup(fd: i32) -> Option<i32> {
+    let (addr, size) = place(fd)?;
+    Some(add(addr, size, false))
+}
+
 /// Where a descriptor's memory is, and its size.
 pub fn place(fd: i32) -> Option<(usize, usize)> {
     TABLE.with(|t| t.entries.get(&fd).map(|e| (e.addr, e.size)))

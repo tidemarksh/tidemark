@@ -67,6 +67,10 @@ unsafe extern "C" fn wait_many(
     _abs_timeout_ns: u64,
 ) -> VkResult {
     let waits = unsafe { core::slice::from_raw_parts(waits, count as usize) };
+    // a signal is pending once submitted, and submission happens at once here
+    if flags & vk_sync_wait_flags_VK_SYNC_WAIT_PENDING != 0 {
+        return VkResult_VK_SUCCESS;
+    }
     let any = flags & vk_sync_wait_flags_VK_SYNC_WAIT_ANY != 0;
     let ok = if any {
         waits.iter().any(|w| met(w.sync, w.wait_value))
@@ -80,10 +84,31 @@ unsafe extern "C" fn wait_many(
     }
 }
 
+/// A sync file comes in signaled (vkr has none to pass: the guest's are signaled before they come).
+unsafe extern "C" fn import_sync_file(
+    _device: *mut vk_device,
+    sync: *mut vk_sync,
+    _fd: i32,
+) -> VkResult {
+    unsafe { (*(sync as *mut Sync)).value = 1 };
+    VkResult_VK_SUCCESS
+}
+
+/// A sync file goes out as -1 (signaled): what waits on it is ordered by the one queue anyway.
+unsafe extern "C" fn export_sync_file(
+    _device: *mut vk_device,
+    _sync: *mut vk_sync,
+    fd: *mut i32,
+) -> VkResult {
+    unsafe { *fd = -1 };
+    VkResult_VK_SUCCESS
+}
+
 pub static TYPE: vk_sync_type = vk_sync_type {
     size: core::mem::size_of::<Sync>(),
+    // (binary only: claiming timelines makes Mesa submit from threads and wait for them; timeline semaphores are not
+    // offered)
     features: vk_sync_features_VK_SYNC_FEATURE_BINARY
-        | vk_sync_features_VK_SYNC_FEATURE_TIMELINE
         | vk_sync_features_VK_SYNC_FEATURE_GPU_WAIT
         | vk_sync_features_VK_SYNC_FEATURE_CPU_WAIT
         | vk_sync_features_VK_SYNC_FEATURE_CPU_RESET
@@ -95,6 +120,8 @@ pub static TYPE: vk_sync_type = vk_sync_type {
     get_value: Some(get_value),
     reset: Some(reset),
     wait_many: Some(wait_many),
+    import_sync_file: Some(import_sync_file),
+    export_sync_file: Some(export_sync_file),
     ..unsafe { core::mem::zeroed() }
 };
 

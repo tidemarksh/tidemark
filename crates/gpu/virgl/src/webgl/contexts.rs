@@ -309,15 +309,17 @@ fn get_f(pname: GLenum, out: &mut [GLfloat]) {
 /// The WebGL2 context's whole state, read back (queries: slow; at the start, and when checking).
 fn read(units: usize, ubos: usize) -> State {
     let mut s = State::ZERO;
+    // (a buffer's index twin read as the buffer it stands for, as the record has it)
+    let buffer = |pname| super::twins::standing_for(get_i(pname) as GLuint) as GLint;
     s.vertex_array = get_i(GL_VERTEX_ARRAY_BINDING);
-    s.array_buffer = get_i(GL_ARRAY_BUFFER_BINDING);
-    s.copy_read = get_i(GL_COPY_READ_BUFFER_BINDING);
-    s.copy_write = get_i(GL_COPY_WRITE_BUFFER_BINDING);
-    s.pack_buffer = get_i(GL_PIXEL_PACK_BUFFER_BINDING);
-    s.unpack_buffer = get_i(GL_PIXEL_UNPACK_BUFFER_BINDING);
-    s.uniform_buffer = get_i(GL_UNIFORM_BUFFER_BINDING);
+    s.array_buffer = buffer(GL_ARRAY_BUFFER_BINDING);
+    s.copy_read = buffer(GL_COPY_READ_BUFFER_BINDING);
+    s.copy_write = buffer(GL_COPY_WRITE_BUFFER_BINDING);
+    s.pack_buffer = buffer(GL_PIXEL_PACK_BUFFER_BINDING);
+    s.unpack_buffer = buffer(GL_PIXEL_UNPACK_BUFFER_BINDING);
+    s.uniform_buffer = buffer(GL_UNIFORM_BUFFER_BINDING);
     s.transform_feedback = get_i(GL_TRANSFORM_FEEDBACK_BINDING);
-    s.transform_feedback_buffer = get_i(GL_TRANSFORM_FEEDBACK_BUFFER_BINDING);
+    s.transform_feedback_buffer = buffer(GL_TRANSFORM_FEEDBACK_BUFFER_BINDING);
     s.draw_framebuffer = get_i(GL_DRAW_FRAMEBUFFER_BINDING);
     s.read_framebuffer = get_i(GL_READ_FRAMEBUFFER_BINDING);
     s.renderbuffer = get_i(GL_RENDERBUFFER_BINDING);
@@ -439,29 +441,35 @@ fn set(s: &State, units: usize, ubos: usize) {
     unsafe {
         // the vertex array object first: it holds the element array binding
         glBindVertexArray(s.vertex_array as GLuint);
-        glBindBuffer(GL_ARRAY_BUFFER, s.array_buffer as GLuint);
-        glBindBuffer(GL_COPY_READ_BUFFER, s.copy_read as GLuint);
-        glBindBuffer(GL_COPY_WRITE_BUFFER, s.copy_write as GLuint);
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, s.pack_buffer as GLuint);
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, s.unpack_buffer as GLuint);
+        super::twins::vertex_array(s.vertex_array as GLuint);
+        // (each buffer as WebGL has it: it, or its index twin)
+        bind(GL_ARRAY_BUFFER, s.array_buffer as GLuint);
+        bind(GL_COPY_READ_BUFFER, s.copy_read as GLuint);
+        bind(GL_COPY_WRITE_BUFFER, s.copy_write as GLuint);
+        bind(GL_PIXEL_PACK_BUFFER, s.pack_buffer as GLuint);
+        bind(GL_PIXEL_UNPACK_BUFFER, s.unpack_buffer as GLuint);
         // indexed uniform buffers, then the generic binding (binding an index sets it too)
         for k in 0..ubos {
             if s.ubo[k] != 0 && s.ubo_size[k] > 0 {
                 glBindBufferRange(
                     GL_UNIFORM_BUFFER,
                     k as GLuint,
-                    s.ubo[k] as GLuint,
+                    super::twins::webgl(GL_UNIFORM_BUFFER, s.ubo[k] as GLuint),
                     s.ubo_start[k] as GLintptr,
                     s.ubo_size[k] as GLsizeiptr,
                 );
             } else {
-                glBindBufferBase(GL_UNIFORM_BUFFER, k as GLuint, s.ubo[k] as GLuint);
+                glBindBufferBase(
+                    GL_UNIFORM_BUFFER,
+                    k as GLuint,
+                    super::twins::webgl(GL_UNIFORM_BUFFER, s.ubo[k] as GLuint),
+                );
             }
         }
-        glBindBuffer(GL_UNIFORM_BUFFER, s.uniform_buffer as GLuint);
+        bind(GL_UNIFORM_BUFFER, s.uniform_buffer as GLuint);
         // the transform feedback object holds its indexed buffers; the generic binding after it
         glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, s.transform_feedback as GLuint);
-        glBindBuffer(
+        bind(
             GL_TRANSFORM_FEEDBACK_BUFFER,
             s.transform_feedback_buffer as GLuint,
         );
@@ -866,6 +874,7 @@ fn faces(s: &mut State, face: GLenum, mut f: impl FnMut(&mut Stencil)) {
 pub extern "C" fn tm_glBindVertexArray(array: GLuint) {
     live(|s| s.vertex_array = array as GLint);
     unsafe { glBindVertexArray(array) };
+    super::twins::vertex_array(array);
 }
 
 #[unsafe(no_mangle)]
@@ -875,7 +884,14 @@ pub extern "C" fn tm_glBindBuffer(target: GLenum, buffer: GLuint) {
             *b = buffer as GLint;
         }
     });
-    unsafe { glBindBuffer(target, buffer) };
+    bind(target, buffer);
+}
+
+/// Bind `buffer` at `target` in WebGL: it, or its index twin (`twins`), given what it lacks.
+fn bind(target: GLenum, buffer: GLuint) {
+    let w = super::twins::webgl(target, buffer);
+    unsafe { glBindBuffer(target, w) };
+    super::twins::bound_now(target, buffer, w);
 }
 
 /// An indexed uniform buffer binding (also the generic binding, as GL has it).
@@ -896,7 +912,9 @@ fn bind_indexed(target: GLenum, index: GLuint, buffer: GLuint, start: GLint64, s
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_glBindBufferBase(target: GLenum, index: GLuint, buffer: GLuint) {
     bind_indexed(target, index, buffer, 0, 0);
-    unsafe { glBindBufferBase(target, index, buffer) };
+    let w = super::twins::webgl(target, buffer);
+    unsafe { glBindBufferBase(target, index, w) };
+    super::twins::bound_now(target, buffer, w);
 }
 
 #[unsafe(no_mangle)]
@@ -908,7 +926,9 @@ pub extern "C" fn tm_glBindBufferRange(
     size: GLsizeiptr,
 ) {
     bind_indexed(target, index, buffer, offset as GLint64, size as GLint64);
-    unsafe { glBindBufferRange(target, index, buffer, offset, size) };
+    let w = super::twins::webgl(target, buffer);
+    unsafe { glBindBufferRange(target, index, w, offset, size) };
+    super::twins::bound_now(target, buffer, w);
 }
 
 #[unsafe(no_mangle)]
@@ -956,6 +976,35 @@ pub extern "C" fn tm_glBindTexture(target: GLenum, texture: GLuint) {
         }
     });
     unsafe { glBindTexture(target, texture) };
+    // (a shared Vulkan image: its pixels, if new)
+    super::memory::bound(target, texture);
+}
+
+/// The texture bound at `target` (of the active unit), as recorded.
+pub fn bound_texture(target: GLenum) -> GLuint {
+    live(|s| unit_binding(s, target).map_or(0, |b| *b as GLuint))
+}
+
+/// The unpack state as recorded: the pixel unpack buffer, and the alignment, row length, rows and pixels skipped.
+pub fn unpack() -> (GLint, GLint, GLint, GLint, GLint) {
+    live(|s| {
+        let p = &s.pixels;
+        (
+            s.unpack_buffer,
+            p.unpack_alignment,
+            p.unpack_row_length,
+            p.unpack_skip_rows,
+            p.unpack_skip_pixels,
+        )
+    })
+}
+
+/// (`GL_TEXTURE_TILING_EXT` is the memory objects' and WebGL's error: left out)
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_glTexParameteri(target: GLenum, pname: GLenum, param: GLint) {
+    if pname != super::memory::TEXTURE_TILING {
+        unsafe { glTexParameteri(target, pname, param) };
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1282,6 +1331,7 @@ pub extern "C" fn tm_glDeleteBuffers(n: GLsizei, list: *const GLuint) {
         }
     });
     unsafe { glDeleteBuffers(n, list) };
+    super::twins::deleted(ids(n, list).map(|id| id as GLuint));
 }
 
 #[unsafe(no_mangle)]
@@ -1295,6 +1345,7 @@ pub extern "C" fn tm_glDeleteTextures(n: GLsizei, list: *const GLuint) {
         }
     });
     unsafe { glDeleteTextures(n, list) };
+    super::memory::deleted(ids(n, list).map(|id| id as GLuint));
 }
 
 #[unsafe(no_mangle)]
@@ -1326,6 +1377,7 @@ pub extern "C" fn tm_glDeleteVertexArrays(n: GLsizei, list: *const GLuint) {
         }
     });
     unsafe { glDeleteVertexArrays(n, list) };
+    super::twins::vertex_arrays_deleted(ids(n, list).map(|id| id as GLuint));
 }
 
 #[unsafe(no_mangle)]

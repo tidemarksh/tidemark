@@ -7,6 +7,10 @@
  *                                  with a row length, buffer fills and updates): no shader
  *   vkdraw cube <device> <out>     a textured, lit cube with depth (what vkcube draws): a uniform buffer read by
  *                                  gl_VertexIndex, a combined image sampler, derivatives
+ *   vkdraw linear <device> <out>   the cube drawn into a linear image (by its DRM format modifier) in memory that
+ *                                  can be exported as a dma-buf, as a swapchain's image is, and read from that memory
+ *   vkdraw window <device>         what reading and writing mapped host visible memory costs, a 32-bit word at a
+ *                                  time (with Venus each is an access of the device's host visible region)
  *   vkdraw compare <a> <b>         prints "differ <n> of <total> max <d> drawn <m>": pixels whose channels differ by
  *                                  more than 8, the largest difference, pixels of <a> not the background
  *
@@ -49,6 +53,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <vulkan/vulkan.h>
 
 static const uint32_t cube_vert[] = {
@@ -160,6 +165,8 @@ static VkDevice dev;
 static VkQueue queue;
 static VkCommandPool pool;
 static VkPhysicalDeviceMemoryProperties memprops;
+/* the linear mode's extensions */
+static int want_linear;
 
 static void start(const char *name) {
    VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_1};
@@ -188,7 +195,13 @@ static void start(const char *name) {
                                   .queueFamilyIndex = 0,
                                   .queueCount = 1,
                                   .pQueuePriorities = &priority};
-   VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci};
+   static const char *const linear_exts[] = {"VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf",
+                                             "VK_KHR_image_format_list", "VK_EXT_image_drm_format_modifier"};
+   VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+                             .queueCreateInfoCount = 1,
+                             .pQueueCreateInfos = &qci,
+                             .enabledExtensionCount = want_linear ? 4 : 0,
+                             .ppEnabledExtensionNames = linear_exts};
    CHECK(vkCreateDevice(pdev, &dci, NULL, &dev));
    vkGetDeviceQueue(dev, 0, 0, &queue);
    VkCommandPoolCreateInfo pci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = 0};
@@ -445,7 +458,34 @@ static void mul(mat4 out, const mat4 a, const mat4 b) {
    memcpy(out, r, sizeof r);
 }
 
-static void cube(const char *out) {
+static double seconds(void) {
+   struct timespec t;
+   clock_gettime(CLOCK_MONOTONIC, &t);
+   return t.tv_sec + t.tv_nsec * 1e-9;
+}
+
+/* Reads and writes of mapped host visible memory, timed: 64 KiB, a word at a time, a few times over. */
+static void window(void) {
+   const uint32_t words = 16384, passes = 4;
+   struct buffer b = buffer(words * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+   volatile uint32_t *p = b.map;
+   double t = seconds();
+   for (uint32_t k = 0; k < passes; k++)
+      for (uint32_t i = 0; i < words; i++)
+         p[i] = i ^ k;
+   double write = seconds() - t;
+   uint32_t sum = 0;
+   t = seconds();
+   for (uint32_t k = 0; k < passes; k++)
+      for (uint32_t i = 0; i < words; i++)
+         sum += p[i];
+   double read = seconds() - t;
+   uint32_t n = words * passes;
+   printf("window: %u writes %.0f ns each, %u reads %.0f ns each (sum %u)\n", n, write / n * 1e9, n, read / n * 1e9,
+          sum);
+}
+
+static void cube(const char *out, int linear) {
    const uint32_t W = 256;
    VkCommandBuffer cmd = begin();
    VkImage tex = texture(cmd, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT);
@@ -528,8 +568,45 @@ static void cube(const char *out) {
                                  .pImageInfo = &ii}};
    vkUpdateDescriptorSets(dev, 2, w, 0, NULL);
 
-   VkImage color = image(W, W, VK_FORMAT_R8G8B8A8_UNORM,
-                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+   VkImage color;
+   struct buffer lin = {0};
+   if (linear) {
+      /* as a swapchain's image: linear by its modifier, its memory exportable as a dma-buf, host visible */
+      const uint64_t mod = 0; /* DRM_FORMAT_MOD_LINEAR */
+      VkImageDrmFormatModifierListCreateInfoEXT mods = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+         .drmFormatModifierCount = 1,
+         .pDrmFormatModifiers = &mod};
+      VkExternalMemoryImageCreateInfo ext = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+                                             .pNext = &mods,
+                                             .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+      VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                              .pNext = &ext,
+                              .imageType = VK_IMAGE_TYPE_2D,
+                              .format = VK_FORMAT_R8G8B8A8_UNORM,
+                              .extent = {W, W, 1},
+                              .mipLevels = 1,
+                              .arrayLayers = 1,
+                              .samples = VK_SAMPLE_COUNT_1_BIT,
+                              .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+                              .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
+      CHECK(vkCreateImage(dev, &ci, NULL, &color));
+      VkMemoryRequirements req;
+      vkGetImageMemoryRequirements(dev, color, &req);
+      VkExportMemoryAllocateInfo export = {.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+                                           .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+      VkMemoryAllocateInfo ai = {
+         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+         .pNext = &export,
+         .allocationSize = req.size,
+         .memoryTypeIndex =
+            memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+      CHECK(vkAllocateMemory(dev, &ai, NULL, &lin.memory));
+      CHECK(vkBindImageMemory(dev, color, lin.memory, 0));
+      CHECK(vkMapMemory(dev, lin.memory, 0, VK_WHOLE_SIZE, 0, &lin.map));
+   } else {
+      color = image(W, W, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+   }
    VkImage depth = image(W, W, VK_FORMAT_D16_UNORM, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
    VkImageView att[2] = {view(color, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT),
                          view(depth, VK_FORMAT_D16_UNORM, VK_IMAGE_ASPECT_DEPTH_BIT)};
@@ -558,7 +635,7 @@ static void cube(const char *out) {
    VkPipelineViewportStateCreateInfo vp = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
    VkPipelineRasterizationStateCreateInfo rs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
                                                 .polygonMode = VK_POLYGON_MODE_FILL,
-                                                .cullMode = VK_CULL_MODE_NONE,
+                                                .cullMode = VK_CULL_MODE_BACK_BIT,
                                                 .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
                                                 .lineWidth = 1.0f};
    VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
@@ -605,6 +682,18 @@ static void cube(const char *out) {
    vkCmdSetScissor(cmd, 0, 1, &scissor);
    vkCmdDraw(cmd, 36, 1, 0, 0);
    vkCmdEndRenderPass(cmd);
+   if (linear) {
+      /* the pixels where the image's memory has them */
+      finish(cmd);
+      VkImageSubresource sub = {VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT, 0, 0};
+      VkSubresourceLayout l;
+      vkGetImageSubresourceLayout(dev, color, &sub, &l);
+      uint8_t *pic = malloc(W * W * 4);
+      for (uint32_t y = 0; y < W; y++)
+         memcpy(pic + y * W * 4, (uint8_t *)lin.map + l.offset + y * l.rowPitch, W * 4);
+      write_file(out, pic, W * W * 4);
+      return;
+   }
    struct buffer pic = buffer(W * W * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
    copy_region(cmd, color, pic.buffer, 0, 0, W, W);
    finish(cmd);
@@ -654,19 +743,25 @@ static void compare(const char *pa, const char *pb) {
 }
 
 int main(int argc, char **argv) {
+   if (argc == 3 && !strcmp(argv[1], "window")) {
+      start(argv[2]);
+      window();
+      return 0;
+   }
    if (argc == 4 && !strcmp(argv[1], "compare")) {
       compare(argv[2], argv[3]);
       return 0;
    }
    if (argc != 4) {
-      fprintf(stderr, "usage: vkdraw copies|cube <device> <out> | vkdraw compare <a> <b>\n");
+      fprintf(stderr, "usage: vkdraw copies|cube|linear <device> <out> | vkdraw window <device> | vkdraw compare <a> <b>\n");
       return 2;
    }
+   want_linear = !strcmp(argv[1], "linear");
    start(argv[2]);
    if (!strcmp(argv[1], "copies"))
       copies(argv[3]);
-   else if (!strcmp(argv[1], "cube"))
-      cube(argv[3]);
+   else if (!strcmp(argv[1], "cube") || want_linear)
+      cube(argv[3], want_linear);
    else
       return 2;
    printf("drew %s\n", argv[3]);

@@ -114,10 +114,11 @@ fn run(rec: Record<'_>) {
             };
             if ok {
                 COMMANDS.with(|c| {
-                    c.as_mut()
-                        .unwrap()
-                        .blobs
-                        .insert(res, Blob { ctx, fd, size })
+                    let c = c.as_mut().unwrap();
+                    c.blobs.insert(res, Blob { ctx, fd, size });
+                    // (where it is: the OpenGL renderer reads it from there if the guest's OpenGL imports it)
+                    let place = fds::place(fd).map(|(addr, _)| (addr as u32, size));
+                    let _ = tm_gpu_link::post(&c.link, Event::placed(res, place));
                 });
             } else {
                 log(

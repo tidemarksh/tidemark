@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::link::RendererMemory;
 
@@ -23,14 +24,32 @@ pub struct Window {
     size: u64,
     /// by offset
     maps: BTreeMap<u64, Mapping>,
+    /// the guest's reads and writes so far, and where in the renderer's memory they are told
+    reads: AtomicU64,
+    writes: AtomicU64,
+    counts_at: u32,
 }
 
+/// The counts are told every this many accesses.
+const TELL_EVERY: u64 = 256;
+
 impl Window {
-    pub fn new(memory: Arc<dyn RendererMemory>, size: u64) -> Window {
+    /// The window onto `memory`, `size` bytes; its access counts are told at `counts_at` (two words: reads, writes).
+    pub fn new(memory: Arc<dyn RendererMemory>, size: u64, counts_at: u32) -> Window {
         Window {
             memory,
             size,
             maps: BTreeMap::new(),
+            reads: AtomicU64::new(0),
+            writes: AtomicU64::new(0),
+            counts_at,
+        }
+    }
+
+    fn count(&self, n: &AtomicU64, word: u32) {
+        let k = n.fetch_add(1, Ordering::Relaxed) + 1;
+        if k % TELL_EVERY == 0 {
+            self.memory.store(self.counts_at + 4 * word, k as u32);
         }
     }
 
@@ -77,6 +96,7 @@ impl Window {
     }
 
     pub fn read(&self, off: u64, size: u32) -> u64 {
+        self.count(&self.reads, 0);
         let Some(addr) = self.place(off, size) else {
             return 0;
         };
@@ -86,6 +106,7 @@ impl Window {
     }
 
     pub fn write(&self, off: u64, size: u32, v: u64) {
+        self.count(&self.writes, 1);
         if let Some(addr) = self.place(off, size) {
             self.memory.write(addr, &v.to_le_bytes()[..size as usize]);
         }

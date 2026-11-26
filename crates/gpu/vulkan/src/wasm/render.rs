@@ -180,6 +180,22 @@ pub unsafe extern "C" fn begin(handle: VkCommandBuffer, info: *const VkRendering
         }
         let depth_format = d.or(s).map(|a| size_of(view_from(a.imageView)));
         let rec = command::recording(handle);
+        // linear colour attachments: loaded from their memory, read back after
+        if i.colorAttachmentCount > 0 {
+            for a in
+                core::slice::from_raw_parts(i.pColorAttachments, i.colorAttachmentCount as usize)
+            {
+                let v = view_from(a.imageView);
+                if v.is_null() {
+                    continue;
+                }
+                let img = (*v).vk.image as *mut super::image::Image;
+                if load(a.loadOp) == WGPULoadOp_WGPULoadOp_Load {
+                    rec.reads_image(img);
+                }
+                rec.writes_image(img);
+            }
+        }
         rec.ops.push(Op::Pass(Pass { colors, depth }));
         rec.in_pass = true;
         rec.draw.attachments = Some(super::pipeline::Attachments {

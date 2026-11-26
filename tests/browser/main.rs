@@ -400,9 +400,28 @@ async fn virgl_draws() {
     }
 }
 
+/// The guest's reads and writes of the host visible region so far, from the log's last Vulkan renderer line that
+/// counts them (`venus-debug`).
+fn window_counts(log: &str) -> (u32, u32) {
+    let line = log
+        .lines()
+        .rev()
+        .find(|l| l.contains("window reads "))
+        .unwrap_or("");
+    let after = |key: &str| {
+        line.split(key)
+            .nth(1)
+            .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    };
+    (after("window reads "), after("writes "))
+}
+
 /// The guest's Vulkan (the virtio GPU's Venus, the machine tab's `vulkan` parameter): the kernel takes the device's
-/// blobs, context init and host visible region, Mesa's Venus driver finds the renderer's device (vulkaninfo), and a
-/// small program (`tests/guest/vkdraw.c`, built in the guest) draws the same pictures with it as with lavapipe.
+/// blobs, context init and host visible region, Mesa's Venus driver finds the renderer's device (vulkaninfo), a small
+/// program (`tests/guest/vkdraw.c`, built in the guest) draws the same pictures with it as with lavapipe (also into a
+/// linear image, as a swapchain's), and vkcube turns on the screen through weston's GL.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES), the dev server and the relay, and takes long"]
 async fn vulkan_draws() {
@@ -410,7 +429,7 @@ async fn vulkan_draws() {
         let (_web, dir, m) = on_the_generic_kernel(
             &kind,
             "vulkan",
-            "mesa-vulkan-drivers vulkan-tools gcc libvulkan-dev",
+            "mesa-vulkan-drivers vulkan-tools gcc libvulkan-dev weston seatd vkmark",
             // (the renderer's fibers in the log, for when it stalls)
             &["vulkan", "venus-debug"],
         )
@@ -457,10 +476,86 @@ async fn vulkan_draws() {
                 Duration::from_secs(900),
             )
             .await;
+        let linear = m
+            .run(
+                8,
+                "sudo ./vkdraw linear Venus vl.rgba 2>&1 | tail -3; ./vkdraw compare vc.rgba vl.rgba",
+                Duration::from_secs(900),
+            )
+            .await;
+        // what an access of the host visible region costs (each traps to the device), and of the guest's memory
+        let window = m
+            .run(
+                12,
+                "sudo ./vkdraw window Venus 2>&1 | tail -1; ./vkdraw window llvmpipe 2>/dev/null | tail -1",
+                Duration::from_secs(600),
+            )
+            .await;
+        // on the screen: vkcube through weston, whose GL (the OpenGL renderer) imports the swapchain's images (the
+        // OpenGL renderer reads them from the Vulkan renderer's memory); seatd gives weston its seat
+        let weston = m
+            .run(
+                9,
+                "sudo mkdir -p -m 700 /tmp/xdg; \
+                 (sudo env XDG_RUNTIME_DIR=/tmp/xdg weston --backend=drm --renderer=gl --shell=kiosk \
+                 > /tmp/weston.log 2>&1 &); sleep 30; sudo ls /tmp/xdg; grep -c 'dmabuf support' /tmp/weston.log",
+                Duration::from_secs(300),
+            )
+            .await;
+        let started = std::time::Instant::now();
+        m.line(
+            "sudo env XDG_RUNTIME_DIR=/tmp/xdg WAYLAND_DISPLAY=wayland-1 VN_DEBUG=wsi timeout 600 \
+             vkcube --wsi wayland --c 100000 > /tmp/vkcube.log 2>&1 &",
+        )
+        .await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        // (and what the window cost meanwhile: the guest's reads and writes of the host visible region, which the
+        // log's Vulkan renderer lines count)
+        let first = m.screen_samples(16).await;
+        let (reads0, writes0) = window_counts(&m.log().await);
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let second = m.screen_samples(16).await;
+        let (reads1, writes1) = window_counts(&m.log().await);
+        let changed = first.iter().zip(&second).filter(|(a, b)| a != b).count();
+        let colors = {
+            let mut c = second.clone();
+            c.sort_unstable();
+            c.dedup();
+            c.len()
+        };
+        let vkcube = m
+            .run(
+                10,
+                "sudo tail -5 /tmp/vkcube.log; sudo pkill vkcube; echo stopped",
+                Duration::from_secs(120),
+            )
+            .await;
+        // vkmark's scenes on weston, briefly
+        let vkmark = m
+            .run(
+                11,
+                "sudo env XDG_RUNTIME_DIR=/tmp/xdg WAYLAND_DISPLAY=wayland-1 timeout 1200 vkmark --winsys wayland \
+                 -b vertex:duration=5 -b texture:duration=5 -b cube:duration=5 -b shading:duration=5 \
+                 -b clear:duration=5 2>&1 | grep -aoE '\\[[a-z]+\\].*FPS: [0-9]+|vkmark Score: [0-9]+|Error.*'",
+                Duration::from_secs(1500),
+            )
+            .await;
+        let score: u32 = vkmark
+            .iter()
+            .find_map(|l| l.strip_prefix("vkmark Score: "))
+            .and_then(|n| n.trim().parse().ok())
+            .unwrap_or(0);
+        eprintln!(
+            "{kind}: vkcube on the screen: {changed} of 256 samples changed in 20 s, {colors} colours ({:?} since it \
+             started); the window meanwhile: {} reads, {} writes a second",
+            started.elapsed(),
+            reads1.wrapping_sub(reads0) / 20,
+            writes1.wrapping_sub(writes0) / 20,
+        );
         let log = m.log().await;
         std::fs::write(dir.join("log.txt"), &log).unwrap();
         eprintln!(
-            "{kind}: the kernel: {features:?}\n{kind}: vulkaninfo: {info:?}\n{kind}: built: {built:?}\n{kind}: copies: {copies:?}\n{kind}: cube: {cube:?}"
+            "{kind}: the kernel: {features:?}\n{kind}: vulkaninfo: {info:?}\n{kind}: built: {built:?}\n{kind}: copies: {copies:?}\n{kind}: cube: {cube:?}\n{kind}: linear: {linear:?}\n{kind}: weston: {weston:?}\n{kind}: vkcube: {vkcube:?}\n{kind}: vkmark: {vkmark:?}\n{kind}: window: {window:?}"
         );
         let kernel_ok = features
             .iter()
@@ -478,7 +573,16 @@ async fn vulkan_draws() {
                 && w[1].parse::<u32>().is_ok_and(|n| n < 65536 / 200)
                 && w[7].parse::<u32>().is_ok_and(|n| n > 65536 / 10)
         });
-        keep_on_failure(kernel_ok && device_ok && copies_ok && cube_ok, &dir).await;
+        let linear_ok = linear
+            .iter()
+            .any(|l| l.starts_with("differ 0 of 65536 max 0"));
+        // (the cube turns: much of the middle of the screen changes, in many colours)
+        let screen_ok = changed > 20 && colors > 8;
+        keep_on_failure(
+            kernel_ok && device_ok && copies_ok && cube_ok && linear_ok && screen_ok && score > 0,
+            &dir,
+        )
+        .await;
         assert!(
             kernel_ok,
             "{kind}: the kernel's view of the GPU: {features:?}"
@@ -486,6 +590,12 @@ async fn vulkan_draws() {
         assert!(device_ok, "{kind}: vulkaninfo: {info:?}");
         assert!(copies_ok, "{kind}: clears and copies: {built:?} {copies:?}");
         assert!(cube_ok, "{kind}: the cube: {cube:?}");
+        assert!(linear_ok, "{kind}: the linear image: {linear:?}");
+        assert!(score > 0, "{kind}: vkmark: {vkmark:?}");
+        assert!(
+            screen_ok,
+            "{kind}: vkcube on the screen: {changed} samples changed, {colors} colours; {weston:?} {vkcube:?}"
+        );
         m.line("sudo poweroff").await;
         m.wait_status("Stopped", Duration::from_secs(300)).await;
     }

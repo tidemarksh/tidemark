@@ -433,6 +433,34 @@ impl Machine {
         .await;
     }
 
+    /// Samples of the screen (the canvas, shown or not): an `n`×`n` grid over its middle half, each pixel's RGB as one
+    /// number; none if there is no picture.
+    pub async fn screen_samples(&self, n: u32) -> Vec<u32> {
+        let v = js(
+            &self.page,
+            &format!(
+                "const c = document.querySelector('canvas.screen');
+                 if (!c || !c.width || !c.height) return [];
+                 const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+                 const out = [];
+                 for (let j = 0; j < {n}; j++) for (let i = 0; i < {n}; i++) {{
+                   const x = Math.floor(c.width * (0.25 + 0.5 * i / {n}));
+                   const y = Math.floor(c.height * (0.25 + 0.5 * j / {n}));
+                   const k = (y * c.width + x) * 4;
+                   out.push(d[k] << 16 | d[k + 1] << 8 | d[k + 2]);
+                 }}
+                 return out;"
+            ),
+        )
+        .await;
+        v.as_array().map_or_else(Vec::new, |a| {
+            a.iter()
+                .filter_map(|x| x.as_u64())
+                .map(|x| x as u32)
+                .collect()
+        })
+    }
+
     /// The terminal's lines as shown (trailing spaces and empty lines taken out).
     pub async fn terminal(&self) -> Vec<String> {
         let t = js(

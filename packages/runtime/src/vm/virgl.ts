@@ -42,6 +42,8 @@ export async function runVirgl(start: GpuStart, screen: Screen, log: (text: stri
       print: (text: string) => log(text),
       printErr: (text: string) => log(text),
       vrendDebug: start.debug ?? "",
+      // (the Vulkan renderer's memory: Vulkan images the guest's OpenGL imports are read from there)
+      vulkanMemory: start.venus?.memory,
     });
   } catch (error) {
     // (the device waits for the renderer: it is told it will not come)
