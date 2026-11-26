@@ -358,6 +358,18 @@ pub struct Machine {
 }
 
 impl Machine {
+    /// With `TM_BROWSER_KEEP` set, a wait that timed out leaves the machine running for an hour before the test fails
+    /// (its browser's profile is `dir/profile`: DevToolsActivePort there), to look into it.
+    async fn hold(&self) {
+        if std::env::var_os("TM_BROWSER_KEEP").is_some() {
+            eprintln!(
+                "kept running for an hour: {}",
+                self.dir.join("profile").display()
+            );
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        }
+    }
+
     /// Keep what the tab shows (the terminal's text, the machine's log, a screenshot) in `dir`, as `<name>.*`.
     pub async fn keep(&self, name: &str) {
         let _ = std::fs::write(
@@ -399,6 +411,7 @@ impl Machine {
             }
             if t.elapsed() > timeout {
                 self.keep("failed").await;
+                self.hold().await;
                 panic!(
                     "timed out waiting for {what} (kept in {})",
                     self.dir.display()
@@ -605,6 +618,7 @@ impl Machine {
             }
             if t.elapsed() > timeout {
                 self.keep("failed").await;
+                self.hold().await;
                 panic!(
                     "timed out waiting for the end of {command:?} (kept in {})",
                     self.dir.display()
