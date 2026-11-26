@@ -93,9 +93,9 @@ export interface Common {
   events: SharedArrayBuffer;
   /** where a suspended machine's saved state is kept: its guest memory and the machine's state */
   suspend: { memory: string[]; state: string[] };
-  /** the guest Vulkan renderer's memory (a 3D screen, when the browser has WebGPU and the machine tab asked for it):
-   *  the virtio GPU reaches the renderer through it */
-  venus: WebAssembly.Memory | null;
+  /** the guest's Vulkan is offered (a 3D screen, when the browser has WebGPU and the machine tab asked for it): the
+   *  Vulkan renderer runs in the GPU worker on the VM's memory, in a room of its own (design: memory-ja.md) */
+  vulkan: boolean;
 }
 
 /** To the first thread: it builds the machine and runs processor 0. */
@@ -157,7 +157,7 @@ export type VmMessage =
   | { type: "ended"; code: number }
   /** from the first thread: where the screen's words are in the module's memory (`tm_display`) */
   /** the screen's words; a VirGL GPU's link words for the renderer worker (0: none) */
-  | { type: "display"; at: number; gpu: number }
+  | { type: "display"; at: number; gpu: number; vulkan: number }
   /** from the disk thread: the disk image is flushed and closed */
   | { type: "disk-closed" }
   /** from the network thread, serving a network: its leases changed (to keep) */
@@ -197,8 +197,8 @@ export interface GpuStart {
   check: boolean;
   /** the worker's timings in the log every two seconds; the machine tab's `virgl-stats` parameter */
   stats: boolean;
-  /** the guest Vulkan renderer: its module, and its memory (the machine's device writes the link into it) */
-  venus: { renderer: string; memory: WebAssembly.Memory } | null;
+  /** the guest Vulkan renderer: its module, and where the device's link with it is in the VM's memory */
+  venus: { renderer: string; link: number } | null;
   /** the Vulkan renderer's state in the log every two seconds; the machine tab's `venus-debug` parameter */
   venusDebug: boolean;
 }

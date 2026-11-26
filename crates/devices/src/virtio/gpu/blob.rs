@@ -1,83 +1,123 @@
 //! The host visible region (virtio 1.2, 5.7.2: shared memory region 1, `VIRTIO_GPU_SHM_ID_HOST_VISIBLE`), BAR 2: the
-//! blobs the guest mapped into it with `RESOURCE_MAP_BLOB`, each at the offset the guest chose, are the Vulkan
-//! renderer's memory where the renderer keeps them. A read or write of the region is one of a blob's: it goes to the
-//! renderer's memory, through [`RendererMemory`] (the region is device memory to the guest's processors: each access
-//! comes here, at most 8 bytes, aligned). Where no blob is mapped, a read gives 0 and a write is dropped.
+//! blobs the guest mapped into it with `RESOURCE_MAP_BLOB`, each at the offset the guest chose. A blob's memory is in the
+//! pool the Vulkan renderer takes its shared memory from, which is part of the store guest RAM lives in (the VM's
+//! memory: design/memory-ja.md). Each mapped blob is placed in the guest's physical address space as RAM
+//! ([`PhysMem::place`]), where the BAR is now: the guest's processors read and write it as they do their RAM, the
+//! renderer as its own memory, the same bytes. When the guest moves the BAR, or turns its memory decoding off and on,
+//! the blobs are placed again. Where no blob is mapped, the region is still device memory: a read gives 0 and a write
+//! is dropped.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::link::RendererMemory;
+use tm_memory::{PhysMem, Region};
 
 /// A blob mapped into the region.
 struct Mapping {
     len: u64,
     resource: u32,
-    /// where the blob is in the renderer's memory
-    addr: u32,
+    /// where its bytes are in the store
+    store: u64,
+    /// it is placed in the guest's address space now (it may not be: the region was put over something else)
+    placed: bool,
 }
 
-pub struct Window {
-    memory: Arc<dyn RendererMemory>,
+/// The pool in the store, and where it is in the VM's memory (what the renderer's addresses are).
+#[derive(Clone, Copy)]
+pub struct Pool {
+    /// its offset in the store, and its size
+    pub offset: u64,
+    pub size: u64,
+    /// its address in the VM's memory
+    pub at: u64,
+}
+
+pub struct Blobs {
+    mem: PhysMem,
+    pool: Pool,
     /// the region's size
     size: u64,
-    /// by offset
+    /// by offset in the region
     maps: BTreeMap<u64, Mapping>,
-    /// the guest's reads and writes so far, and where in the renderer's memory they are told
-    reads: AtomicU64,
-    writes: AtomicU64,
-    counts_at: u32,
+    /// where the region is in the guest's physical address space now (None: not decoded), as the mapped blobs are
+    /// placed
+    base: Option<u64>,
 }
 
-/// The counts are told every this many accesses.
-const TELL_EVERY: u64 = 256;
-
-impl Window {
-    /// The window onto `memory`, `size` bytes; its access counts are told at `counts_at` (two words: reads, writes).
-    pub fn new(memory: Arc<dyn RendererMemory>, size: u64, counts_at: u32) -> Window {
-        Window {
-            memory,
+impl Blobs {
+    /// The region of `size` bytes, its blobs' memory in `pool` of `mem`'s store; not decoded yet.
+    pub fn new(mem: PhysMem, pool: Pool, size: u64) -> Blobs {
+        Blobs {
+            mem,
+            pool,
             size,
             maps: BTreeMap::new(),
-            reads: AtomicU64::new(0),
-            writes: AtomicU64::new(0),
-            counts_at,
+            base: None,
         }
     }
 
-    fn count(&self, n: &AtomicU64, word: u32) {
-        let k = n.fetch_add(1, Ordering::Relaxed) + 1;
-        if k % TELL_EVERY == 0 {
-            self.memory.store(self.counts_at + 4 * word, k as u32);
-        }
+    fn place(&self, base: u64, offset: u64, m: &Mapping) -> bool {
+        self.mem.place(Region {
+            guest: base + offset,
+            len: m.len,
+            offset: m.store,
+        })
     }
 
-    /// Map `resource`'s `len` bytes, at `addr` of the renderer's memory, at `offset` of the region. False: it does not
-    /// fit, or overlaps a blob mapped there.
-    pub fn map(&mut self, offset: u64, len: u64, resource: u32, addr: u32) -> bool {
+    /// Map `resource`'s `len` bytes, at `addr` of the VM's memory, at `offset` of the region. False: it does not fit
+    /// the region, overlaps a blob mapped there, or is not in the pool.
+    pub fn map(&mut self, offset: u64, len: u64, resource: u32, addr: u64) -> bool {
         let fits = len > 0
-            && offset.checked_add(len).is_some_and(|end| end <= self.size)
-            && addr as u64 + len <= 1 << 32;
+            && len.is_multiple_of(4096)
+            && offset.is_multiple_of(4096)
+            && offset.checked_add(len).is_some_and(|end| end <= self.size);
+        let in_pool = addr >= self.pool.at
+            && addr
+                .checked_add(len)
+                .is_some_and(|end| end <= self.pool.at + self.pool.size);
         let before = self.maps.range(..offset + len.max(1)).next_back();
         let overlaps = before.is_some_and(|(&at, m)| at + m.len > offset);
-        if !fits || overlaps {
+        if !fits || !in_pool || overlaps {
             return false;
         }
-        self.maps.insert(
-            offset,
-            Mapping {
-                len,
-                resource,
-                addr,
-            },
-        );
+        let mut m = Mapping {
+            len,
+            resource,
+            store: self.pool.offset + (addr - self.pool.at),
+            placed: false,
+        };
+        if let Some(base) = self.base {
+            if !self.place(base, offset, &m) {
+                return false;
+            }
+            m.placed = true;
+        }
+        self.maps.insert(offset, m);
         true
+    }
+
+    /// Take a mapping out of the guest's address space, if it is placed there.
+    fn unplace(mem: &PhysMem, base: Option<u64>, at: u64, m: &mut Mapping) {
+        if let Some(base) = base
+            && m.placed
+        {
+            mem.remove(base + at);
+        }
+        m.placed = false;
     }
 
     /// Unmap `resource`, wherever it is mapped.
     pub fn unmap(&mut self, resource: u32) {
-        self.maps.retain(|_, m| m.resource != resource);
+        let gone: Vec<u64> = self
+            .maps
+            .iter()
+            .filter(|(_, m)| m.resource == resource)
+            .map(|(&at, _)| at)
+            .collect();
+        for at in gone {
+            if let Some(mut m) = self.maps.remove(&at) {
+                Self::unplace(&self.mem, self.base, at, &mut m);
+            }
+        }
     }
 
     /// `resource` is mapped somewhere.
@@ -86,29 +126,33 @@ impl Window {
     }
 
     pub fn clear(&mut self) {
+        for (&at, m) in self.maps.iter_mut() {
+            Self::unplace(&self.mem, self.base, at, m);
+        }
         self.maps.clear();
     }
 
-    /// Where offset `off` of the region is in the renderer's memory, for `size` bytes.
-    fn place(&self, off: u64, size: u32) -> Option<u32> {
-        let (&at, m) = self.maps.range(..=off).next_back()?;
-        (off + size as u64 <= at + m.len).then(|| m.addr + (off - at) as u32)
-    }
-
-    pub fn read(&self, off: u64, size: u32) -> u64 {
-        self.count(&self.reads, 0);
-        let Some(addr) = self.place(off, size) else {
-            return 0;
-        };
-        let mut b = [0u8; 8];
-        self.memory.read(addr, &mut b[..size as usize]);
-        u64::from_le_bytes(b)
-    }
-
-    pub fn write(&self, off: u64, size: u32, v: u64) {
-        self.count(&self.writes, 1);
-        if let Some(addr) = self.place(off, size) {
-            self.memory.write(addr, &v.to_le_bytes()[..size as usize]);
+    /// The region is now at `base` of the guest's physical address space (None: not decoded): the mapped blobs go
+    /// there.
+    pub fn moved(&mut self, base: Option<u64>) {
+        if base == self.base {
+            return;
+        }
+        for (&at, m) in self.maps.iter_mut() {
+            Self::unplace(&self.mem, self.base, at, m);
+        }
+        self.base = base;
+        if let Some(new) = base {
+            // (one that cannot be placed there, over something else of the guest's, stays unreachable until the
+            // region moves again)
+            let mem = &self.mem;
+            for (&at, m) in self.maps.iter_mut() {
+                m.placed = mem.place(Region {
+                    guest: new + at,
+                    len: m.len,
+                    offset: m.store,
+                });
+            }
         }
     }
 }

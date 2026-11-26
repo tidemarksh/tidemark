@@ -202,7 +202,9 @@ pub unsafe extern "C" fn mmap(
     off: i64,
 ) -> Ptr {
     match fds::place(fd) {
-        Some((at, size)) if off >= 0 && off as usize + len <= size.next_multiple_of(65536) => {
+        Some((at, size))
+            if off >= 0 && off as usize + len <= size.next_multiple_of(tm_gpu_rt::pool::PAGE) =>
+        {
             (at + off as usize) as Ptr
         }
         Some(_) => usize::MAX as Ptr,

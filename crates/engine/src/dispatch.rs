@@ -379,6 +379,7 @@ impl<T: Target> Engine for FnEngine<T> {
             seen,
             taken_note: 0,
             map_seen: 0,
+            placements_seen: 0,
             tlbi: self.tlbi.clone(),
             tlbi_seen: self.tlbi.count.load(Ordering::SeqCst),
             inside,
@@ -417,6 +418,9 @@ pub struct FnVcpu<T: Target> {
     taken_note: u64,
     /// the generation of the guest-physical map the translations were made under
     map_seen: u64,
+    /// the regions placed in and taken away from the guest-physical map that this vCPU has seen
+    /// (`PhysMem::placements`)
+    placements_seen: u64,
     tlbi: Arc<Tlbi>,
     /// the TLBI count this vCPU's translations were last made under
     tlbi_seen: u64,
@@ -1270,6 +1274,13 @@ impl<T: Target> Vcpu for FnVcpu<T> {
             if map != self.map_seen {
                 self.map_seen = map;
                 self.forget_translations(None);
+            }
+            // (a device's shared memory placed or taken away: only what is remembered of pages goes; code there was
+            // reported written)
+            let placements = self.rt.mem.placements();
+            if placements != self.placements_seen {
+                self.placements_seen = placements;
+                T::flush(&mut self.rt, None);
             }
             self.drop_written();
             let before = T::before(&mut self.rt, machine, &mut self.look, &mut self.said);

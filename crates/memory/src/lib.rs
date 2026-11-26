@@ -67,6 +67,10 @@ struct Inner {
     /// counts changes of the map: an engine that kept translations of guest-physical addresses to the store drops
     /// them when it sees this change
     generation: AtomicU64,
+    /// counts regions placed and taken away by [`PhysMem::place`] and [`PhysMem::remove`] (a device's shared memory
+    /// the guest maps and unmaps): an engine forgets what it remembered of pages (where they are, or that they are
+    /// not RAM), and nothing else
+    placements: AtomicU64,
     observer: Option<Arc<dyn WriteObserver>>,
 }
 
@@ -155,6 +159,7 @@ impl PhysMem {
                 backing,
                 regions: RwLock::new(regions),
                 generation: AtomicU64::new(0),
+                placements: AtomicU64::new(0),
                 observer,
             }),
         }
@@ -188,6 +193,14 @@ impl PhysMem {
     /// (a TLB of host pointers) drops them when this differs from what it last saw.
     pub fn generation(&self) -> u64 {
         self.inner.generation.load(Ordering::Acquire)
+    }
+
+    /// How many times a region was placed or taken away by [`PhysMem::place`] and [`PhysMem::remove`]. An engine
+    /// forgets what it remembered of pages when this differs from what it last saw: where a page is in the store, or
+    /// that a page is not RAM. Nothing else it keeps can refer to those addresses (code there was reported written),
+    /// so, unlike a change of [`PhysMem::generation`], its translations stay.
+    pub fn placements(&self) -> u64 {
+        self.inner.placements.load(Ordering::Acquire)
     }
 
     /// Place the store's bytes at `region.offset..` (a piece no other region holds) at `region.guest`, moving them
@@ -250,6 +263,59 @@ impl PhysMem {
                 obs.written(o.guest, o.len);
             }
         }
+    }
+
+    /// Place the store's bytes at `region.offset..` at `region.guest` as RAM, besides wherever else they are placed (a
+    /// device's memory shared with the guest: the same bytes may be placed twice). False, and nothing changes, if the
+    /// place overlaps another region or the piece is not in the store. The new addresses are reported written. (Not
+    /// counted as a change of the map, but in [`PhysMem::placements`].)
+    pub fn place(&self, region: Region) -> bool {
+        if region.len == 0
+            || region.guest.checked_add(region.len).is_none()
+            || region
+                .offset
+                .checked_add(region.len)
+                .is_none_or(|e| e > self.inner.backing.len)
+        {
+            return false;
+        }
+        {
+            let mut rs = self.inner.regions.write().unwrap();
+            let end = region.guest + region.len;
+            if rs
+                .iter()
+                .any(|r| r.guest < end && region.guest < r.guest + r.len)
+            {
+                return false;
+            }
+            let at = rs.partition_point(|r| r.guest < region.guest);
+            rs.insert(at, region);
+        }
+        // (an engine may remember that these addresses were not RAM)
+        self.inner.placements.fetch_add(1, Ordering::AcqRel);
+        if let Some(obs) = &self.inner.observer {
+            obs.written(region.guest, region.len);
+        }
+        true
+    }
+
+    /// Remove the region that starts at guest address `guest` (placed by [`PhysMem::place`]); its addresses are no
+    /// longer RAM. False: no region starts there.
+    pub fn remove(&self, guest: u64) -> bool {
+        let old = {
+            let mut rs = self.inner.regions.write().unwrap();
+            rs.iter()
+                .position(|r| r.guest == guest)
+                .map(|i| rs.remove(i))
+        };
+        let Some(o) = old else {
+            return false;
+        };
+        self.inner.placements.fetch_add(1, Ordering::AcqRel);
+        if let Some(obs) = &self.inner.observer {
+            obs.written(o.guest, o.len);
+        }
+        true
     }
 
     /// The backing store, for an engine's own fast paths. The engine is responsible for everything the port would
@@ -585,6 +651,46 @@ mod tests {
         assert_eq!(mem.generation(), 3);
         let n = notes.0.lock().unwrap();
         assert!(n.contains(&(0x8000, 0x2000)) && n.contains(&(0xa000, 0x2000)));
+    }
+
+    /// A device's shared memory: the same store bytes placed at two guest addresses, each removed by its address.
+    #[test]
+    fn the_same_bytes_placed_twice() {
+        let notes = Arc::new(Notes(Mutex::new(Vec::new())));
+        let ram = Region {
+            guest: 0,
+            len: 0x1000,
+            offset: 0,
+        };
+        let mem = PhysMem::alloc(0x3000, vec![ram], Some(notes.clone()));
+        let at = |guest| Region {
+            guest,
+            len: 0x1000,
+            offset: 0x2000,
+        };
+        assert!(mem.place(at(0x10_0000)));
+        assert!(mem.place(at(0x20_0000)));
+        mem.write(0x10_0008, b"blob").unwrap();
+        let mut b = [0u8; 4];
+        mem.read(0x20_0008, &mut b).unwrap();
+        assert_eq!(&b, b"blob");
+        assert!(!mem.place(at(0x10_0800)), "over a placed region");
+        assert!(
+            !mem.place(Region {
+                guest: 0x30_0000,
+                len: 0x2000,
+                offset: 0x2000
+            }),
+            "past the store"
+        );
+        // (placing and removing are counted on their own, not as changes of the map)
+        assert_eq!((mem.generation(), mem.placements()), (0, 2));
+        assert!(mem.remove(0x10_0000));
+        assert!(!mem.remove(0x10_0000));
+        assert!(mem.read(0x10_0008, &mut b).is_err());
+        assert!(mem.read(0x20_0008, &mut b).is_ok(), "the other stays");
+        assert_eq!((mem.generation(), mem.placements()), (0, 3));
+        assert!(notes.0.lock().unwrap().contains(&(0x20_0000, 0x1000)));
     }
 
     use super::*;

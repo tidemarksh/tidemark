@@ -28,6 +28,9 @@ pub struct Layout {
     /// the display's frame buffer (0: no display), in the store after the firmware's code; placed by the machine
     /// where the guest puts its PCI BAR
     pub vram: u64,
+    /// the Vulkan renderer's pool of memory it shares with the guest (0: none), in the store after the frame buffer;
+    /// what the guest maps of it is placed at its GPU's BAR
+    pub pool: u64,
 }
 
 impl Layout {
@@ -40,6 +43,7 @@ impl Layout {
             code,
             vars,
             vram: 0,
+            pool: 0,
         }
     }
 
@@ -47,6 +51,15 @@ impl Layout {
     pub fn with_vram(mut self, bytes: u64) -> Layout {
         self.vram = bytes;
         self
+    }
+    /// The same, with the Vulkan renderer's pool of `bytes`.
+    pub fn with_pool(mut self, bytes: u64) -> Layout {
+        self.pool = bytes;
+        self
+    }
+    /// Where the pool is in the store.
+    pub fn pool_offset(&self) -> u64 {
+        self.ram + self.code + self.vram
     }
 
     /// Where the frame buffer is in the store.
@@ -69,7 +82,7 @@ impl Layout {
 
     /// The bytes of backing store the regions use: the RAM, then the firmware's code.
     pub fn backing(&self) -> u64 {
-        self.ram + self.code + self.vram
+        self.ram + self.code + self.vram + self.pool
     }
 
     /// The guest-physical regions backed by memory, in address order.

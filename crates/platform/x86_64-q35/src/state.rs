@@ -219,7 +219,6 @@ mod tests {
                 boot_order: Vec::new(),
             }),
             Some(crate::q35::ScreenDevice::Vga),
-            None,
         )
     }
 

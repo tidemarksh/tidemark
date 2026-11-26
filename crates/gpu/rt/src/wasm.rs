@@ -1,6 +1,8 @@
 //! (the module's parts: wasm only)
 
 pub mod fds;
+pub mod pool;
+pub mod room;
 
 extern crate alloc;
 

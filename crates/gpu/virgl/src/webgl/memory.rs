@@ -1,10 +1,10 @@
 //! GL's memory objects (`GL_EXT_memory_object`, `GL_EXT_memory_object_fd`), which WebGL2 lacks, for the one use
-//! virglrenderer makes of them without EGL: a texture whose storage is an imported dma-buf (`shared`: a Vulkan blob in
-//! the Vulkan renderer's memory). Here the texture is an ordinary one, and its pixels are sent from that memory when
-//! it is bound and has not been sent since the command stream being run began (`frame`): its rows as the Vulkan
-//! driver lays out a linear image's (256-byte multiples apart), in the formats a swapchain's images have (four or
-//! eight bytes a pixel). The copy is JS's (`tm_gpu_virgl_upload_shared`, `library.js`): the bytes are in another
-//! module's memory.
+//! virglrenderer makes of them without EGL: a texture whose storage is an imported dma-buf (`shared`: a Vulkan blob
+//! where the Vulkan renderer keeps it, in the VM's memory, which is this module's too). Here the texture is an
+//! ordinary one, and its pixels are sent from that memory when it is bound and has not been sent since the command
+//! stream being run began (`frame`): its rows as the Vulkan driver lays out a linear image's (256-byte multiples
+//! apart), in the formats a swapchain's images have (four or eight bytes a pixel). WebGL reads them where they are
+//! (`tm_gpu_virgl_upload_shared`, `library.js`).
 
 extern crate alloc;
 
@@ -18,11 +18,11 @@ use super::contexts;
 use crate::shared;
 
 unsafe extern "C" {
-    /// (library.js) the bound `target`'s level 0 from `width`×`height` pixels of `format` and `ty` at `addr` of the
-    /// Vulkan renderer's memory, `bytes` long, rows as GL_UNPACK_ROW_LENGTH says
+    /// (library.js) the bound `target`'s level 0 from `width`×`height` pixels of `format` and `ty` at `addr`, `bytes`
+    /// long, rows as GL_UNPACK_ROW_LENGTH says
     fn tm_gpu_virgl_upload_shared(
         target: GLenum,
-        addr: u32,
+        addr: *const u8,
         width: i32,
         height: i32,
         bytes: u32,
@@ -38,7 +38,7 @@ pub const TEXTURE_TILING: GLenum = 0x9580;
 type Pixel = (u32, GLenum, GLenum);
 
 struct Texture {
-    addr: u32,
+    addr: u64,
     pitch: u32,
     width: i32,
     height: i32,
@@ -58,8 +58,8 @@ fn pixel(internal: GLenum) -> Option<Pixel> {
 
 struct Objects {
     next: GLuint,
-    /// memory object → (address, size) in the Vulkan renderer's memory
-    memory: BTreeMap<GLuint, (u32, u64)>,
+    /// memory object → (address, size), in the VM's memory
+    memory: BTreeMap<GLuint, (u64, u64)>,
     /// texture → where its pixels are
     textures: BTreeMap<GLuint, Texture>,
     /// the command streams run so far
@@ -101,7 +101,15 @@ pub fn bound(target: GLenum, texture: GLuint) {
         glPixelStorei(GL_UNPACK_ROW_LENGTH, (pitch / size) as GLint);
         glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
         glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-        tm_gpu_virgl_upload_shared(target, addr, width, height, bytes, format, ty);
+        tm_gpu_virgl_upload_shared(
+            target,
+            addr as usize as *const u8,
+            width,
+            height,
+            bytes,
+            format,
+            ty,
+        );
         glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
         glPixelStorei(GL_UNPACK_SKIP_ROWS, skip_rows);
@@ -196,7 +204,7 @@ pub extern "C" fn glTexStorageMem2DEXT(
         o.textures.insert(
             texture,
             Texture {
-                addr: addr + offset as u32,
+                addr: addr + offset,
                 pitch,
                 width,
                 height,

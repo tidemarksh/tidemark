@@ -192,11 +192,8 @@ pub unsafe extern "C" fn tm_boot(
                 .into_iter()
                 .map(|b| String::from_utf8_lossy(b).into_owned())
                 .collect(),
-            // (with a 3D screen, the guest's Vulkan too if the page lent the renderer's memory)
-            venus: crate::renderer::HostRenderer::lent().map(|r| {
-                std::sync::Arc::new(r)
-                    as std::sync::Arc<dyn tm_devices::virtio::gpu::RendererMemory>
-            }),
+            // (with a 3D screen, the guest's Vulkan too if the page offers it)
+            vulkan: crate::renderer::offered(),
             screen: match screen {
                 1 => Screen::Vga,
                 2 => Screen::VirtioGpu,
@@ -481,7 +478,7 @@ pub extern "C" fn tm_poll(
             width: s.width,
             height: s.height,
             stride: s.stride,
-            at: s.at as u64,
+            at: s.at,
             bpp: s.bpp,
             on_gpu: s.on_gpu,
         }),
@@ -491,13 +488,24 @@ pub extern "C" fn tm_poll(
     v.smp.stopped() as u32
 }
 
-/// The words a VirGL GPU shares with the page's GPU worker (crates/devices/src/virtio/gpu/link.rs), or 0 if the machine
-/// has none.
+/// The words a VirGL GPU shares with the page's GPU worker's OpenGL renderer (crates/devices/src/virtio/gpu/link.rs),
+/// or 0 if the machine has none.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_gpu_link() -> usize {
     vm().smp.with_machine(|m| {
         Front::gpu(m)
             .and_then(|g| g.link())
+            .map_or(0, |p| p as usize)
+    })
+}
+
+/// The words the GPU shares with the GPU worker's Vulkan renderer, or 0 if the machine does not offer the guest's
+/// Vulkan.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_gpu_vulkan_link() -> usize {
+    vm().smp.with_machine(|m| {
+        Front::gpu(m)
+            .and_then(|g| g.vulkan_link())
             .map_or(0, |p| p as usize)
     })
 }

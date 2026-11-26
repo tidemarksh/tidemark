@@ -37,7 +37,6 @@ import {
   type GpuMessage,
   type GpuStart,
 } from "./shared.ts";
-import { memory64 } from "./wasm64.ts";
 
 /** Room for the modules the engine builds (3 GiB), in pieces. */
 const STORE_PIECES = 3;
@@ -101,6 +100,8 @@ export class VmMachine implements Machine {
   private terminalSize: [number, number] | undefined;
   /** a VirGL GPU's link words (0: none), its renderer's last picture, and the one drawn */
   private gpuLink = 0;
+  /** where the Vulkan renderer's link is in the VM's memory (0: the guest's Vulkan is not offered) */
+  private vulkanLink = 0;
   private picture: ImageBitmap | undefined;
   private pictureShown: ImageBitmap | undefined;
   /** the cursor last shown (see `showCursor`) */
@@ -236,7 +237,7 @@ export class VmMachine implements Machine {
           state: this.store.vmFilePath(this.config.id, SUSPEND_FILES.state),
         },
         restore,
-        venus: await this.vulkanMemory(),
+        vulkan: await this.vulkanOffered(),
       });
     } catch (error) {
       this.log(`The machine could not start: ${error instanceof Error ? error.message : String(error)}`);
@@ -333,7 +334,7 @@ export class VmMachine implements Machine {
       input: first.input,
       events: first.events,
       suspend: first.suspend,
-      venus: first.venus,
+      vulkan: first.vulkan,
     };
     this.receive = (message) => {
       if (message.type === "console") {
@@ -343,11 +344,12 @@ export class VmMachine implements Machine {
       } else if (message.type === "display") {
         this.displayAt = message.at;
         this.gpuLink = message.gpu;
+        this.vulkanLink = message.vulkan;
       } else if (message.type === "threads") {
         // The machine is built: the other processors, the thread that looks at the devices, the files thread, the
         // network thread.
         this.memory = message.memory;
-        if (this.gpuLink !== 0) this.startGpu(message.memory, this.gpuLink, first.venus);
+        if (this.gpuLink !== 0) this.startGpu(message.memory, this.gpuLink, this.vulkanLink);
         const files =
           first.disks.length > 0 || first.cds.some((cd) => cd !== null) || first.vars !== null || first.seed.length > 0;
         const roles: ThreadStart["role"][] = [
@@ -683,25 +685,22 @@ export class VmMachine implements Machine {
     canvas.style.cursor = `url(${drawn.toDataURL()}) ${Math.min(hotX, side - 1)} ${Math.min(hotY, side - 1)}, default`;
   }
 
-  /** The guest Vulkan renderer's memory, for a 3D screen when the browser has WebGPU and the machine tab asked for it
-   *  (its `vulkan` parameter: the renderer does not draw yet), else none. The page makes it: the machine's device and
-   *  the GPU worker's renderer both use it. */
-  private async vulkanMemory(): Promise<WebAssembly.Memory | null> {
-    if (this.config.display !== "screen" || this.config.screenDevice !== "virgl") return null;
-    if (!new URLSearchParams(location.search).has("vulkan")) return null;
+  /** Whether the guest's Vulkan is offered: a 3D screen, when the browser has WebGPU and the machine tab asked for it
+   *  (its `vulkan` parameter). */
+  private async vulkanOffered(): Promise<boolean> {
+    if (this.config.display !== "screen" || this.config.screenDevice !== "virgl") return false;
+    if (!new URLSearchParams(location.search).has("vulkan")) return false;
     const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
     if ((await gpu?.requestAdapter().catch(() => null)) == null) {
       this.log("3D: the browser has no WebGPU: the guest's Vulkan is not offered");
-      return null;
+      return false;
     }
-    // (64 MiB to start, as its module is linked; it grows)
-    // (64-bit, as its module is: design memory-ja.md; 4 GiB at most, as the device's window reaches it)
-    return memory64(1024, 65536);
+    return true;
   }
 
-  /** A 3D GPU's renderers: their own worker, on the machine's memory, with the device's link (and the Vulkan
-   *  renderer's memory, if the guest's Vulkan is offered). */
-  private startGpu(memory: WebAssembly.Memory, link: number, venus: WebAssembly.Memory | null): void {
+  /** A 3D GPU's renderers: their own worker, on the machine's memory, with the device's links (the Vulkan renderer's
+   *  0 if the guest's Vulkan is not offered). */
+  private startGpu(memory: WebAssembly.Memory, link: number, vulkan: number): void {
     const worker = new Worker(new URL("./gpu-worker.ts", import.meta.url), { type: "module" });
     worker.onmessage = (event: MessageEvent<GpuMessage>) => {
       const message = event.data;
@@ -720,7 +719,7 @@ export class VmMachine implements Machine {
       debug: new URLSearchParams(location.search).get("virgl-debug"),
       check: new URLSearchParams(location.search).has("virgl-check"),
       stats: new URLSearchParams(location.search).has("virgl-stats"),
-      venus: venus === null ? null : { renderer: new URL(this.files.venus, location.href).href, memory: venus },
+      venus: vulkan === 0 ? null : { renderer: new URL(this.files.venus, location.href).href, link: vulkan },
       venusDebug: new URLSearchParams(location.search).has("venus-debug"),
     } satisfies GpuStart);
     this.workers.push(worker);

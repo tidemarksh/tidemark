@@ -3,6 +3,10 @@
 
 use std::sync::Arc;
 
+/// The pool the Vulkan renderer takes the memory it shares with the guest from (its host visible memory, vkr's rings),
+/// in the store of guest memory after everything else, when the machine offers the guest's Vulkan.
+pub const VULKAN_POOL: u64 = 512 << 20;
+
 use tm_devices::Signal;
 use tm_engine_api::Region;
 use tm_memory::PhysMem;
@@ -66,9 +70,10 @@ pub struct Config<'a> {
     /// SMBIOS OEM strings, as QEMU's `-smbios type=11,value=…`
     pub oem_strings: Vec<String>,
     pub screen: Screen,
-    /// the Vulkan renderer's memory, with a 3D screen whose host offers the guest's Vulkan (the page, when the browser
-    /// has WebGPU); none: OpenGL only
-    pub venus: Option<Arc<dyn tm_devices::virtio::gpu::RendererMemory>>,
+    /// with a 3D screen: the host offers the guest's Vulkan (the page, when the browser has WebGPU). The store of
+    /// guest memory then holds the pool the Vulkan renderer shares memory with the guest from ([`VULKAN_POOL`] bytes
+    /// after everything else: design/memory-ja.md).
+    pub vulkan: bool,
     /// the machine's ID (its SMBIOS UUID is made from it)
     pub id: String,
     pub boot: Boot<'a>,

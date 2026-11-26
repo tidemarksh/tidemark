@@ -1,5 +1,7 @@
-//! Device memory: in the module's memory (page-aligned, zeroed), mapped where it is, and exported as an opaque fd (one of
-//! the module's memory descriptors, naming it: vkr hands it to its caller, who maps it for the guest).
+//! Device memory. Host visible memory is the pool's (`tm_gpu_rt::pool`: in the store of guest memory, which the device
+//! places at the guest's BAR as RAM where the guest maps it), zeroed, in whole pages; it is mapped where it is, and
+//! exported as an opaque fd (one of the module's memory descriptors, naming it: vkr hands it to its caller, who maps it
+//! for the guest). Device-local memory has no bytes here: what is bound to it lives in WebGPU only.
 
 use core::ffi::c_void;
 
@@ -16,7 +18,9 @@ pub struct Memory {
     pub imported: bool,
 }
 
-const PAGE: usize = 65536;
+/// Host visible memory is taken in pages (what the guest maps is placed page by page). Without a pool (the driver run on
+/// its own) it comes from the heap.
+const PAGE: usize = tm_gpu_rt::pool::PAGE;
 
 unsafe extern "C" {
     fn aligned_alloc(align: usize, size: usize) -> *mut c_void;
@@ -67,14 +71,24 @@ pub unsafe extern "C" fn allocate(
             *out = mem as usize as VkDeviceMemory;
             return VkResult_VK_SUCCESS;
         }
-        let size = ((*mem).vk.size as usize).max(1).next_multiple_of(PAGE);
-        let data = aligned_alloc(PAGE, size) as *mut u8;
-        if data.is_null() {
-            vk_device_memory_destroy(device, alloc, &mut (*mem).vk);
-            return VkResult_VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        (*mem).data = core::ptr::null_mut();
+        if (*mem).vk.memory_type_index == super::physical::HOST_TYPE {
+            let size = ((*mem).vk.size as usize).max(1).next_multiple_of(PAGE);
+            let data = if tm_gpu_rt::pool::size() > 0 {
+                tm_gpu_rt::pool::take(size).map_or(core::ptr::null_mut(), |at| at as *mut u8)
+            } else {
+                let p = aligned_alloc(PAGE, size) as *mut u8;
+                if !p.is_null() {
+                    core::ptr::write_bytes(p, 0, size);
+                }
+                p
+            };
+            if data.is_null() {
+                vk_device_memory_destroy(device, alloc, &mut (*mem).vk);
+                return VkResult_VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+            (*mem).data = data;
         }
-        core::ptr::write_bytes(data, 0, size);
-        (*mem).data = data;
         (*mem).imported = false;
         *out = mem as usize as VkDeviceMemory;
         VkResult_VK_SUCCESS
@@ -91,9 +105,11 @@ pub unsafe extern "C" fn free_memory(
         return;
     }
     unsafe {
-        if !(*mem).imported {
+        if !(*mem).imported && !(*mem).data.is_null() {
             fds::forget((*mem).data as usize);
-            free((*mem).data as *mut c_void);
+            if !tm_gpu_rt::pool::give((*mem).data as usize) {
+                free((*mem).data as *mut c_void);
+            }
         }
         vk_device_memory_destroy(device as *mut vk_device, alloc, &mut (*mem).vk);
     }

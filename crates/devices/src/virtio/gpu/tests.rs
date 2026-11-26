@@ -1,9 +1,8 @@
 //! The GPU against a driver that does what Linux's does: queues set up, then commands with their responses.
 
 use super::*;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use tm_gpu_link::{Capset, Event, Fence, Local, Reader, Shared};
+use tm_memory::Region;
 
 struct Msis(Vec<u32>);
 impl Msi for Msis {
@@ -42,19 +41,21 @@ impl Driver {
 
     /// The same, with 3D (a VirGL GPU, the driver taking VIRGL).
     fn with(mem: &PhysMem, virgl: bool) -> Driver {
-        Driver::make(mem, virgl, None)
+        Driver::make(mem, virgl, false)
     }
 
-    /// The same, with 3D and the Vulkan renderer in `venus` (the driver taking blobs and context init too).
-    fn make(mem: &PhysMem, virgl: bool, venus: Option<Arc<TestMemory>>) -> Driver {
-        let offered = venus.is_some();
+    /// The same, with 3D and the Vulkan renderer if `vulkan` (the driver taking blobs and context init too).
+    /// With `vulkan`, the Vulkan renderer's pool is the store's [POOL_OFFSET, + POOL) (`vulkan_memory`).
+    fn make(mem: &PhysMem, virgl: bool, vulkan: bool) -> Driver {
         let mut g = VirtioGpu::new(
             BAR,
             1280,
             800,
             virgl,
-            venus.map(|m| Venus {
-                memory: m,
+            vulkan.then(|| Venus {
+                mem: mem.clone(),
+                pool_offset: POOL_OFFSET,
+                pool: POOL,
                 window: WINDOW_BAR,
             }),
         );
@@ -67,7 +68,7 @@ impl Driver {
         };
         wr(&mut g, 0x14, 1, 1 | 2);
         wr(&mut g, 0x08, 4, 0);
-        let taken = match (virgl, offered) {
+        let taken = match (virgl, vulkan) {
             (false, _) => F_EDID,
             (true, false) => F_EDID | F_VIRGL,
             (true, true) => F_EDID | F_VIRGL | F_RESOURCE_UUID | F_RESOURCE_BLOB | F_CONTEXT_INIT,
@@ -401,46 +402,38 @@ fn a_hostile_guest_is_refused() {
     assert_eq!(kind(&d.command(&mem, 0, &[1, 1, 0, 0])), RESP_ERR_UNSPEC);
 }
 
-/// A renderer's memory in a test: 16 MiB the test plays the renderer in (its link at `VENUS_LINK_BASE`).
-struct TestMemory(Box<[u64]>);
+/// The Vulkan renderer's pool in the tests' store: 1 MiB after 1 MiB of RAM.
+const POOL_OFFSET: u64 = 1 << 20;
+const POOL: u64 = 1 << 20;
 
-// SAFETY: the words go through atomics; the test's two sides take turns on the rest
-unsafe impl Send for TestMemory {}
-unsafe impl Sync for TestMemory {}
-
-impl TestMemory {
-    fn new() -> Arc<TestMemory> {
-        Arc::new(TestMemory(vec![0u64; 2 << 20].into_boxed_slice()))
-    }
-    fn at(&self, addr: u32) -> *mut u8 {
-        assert!((addr as usize) < self.0.len() * 8);
-        unsafe { (self.0.as_ptr() as *mut u8).add(addr as usize) }
-    }
-    /// The renderer's side of its link.
-    fn link(&self) -> Local {
-        unsafe { Local::new(self.at(tm_gpu_link::VENUS_LINK_BASE)) }
-    }
-    fn word(&self, addr: u32) -> &AtomicU32 {
-        unsafe { &*(self.at(addr) as *const AtomicU32) }
-    }
+/// Guest memory for a GPU offering Vulkan: RAM at 0, and the pool after it in the store (not RAM until a blob of it
+/// is mapped).
+fn vulkan_memory() -> PhysMem {
+    PhysMem::alloc(
+        POOL_OFFSET + POOL,
+        vec![Region {
+            guest: 0,
+            len: POOL_OFFSET,
+            offset: 0,
+        }],
+        None,
+    )
 }
 
-impl RendererMemory for TestMemory {
-    fn read(&self, addr: u32, out: &mut [u8]) {
-        unsafe { std::ptr::copy_nonoverlapping(self.at(addr), out.as_mut_ptr(), out.len()) }
-    }
-    fn write(&self, addr: u32, data: &[u8]) {
-        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.at(addr), data.len()) }
-    }
-    fn load(&self, addr: u32) -> u32 {
-        self.word(addr).load(Ordering::Acquire)
-    }
-    fn store(&self, addr: u32, v: u32) {
-        self.word(addr).store(v, Ordering::Release)
-    }
-    fn ring(&self, addr: u32) {
-        self.word(addr).fetch_add(1, Ordering::Release);
-    }
+/// The Vulkan renderer's side of its link, and where the pool is in the VM's memory (its addresses).
+fn vulkan_link(d: &Driver) -> (&Local, u64) {
+    let link = d
+        .gpu
+        .three_d
+        .as_ref()
+        .unwrap()
+        .venus
+        .as_ref()
+        .unwrap()
+        .test_local();
+    let w = |k| link.load(k) as u64;
+    let at = w(tm_gpu_link::word::POOL_AT) | w(tm_gpu_link::word::POOL_AT + 1) << 32;
+    (link, at)
 }
 
 /// The bytes the device wrote for the command in used-ring slot `k` of the control queue (0: not answered).
@@ -592,8 +585,8 @@ fn three_d_commands_go_to_the_renderer_in_order() {
 /// prefetchable, 1 GiB, sized and placed as PCI does it) and its capability after MSI-X's.
 #[test]
 fn a_vulkan_gpu_has_the_host_visible_region() {
-    let mem = PhysMem::flat(1 << 20);
-    let mut d = Driver::make(&mem, true, Some(TestMemory::new()));
+    let mem = vulkan_memory();
+    let mut d = Driver::make(&mem, true, true);
     assert_eq!(
         d.gpu.mmio_read(BAR + 0x200c, 4),
         Some(3),
@@ -629,15 +622,27 @@ fn a_vulkan_gpu_has_the_host_visible_region() {
     assert_eq!(plain.gpu.cfg_read(0x18), 0);
 }
 
-/// The Vulkan renderer played by the test: its capability set waits for it, a context of its set goes to it, a blob is
-/// made, mapped once the renderer says where it is, and reached through the region; fences pass by ring, out of order
+/// The Vulkan renderer played by the test: it is told where its pool is; its capability set waits for it, a context of
+/// its set goes to it, a blob is made, mapped once the renderer says where it is, and placed at the region as RAM (the
+/// guest's accesses are the renderer's bytes; it follows the BAR and the decoding); fences pass by ring, out of order
 /// between rings and in order on the device's one timeline.
 #[test]
 fn vulkan_contexts_blobs_and_rings() {
-    let mem = PhysMem::flat(1 << 20);
-    let venus = TestMemory::new();
-    let mut d = Driver::make(&mem, true, Some(venus.clone()));
-    let vlink = venus.link();
+    let mem = vulkan_memory();
+    let mut d = Driver::make(&mem, true, true);
+    let (vlink, pool_at) = vulkan_link(&d);
+    // SAFETY: the link lives as long as the device, which the test keeps
+    let vlink: &Local = unsafe { &*(vlink as *const Local) };
+    assert_eq!(
+        pool_at,
+        mem.host_ptr() as u64 + POOL_OFFSET,
+        "the pool's place"
+    );
+    let w = |k| vlink.load(k) as u64;
+    assert_eq!(
+        w(tm_gpu_link::word::POOL_SIZE) | w(tm_gpu_link::word::POOL_SIZE + 1) << 32,
+        POOL
+    );
     // the VENUS set (index 2) waits for the Vulkan renderer
     assert!(
         d.command(&mem, 0, &request(CMD_GET_CAPSET_INFO, &[2, 0]))
@@ -648,7 +653,7 @@ fn vulkan_contexts_blobs_and_rings() {
         version: 0,
         bytes: &[0x56; 160],
     }];
-    assert!(tm_gpu_link::fill_capsets(&vlink, &sets));
+    assert!(tm_gpu_link::fill_capsets(vlink, &sets));
     vlink.store(tm_gpu_link::word::STATE, tm_gpu_link::READY);
     d.gpu.poll(&mem, &mut d.msis);
     let mut got = vec![0u8; HEADER + 16];
@@ -671,7 +676,7 @@ fn vulkan_contexts_blobs_and_rings() {
     // mapped at 0x2_0000 of the region: held until the renderer says where the blob is
     let map = request(CMD_RESOURCE_MAP_BLOB, &[3, 0, 0x2_0000, 0]);
     assert!(d.command(&mem, 0, &map).is_empty());
-    let got = records(&vlink);
+    let got = records(vlink);
     let ops: Vec<u32> = got.iter().map(|r| r.0).collect();
     use tm_gpu_link::op;
     assert_eq!(
@@ -688,9 +693,10 @@ fn vulkan_contexts_blobs_and_rings() {
         &[3, 2, BLOB_MEM_HOST3D, 1, 9, 0, 0x1_0000, 0, 0]
     );
     assert_eq!(got[2].2[0], 3);
+    // (the blob is 0x4_0000 into the pool)
     assert!(tm_gpu_link::post(
-        &vlink,
-        Event::mapped(3, Some((0x40_0000, 0x1_0000)))
+        vlink,
+        Event::mapped(3, Some((pool_at + 0x4_0000, 0x1_0000)))
     ));
     d.gpu.poll(&mem, &mut d.msis);
     let mut reply = vec![0u8; HEADER + 8];
@@ -699,22 +705,37 @@ fn vulkan_contexts_blobs_and_rings() {
         (kind(&reply), reply[HEADER]),
         (RESP_OK_MAP_INFO, MAP_CACHE_CACHED)
     );
-    // the region reaches the blob in the renderer's memory; outside it, nothing
+    // the blob is RAM at the region: the guest's writes are the renderer's bytes, and the other way round
     let at = WINDOW_BAR + 0x2_0000;
-    assert!(
-        d.gpu
-            .mmio_write(at + 8, 8, 0x1122_3344_5566_7788, &mem, &mut d.msis)
+    let renderer = |off: u64| (pool_at + 0x4_0000 + off) as usize as *mut u8;
+    mem.write_u64(at + 8, 0x1122_3344_5566_7788).unwrap();
+    // SAFETY: the pool is the store's, which `mem` keeps
+    assert_eq!(
+        unsafe { (renderer(8) as *const u64).read_unaligned() },
+        0x1122_3344_5566_7788
     );
-    let mut b = [0u8; 8];
-    venus.read(0x40_0008, &mut b);
-    assert_eq!(u64::from_le_bytes(b), 0x1122_3344_5566_7788);
-    venus.write(0x40_fffc, &0xcafe_f00du32.to_le_bytes());
-    assert_eq!(d.gpu.mmio_read(at + 0xfffc, 4), Some(0xcafe_f00d));
+    unsafe { (renderer(0xfffc) as *mut u32).write_unaligned(0xcafe_f00d) };
+    assert_eq!(mem.read_u32(at + 0xfffc).unwrap(), 0xcafe_f00d);
+    // around it the region is still the device's: nothing there
+    assert!(mem.read_u32(at + 0x1_0000).is_err());
     assert_eq!(d.gpu.mmio_read(at + 0x1_0000, 4), Some(0), "past the blob");
     assert!(
         d.gpu.mmio_write(at - 8, 8, 1, &mem, &mut d.msis),
         "before it: the region's, dropped"
     );
+    // the guest moves BAR 2: the blob goes with it; with memory decoding off it is nowhere, and back when it is on
+    d.gpu.cfg_write(0x18, 4, 0x4000_000c);
+    d.gpu.cfg_write(0x1c, 4, 0x10);
+    let moved = 0x10_4000_0000 + 0x2_0000;
+    assert!(mem.read_u32(at + 0xfffc).is_err());
+    assert_eq!(mem.read_u32(moved + 0xfffc).unwrap(), 0xcafe_f00d);
+    d.gpu.cfg_write(0x04, 2, 0x04);
+    assert!(mem.read_u32(moved + 0xfffc).is_err());
+    d.gpu.cfg_write(0x04, 2, 0x06);
+    assert_eq!(mem.read_u64(moved + 8).unwrap(), 0x1122_3344_5566_7788);
+    d.gpu.cfg_write(0x18, 4, WINDOW_BAR as u32 | 0xc);
+    d.gpu.cfg_write(0x1c, 4, (WINDOW_BAR >> 32) as u32);
+    assert_eq!(mem.read_u32(at + 0xfffc).unwrap(), 0xcafe_f00d);
     // a UUID of the device's own
     let uuid = d.command(&mem, 0, &request(CMD_RESOURCE_ASSIGN_UUID, &[3, 0]));
     assert_eq!(
@@ -732,11 +753,11 @@ fn vulkan_contexts_blobs_and_rings() {
         ctx: 2,
         ring: Some(ring),
     };
-    assert!(tm_gpu_link::post(&vlink, Event::fence(f(11, 1))));
+    assert!(tm_gpu_link::post(vlink, Event::fence(f(11, 1))));
     d.gpu.poll(&mem, &mut d.msis);
     let (seen, heads) = used_since(&mem, seen);
     assert_eq!(heads, [head_of(6)]);
-    assert!(tm_gpu_link::post(&vlink, Event::fence(f(10, 0))));
+    assert!(tm_gpu_link::post(vlink, Event::fence(f(10, 0))));
     d.gpu.poll(&mem, &mut d.msis);
     let (_, heads) = used_since(&mem, seen);
     assert_eq!(heads, [head_of(5)]);
@@ -761,7 +782,7 @@ fn vulkan_contexts_blobs_and_rings() {
     d.gpu.poll(&mem, &mut d.msis);
     let (seen, heads) = used_since(&mem, seen);
     assert!(heads.is_empty(), "21 waits for 20");
-    assert!(tm_gpu_link::post(&vlink, Event::fence(device(20, 2))));
+    assert!(tm_gpu_link::post(vlink, Event::fence(device(20, 2))));
     d.gpu.poll(&mem, &mut d.msis);
     let (_, heads) = used_since(&mem, seen);
     assert_eq!(heads, [head_of(8), head_of(9)]);
@@ -770,8 +791,33 @@ fn vulkan_contexts_blobs_and_rings() {
         kind(&d.command(&mem, 0, &request(CMD_RESOURCE_UNMAP_BLOB, &[3, 0]))),
         RESP_OK_NODATA
     );
+    assert!(mem.read_u32(at + 0xfffc).is_err());
     assert_eq!(d.gpu.mmio_read(at + 0xfffc, 4), Some(0));
     assert!(d.gpu.renderer_in_use());
+    // a blob whose place is not in the pool is refused
+    let mut other = request(
+        CMD_RESOURCE_CREATE_BLOB,
+        &[4, BLOB_MEM_HOST3D, 1, 0, 10, 0, 0x1_0000, 0],
+    );
+    other[16] = 2;
+    assert_eq!(kind(&d.command(&mem, 0, &other)), RESP_OK_NODATA);
+    assert!(
+        d.command(
+            &mem,
+            0,
+            &request(CMD_RESOURCE_MAP_BLOB, &[4, 0, 0x8_0000, 0])
+        )
+        .is_empty()
+    );
+    assert!(tm_gpu_link::post(
+        vlink,
+        Event::mapped(4, Some((mem.host_ptr() as u64, 0x1_0000)))
+    ));
+    d.gpu.poll(&mem, &mut d.msis);
+    let mut reply = vec![0u8; HEADER];
+    mem.read(RESP, &mut reply).unwrap();
+    assert_eq!(kind(&reply), RESP_ERR_UNSPEC, "guest RAM is not the pool");
+    assert!(mem.read_u32(WINDOW_BAR + 0x8_0000).is_err());
     // a context of a set no renderer has is refused
     assert_eq!(
         kind(&d.command(&mem, 0, &ctx_create(4, 7, b""))),
@@ -782,11 +828,10 @@ fn vulkan_contexts_blobs_and_rings() {
 /// A Vulkan renderer that could not start offers its set empty, and takes no contexts.
 #[test]
 fn a_failed_vulkan_renderer_offers_nothing() {
-    let mem = PhysMem::flat(1 << 20);
-    let venus = TestMemory::new();
-    let mut d = Driver::make(&mem, true, Some(venus.clone()));
-    venus
-        .link()
+    let mem = vulkan_memory();
+    let mut d = Driver::make(&mem, true, true);
+    vulkan_link(&d)
+        .0
         .store(tm_gpu_link::word::STATE, tm_gpu_link::FAILED);
     let info = d.command(&mem, 0, &request(CMD_GET_CAPSET_INFO, &[2, 0]));
     assert_eq!(

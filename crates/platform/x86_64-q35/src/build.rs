@@ -16,7 +16,10 @@ fn layout(cfg: &Config) -> Layout {
     let (code, vars) = cfg
         .firmware()
         .map_or((0, 0), |(c, v)| (c.len() as u64, v.len() as u64));
-    Layout::new(cfg.ram, code, vars).with_vram(if cfg.screen == Screen::Vga { VRAM } else { 0 })
+    let vulkan = cfg.vulkan && cfg.screen == Screen::Virgl;
+    Layout::new(cfg.ram, code, vars)
+        .with_vram(if cfg.screen == Screen::Vga { VRAM } else { 0 })
+        .with_pool(if vulkan { tm_machine::VULKAN_POOL } else { 0 })
 }
 
 impl Build for Q35 {
@@ -94,7 +97,6 @@ impl Build for Q35 {
                     guest,
                     Some(firmware),
                     screen,
-                    cfg.venus.clone(),
                 );
                 let line = format!(
                     "{cpus} processors, {ram_mib} MiB, UEFI firmware of {} KiB",
@@ -120,7 +122,6 @@ impl Build for Q35 {
                     guest,
                     None,
                     screen,
-                    cfg.venus.clone(),
                 );
                 let (state, info) = boot::load_linux(
                     &mem,

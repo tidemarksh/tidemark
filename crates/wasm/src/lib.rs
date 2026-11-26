@@ -145,11 +145,18 @@ pub extern "C" fn tm_display() -> *const AtomicU32 {
     DISPLAY.as_ptr()
 }
 
-/// Zeroed memory that is never freed.
+/// Zeroed memory that is never freed, starting at a multiple of 64 KiB (a wasm page: guest memory's store, whose pages
+/// then start at multiples of 4 KiB in this memory as in the store).
 #[allow(dead_code)]
 pub(crate) fn leak(bytes: u64) -> u64 {
-    let mut v = std::mem::ManuallyDrop::new(vec![0u8; bytes as usize]);
-    v.as_mut_ptr() as u64
+    let layout =
+        std::alloc::Layout::from_size_align(bytes.max(1) as usize, 65536).expect("a layout");
+    // SAFETY: a layout of non-zero size
+    let p = unsafe { std::alloc::alloc_zeroed(layout) };
+    if p.is_null() {
+        std::alloc::handle_alloc_error(layout);
+    }
+    p as u64
 }
 
 /// Memory for the host to copy a file into, or to give a thread as its stack.

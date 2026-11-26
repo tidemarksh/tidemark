@@ -15,7 +15,8 @@
 //!   window and the real GPU.
 //! - `vulkan_draws`: the same machine with the guest's Vulkan offered (the machine tab's `vulkan`): the kernel takes the
 //!   virtio GPU's blobs, context init and host visible region, vulkaninfo finds the renderer's device, and a small
-//!   program draws the same pictures with it as with lavapipe (headless, on SwiftShader's WebGPU).
+//!   program draws the same pictures with it as with lavapipe (headless, on SwiftShader's WebGPU), its mapped memory as
+//!   fast as RAM and a 256 MiB upload whole; vkcube turns on the screen, vkmark gives a score.
 //!
 //! They need the images (`TM_IMAGES`: debian-13-genericcloud-amd64.qcow2, -arm64.qcow2,
 //! debian-13.8.0-amd64-netinst.iso, -arm64-netinst.iso) and take long, so they run only when asked:
@@ -490,28 +491,21 @@ async fn virgl_draws() {
     }
 }
 
-/// The guest's reads and writes of the host visible region so far, from the log's last Vulkan renderer line that
-/// counts them (`venus-debug`).
-fn window_counts(log: &str) -> (u32, u32) {
-    let line = log
-        .lines()
-        .rev()
-        .find(|l| l.contains("window reads "))
-        .unwrap_or("");
-    let after = |key: &str| {
-        line.split(key)
-            .nth(1)
-            .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
-            .and_then(|n| n.parse().ok())
-            .unwrap_or(0)
-    };
-    (after("window reads "), after("writes "))
+/// What one write and one read of mapped memory cost, in ns, from vkdraw's `window` line ("window: <n> writes <w> ns
+/// each, <n> reads <r> ns each ...").
+fn window_costs(line: &str) -> Option<(u32, u32)> {
+    let w: Vec<&str> = line.split(' ').collect();
+    let at = |k: usize| w.get(k).and_then(|v| v.parse().ok());
+    (w.first() == Some(&"window:")).then_some(())?;
+    Some((at(3)?, at(8)?))
 }
 
 /// The guest's Vulkan (the virtio GPU's Venus, the machine tab's `vulkan` parameter): the kernel takes the device's
 /// blobs, context init and host visible region, Mesa's Venus driver finds the renderer's device (vulkaninfo), a small
 /// program (`tests/guest/vkdraw.c`, built in the guest) draws the same pictures with it as with lavapipe (also into a
-/// linear image, as a swapchain's), and vkcube turns on the screen through weston's GL.
+/// linear image, as a swapchain's), reads and writes mapped memory at the speed of the guest's RAM (it is placed at the
+/// host visible region as RAM: design/memory-ja.md) and uploads 256 MiB through it, vkcube turns on the screen through
+/// weston's GL, and vkmark gives a score.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES), the dev server and the relay, and takes long"]
 async fn vulkan_draws() {
@@ -573,12 +567,21 @@ async fn vulkan_draws() {
                 Duration::from_secs(900),
             )
             .await;
-        // what an access of the host visible region costs (each traps to the device), and of the guest's memory
+        // what an access of mapped host visible memory costs: with Venus the blob placed at the region as RAM (the
+        // VM's memory: design/memory-ja.md), with lavapipe the guest's own memory
         let window = m
             .run(
                 12,
                 "sudo ./vkdraw window Venus 2>&1 | tail -1; ./vkdraw window llvmpipe 2>/dev/null | tail -1",
                 Duration::from_secs(600),
+            )
+            .await;
+        // a large upload through mapped memory (256 MiB), and back
+        let upload = m
+            .run(
+                13,
+                "sudo ./vkdraw upload Venus 2>&1 | tail -1; ./vkdraw upload llvmpipe 2>/dev/null | tail -1",
+                Duration::from_secs(1200),
             )
             .await;
         // on the screen: vkcube through weston, whose GL (the OpenGL renderer) imports the swapchain's images (the
@@ -599,13 +602,9 @@ async fn vulkan_draws() {
         )
         .await;
         tokio::time::sleep(Duration::from_secs(60)).await;
-        // (and what the window cost meanwhile: the guest's reads and writes of the host visible region, which the
-        // log's Vulkan renderer lines count)
         let first = m.screen_samples(16).await;
-        let (reads0, writes0) = window_counts(&m.log().await);
         tokio::time::sleep(Duration::from_secs(20)).await;
         let second = m.screen_samples(16).await;
-        let (reads1, writes1) = window_counts(&m.log().await);
         let changed = first.iter().zip(&second).filter(|(a, b)| a != b).count();
         let colors = {
             let mut c = second.clone();
@@ -637,15 +636,13 @@ async fn vulkan_draws() {
             .unwrap_or(0);
         eprintln!(
             "{kind}: vkcube on the screen: {changed} of 256 samples changed in 20 s, {colors} colours ({:?} since it \
-             started); the window meanwhile: {} reads, {} writes a second",
+             started)",
             started.elapsed(),
-            reads1.wrapping_sub(reads0) / 20,
-            writes1.wrapping_sub(writes0) / 20,
         );
         let log = m.log().await;
         std::fs::write(dir.join("log.txt"), &log).unwrap();
         eprintln!(
-            "{kind}: the kernel: {features:?}\n{kind}: vulkaninfo: {info:?}\n{kind}: built: {built:?}\n{kind}: copies: {copies:?}\n{kind}: cube: {cube:?}\n{kind}: linear: {linear:?}\n{kind}: weston: {weston:?}\n{kind}: vkcube: {vkcube:?}\n{kind}: vkmark: {vkmark:?}\n{kind}: window: {window:?}"
+            "{kind}: the kernel: {features:?}\n{kind}: vulkaninfo: {info:?}\n{kind}: built: {built:?}\n{kind}: copies: {copies:?}\n{kind}: cube: {cube:?}\n{kind}: linear: {linear:?}\n{kind}: weston: {weston:?}\n{kind}: vkcube: {vkcube:?}\n{kind}: vkmark: {vkmark:?}\n{kind}: window: {window:?}\n{kind}: upload: {upload:?}"
         );
         let kernel_ok = features
             .iter()
@@ -668,8 +665,25 @@ async fn vulkan_draws() {
             .any(|l| l.starts_with("differ 0 of 65536 max 0"));
         // (the cube turns: much of the middle of the screen changes, in many colours)
         let screen_ok = changed > 20 && colors > 8;
+        // mapped memory at the speed of the guest's RAM (an access the device served cost 700 to 1,700 ns), and the
+        // upload back whole
+        let window_ok = window
+            .first()
+            .and_then(|l| window_costs(l))
+            .is_some_and(|(w, r)| w < 200 && r < 200);
+        let upload_ok = upload
+            .first()
+            .is_some_and(|l| l.starts_with("upload:") && l.ends_with("same"));
         keep_on_failure(
-            kernel_ok && device_ok && copies_ok && cube_ok && linear_ok && screen_ok && score > 0,
+            kernel_ok
+                && device_ok
+                && copies_ok
+                && cube_ok
+                && linear_ok
+                && screen_ok
+                && score > 0
+                && window_ok
+                && upload_ok,
             &dir,
         )
         .await;
@@ -682,6 +696,8 @@ async fn vulkan_draws() {
         assert!(cube_ok, "{kind}: the cube: {cube:?}");
         assert!(linear_ok, "{kind}: the linear image: {linear:?}");
         assert!(score > 0, "{kind}: vkmark: {vkmark:?}");
+        assert!(window_ok, "{kind}: mapped memory's cost: {window:?}");
+        assert!(upload_ok, "{kind}: the upload: {upload:?}");
         assert!(
             screen_ok,
             "{kind}: vkcube on the screen: {changed} samples changed, {colors} colours; {weston:?} {vkcube:?}"

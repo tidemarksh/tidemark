@@ -15,7 +15,7 @@ pub mod state;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, MutexGuard};
 
-pub use config::{Boot, BootKind, Build, Config, Host, Nic, Screen};
+pub use config::{Boot, BootKind, Build, Config, Host, Nic, Screen, VULKAN_POOL};
 use tm_devices::CdJob;
 use tm_devices::virtio::VirtioGpu;
 use tm_devices::virtio::{self, Done};

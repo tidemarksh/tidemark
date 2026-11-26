@@ -215,6 +215,12 @@ impl Transport {
 
     /// Where `pa` is in the shared memory region, if it is in it (the region answers only while memory decoding is
     /// on, as the BAR's other side does).
+    /// Where the shared memory region is now, if the guest decodes it.
+    pub fn shm_base(&self) -> Option<u64> {
+        let m = self.shm?;
+        self.mem_enabled().then_some(m.bar)
+    }
+
     pub fn shm_offset(&self, pa: u64) -> Option<u64> {
         let m = self.shm?;
         (self.mem_enabled() && pa >= m.bar && pa - m.bar < m.size).then(|| pa - m.bar)

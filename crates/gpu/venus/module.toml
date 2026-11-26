@@ -20,8 +20,8 @@ libraries = [
 # (as Mesa's drivers link them: the runtime's common entry points are weak, and name objects nothing else does)
 whole = ["mesa/vulkan_runtime", "mesa/vulkan_lite_runtime", "mesa/vulkan_instance"]
 pre_js = "pre.js"
-# Its own memory (the page makes it, shared, and lends it to the machine's device too): the link at 1 MiB
-# (tm_gpu_link's VENUS_LINK_BASE), the module's static data from 16 MiB, growing as the renderer needs.
+# The VM's memory, as the OpenGL renderer's: the module's static data, stack and heap in its room; the link (the
+# device's) and the pool of the memory it shares with the guest elsewhere in it, where the device says.
 #
 # vkr's threads are fibers (Asyncify). Asyncify instruments exactly the functions in asyncify.json (Binaryen's names
 # in the linked module, after inlining; `*` matches anything): those that can be on a fiber's stack when it switches,
@@ -34,19 +34,20 @@ pre_js = "pre.js"
 # inlining has taken out (Asyncify warns of them) stay: they name the paths, and come back when inlining changes.
 flags = [
   "-O2",
-  # 64-bit (design/memory-ja.md): its own memory for now, 4 GiB at most
+  # 64-bit, on the VM's 64-bit memory, in its room from 256 MiB to 512 MiB (the crate's ROOM_BASE and ROOM_END say the
+  # same; design/memory-ja.md). The memory is the VM's own, imported and shared; it is never grown from here.
   "-m64",
   # (the exports that take or give addresses: numbers to the worker, not BigInts)
-  "-sSIGNATURE_CONVERSIONS=tm_gpu_venus_doorbell:p,tm_gpu_venus_describe:ppp",
+  "-sSIGNATURE_CONVERSIONS=tm_gpu_venus_init:_p,tm_gpu_venus_doorbell:p,tm_gpu_venus_describe:ppp",
   "-sMODULARIZE",
   "-sEXPORT_ES6",
   "-sENVIRONMENT=worker",
-  "-sGLOBAL_BASE=16777216",
+  "-sGLOBAL_BASE=268435456",
   "-sIMPORTED_MEMORY",
   "-sSHARED_MEMORY",
-  "-sINITIAL_MEMORY=67108864",
-  "-sALLOW_MEMORY_GROWTH=1",
-  "-sMAXIMUM_MEMORY=4294967296",
+  "-sINITIAL_MEMORY=536870912",
+  "-sALLOW_MEMORY_GROWTH=0",
+  "-sMAXIMUM_MEMORY=17179869184",
   "-sSTACK_SIZE=4194304",
   "-sMALLOC=dlmalloc",
   "--use-port=emdawnwebgpu",

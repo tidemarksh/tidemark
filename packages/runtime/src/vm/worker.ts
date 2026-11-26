@@ -49,8 +49,10 @@ interface Table64 {
 const STACK_BYTES = 8 << 20;
 /** Pages the module asks for at the start (`--initial-memory` in `cargo xtask wasm`). */
 const INITIAL_PAGES = 1024;
-/** A VirGL GPU's machine: the memory from the start up to the end of the renderer's room. */
+/** A VirGL GPU's machine: the memory from the start up to the end of the OpenGL renderer's room ([64 MiB, 256 MiB)),
+ *  and with the guest's Vulkan up to the end of the Vulkan renderer's ([256 MiB, 512 MiB)). */
 const VIRGL_PAGES = 4096;
+const VULKAN_PAGES = 8192;
 /** The start of the renderer's room: the module's allocator must not reach it. */
 const VIRGL_BASE = 64 << 20;
 
@@ -77,7 +79,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     start.role === "first"
       ? // (a VirGL GPU's renderer lives in [64 MiB, 256 MiB) of this memory, which the module's allocator then never
         // uses)
-        memory64(start.screen === "virgl" ? VIRGL_PAGES : INITIAL_PAGES)
+        memory64(start.screen !== "virgl" ? INITIAL_PAGES : start.vulkan ? VULKAN_PAGES : VIRGL_PAGES)
       : start.memory;
   const module = start.role === "first" ? new WebAssembly.Module(start.wasm as BufferSource) : start.module;
   // the types of the module's functions that pass 64-bit values (read once, by the first thread)
@@ -101,24 +103,6 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   };
   const put = (index: number, f: unknown) => table64().set(BigInt(index), f);
 
-  // views of the guest Vulkan renderer's memory, made again when it has grown (its buffer object then changes)
-  let rendererViews:
-    | { buffer: ArrayBufferLike; bytes: Uint8Array; halves: Int16Array; words: Int32Array; longs: BigInt64Array }
-    | undefined;
-  const renderer = () => {
-    const buffer = start.venus!.buffer;
-    if (rendererViews?.buffer !== buffer) {
-      rendererViews = {
-        buffer,
-        bytes: new Uint8Array(buffer),
-        halves: new Int16Array(buffer),
-        words: new Int32Array(buffer),
-        longs: new BigInt64Array(buffer),
-      };
-    }
-    return rendererViews;
-  };
-
   const host = {
     host_now_ns: () => (performance.timeOrigin + performance.now()) * 1e6,
     host_wall_ms: () => Date.now(),
@@ -140,41 +124,8 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     host_notify: (ptr: number) => Atomics.notify(new Int32Array(memory.buffer), ptr / 4),
     ...storageImports(files, bytes, (error) => post({ type: "log", text: `disk: ${String(error)}` })),
     host_log: (ptr: number, len: number) => post({ type: "log", text: text(ptr, len) }),
-    // The guest Vulkan renderer's memory, which the virtio GPU reaches.
-    host_renderer: () => (start.venus !== null ? 1 : 0),
-    // (an access of the guest's processors, through the host visible region, is one aligned piece of up to 8 bytes:
-    // an atomic one, as the renderer's own are, so that each side sees the other's in order: the Venus ring's tail
-    // written then its status read, against the status written then the tail read)
-    host_renderer_read: (addr: number, ptr: number, len: number) => {
-      const a = addr >>> 0;
-      const v = renderer();
-      if (len === 4 && a % 4 === 0) new DataView(memory.buffer).setInt32(ptr, Atomics.load(v.words, a / 4), true);
-      else if (len === 8 && a % 8 === 0)
-        new DataView(memory.buffer).setBigInt64(ptr, Atomics.load(v.longs, a / 8), true);
-      else if (len === 2 && a % 2 === 0) new DataView(memory.buffer).setInt16(ptr, Atomics.load(v.halves, a / 2), true);
-      else if (len === 1) bytes(ptr, 1)[0] = Atomics.load(v.bytes, a);
-      else bytes(ptr, len).set(v.bytes.subarray(a, a + len));
-    },
-    host_renderer_write: (addr: number, ptr: number, len: number) => {
-      const a = addr >>> 0;
-      const v = renderer();
-      if (len === 4 && a % 4 === 0) Atomics.store(v.words, a / 4, new DataView(memory.buffer).getInt32(ptr, true));
-      else if (len === 8 && a % 8 === 0)
-        Atomics.store(v.longs, a / 8, new DataView(memory.buffer).getBigInt64(ptr, true));
-      else if (len === 2 && a % 2 === 0)
-        Atomics.store(v.halves, a / 2, new DataView(memory.buffer).getInt16(ptr, true));
-      else if (len === 1) Atomics.store(v.bytes, a, bytes(ptr, 1)[0]);
-      else v.bytes.set(bytes(ptr, len), a);
-    },
-    host_renderer_load: (addr: number) => Atomics.load(renderer().words, (addr >>> 0) / 4),
-    host_renderer_store: (addr: number, v: number) => {
-      Atomics.store(renderer().words, (addr >>> 0) / 4, v);
-    },
-    host_renderer_ring: (addr: number) => {
-      const words = renderer().words;
-      Atomics.add(words, (addr >>> 0) / 4, 1);
-      Atomics.notify(words, (addr >>> 0) / 4);
-    },
+    // whether the guest's Vulkan is offered (its renderer then runs in the GPU worker on this memory)
+    host_vulkan: () => (start.vulkan ? 1 : 0),
     // Translated code: compiled here, synchronously, and put into this instance's own function table.
     host_table_base: () => tableBase,
     host_set_base: (at: number) => {
@@ -335,7 +286,8 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   // a VirGL GPU's renderer goes above the module's allocator's first chunk
   if (first.screen === "virgl") {
     const heapEnd = value(x.__heap_end as WebAssembly.Global);
-    if (heapEnd > VIRGL_BASE || memory.buffer.byteLength < VIRGL_PAGES * 65536) {
+    const pages = start.vulkan ? VULKAN_PAGES : VIRGL_PAGES;
+    if (heapEnd > VIRGL_BASE || memory.buffer.byteLength < pages * 65536) {
       post({
         type: "log",
         text: `boot: the memory leaves no room for the 3D renderer (the module's heap ends at ${heapEnd})`,
@@ -416,7 +368,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     const raw = x.tm_alloc(tlsSize + tlsAlign);
     rooms.push({ stackTop: stack + STACK_BYTES, tls: Math.ceil(raw / tlsAlign) * tlsAlign });
   }
-  if (first.screen) post({ type: "display", at: x.tm_display(), gpu: x.tm_gpu_link() });
+  if (first.screen) post({ type: "display", at: x.tm_display(), gpu: x.tm_gpu_link(), vulkan: x.tm_gpu_vulkan_link() });
   post({ type: "threads", module, signatures: sigs, memory, rooms });
   x.tm_run_cpu(0);
   post({ type: "ended", code: x.tm_end() });

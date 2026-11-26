@@ -19,8 +19,17 @@ pub const HOST_TYPE: u32 = 1;
 /// The largest 2D texture (WebGPU's default limit).
 const MAX_2D: u32 = 8192;
 
-/// The memory heap's size (the module's memory holds it).
+/// The device-local heap's size (what is bound to it lives in WebGPU only).
 const HEAP: u64 = 1 << 30;
+
+/// The host visible heap's size: the pool's (its memory is shared with the guest), or the device-local heap's without
+/// one (the driver run on its own).
+fn host_heap() -> u64 {
+    match tm_gpu_rt::pool::size() {
+        0 => HEAP,
+        n => n as u64,
+    }
+}
 /// The memory types: device-local; and host-visible, coherent, cached (device-local too: there is one memory).
 const DEVICE_LOCAL: u32 = VkMemoryPropertyFlagBits_VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 const HOST: u32 = DEVICE_LOCAL
@@ -264,9 +273,14 @@ pub unsafe extern "C" fn memory(
     unsafe {
         let m = &mut (*props).memoryProperties;
         *m = core::mem::zeroed();
-        m.memoryHeapCount = 1;
+        // (two heaps: device-local memory, in WebGPU; host visible memory, the pool's)
+        m.memoryHeapCount = 2;
         m.memoryHeaps[0] = VkMemoryHeap {
             size: HEAP,
+            flags: VkMemoryHeapFlagBits_VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
+        };
+        m.memoryHeaps[1] = VkMemoryHeap {
+            size: host_heap(),
             flags: VkMemoryHeapFlagBits_VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
         };
         m.memoryTypeCount = 2;
@@ -276,7 +290,7 @@ pub unsafe extern "C" fn memory(
         };
         m.memoryTypes[1] = VkMemoryType {
             propertyFlags: HOST,
-            heapIndex: 0,
+            heapIndex: 1,
         };
     }
 }

@@ -208,10 +208,11 @@ impl Q35 {
         guest: GuestData,
         firmware: Option<Firmware>,
         screen: Option<ScreenDevice>,
-        venus: Option<Arc<dyn tm_devices::virtio::gpu::RendererMemory>>,
     ) -> Q35 {
         let clock = host.clock();
         let boot_host_ns = clock();
+        // (for the GPU's Vulkan renderer: its pool is in guest memory's store)
+        let store = mem.clone();
         let mut machine = Q35 {
             clock,
             host,
@@ -266,8 +267,10 @@ impl Q35 {
                             1280,
                             800,
                             d == ScreenDevice::VirglGpu,
-                            venus.clone().map(|memory| tm_devices::virtio::gpu::Venus {
-                                memory,
+                            (layout.pool > 0).then(|| tm_devices::virtio::gpu::Venus {
+                                mem: store.clone(),
+                                pool_offset: layout.pool_offset(),
+                                pool: layout.pool,
                                 // (the host visible region, in the 64-bit PCI window: above 512 GiB, below the
                                 // processors' 1 TiB)
                                 window: 1 << 39,

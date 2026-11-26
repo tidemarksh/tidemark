@@ -14,13 +14,12 @@
 //! (read-backs into buffers the guest's driver allocated, never into code it runs).
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
 
 use tm_gpu_link::{Fence, event, op};
 use tm_memory::PhysMem;
 
-use super::blob::Window;
-use super::link::{Link, RendererMemory};
+use super::blob::{Blobs, Pool};
+use super::link::Link;
 
 /// A request taken from the control queue, not answered yet.
 pub(super) struct Held {
@@ -81,14 +80,14 @@ struct Fenced {
     reply: Vec<u8>,
 }
 
-/// A resource of a renderer's: whose it is, and a blob's size (0 for others). A Vulkan blob's place in its renderer's
-/// memory (None: not said yet; Some(None): it has none), and whether the OpenGL renderer was given it (a guest's
-/// OpenGL context imported it).
+/// A resource of a renderer's: whose it is, and a blob's size (0 for others). A Vulkan blob's place in the VM's memory
+/// (None: not said yet; Some(None): it has none), and whether the OpenGL renderer was given it (a guest's OpenGL
+/// context imported it).
 #[derive(Clone, Copy)]
 struct Owned {
     owner: Renderer,
     blob_size: u64,
-    place: Option<Option<u32>>,
+    place: Option<Option<u64>>,
     shared: bool,
 }
 
@@ -96,8 +95,8 @@ struct Owned {
 pub(super) struct ThreeD {
     pub virgl: Link,
     pub venus: Option<Link>,
-    /// the host visible region (with the Vulkan renderer)
-    pub window: Option<Window>,
+    /// the host visible region's blobs (with the Vulkan renderer)
+    pub blobs: Option<Blobs>,
     /// requests taken, in order, not handled yet
     pub pending: VecDeque<Held>,
     /// requests handled, waiting for their fence
@@ -116,19 +115,18 @@ pub(super) struct ThreeD {
 }
 
 impl ThreeD {
-    /// The 3D mode with the OpenGL renderer, and the Vulkan one if its memory is given (the host visible region of
-    /// `window` bytes).
-    pub fn new(venus: Option<Arc<dyn RendererMemory>>, window: u64) -> ThreeD {
+    /// The 3D mode with the OpenGL renderer, and the Vulkan one if its pool is given (in `mem`'s store; the host
+    /// visible region of `window` bytes).
+    pub fn new(venus: Option<(PhysMem, Pool)>, window: u64) -> ThreeD {
+        let link = venus.as_ref().map(|(_, pool)| {
+            let l = Link::local();
+            l.set_pool(pool.at, pool.size);
+            l
+        });
         ThreeD {
             virgl: Link::local(),
-            venus: venus.as_ref().map(|m| Link::remote(m.clone())),
-            window: venus.map(|m| {
-                Window::new(
-                    m,
-                    window,
-                    tm_gpu_link::VENUS_LINK_BASE + 4 * tm_gpu_link::word::WINDOW_READS as u32,
-                )
-            }),
+            venus: link,
+            blobs: venus.map(|(mem, pool)| Blobs::new(mem, pool, window)),
             pending: VecDeque::new(),
             fenced: Vec::new(),
             mapping: Vec::new(),
@@ -176,8 +174,8 @@ impl ThreeD {
         self.mapping.clear();
         self.contexts.clear();
         self.resources.clear();
-        if let Some(w) = self.window.as_mut() {
-            w.clear();
+        if let Some(b) = self.blobs.as_mut() {
+            b.clear();
         }
         self.scanout = None;
         self.reset = true;
@@ -219,27 +217,25 @@ impl ThreeD {
                     .map_or(Timeline::Device, |ring| Timeline::Ring(f.ctx, ring));
                 self.passed.insert((r, t), f.id);
             } else if e.kind == event::PLACED {
-                if let Some(o) = self.resources.get_mut(&e.args[0]) {
-                    o.place = Some((e.args[4] != 0).then_some(e.args[1]));
+                let (resource, place) = e.as_place();
+                if let Some(o) = self.resources.get_mut(&resource) {
+                    o.place = Some(place.map(|(addr, _)| addr));
                 }
             } else if e.kind == event::MAPPED {
-                let (resource, addr, size, ok) = (
-                    e.args[0],
-                    e.args[1],
-                    e.args[2] as u64 | (e.args[3] as u64) << 32,
-                    e.args[4],
-                );
+                let (resource, place) = e.as_place();
                 let Some(k) = self.mapping.iter().position(|m| m.0 == resource) else {
                     continue;
                 };
                 let (_, offset, held) = self.mapping.remove(k);
                 let blob = self.resources.get(&resource).map_or(0, |r| r.blob_size);
-                let mapped = ok != 0
-                    && size >= blob
-                    && self
-                        .window
-                        .as_mut()
-                        .is_some_and(|w| w.map(offset, blob, resource, addr));
+                // (placed at the guest's BAR as RAM: its memory is in the pool, guest RAM's store)
+                let mapped = place.is_some_and(|(addr, size)| {
+                    size >= blob
+                        && self
+                            .blobs
+                            .as_mut()
+                            .is_some_and(|b| b.map(offset, blob, resource, addr))
+                });
                 let reply = if mapped {
                     response(
                         &held.request,
@@ -407,7 +403,8 @@ impl ThreeD {
                 };
                 // The kernel attaches every resource a context's commands name. One of the other renderer's: a
                 // Vulkan blob an OpenGL context imported (a swapchain's image its compositor shows) is given to the
-                // OpenGL renderer first, which reads it from the Vulkan renderer's memory; others mean nothing to it.
+                // OpenGL renderer first, which reads it where the Vulkan renderer keeps it (both are in the VM's
+                // memory); others mean nothing to it.
                 if res.owner != r {
                     let vulkan_blob =
                         res.owner == Renderer::Venus && r == Renderer::Virgl && res.blob_size > 0;
@@ -423,7 +420,13 @@ impl ThreeD {
                             }
                             Some(Some(a)) => a,
                         };
-                        let words = [id, addr, res.blob_size as u32, (res.blob_size >> 32) as u32];
+                        let words = [
+                            id,
+                            addr as u32,
+                            (addr >> 32) as u32,
+                            res.blob_size as u32,
+                            (res.blob_size >> 32) as u32,
+                        ];
                         if !self.virgl.push(op::SHARE_BLOB, None, &words, &[]) {
                             return Decision::Wait;
                         }
@@ -517,7 +520,7 @@ impl ThreeD {
                 let Some(res) = self.resources.get(&id).copied() else {
                     return err(RESP_ERR_INVALID_RESOURCE_ID);
                 };
-                let fits = self.window.as_ref().is_some_and(|w| !w.mapped(id));
+                let fits = self.blobs.as_ref().is_some_and(|b| !b.mapped(id));
                 if res.blob_size == 0 || res.owner != Renderer::Venus || !fits || offset % 4096 != 0
                 {
                     return err(RESP_ERR_INVALID_PARAMETER);
@@ -537,8 +540,8 @@ impl ThreeD {
                 let Some(o) = owner(id) else {
                     return err(RESP_ERR_INVALID_RESOURCE_ID);
                 };
-                if let Some(w) = self.window.as_mut() {
-                    w.unmap(id);
+                if let Some(b) = self.blobs.as_mut() {
+                    b.unmap(id);
                 }
                 (o, op::UNMAP_BLOB, vec![id], &[])
             }
@@ -721,8 +724,8 @@ impl ThreeD {
             }
             op::RESOURCE_UNREF => {
                 self.resources.remove(&words[0]);
-                if let Some(w) = self.window.as_mut() {
-                    w.unmap(words[0]);
+                if let Some(b) = self.blobs.as_mut() {
+                    b.unmap(words[0]);
                 }
                 if self.scanout.is_some_and(|(s, _)| s == words[0]) {
                     self.scanout = None;

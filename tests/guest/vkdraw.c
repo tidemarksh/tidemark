@@ -10,7 +10,9 @@
  *   vkdraw linear <device> <out>   the cube drawn into a linear image (by its DRM format modifier) in memory that
  *                                  can be exported as a dma-buf, as a swapchain's image is, and read from that memory
  *   vkdraw window <device>         what reading and writing mapped host visible memory costs, a 32-bit word at a
- *                                  time (with Venus each is an access of the device's host visible region)
+ *                                  time (with Venus, memory the guest maps through the device's host visible region)
+ *   vkdraw upload <device>         a large upload, as a program loading its data does: 256 MiB copied into mapped host
+ *                                  visible memory, to a device-local buffer, back, and checked; each step timed
  *   vkdraw compare <a> <b>         prints "differ <n> of <total> max <d> drawn <m>": pixels whose channels differ by
  *                                  more than 8, the largest difference, pixels of <a> not the background
  *
@@ -464,11 +466,14 @@ static double seconds(void) {
    return t.tv_sec + t.tv_nsec * 1e-9;
 }
 
-/* Reads and writes of mapped host visible memory, timed: 64 KiB, a word at a time, a few times over. */
+/* Reads and writes of mapped host visible memory, timed: 64 KiB, a word at a time, a few times over (after a first
+ * pass, untimed: the pages are faulted in then, which is not what is measured). */
 static void window(void) {
    const uint32_t words = 16384, passes = 4;
    struct buffer b = buffer(words * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
    volatile uint32_t *p = b.map;
+   for (uint32_t i = 0; i < words; i++)
+      p[i] = 0;
    double t = seconds();
    for (uint32_t k = 0; k < passes; k++)
       for (uint32_t i = 0; i < words; i++)
@@ -483,6 +488,51 @@ static void window(void) {
    uint32_t n = words * passes;
    printf("window: %u writes %.0f ns each, %u reads %.0f ns each (sum %u)\n", n, write / n * 1e9, n, read / n * 1e9,
           sum);
+}
+
+/* 256 MiB from the program's memory into mapped host visible memory (memcpy), copied to a device-local buffer, back
+ * over the zeroed staging buffer, and compared with what was written; each step timed. */
+static void upload(void) {
+   const VkDeviceSize size = 256u << 20;
+   struct buffer staging = buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+   VkBuffer local;
+   VkBufferCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                            .size = size,
+                            .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+   CHECK(vkCreateBuffer(dev, &ci, NULL, &local));
+   VkMemoryRequirements req;
+   vkGetBufferMemoryRequirements(dev, local, &req);
+   VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                              .allocationSize = req.size,
+                              .memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+   VkDeviceMemory mem;
+   CHECK(vkAllocateMemory(dev, &ai, NULL, &mem));
+   CHECK(vkBindBufferMemory(dev, local, mem, 0));
+   uint64_t *src = malloc(size);
+   for (size_t i = 0; i < size / 8; i++)
+      src[i] = i * 0x9e3779b97f4a7c15ull;
+   double t = seconds();
+   memcpy(staging.map, src, size);
+   double write = seconds() - t;
+   VkBufferCopy whole = {0, 0, size};
+   t = seconds();
+   VkCommandBuffer cmd = begin();
+   vkCmdCopyBuffer(cmd, staging.buffer, local, 1, &whole);
+   finish(cmd);
+   double up = seconds() - t;
+   memset(staging.map, 0, size);
+   t = seconds();
+   cmd = begin();
+   vkCmdCopyBuffer(cmd, local, staging.buffer, 1, &whole);
+   finish(cmd);
+   double down = seconds() - t;
+   t = seconds();
+   int same = !memcmp(staging.map, src, size);
+   double read = seconds() - t;
+   double mb = size / 1e6;
+   printf("upload: 256 MiB written %.2f s (%.0f MB/s), to the GPU %.2f s, back %.2f s, read %.2f s (%.0f MB/s), %s\n",
+          write, mb / write, up, down, read, mb / read, same ? "same" : "DIFFERENT");
+   free(src);
 }
 
 static void cube(const char *out, int linear) {
@@ -748,12 +798,18 @@ int main(int argc, char **argv) {
       window();
       return 0;
    }
+   if (argc == 3 && !strcmp(argv[1], "upload")) {
+      start(argv[2]);
+      upload();
+      return 0;
+   }
    if (argc == 4 && !strcmp(argv[1], "compare")) {
       compare(argv[2], argv[3]);
       return 0;
    }
    if (argc != 4) {
-      fprintf(stderr, "usage: vkdraw copies|cube|linear <device> <out> | vkdraw window <device> | vkdraw compare <a> <b>\n");
+      fprintf(stderr,
+              "usage: vkdraw copies|cube|linear <device> <out> | vkdraw window|upload <device> | vkdraw compare <a> <b>\n");
       return 2;
    }
    want_linear = !strcmp(argv[1], "linear");

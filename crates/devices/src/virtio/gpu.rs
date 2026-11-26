@@ -23,7 +23,7 @@ const F_EDID: u64 = 1 << 1;
 const F_RESOURCE_UUID: u64 = 1 << 2;
 const F_RESOURCE_BLOB: u64 = 1 << 3;
 const F_CONTEXT_INIT: u64 = 1 << 4;
-/// The host visible region's id, and its size (address space only: a blob's memory is the renderer's).
+/// The host visible region's id, and its size (address space only: a mapped blob is placed in it as RAM).
 const SHM_HOST_VISIBLE: u8 = 1;
 pub const WINDOW_SIZE: u64 = 1 << 30;
 const EVENT_DISPLAY: u32 = 1;
@@ -167,10 +167,13 @@ pub struct VirtioGpu {
     three_d: Option<Box<context::ThreeD>>,
 }
 
-/// The Vulkan renderer a GPU offers (Venus): its memory, and where the host visible region is until the guest places
-/// it (in the machine's 64-bit PCI window).
+/// The Vulkan renderer a GPU offers (Venus): guest memory's port, the pool in its store that the memory the renderer
+/// shares with the guest comes from (`pool` bytes from offset `pool_offset`: design/memory-ja.md), and where the host
+/// visible region is until the guest places it (in the machine's 64-bit PCI window).
 pub struct Venus {
-    pub memory: std::sync::Arc<dyn RendererMemory>,
+    pub mem: PhysMem,
+    pub pool_offset: u64,
+    pub pool: u64,
     pub window: u64,
 }
 
@@ -264,8 +267,19 @@ impl VirtioGpu {
             cursor: Cursor::default(),
             cursor_image: vec![0; 4 * 64 * 64],
             used: 0,
-            three_d: three_d
-                .then(|| Box::new(context::ThreeD::new(venus.map(|v| v.memory), WINDOW_SIZE))),
+            three_d: three_d.then(|| {
+                let venus = venus.map(|v| {
+                    // (the renderer's addresses are the VM's memory's: where the store is, plus the offset)
+                    let at = v.mem.host_ptr() as usize as u64 + v.pool_offset;
+                    let pool = blob::Pool {
+                        offset: v.pool_offset,
+                        size: v.pool,
+                        at,
+                    };
+                    (v.mem, pool)
+                });
+                Box::new(context::ThreeD::new(venus, WINDOW_SIZE))
+            }),
         }
     }
 
@@ -276,7 +290,15 @@ impl VirtioGpu {
 
     /// Where the OpenGL renderer's link is (a VirGL GPU's, in the VM's memory), for the page to hand the GPU worker.
     pub fn link(&self) -> Option<*const u8> {
-        self.three_d.as_ref().and_then(|v| v.virgl.base())
+        self.three_d.as_ref().map(|v| v.virgl.base())
+    }
+
+    /// Where the Vulkan renderer's link is (in the VM's memory), if the GPU offers the guest's Vulkan.
+    pub fn vulkan_link(&self) -> Option<*const u8> {
+        self.three_d
+            .as_ref()
+            .and_then(|v| v.venus.as_ref())
+            .map(|l| l.base())
     }
 
     /// The renderer holds something of the guest's (contexts or resources): the machine's state cannot be saved, as
@@ -379,7 +401,12 @@ impl VirtioGpu {
         self.t.describe(mem)
     }
     pub fn cfg_write(&mut self, reg: u32, size: u32, v: u32) {
-        self.t.cfg_write(reg, size, v)
+        self.t.cfg_write(reg, size, v);
+        // (the guest may have moved the host visible region, or turned its decoding off or on: the mapped blobs follow)
+        let base = self.t.shm_base();
+        if let Some(b) = self.three_d.as_mut().and_then(|t| t.blobs.as_mut()) {
+            b.moved(base);
+        }
     }
 
     /// The configuration: events_read, events_clear, num_scanouts, num_capsets.
@@ -397,9 +424,9 @@ impl VirtioGpu {
     }
 
     pub fn mmio_read(&mut self, pa: u64, size: u32) -> Option<u64> {
-        if let Some(off) = self.t.shm_offset(pa) {
-            let w = self.three_d.as_ref().and_then(|v| v.window.as_ref());
-            return Some(w.map_or(0, |w| w.read(off, size)));
+        // (the host visible region where no blob is placed)
+        if self.t.shm_offset(pa).is_some() {
+            return Some(0);
         }
         let c = self.devcfg();
         self.t.mmio_read(pa, size, &c)
@@ -414,10 +441,7 @@ impl VirtioGpu {
         mem: &PhysMem,
         lapic: &mut dyn Msi,
     ) -> bool {
-        if let Some(off) = self.t.shm_offset(pa) {
-            if let Some(w) = self.three_d.as_ref().and_then(|v| v.window.as_ref()) {
-                w.write(off, size, v);
-            }
+        if self.t.shm_offset(pa).is_some() {
             return true;
         }
         if let Some(off) = self.t.devcfg_offset(pa) {
@@ -483,10 +507,7 @@ impl VirtioGpu {
             Some(v) if self.in_3d() => {
                 let mut c = self.cursor;
                 c.shape = c.shape.wrapping_add(v.virgl.cursor_shape());
-                (
-                    c,
-                    v.virgl.cursor_image().unwrap_or(self.cursor_image.as_ptr()),
-                )
+                (c, v.virgl.cursor_image())
             }
             _ => (self.cursor, self.cursor_image.as_ptr()),
         }
@@ -766,8 +787,6 @@ fn transfer(res: &mut Resource, r: Rect, offset: u64, mem: &PhysMem) -> bool {
 mod blob;
 mod context;
 mod link;
-
-pub use link::RendererMemory;
 
 #[cfg(test)]
 mod tests;

@@ -162,6 +162,8 @@ pub struct InterpVcpu<I: Interpret> {
     tlbi_seen: u64,
     /// the generation of the guest-physical map the translations were made under
     map_generation: u64,
+    /// the regions placed in it and taken away seen so far (`PhysMem::placements`)
+    placements: u64,
     at: Arc<[AtomicU64; PLACES]>,
     said: Vec<Said>,
     /// the number of instructions run (for measurements)
@@ -190,6 +192,7 @@ impl<I: Interpret> Engine for InterpEngine<I> {
             tlbi: self.tlbi.clone(),
             tlbi_seen: self.tlbi.load(Ordering::SeqCst),
             map_generation: 0,
+            placements: 0,
             at: self.at.clone(),
             said: Vec::new(),
             steps: 0,
@@ -211,9 +214,11 @@ impl<I: Interpret> Vcpu for InterpVcpu<I> {
             }
             // (the guest-physical map may have changed while the vCPU was out)
             let map = self.mem.generation();
-            if map != self.map_generation {
+            let placements = self.mem.placements();
+            if map != self.map_generation || placements != self.placements {
                 I::forget(&mut self.own);
                 self.map_generation = map;
+                self.placements = placements;
             }
             let before = self.steps;
             let mut slice = Slice {

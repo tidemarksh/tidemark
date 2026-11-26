@@ -4,10 +4,9 @@
 //! its event ring (fences that passed, blobs it mapped), the capability sets it fills, the state word, and the
 //! cursor's image.
 //!
-//! A link lives where its renderer can read it as its own memory: the OpenGL renderer's in the VM's memory (the
-//! renderer runs inside it), the Vulkan renderer's at [`VENUS_LINK_BASE`] of the renderer's own memory (the device
-//! reaches it through the host). Either side reaches the link through [`Shared`]; the ring operations are written
-//! once over it.
+//! Both renderers run inside the VM's memory (design/memory-ja.md), so a link is memory both sides reach as their own:
+//! the device makes it, and the page hands its address to the renderer. Either side reaches the link through
+//! [`Shared`]; the ring operations are written once over it.
 #![no_std]
 #![cfg_attr(target_family = "wasm", feature(stdarch_wasm_atomic_wait))]
 // (the 64-bit wasm's intrinsics, `core::arch::wasm64`, are a nightly API)
@@ -32,10 +31,11 @@ pub mod word {
     pub const EVENT_TAIL: usize = 5;
     /// moves whenever the renderer has read a cursor image back
     pub const CURSOR_SHAPE: usize = 6;
-    /// the guest's reads and writes of the host visible region so far (wrapping; the device counts them, now and
-    /// then: what the window costs)
-    pub const WINDOW_READS: usize = 7;
-    pub const WINDOW_WRITES: usize = 8;
+    /// (the Vulkan renderer's link) the pool the memory it shares with the guest comes from (its host visible memory,
+    /// vkr's rings): where it is in the VM's memory (low, high) and its size (low, high). The device writes them
+    /// before the renderer starts, and places what the guest maps of it at the guest's BAR as RAM.
+    pub const POOL_AT: usize = 7;
+    pub const POOL_SIZE: usize = 9;
     pub const COUNT: usize = 16;
 }
 
@@ -64,9 +64,6 @@ pub const RING: usize = EVENTS + EVENT * EVENTS_COUNT;
 pub const RING_SIZE: usize = 8 << 20;
 /// The link's size.
 pub const SIZE: usize = RING + RING_SIZE;
-
-/// Where the Vulkan renderer's link is in the renderer's memory (its module's static data start above it).
-pub const VENUS_LINK_BASE: u32 = 1 << 20;
 
 /// What a command record asks of the renderer. A record: its header ([`HEADER`] bytes: length in bytes, a multiple
 /// of 8; op; the fence's flags; the fence's id, low and high; the context), then the op's words and bytes. A record
@@ -110,8 +107,9 @@ pub mod op {
     pub const MAP_BLOB: u32 = 18;
     /// resource
     pub const UNMAP_BLOB: u32 = 19;
-    /// (to the OpenGL renderer) resource, address in the Vulkan renderer's memory, size (low, high): a Vulkan blob
-    /// the guest's OpenGL context uses (a dma-buf it imported): the renderer reads it from there
+    /// (to the OpenGL renderer) resource, address (low, high), size (low, high): a Vulkan blob the guest's OpenGL
+    /// context uses (a dma-buf it imported), in the VM's memory, where the Vulkan renderer keeps it: the renderer
+    /// reads it from there
     pub const SHARE_BLOB: u32 = 20;
 }
 
@@ -143,7 +141,7 @@ pub mod event {
     /// a fence passed: ctx, ring flag (1: the ring below; 0: the device's one timeline), ring, id (low, high); a fence
     /// stands for every earlier one of its timeline
     pub const FENCE: u32 = 1;
-    /// a blob's place: resource, address in the renderer's memory, size (low, high), and 1 (or 0: it cannot be
+    /// a blob's place: resource, address in the VM's memory (low, high), size (low, high), and 1 (or 0: it cannot be
     /// mapped)
     pub const MAPPED: u32 = 2;
     /// a blob was made: its place, as [`MAPPED`] says it (said whether or not it is mapped: another renderer may read
@@ -372,21 +370,37 @@ impl Event {
         })
     }
     /// A blob's place (None: it cannot be mapped).
-    pub fn mapped(resource: u32, place: Option<(u32, u64)>) -> Event {
+    pub fn mapped(resource: u32, place: Option<(u64, u64)>) -> Event {
         Event::place(event::MAPPED, resource, place)
     }
 
     /// A new blob's place.
-    pub fn placed(resource: u32, place: Option<(u32, u64)>) -> Event {
+    pub fn placed(resource: u32, place: Option<(u64, u64)>) -> Event {
         Event::place(event::PLACED, resource, place)
     }
 
-    fn place(kind: u32, resource: u32, place: Option<(u32, u64)>) -> Event {
+    fn place(kind: u32, resource: u32, place: Option<(u64, u64)>) -> Event {
         let (addr, size, ok) = place.map_or((0, 0, 0), |(a, s)| (a, s, 1));
         Event {
             kind,
-            args: [resource, addr, size as u32, (size >> 32) as u32, ok, 0, 0],
+            args: [
+                resource,
+                addr as u32,
+                (addr >> 32) as u32,
+                size as u32,
+                (size >> 32) as u32,
+                ok,
+                0,
+            ],
         }
+    }
+
+    /// A [`event::MAPPED`] or [`event::PLACED`] event's resource, and its place (address, size) if it has one.
+    pub fn as_place(&self) -> (u32, Option<(u64, u64)>) {
+        let a = &self.args;
+        let addr = a[1] as u64 | (a[2] as u64) << 32;
+        let size = a[3] as u64 | (a[4] as u64) << 32;
+        (a[0], (a[5] != 0).then_some((addr, size)))
     }
 }
 
@@ -543,11 +557,14 @@ mod tests {
             ring: Some(9),
         };
         assert!(post(&l, Event::fence(f)));
-        assert!(post(&l, Event::mapped(5, Some((0x1234_0000, 1 << 33)))));
+        assert!(post(&l, Event::mapped(5, Some((0x3_1234_0000, 1 << 33)))));
         let mut seen = Vec::new();
         take_events(&l, |e| seen.push(e));
         assert_eq!(seen[0].as_fence(), Some(f));
-        assert_eq!(seen[1], Event::mapped(5, Some((0x1234_0000, 1 << 33))));
+        assert_eq!(seen[1], Event::mapped(5, Some((0x3_1234_0000, 1 << 33))));
+        // (an address in the VM's 64-bit memory, past 4 GiB)
+        assert_eq!(seen[1].as_place(), (5, Some((0x3_1234_0000, 1 << 33))));
+        assert_eq!(Event::mapped(1, None).as_place(), (1, None));
         for _ in 0..EVENTS_COUNT {
             assert!(post(&l, Event::mapped(1, None)));
         }

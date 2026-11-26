@@ -1,6 +1,7 @@
 //! Memory "file descriptors" inside one module: what a C library hands around as an fd to share memory (an anonymous
 //! file, an exported Vulkan memory) is here a number for a place in the module's memory, as all of it is one address
 //! space. A descriptor either owns its memory (made here, freed when it is closed) or names memory someone else owns.
+//! A new descriptor's memory is the pool's (`pool`: what the guest maps of it is RAM to it), else the heap's.
 
 extern crate alloc;
 
@@ -43,8 +44,13 @@ fn add(addr: usize, size: usize, owned: bool) -> i32 {
     })
 }
 
-/// A descriptor of `size` new bytes (zeroed, page-aligned), owned by it. None: no memory.
+/// A descriptor of `size` new bytes (zeroed, page-aligned), owned by it: from the pool if there is one. None: no
+/// memory.
 pub fn create(size: usize) -> Option<i32> {
+    if crate::pool::size() > 0 {
+        let at = crate::pool::take(size)?;
+        return Some(add(at, size, true));
+    }
     let rounded = size.max(1).next_multiple_of(PAGE);
     let p = unsafe { aligned_alloc(PAGE, rounded) } as *mut u8;
     if p.is_null() {
@@ -79,7 +85,7 @@ pub fn owns_address(addr: usize) -> bool {
 pub fn close(fd: i32) -> bool {
     match TABLE.with(|t| t.entries.remove(&fd)) {
         Some(e) => {
-            if e.owned {
+            if e.owned && !crate::pool::give(e.addr) {
                 unsafe { free(e.addr as *mut c_void) };
             }
             true

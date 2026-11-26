@@ -154,9 +154,11 @@ impl Commands {
                 op::MAP_BLOB => {
                     let _ = tm_gpu_link::post(link, Event::mapped(a(0), None));
                 }
-                op::SHARE_BLOB => {
-                    crate::shared::share(a(0), a(1), a(2) as u64 | (a(3) as u64) << 32)
-                }
+                op::SHARE_BLOB => crate::shared::share(
+                    a(0),
+                    a(1) as u64 | (a(2) as u64) << 32,
+                    a(3) as u64 | (a(4) as u64) << 32,
+                ),
                 op::RESET => {
                     let ids: Vec<u32> = self.backings.keys().copied().collect();
                     for id in ids {

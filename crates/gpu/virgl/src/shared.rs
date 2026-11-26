@@ -1,7 +1,7 @@
 //! Vulkan blobs given to this renderer (the device's `SHARE_BLOB`): a guest's OpenGL context imported one, as a
-//! compositor imports a Vulkan program's swapchain image. Its bytes stay in the Vulkan renderer's memory (another
-//! module's, which the GPU worker gives this one as `Module.vulkanMemory`); here it is a resource made from a
-//! descriptor naming that place, which virglrenderer imports as a dma-buf (`webgl::memory` reads it).
+//! compositor imports a Vulkan program's swapchain image. Its bytes stay where the Vulkan renderer keeps them (in the
+//! VM's memory, this module's too); here it is a resource made from a descriptor naming that place, which
+//! virglrenderer imports as a dma-buf (`webgl::memory` reads it).
 
 extern crate alloc;
 
@@ -15,8 +15,8 @@ const BASE: i32 = 0x4000_0000;
 
 struct Table {
     next: i32,
-    /// descriptor → (address in the Vulkan renderer's memory, size)
-    places: BTreeMap<i32, (u32, u64)>,
+    /// descriptor → (address, size)
+    places: BTreeMap<i32, (u64, u64)>,
 }
 
 static TABLE: Global<Table> = Global::new(Table {
@@ -24,7 +24,7 @@ static TABLE: Global<Table> = Global::new(Table {
     places: BTreeMap::new(),
 });
 
-fn add(addr: u32, size: u64) -> i32 {
+fn add(addr: u64, size: u64) -> i32 {
     TABLE.with(|t| {
         let fd = t.next;
         t.next += 1;
@@ -33,8 +33,8 @@ fn add(addr: u32, size: u64) -> i32 {
     })
 }
 
-/// Where a descriptor's bytes are in the Vulkan renderer's memory, and how many.
-pub fn place(fd: i32) -> Option<(u32, u64)> {
+/// Where a descriptor's bytes are, and how many.
+pub fn place(fd: i32) -> Option<(u64, u64)> {
     TABLE.with(|t| t.places.get(&fd).copied())
 }
 
@@ -49,8 +49,8 @@ pub fn close(fd: i32) -> bool {
     TABLE.with(|t| t.places.remove(&fd).is_some())
 }
 
-/// Make resource `id` of the Vulkan blob at `addr` of the Vulkan renderer's memory, `size` bytes.
-pub fn share(id: u32, addr: u32, size: u64) {
+/// Make resource `id` of the Vulkan blob at `addr`, `size` bytes.
+pub fn share(id: u32, addr: u64, size: u64) {
     let fd = add(addr, size);
     let args = v::virgl_renderer_resource_import_blob_args {
         res_handle: id,

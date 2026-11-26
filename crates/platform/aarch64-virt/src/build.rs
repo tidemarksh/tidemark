@@ -12,6 +12,16 @@ use crate::pci;
 use crate::{Virt, map};
 use tm_machine::pci::Function;
 
+/// The Vulkan renderer's pool in the store (after the RAM and the firmware's code), if the machine offers the guest's
+/// Vulkan.
+fn pool(cfg: &Config) -> u64 {
+    if cfg.vulkan && cfg.screen == Screen::Virgl {
+        tm_machine::VULKAN_POOL
+    } else {
+        0
+    }
+}
+
 impl Build for Virt {
     const KERNEL_CONSOLE: &'static str = "console=ttyAMA0 earlycon=pl011,0x9000000";
 
@@ -21,7 +31,7 @@ impl Build for Virt {
     /// RAM, then the firmware's code (mapped at flash bank 0)
     fn memory(cfg: &Config) -> (u64, Vec<Region>) {
         let code = cfg.firmware().map_or(0, |(c, _)| c.len() as u64);
-        (cfg.ram + code, Virt::regions(cfg.ram, code))
+        (cfg.ram + code + pool(cfg), Virt::regions(cfg.ram, code))
     }
 
     fn build(
@@ -30,6 +40,11 @@ impl Build for Virt {
         mut host: Box<dyn Host>,
     ) -> Result<(Virt, ArchState, String), String> {
         let epoch = host.wall_ns() / 1_000_000_000;
+        // (the Vulkan renderer's pool: its size, and where it is in the store, after the RAM and the firmware's code)
+        let (pool_size, pool_offset) = (
+            pool(&cfg),
+            cfg.ram + cfg.firmware().map_or(0, |(c, _)| c.len() as u64),
+        );
         let mut virt = Virt::new(mem.clone(), cfg.ram, cfg.cpus, host.clock(), epoch);
         for (name, data) in cfg.fw_cfg {
             virt.fw_cfg.file(&name, Content::Bytes(data));
@@ -66,13 +81,13 @@ impl Build for Virt {
                 1280,
                 800,
                 cfg.screen == Screen::Virgl,
-                cfg.venus
-                    .clone()
-                    .map(|memory| tm_devices::virtio::gpu::Venus {
-                        memory,
-                        // (the host visible region, at the start of the high PCI window)
-                        window: map::PCIE_MMIO_HIGH,
-                    }),
+                (pool_size > 0).then(|| tm_devices::virtio::gpu::Venus {
+                    mem: mem.clone(),
+                    pool_offset,
+                    pool: pool_size,
+                    // (the host visible region, at the start of the high PCI window)
+                    window: map::PCIE_MMIO_HIGH,
+                }),
             )));
             let bar = virt.pci.next_bar();
             virt.pci.add(Function::Input(VirtioInput::new(bar)));

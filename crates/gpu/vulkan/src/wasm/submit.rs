@@ -288,6 +288,36 @@ unsafe fn replay(cb: *mut CommandBuffer, pending: &mut Pending) {
     }
 }
 
+/// `len` bytes at `offset` (a multiple of 8) of the mapped `staging` buffer to `dst`. WebGPU gives a mapped range from
+/// a multiple of 8, a multiple of 4 long, not overlapping another: the whole multiples of 8 go straight to `dst`, the
+/// last bytes through a word (the mapping covers the buffer's size rounded up to 4). False: WebGPU refused.
+unsafe fn read_mapped(staging: WGPUBuffer, offset: u64, dst: *mut u8, len: usize) -> bool {
+    unsafe {
+        let body = len / 8 * 8;
+        if body > 0
+            && wgpuBufferReadMappedRange(staging, offset as usize, dst as *mut c_void, body)
+                != WGPUStatus_WGPUStatus_Success
+        {
+            return false;
+        }
+        let rest = len - body;
+        if rest > 0 {
+            let mut word = [0u8; 8];
+            if wgpuBufferReadMappedRange(
+                staging,
+                offset as usize + body,
+                word.as_mut_ptr() as *mut c_void,
+                rest.next_multiple_of(4),
+            ) != WGPUStatus_WGPUStatus_Success
+            {
+                return false;
+            }
+            core::ptr::copy_nonoverlapping(word.as_ptr(), dst.add(body), rest);
+        }
+        true
+    }
+}
+
 /// One callback in: when the last comes, copy what was read back and signal.
 unsafe fn arrived(p: *mut Pending) {
     unsafe {
@@ -297,19 +327,18 @@ unsafe fn arrived(p: *mut Pending) {
         }
         let p = Box::from_raw(p);
         for (staging, r) in &p.readbacks {
-            let src =
-                wgpuBufferGetConstMappedRange(*staging, 0, r.size.next_multiple_of(4) as usize)
-                    as *const u8;
-            if src.is_null() {
+            // (straight from the mapped buffer to where it goes, row by row: no copy in the module's heap, which a
+            // large read back would not fit)
+            let all = (0..r.rows).all(|k| {
+                read_mapped(
+                    *staging,
+                    k * r.src_pitch,
+                    r.dst.add((k * r.dst_pitch) as usize),
+                    r.row as usize,
+                )
+            });
+            if !all {
                 log("vulkan: a read back of GPU memory failed", true);
-            } else {
-                for k in 0..r.rows as usize {
-                    core::ptr::copy_nonoverlapping(
-                        src.add(k * r.src_pitch as usize),
-                        r.dst.add(k * r.dst_pitch as usize),
-                        r.row as usize,
-                    );
-                }
             }
             wgpuBufferUnmap(*staging);
             wgpuBufferDestroy(*staging);
