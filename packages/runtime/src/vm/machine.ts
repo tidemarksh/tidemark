@@ -37,6 +37,7 @@ import {
   type GpuMessage,
   type GpuStart,
 } from "./shared.ts";
+import { memory64 } from "./wasm64.ts";
 
 /** Room for the modules the engine builds (3 GiB), in pieces. */
 const STORE_PIECES = 3;
@@ -362,6 +363,7 @@ export class VmMachine implements Machine {
             role,
             cpu: n + 1,
             module: message.module,
+            signatures: message.signatures,
             memory: message.memory,
             ...room,
             ...common,
@@ -581,8 +583,10 @@ export class VmMachine implements Machine {
     const memory = this.memory;
     const at = this.displayAt;
     if (memory === undefined || at === undefined || this.workers.length === 0) return;
-    const words = new Uint32Array(memory.buffer, at, 15);
-    const [, on, width, height, stride, first, bpp] = words;
+    const words = new Uint32Array(memory.buffer, at, 17);
+    const [, on, width, height, stride, low, bpp] = words;
+    // (the memory is 64-bit: the address's high half is word 15)
+    const first = low + words[15] * 2 ** 32;
     this.showCursor(memory, words);
     // a VirGL GPU's screen: the renderer worker's last picture
     if (words[14] !== 0 && on !== 0) {
@@ -650,7 +654,8 @@ export class VmMachine implements Machine {
    */
   private showCursor(memory: WebAssembly.Memory, words: Uint32Array): void {
     const canvas = this.canvas!;
-    const [shape, visible, hotX, hotY, image, own] = words.subarray(8, 14);
+    const [shape, visible, hotX, hotY, low, own] = words.subarray(8, 14);
+    const image = low + words[16] * 2 ** 32;
     const key = own === 0 ? "" : shape === 0 ? "-" : `${shape}:${visible}:${hotX}:${hotY}`;
     if (key === this.cursorKey) return;
     this.cursorKey = key;
@@ -690,7 +695,8 @@ export class VmMachine implements Machine {
       return null;
     }
     // (64 MiB to start, as its module is linked; it grows)
-    return new WebAssembly.Memory({ initial: 1024, maximum: 65536, shared: true });
+    // (64-bit, as its module is: design memory-ja.md; 4 GiB at most, as the device's window reaches it)
+    return memory64(1024, 65536);
   }
 
   /** A 3D GPU's renderers: their own worker, on the machine's memory, with the device's link (and the Vulkan

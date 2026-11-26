@@ -80,7 +80,7 @@ impl Storage for MemStorage {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 impl Storage for std::fs::File {
     fn size(&mut self) -> io::Result<u64> {
         Ok(self.metadata()?.len())

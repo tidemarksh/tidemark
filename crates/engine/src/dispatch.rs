@@ -335,7 +335,7 @@ impl<T: Target> Engine for FnEngine<T> {
         let mut host = world.space.code_host();
         let ctx_at = world.alloc(BLOCK_BYTES, 4096);
         world.arena_used[0].fetch_add(BLOCK_BYTES, Ordering::SeqCst);
-        host.set_base(ctx_at as u32);
+        host.set_base(ctx_at);
         let (tlb_at, calls_at) = (ctx_at + TLB_OFF, ctx_at + CALLS_OFF);
         let base = world.space.base();
         let written: Arc<Written> = Arc::default();
@@ -852,7 +852,7 @@ impl<T: Target> FnVcpu<T> {
             &self.world,
         );
         // (natively, TM_DUMP_WASM=<directory>: each module built is written there, for inspection)
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(target_family = "wasm"))]
         {
             static DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
             if let Some(dir) = DIR.get_or_init(|| std::env::var_os("TM_DUMP_WASM").map(Into::into))
@@ -919,7 +919,7 @@ impl<T: Target> FnVcpu<T> {
                 // SAFETY: the table has room for the cells, in the linear memory
                 unsafe { *p.add(k) = *c };
             }
-            unsafe { *self.cell(cell + 16) = at as u32 };
+            unsafe { *self.cell64(cell + 16) = at };
         }
         let compiling = now_ns();
         if let Err(e) = self.host.install(slot, r.wasm.0, r.wasm.1) {
@@ -1226,7 +1226,7 @@ impl<T: Target> FnVcpu<T> {
 
 /// A clock for the counts' times: none in the browser build (`std::time` is not there), which counts no time.
 fn now_ns() -> u64 {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     {
         static START: OnceLock<std::time::Instant> = OnceLock::new();
         START
@@ -1234,7 +1234,7 @@ fn now_ns() -> u64 {
             .elapsed()
             .as_nanos() as u64
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     {
         0
     }

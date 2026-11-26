@@ -575,7 +575,7 @@ impl ThreeD {
                 if n > MAX_ENTRIES || body.len() < 8 + 16 * n as usize {
                     return err(RESP_ERR_INVALID_PARAMETER);
                 }
-                // each entry as the module address of its pages (one RAM region each, in the module's 4 GiB)
+                // each entry as the module address of its pages (one RAM region each)
                 let base = mem.host_ptr() as usize as u64;
                 let mut words = vec![id, n];
                 for k in 0..n as usize {
@@ -584,10 +584,7 @@ impl ThreeD {
                         return err(RESP_ERR_INVALID_PARAMETER);
                     };
                     let host = base + at;
-                    if host + len as u64 > u32::MAX as u64 {
-                        return err(RESP_ERR_INVALID_PARAMETER);
-                    }
-                    words.extend([host as u32, len]);
+                    words.extend([host as u32, (host >> 32) as u32, len]);
                 }
                 (Renderer::Virgl, op::ATTACH_BACKING, words, &[])
             }

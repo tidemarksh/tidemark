@@ -13,7 +13,7 @@
 //! events, timeline semaphores.
 //!
 //! Built for wasm only; elsewhere it is empty.
-#![cfg_attr(target_arch = "wasm32", no_std)]
+#![cfg_attr(target_family = "wasm", no_std)]
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 mod wasm;

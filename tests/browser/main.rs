@@ -7,6 +7,7 @@
 //!   DNS and apt through the relay; both processors work at once (a parallel build that is faster than a serial one,
 //!   a counter two processes share under a lock); Suspend and resume (the guest goes on).
 //! - `an_iso_boots`: a machine from Debian 13's netinst ISO boots its installer from the CD/DVD drive.
+//! - `sizes_boot`: machines of the create dialog's sizes (2, 4 and 8 GiB) boot, and the guest uses all its memory.
 //! - `virgl_draws`: a cloud machine with a VirGL GPU gets Debian's generic kernel (the cloud kernel has no DRM) and
 //!   the test programs, restarts on it, and draws through the browser's WebGL2: EGL's renderer is virgl, kmscube
 //!   draws (a screenshot is kept), glmark2 gives a score, and the renderer's recorded GL state matched WebGL's at
@@ -31,7 +32,7 @@ mod web;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use web::{Machine, Web};
+use web::{Machine, NewMachine, Web};
 
 const PASSWORD: &str = "tidemark-test-1";
 const SHA: &str = "eebe38051480245b7da6d408af6748766362eedb5c0478ca15d8c477cc3f0b56";
@@ -98,14 +99,15 @@ async fn a_cloud_machine_works() {
         let (web, dir) = browser("cloud", &kind).await;
         let name = format!("cloud-{kind}");
         let id = web
-            .create(
-                "From a cloud image",
-                &images().join(image),
-                &name,
-                &kind,
-                "Serial terminal only",
-                Some(PASSWORD),
-            )
+            .create(&NewMachine {
+                card: "From a cloud image",
+                image: &images().join(image),
+                name: &name,
+                kind: &kind,
+                display: "Serial terminal only",
+                password: Some(PASSWORD),
+                size: None,
+            })
             .await;
         let m = web.open_machine(&id, &dir).await;
         let t = Instant::now();
@@ -218,14 +220,15 @@ async fn an_iso_boots() {
         let (web, dir) = browser("iso", &kind).await;
         let name = format!("iso-{kind}");
         let id = web
-            .create(
-                "Install from an ISO",
-                &images().join(iso),
-                &name,
-                &kind,
-                "Serial terminal only",
-                None,
-            )
+            .create(&NewMachine {
+                card: "Install from an ISO",
+                image: &images().join(iso),
+                name: &name,
+                kind: &kind,
+                display: "Serial terminal only",
+                password: None,
+                size: None,
+            })
             .await;
         let m = web.open_machine(&id, &dir).await;
         m.start().await;
@@ -241,6 +244,92 @@ async fn an_iso_boots() {
         std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
         m.power_off().await;
         eprintln!("{kind}: {line}");
+    }
+}
+
+/// The dialog's sizes (Small 2 GiB, Medium 4 GiB, Large 8 GiB; one machine each, from the cloud image): each boots to
+/// its login prompt and the guest sees its memory, past 4 GiB too (the VM's memory is 64-bit: design memory-ja.md);
+/// the screen shows what the firmware writes as it boots (on x86 the standard VGA's frame buffer, which follows the
+/// guest's RAM in the VM's memory: past 8 GiB on the largest; the cloud kernel then leaves the screen in text mode).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the images (TM_IMAGES), the dev server and the relay, and takes long"]
+async fn sizes_boot() {
+    for kind in kinds() {
+        let (_, image, _) = machine(&kind);
+        for (size, mib) in [("Small", 2048u64), ("Medium", 4096), ("Large", 8192)] {
+            let (web, dir) = browser(&format!("size-{}", size.to_lowercase()), &kind).await;
+            let name = format!("{}-{kind}", size.to_lowercase());
+            let id = web
+                .create(&NewMachine {
+                    card: "From a cloud image",
+                    image: &images().join(image),
+                    name: &name,
+                    kind: &kind,
+                    display: if kind == "x86_64-q35" {
+                        "Standard VGA"
+                    } else {
+                        "VirtIO-GPU"
+                    },
+                    password: Some(PASSWORD),
+                    size: Some(size),
+                })
+                .await;
+            let m = web.open_machine(&id, &dir).await;
+            m.click("Terminal").await;
+            let t = Instant::now();
+            m.start().await;
+            // the firmware draws on the screen while it boots
+            m.wait_line("the firmware to boot", Duration::from_secs(600), |l| {
+                l.contains("BdsDxe: starting")
+            })
+            .await;
+            let mut lit = false;
+            for _ in 0..40 {
+                lit = m.screen_lit().await;
+                if lit {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            m.screenshot(&dir.join("screen.png")).await;
+            m.wait_line("the login prompt", Duration::from_secs(1800), |l| {
+                l.contains(" login:")
+            })
+            .await;
+            let to_login = t.elapsed();
+            m.login("alice", PASSWORD).await;
+            // the memory the guest has (MemTotal leaves out what the kernel took for itself: within 10% of the size),
+            // and that it uses the top of it: a file of 40% of it in memory (/dev/shm holds up to half; a random line
+            // over and over, written and hashed fast enough in emulation), read back whole
+            let answers = m
+                .run(
+                    1,
+                    "awk '/MemTotal/ {print int($2 / 1024)}' /proc/meminfo; \
+                     n=$(awk '/MemTotal/ {print int($2 * 0.4 / 1024)}' /proc/meminfo); \
+                     yes \"$(head -c 48 /dev/urandom | base64 -w0)\" | head -c ${n}M | tee /dev/shm/big \
+                     | md5sum | cut -c1-16; md5sum /dev/shm/big | cut -c1-16; rm /dev/shm/big",
+                    Duration::from_secs(3600),
+                )
+                .await;
+            std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
+            let total: u64 = answers
+                .first()
+                .and_then(|l| l.trim().parse().ok())
+                .unwrap_or(0);
+            let same = answers.len() >= 3 && answers[1] == answers[2] && answers[1].len() == 16;
+            let ok = total > mib * 9 / 10 && total <= mib && same && lit;
+            keep_on_failure(ok, &dir).await;
+            assert!(
+                ok,
+                "{kind} {size}: the guest's memory: {answers:?}; the screen shows something: {lit}"
+            );
+            m.line("sudo poweroff").await;
+            m.wait_status("Stopped", Duration::from_secs(300)).await;
+            eprintln!(
+                "{kind} {size}: login prompt after {:.0} s; MemTotal {total} MiB",
+                to_login.as_secs_f64()
+            );
+        }
     }
 }
 
@@ -273,14 +362,15 @@ async fn on_the_generic_kernel(
     let (web, dir) = browser(test, kind).await;
     let name = format!("{test}-{kind}");
     let id = web
-        .create(
-            "From a cloud image",
-            &images().join(image),
-            &name,
+        .create(&NewMachine {
+            card: "From a cloud image",
+            image: &images().join(image),
+            name: &name,
             kind,
-            "VirGL GPU",
-            Some(PASSWORD),
-        )
+            display: "VirGL GPU",
+            password: Some(PASSWORD),
+            size: None,
+        })
         .await;
     let m = web.open_machine_with(&id, &dir, parameters).await;
     m.click("Terminal").await;

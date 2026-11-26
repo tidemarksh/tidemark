@@ -8,7 +8,9 @@
 //! comes through the `host_*` imports, which every instance has.
 //!
 //! The same module, on a memory of its own, also works on disk images outside a running machine ([`image`]).
-#![cfg(target_arch = "wasm32")]
+#![cfg(target_family = "wasm")]
+// (the size of the 64-bit memory, `core::arch::wasm64::memory_size`, is a nightly API)
+#![feature(simd_wasm64)]
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -82,8 +84,9 @@ pub(crate) fn random() -> u64 {
 /// tablet (else the pointer moves the PS/2 mouse: the page captures the pointer and sends its motion); then the
 /// virtio GPU's cursor: a count of its image's changes, whether it is shown, its hot spot (x, y), where its 64 x 64
 /// B, G, R, A image is, and 1 if the display has a cursor of its own (a virtio GPU); then 1 if the screen is on the
-/// GPU worker's canvas (a VirGL GPU showing a resource of the renderer's).
-const DISPLAY_WORDS: usize = 15;
+/// GPU worker's canvas (a VirGL GPU showing a resource of the renderer's); then the high halves of the two addresses
+/// (the first pixel's, the cursor image's: the memory is 64-bit).
+const DISPLAY_WORDS: usize = 17;
 static DISPLAY: [AtomicU32; DISPLAY_WORDS] = [const { AtomicU32::new(0) }; DISPLAY_WORDS];
 static PREFERRED: Mutex<(u32, u32)> = Mutex::new((0, 0));
 
@@ -93,20 +96,24 @@ pub(crate) struct Shown {
     pub height: u32,
     pub stride: u32,
     /// where the first pixel is, in this module's memory
-    pub at: u32,
+    pub at: u64,
     pub bpp: u32,
     /// on the GPU worker's canvas
     pub on_gpu: bool,
 }
 
 /// The screen's words for the page (see `DISPLAY`), counted as changed when they are.
-pub(crate) fn publish_display(seen: Option<Shown>, tablet: u32, cursor: [u32; 6]) {
+/// `cursor`: its words (shape, shown, hot x, hot y, own), and where its image is.
+pub(crate) fn publish_display(seen: Option<Shown>, tablet: u32, cursor: ([u32; 5], u64)) {
     let mut words = [0u32; DISPLAY_WORDS - 1];
     if let Some(s) = &seen {
-        words[..6].copy_from_slice(&[1, s.width, s.height, s.stride, s.at, s.bpp]);
+        words[..6].copy_from_slice(&[1, s.width, s.height, s.stride, s.at as u32, s.bpp]);
+        words[14] = (s.at >> 32) as u32;
     }
     words[6] = tablet;
-    words[7..13].copy_from_slice(&cursor);
+    let ([shape, shown, hot_x, hot_y, own], image) = cursor;
+    words[7..13].copy_from_slice(&[shape, shown, hot_x, hot_y, image as u32, own]);
+    words[15] = (image >> 32) as u32;
     words[13] = seen.as_ref().is_some_and(|s| s.on_gpu) as u32;
     if DISPLAY[1..]
         .iter()

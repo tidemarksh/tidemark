@@ -70,9 +70,9 @@ fn vm() -> &'static Vm {
     VM.get().expect("tm_boot has not run")
 }
 
-/// What the module holds of the guest's memory (RAM, the firmware's code, a frame buffer) together: they are one
-/// allocation in the 32-bit linear memory, and an allocation is smaller than 2 GiB there.
-const MAX_BACKING: u64 = (2 << 30) - 1;
+/// What the module holds of the guest's memory (RAM, the firmware's code, a frame buffer) together: one allocation in
+/// the 64-bit linear memory, which holds 16 GiB with everything else.
+const MAX_BACKING: u64 = 14 << 30;
 
 /// Build the machine `id` (its SMBIOS UUID comes from it, where the machine kind has SMBIOS) with `cpus` processors, `ram_mib` MiB of RAM and the disks whose
 /// sizes are the `disks_len` numbers at `disks` (served by `tm_run_disk`), and, if `seed_len` > 0, a cloud-init seed
@@ -243,8 +243,8 @@ pub unsafe extern "C" fn tm_boot(
         // allocator: the linear memory then does not grow while the guest runs. Each growth makes V8 update every
         // instance that uses the memory, and there is one per translated unit and processor.
         {
-            let have = (core::arch::wasm32::memory_size(0) as u64) << 16;
-            let room = ((4u64 << 30) - have).saturating_sub(96 << 20).min(1 << 30);
+            let have = (core::arch::wasm64::memory_size(0) as u64) << 16;
+            let room = ((16u64 << 30) - have).saturating_sub(96 << 20).min(1 << 30);
             let mut v = Vec::<u8>::new();
             let _ = v.try_reserve_exact(room as usize);
         }
@@ -467,9 +467,12 @@ pub extern "C" fn tm_poll(
     let (tablet, cursor) = v.smp.with_machine(|m| {
         let tablet = Front::tablet_in_use(m) as u32;
         // the virtio GPU's cursor: its image is the device's, at a stable address while the machine runs
-        let cursor = Front::gpu(m).map_or([0; 6], |g| {
+        let cursor = Front::gpu(m).map_or(([0; 5], 0), |g| {
             let (c, image) = g.cursor();
-            [c.shape, c.visible as u32, c.hot_x, c.hot_y, image as u32, 1]
+            (
+                [c.shape, c.visible as u32, c.hot_x, c.hot_y, 1],
+                image as u64,
+            )
         });
         (tablet, cursor)
     });
@@ -478,7 +481,7 @@ pub extern "C" fn tm_poll(
             width: s.width,
             height: s.height,
             stride: s.stride,
-            at: s.at as u32,
+            at: s.at as u64,
             bpp: s.bpp,
             on_gpu: s.on_gpu,
         }),
@@ -488,12 +491,15 @@ pub extern "C" fn tm_poll(
     v.smp.stopped() as u32
 }
 
-/// The words a VirGL GPU shares with the page's GPU worker (crates/devices/src/virtio/gpu/virgl.rs `link`), or 0 if
-/// the machine has none.
+/// The words a VirGL GPU shares with the page's GPU worker (crates/devices/src/virtio/gpu/link.rs), or 0 if the machine
+/// has none.
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_gpu_link() -> u32 {
-    vm().smp
-        .with_machine(|m| Front::gpu(m).and_then(|g| g.link()).map_or(0, |p| p as u32))
+pub extern "C" fn tm_gpu_link() -> usize {
+    vm().smp.with_machine(|m| {
+        Front::gpu(m)
+            .and_then(|g| g.link())
+            .map_or(0, |p| p as usize)
+    })
 }
 
 /// The user's pointer at (`x`, `y`) in the screen's pixels, with these buttons (bit 0 left, 1 right, 2 middle).
@@ -546,30 +552,30 @@ pub extern "C" fn tm_end() -> i32 {
     }
 }
 
-/// The machine's saved state (after `tm_poll` returned 2): its address and length written to `place` (two u32).
+/// The machine's saved state (after `tm_poll` returned 2): its address and length written to `place` (two u64).
 ///
 /// # Safety
-/// `place` points to two u32 in the module's memory.
+/// `place` points to two u64 in the module's memory.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tm_saved(place: *mut u32) {
+pub unsafe extern "C" fn tm_saved(place: *mut u64) {
     let saved = SAVED.lock().unwrap();
     unsafe {
-        *place = saved.as_ptr() as u32;
-        *place.add(1) = saved.len() as u32;
+        *place = saved.as_ptr() as u64;
+        *place.add(1) = saved.len() as u64;
     }
 }
 
-/// Where guest memory's store is in this module's memory and how long it is, written to `place` (two u32): the host
+/// Where guest memory's store is in this module's memory and how long it is, written to `place` (two u64): the host
 /// saves it (Suspend) and fills it before `tm_restore`.
 ///
 /// # Safety
-/// `place` points to two u32 in the module's memory.
+/// `place` points to two u64 in the module's memory.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tm_backing(place: *mut u32) {
+pub unsafe extern "C" fn tm_backing(place: *mut u64) {
     let v = vm();
     unsafe {
-        *place = v.mem.host_ptr() as u32;
-        *place.add(1) = v.backing as u32;
+        *place = v.mem.host_ptr() as u64;
+        *place.add(1) = v.backing;
     }
 }
 

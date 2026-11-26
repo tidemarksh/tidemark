@@ -20,7 +20,7 @@ unsafe extern "C" {
     /// make table index `index` exist (holding the stub if it is new)
     fn host_ensure(index: u32);
     /// the units' instances of this thread are to be given this as their base (the vCPU's block)
-    fn host_set_base(at: u32);
+    fn host_set_base(at: u64);
     /// the first table index of the region for translated code (every index from there holds the stub or a unit)
     fn host_table_base() -> u32;
 }
@@ -69,7 +69,7 @@ struct JsHost {
 }
 
 impl CodeHost for JsHost {
-    fn set_base(&mut self, at: u32) {
+    fn set_base(&mut self, at: u64) {
         unsafe { host_set_base(at) }
     }
     fn table_base(&self) -> u32 {

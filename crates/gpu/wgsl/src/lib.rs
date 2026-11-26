@@ -7,13 +7,13 @@
 //! WebGPU's as `layout` numbers them; the driver numbers its bind groups the same way.
 //!
 //! The translation is built for wasm only (it links Mesa, in the renderer's module); `layout` is everywhere.
-#![cfg_attr(target_arch = "wasm32", no_std)]
+#![cfg_attr(target_family = "wasm", no_std)]
 
 extern crate alloc;
 
 pub mod layout;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 mod wasm;
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 pub use wasm::*;

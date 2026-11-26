@@ -89,7 +89,7 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        // the crate, for wasm without std (atomics: the module's memory is the VM's shared one)
+        // the crate, for 64-bit wasm without std (atomics: the module's memory is shared; 64-bit: design/memory-ja.md)
         let mut flags = vec![
             "-Ctarget-feature=+atomics,+bulk-memory,+mutable-globals".to_string(),
             "-Cpanic=abort".to_string(),
@@ -107,7 +107,7 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
                     &package,
                     "--release",
                     "--target",
-                    "wasm32-unknown-unknown",
+                    "wasm64-unknown-unknown",
                 ])
                 .args(["-Z", "build-std=core,alloc", "--target-dir", "target/gpu"]),
         );
@@ -115,7 +115,7 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
             return ExitCode::FAILURE;
         }
         let staticlib = root.join(format!(
-            "target/gpu/wasm32-unknown-unknown/release/lib{}.a",
+            "target/gpu/wasm64-unknown-unknown/release/lib{}.a",
             package.replace('-', "_")
         ));
         // the libraries it links, and their projects' notices (each once)

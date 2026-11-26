@@ -88,15 +88,29 @@ impl WasmtimeSpace {
         config.wasm_threads(true);
         config.shared_memory(true);
         config.wasm_tail_call(true);
+        // (translated code addresses a 64-bit memory: design/memory-ja.md)
+        config.wasm_memory64(true);
         // (TM_WASM_OPT=none: compiled faster, run slower; the browser starts with its baseline compiler)
         if std::env::var("TM_WASM_OPT").as_deref() == Ok("none") {
             config.cranelift_opt_level(wasmtime::OptLevel::None);
         }
         let engine = Engine::new(&config).expect("wasmtime engine");
-        let pages = (RAM_AT + ram + ARENA).div_ceil(65536) as u32;
-        assert!(pages <= 65536, "more than 4 GiB of linear memory");
-        let memory =
-            SharedMemory::new(&engine, MemoryType::shared(pages, pages)).expect("linear memory");
+        let pages = (RAM_AT + ram + ARENA).div_ceil(65536);
+        assert!(
+            pages <= tm_engine::wasm::MAX_PAGES,
+            "more than 16 GiB of linear memory"
+        );
+        let memory = SharedMemory::new(
+            &engine,
+            MemoryType::builder()
+                .memory64(true)
+                .shared(true)
+                .min(pages)
+                .max(Some(pages))
+                .build()
+                .expect("a memory type"),
+        )
+        .expect("linear memory");
         WasmtimeSpace {
             engine,
             memory,
@@ -170,15 +184,16 @@ impl Space for WasmtimeSpace {
             .expect("stub function");
         let table = Table::new(
             &mut store,
-            TableType::new(RefType::FUNCREF, SLOTS, None),
+            // (64-bit, as translated code imports it: design/memory-ja.md)
+            TableType::new64(RefType::FUNCREF, SLOTS as u64, None),
             Ref::Func(Some(stub)),
         )
         .expect("function table");
         // (the global with the vCPU's block is put in when the vCPU says where its block is)
         let base = Global::new(
             &mut store,
-            GlobalType::new(ValType::I32, Mutability::Const),
-            Val::I32(0),
+            GlobalType::new(ValType::I64, Mutability::Const),
+            Val::I64(0),
         )
         .expect("global");
         let mut imports: Vec<Extern> = vec![self.memory.clone().into(), table.into(), base.into()];
@@ -207,11 +222,11 @@ struct WasmtimeHost {
 }
 
 impl CodeHost for WasmtimeHost {
-    fn set_base(&mut self, at: u32) {
+    fn set_base(&mut self, at: u64) {
         self.imports[2] = Global::new(
             &mut self.store,
-            GlobalType::new(ValType::I32, Mutability::Const),
-            Val::I32(at as i32),
+            GlobalType::new(ValType::I64, Mutability::Const),
+            Val::I64(at as i64),
         )
         .expect("global")
         .into();

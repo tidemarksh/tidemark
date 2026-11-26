@@ -43,6 +43,8 @@ name = "virglrenderer"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
+  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
+  "-m64",
   "-fvisibility=hidden",
   "-fno-strict-aliasing",
   "-Wno-missing-field-initializers",
@@ -144,6 +146,8 @@ name = "vkr"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
+  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
+  "-m64",
   "-fvisibility=hidden",
   "-fno-strict-aliasing",
   "-DHAVE_CONFIG_H=1",

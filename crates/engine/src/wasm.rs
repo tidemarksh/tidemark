@@ -2,6 +2,9 @@
 //! imports: the memory, the table of units, the vCPU's block, the runtime functions), the head and the tail of the
 //! function (whether it may run now, the depth of nesting, what it leaves in the context block), and the inline
 //! lookup of the table of remembered translations. Each instruction set's emitter writes the body between them.
+//!
+//! The memory is 64-bit (`design/memory-ja.md`): every address in a unit is an i64 (the vCPU's block, the entries of
+//! its tables, the guest's bytes), and the memory's offsets in the instructions (`ma`) are 64-bit too.
 
 use wasm_encoder::{
     BlockType, CodeSection, Encode, EntityType, ExportKind, ExportSection, Function,
@@ -66,6 +69,9 @@ pub struct HeadLocals {
     /// the status the function returns
     pub status: u32,
 }
+
+/// The most pages the memory may have (16 GiB: V8's limit for a 64-bit memory).
+pub const MAX_PAGES: u64 = 1 << 18;
 
 /// The head of a unit's function: the vCPU's block from the instance; the unit runs only if it was verified in this
 /// mapping epoch with its code where the caller says it is now, nothing asks for attention, and the nesting is not
@@ -160,14 +166,14 @@ pub fn tlb_last_page(s: &mut impl Sink, size: u32) {
     s.e(W::I64And);
 }
 
+/// `e` is an i64 local: it receives the entry's address.
 pub fn tlb_slot(s: &mut impl Sink, ctx_local: u32, e: u32, table: u64, write: bool) {
     s.e(W::I64Const(12 - TLB_ENTRY_SHIFT as i64));
     s.e(W::I64ShrU);
-    s.e(W::I32WrapI64);
-    s.e(W::I32Const(((TLB_SIZE as i32) - 1) << TLB_ENTRY_SHIFT));
-    s.e(W::I32And);
+    s.e(W::I64Const(((TLB_SIZE as i64) - 1) << TLB_ENTRY_SHIFT));
+    s.e(W::I64And);
     s.e(W::LocalGet(ctx_local));
-    s.e(W::I32Add);
+    s.e(W::I64Add);
     s.e(W::LocalTee(e));
     s.e(W::I64Load(ma(table + if write { 8 } else { 0 }, 3)));
     s.e(W::I64Eq);
@@ -178,7 +184,6 @@ pub fn tlb_address(s: &mut impl Sink, e: u32, table: u64) {
     s.e(W::LocalGet(e));
     s.e(W::I64Load(ma(table + 16, 3)));
     s.e(W::I64Add);
-    s.e(W::I32WrapI64);
 }
 
 /// What a unit's module is made of.
@@ -209,8 +214,12 @@ pub fn unit_module(u: &UnitModule) -> Vec<u8> {
         "memory",
         EntityType::Memory(MemoryType {
             minimum: 1,
-            maximum: if u.shared_memory { Some(65536) } else { None },
-            memory64: false,
+            maximum: if u.shared_memory {
+                Some(MAX_PAGES)
+            } else {
+                None
+            },
+            memory64: true,
             shared: u.shared_memory,
             page_size_log2: None,
         }),
@@ -218,11 +227,12 @@ pub fn unit_module(u: &UnitModule) -> Vec<u8> {
     imports.import(
         "env",
         "table",
+        // (64-bit, as the module's own table is when it is built for wasm64: indices are i64)
         EntityType::Table(TableType {
             element_type: RefType::FUNCREF,
             minimum: 1,
             maximum: None,
-            table64: false,
+            table64: true,
             shared: false,
         }),
     );
@@ -231,7 +241,7 @@ pub fn unit_module(u: &UnitModule) -> Vec<u8> {
         "env",
         "ctx",
         EntityType::Global(wasm_encoder::GlobalType {
-            val_type: ValType::I32,
+            val_type: ValType::I64,
             mutable: false,
             shared: false,
         }),

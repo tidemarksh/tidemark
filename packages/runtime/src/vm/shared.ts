@@ -1,5 +1,6 @@
 // What the threads of one running machine share, and the messages between them and the page.
 
+import type { Signatures } from "./wasm64.ts";
 import type { ScreenDevice } from "../config.ts";
 import type { RelayLink } from "../machine.ts";
 
@@ -135,6 +136,8 @@ export interface ThreadStart extends Common, ThreadRoom {
   /** the processor's number (role "cpu") */
   cpu: number;
   module: WebAssembly.Module;
+  /** the types of the module's functions that pass 64-bit values (`wasm64.ts`) */
+  signatures: Signatures;
   memory: WebAssembly.Memory;
 }
 
@@ -144,7 +147,13 @@ export type VmMessage =
   /** from the first thread, once the machine is built: start the other threads, one room each (the other
    *  processors', then the device thread's, then the files thread's if there is a disk, firmware or a cloud-init
    *  seed, then the network thread's if there are network cards) */
-  | { type: "threads"; module: WebAssembly.Module; memory: WebAssembly.Memory; rooms: ThreadRoom[] }
+  | {
+      type: "threads";
+      module: WebAssembly.Module;
+      signatures: Signatures;
+      memory: WebAssembly.Memory;
+      rooms: ThreadRoom[];
+    }
   | { type: "ended"; code: number }
   /** from the first thread: where the screen's words are in the module's memory (`tm_display`) */
   /** the screen's words; a VirGL GPU's link words for the renderer worker (0: none) */

@@ -9,7 +9,9 @@
 //! reaches it through the host). Either side reaches the link through [`Shared`]; the ring operations are written
 //! once over it.
 #![no_std]
-#![cfg_attr(target_arch = "wasm32", feature(stdarch_wasm_atomic_wait))]
+#![cfg_attr(target_family = "wasm", feature(stdarch_wasm_atomic_wait))]
+// (the 64-bit wasm's intrinsics, `core::arch::wasm64`, are a nightly API)
+#![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -83,7 +85,8 @@ pub mod op {
     pub const RESOURCE_CREATE: u32 = 5;
     /// resource
     pub const RESOURCE_UNREF: u32 = 6;
-    /// resource, entries, then (address, length) for each (a `struct iovec` on wasm32; the renderer's addresses)
+    /// resource, entries, then (address's low half, high half, length) for each (the renderer's addresses: its memory
+    /// is 64-bit)
     pub const ATTACH_BACKING: u32 = 7;
     /// resource
     pub const DETACH_BACKING: u32 = 8;
@@ -194,10 +197,10 @@ impl Shared for Local {
     }
     fn ring(&self, k: usize) {
         self.word(k).fetch_add(1, Ordering::Release);
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(target_arch = "wasm64")]
         // SAFETY: an aligned word of shared memory
         unsafe {
-            core::arch::wasm32::memory_atomic_notify(self.word(k).as_ptr() as *mut i32, u32::MAX);
+            core::arch::wasm64::memory_atomic_notify(self.word(k).as_ptr() as *mut i32, u32::MAX);
         }
     }
     fn write(&self, at: usize, bytes: &[u8]) {

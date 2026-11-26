@@ -34,6 +34,10 @@ pre_js = "pre.js"
 # inlining has taken out (Asyncify warns of them) stay: they name the paths, and come back when inlining changes.
 flags = [
   "-O2",
+  # 64-bit (design/memory-ja.md): its own memory for now, 4 GiB at most
+  "-m64",
+  # (the exports that take or give addresses: numbers to the worker, not BigInts)
+  "-sSIGNATURE_CONVERSIONS=tm_gpu_venus_doorbell:p,tm_gpu_venus_describe:ppp",
   "-sMODULARIZE",
   "-sEXPORT_ES6",
   "-sENVIRONMENT=worker",

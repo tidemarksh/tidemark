@@ -33,7 +33,9 @@ const L_FR: u32 = 34;
 const L_PC: u32 = 35;
 /// where the unit's code is mapped now, minus where it was when it was translated
 const L_DELTA: u32 = 36;
-const T64: u32 = 37;
+/// the start of this vCPU's block in linear memory (an address: i64)
+const L_CTX: u32 = 37;
+const T64: u32 = 38;
 /// (Almost every instruction needs a handful of temporaries; one that needs more is left to the reference. Each
 /// local costs the compiler's first tier at every join of control flow, used or not.)
 const N64: u32 = 24;
@@ -46,11 +48,9 @@ const L_E: u32 = L_FK + 3;
 const L_ENTRY: u32 = L_FK + 4;
 /// set before a branch to a shared exit: why the unit is left
 const L_WHY: u32 = L_FK + 5;
-/// the start of this vCPU's block in linear memory
-const L_CTX: u32 = L_FK + 6;
-const T32: u32 = L_FK + 7;
+const T32: u32 = L_FK + 6;
 const N32: u32 = 12;
-const LOCALS: [(u32, ValType); 2] = [(T64 + N64, ValType::I64), (7 + N32, ValType::I32)];
+const LOCALS: [(u32, ValType); 2] = [(T64 + N64, ValType::I64), (6 + N32, ValType::I32)];
 
 // imported functions (after them comes the unit's own function)
 const F_LOAD: u32 = 0;

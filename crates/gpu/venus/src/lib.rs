@@ -9,7 +9,7 @@
 //! memory (`tm_gpu_rt::fds`, `libc`). Where each part is, and why: `design/gpu-ja.md`, section 10.
 //!
 //! Built for wasm only; elsewhere it is empty.
-#![cfg_attr(target_arch = "wasm32", no_std)]
+#![cfg_attr(target_family = "wasm", no_std)]
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 mod wasm;

@@ -99,7 +99,7 @@ impl Build for Virt {
             .add(Function::Console(VirtioConsole::new(bar, 80, 24)));
         let (cpus, ram_mib) = (cfg.cpus, cfg.ram >> 20);
         // (the arguments a device tree dumped for diagnosis carries)
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(target_family = "wasm"))]
         let dtb_args: String = match &cfg.boot {
             Boot::Kernel { cmdline, .. } => cmdline.to_string(),
             Boot::Firmware { .. } => Self::KERNEL_CONSOLE.into(),
@@ -135,7 +135,7 @@ impl Build for Virt {
             }
         };
         // (natively, for diagnosis: the flash's accesses counted, the device tree written out)
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(target_family = "wasm"))]
         {
             if std::env::var_os("TM_TRACE_FLASH").is_some() {
                 virt.flash_trace = Some(Default::default());

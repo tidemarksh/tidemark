@@ -10,6 +10,8 @@ js_library = "library.js"
 # the same). The memory is the VM's own, imported and shared; it is never grown from here.
 flags = [
   "-O2",
+  # 64-bit, on the VM's 64-bit memory (design/memory-ja.md)
+  "-m64",
   "-sMODULARIZE",
   "-sEXPORT_ES6",
   "-sENVIRONMENT=worker",
@@ -17,8 +19,10 @@ flags = [
   "-sIMPORTED_MEMORY",
   "-sSHARED_MEMORY",
   "-sINITIAL_MEMORY=268435456",
-  "-sMAXIMUM_MEMORY=4294967296",
+  "-sMAXIMUM_MEMORY=17179869184",
   "-sALLOW_MEMORY_GROWTH=0",
+  # (the exports that take or give addresses: numbers to the worker, not BigInts)
+  "-sSIGNATURE_CONVERSIONS=tm_gpu_virgl_init:_p___,tm_gpu_virgl_doorbell:p",
   "-sSTACK_SIZE=4194304",
   "-sMALLOC=dlmalloc",
   "-sMIN_WEBGL_VERSION=2",

@@ -52,7 +52,7 @@ pub trait CodeHost {
         0
     }
     /// Where this vCPU's block is in the linear memory: what the units' instances are given as their base.
-    fn set_base(&mut self, at: u32);
+    fn set_base(&mut self, at: u64);
     /// A slot is about to be referred to by translated code: it must be callable (and empty) from now on.
     fn reserve(&mut self, _slot: u32) {}
     /// The slot must be callable from now on; what it holds stays.

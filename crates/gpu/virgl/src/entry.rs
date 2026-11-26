@@ -22,16 +22,16 @@ struct Renderer {
 static RENDERER: Global<Option<Renderer>> = Global::new(None);
 
 /// The link at `link` (the device's, in the VM's memory this module shares).
-fn link_at(link: u32) -> Local {
+fn link_at(link: usize) -> Local {
     // SAFETY: the worker passes the device's link, which lives as long as the device
-    unsafe { Local::new(link as usize as *mut u8) }
+    unsafe { Local::new(link as *mut u8) }
 }
 
 /// Start the renderer on the link at `link`: on the canvas the worker gave (Module.canvas), with its whole log when
 /// `debug`, the recorded GL state checked at each context switch when `check`, its timings in the log when `stats`;
 /// the capability sets filled. Returns 0, or -1 (why is in the log; the link's state tells the device).
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_gpu_virgl_init(link: u32, debug: u32, check: u32, stats: u32) -> i32 {
+pub extern "C" fn tm_gpu_virgl_init(link: usize, debug: u32, check: u32, stats: u32) -> i32 {
     let link = link_at(link);
     let started = crate::room::room()
         .and_then(|()| crate::start::start(debug != 0, check != 0))
@@ -65,11 +65,10 @@ extern crate alloc;
 
 /// The address of the link's doorbell, for the worker to wait on.
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_gpu_virgl_doorbell() -> u32 {
+pub extern "C" fn tm_gpu_virgl_doorbell() -> usize {
     RENDERER.with(|r| {
-        r.as_ref().map_or(0, |r| {
-            r.link.base() as usize as u32 + 4 * word::DOORBELL as u32
-        })
+        r.as_ref()
+            .map_or(0, |r| r.link.base() as usize + 4 * word::DOORBELL)
     })
 }
 

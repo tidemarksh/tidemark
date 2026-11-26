@@ -36,8 +36,8 @@ extern crate alloc;
 
 /// The address of the link's doorbell, for the worker to wait on.
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_gpu_venus_doorbell() -> u32 {
-    VENUS_LINK_BASE + 4 * word::DOORBELL as u32
+pub extern "C" fn tm_gpu_venus_doorbell() -> usize {
+    VENUS_LINK_BASE as usize + 4 * word::DOORBELL
 }
 
 /// Run what can run: the commands (if the device put any into the ring) and vkr's threads; then tell the device what

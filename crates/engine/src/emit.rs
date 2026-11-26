@@ -149,8 +149,9 @@ impl Base {
     }
     /// The TLB entry for an access of `size` bytes at `addr` in the table at `table` (for writing or not): its
     /// address in a fresh i32 temporary, 0 when the access misses.
+    /// (the entry's address, in a fresh i64 temporary: addresses are i64)
     pub fn tlb_hit(&mut self, addr: TV, size: u32, table: u64, write: bool) -> u32 {
-        let e = self.t32();
+        let e = self.t64();
         self.push(addr);
         crate::wasm::tlb_last_page(self, size);
         self.push(addr);

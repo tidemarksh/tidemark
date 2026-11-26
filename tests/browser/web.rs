@@ -69,6 +69,20 @@ pub async fn js(page: &Page, body: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// A machine to create: the start card (`card`: "From a cloud image", "Install from an ISO") and an image on this
+/// computer; its name, machine kind and display; for a cloud image, the user `alice` with `password`; one of the
+/// dialog's sizes ("Small", "Medium", "Large"), or else 2 vCPUs and 2000 MiB.
+#[derive(Clone, Copy)]
+pub struct NewMachine<'a> {
+    pub card: &'a str,
+    pub image: &'a Path,
+    pub name: &'a str,
+    pub kind: &'a str,
+    pub display: &'a str,
+    pub password: Option<&'a str>,
+    pub size: Option<&'a str>,
+}
+
 impl Web {
     /// Chromium (`TM_CHROMIUM`, default the `chromium` on PATH: `nix develop` has it) with a new profile in
     /// `profile`, on the web UI at `base`; headless unless `TM_BROWSER_HEAD` is set (the GPU's tests want the real GPU
@@ -195,17 +209,17 @@ impl Web {
         .await;
     }
 
-    /// Create a machine, not started, with the start card `card` ("From a cloud image", "Install from an ISO") and
-    /// an image on this computer; for a cloud image, the user `alice` with `password`. Its id.
-    pub async fn create(
-        &self,
-        card: &str,
-        image: &Path,
-        name: &str,
-        kind: &str,
-        display: &str,
-        password: Option<&str>,
-    ) -> String {
+    /// Create a machine, not started, as `new` says. Its id.
+    pub async fn create(&self, new: &NewMachine<'_>) -> String {
+        let NewMachine {
+            card,
+            image,
+            name,
+            kind,
+            display,
+            password,
+            size,
+        } = *new;
         js(&self.page, "location.hash = '#/';").await;
         self.wait_for("the machine list", "!!document.querySelector('table.grid')")
             .await;
@@ -240,6 +254,7 @@ impl Web {
             .await
             .expect("the image chosen");
         let password_js = password.map_or("null".to_string(), |p| format!("{p:?}"));
+        let size_js = size.map_or("null".to_string(), |z| format!("{z:?}"));
         js(
             &self.page,
             &format!(
@@ -255,8 +270,17 @@ impl Web {
                    await new Promise((f) => setTimeout(f, 300));
                    tm.fill(tm.field(d, "Machine"), {kind:?});
                    await new Promise((f) => setTimeout(f, 300));
-                   tm.fill(tm.field(d, "vCPUs"), "2");
-                   tm.fill(tm.field(d, "Memory (MiB)"), "2000");
+                   const size = {size_js};
+                   if (size !== null) {{
+                     // (one of the sizes the dialog offers, chosen as a user does)
+                     const choice = [...d.querySelectorAll("label.choice")].find(
+                       (l) => l.querySelector(".choice-title")?.textContent.trim() === size);
+                     if (!choice) throw new Error("no size " + size);
+                     choice.querySelector("input").click();
+                   }} else {{
+                     tm.fill(tm.field(d, "vCPUs"), "2");
+                     tm.fill(tm.field(d, "Memory (MiB)"), "2000");
+                   }}
                    const display = tm.field(d, "Display");
                    const option = [...display.options].find((o) => o.textContent.trim() === {display:?});
                    tm.fill(display, option.value);
@@ -435,6 +459,21 @@ impl Machine {
 
     /// Samples of the screen (the canvas, shown or not): an `n`×`n` grid over its middle half, each pixel's RGB as one
     /// number; none if there is no picture.
+    /// Whether the screen (the canvas) shows anything: a pixel that is not black.
+    pub async fn screen_lit(&self) -> bool {
+        js(
+            &self.page,
+            "const c = document.querySelector('canvas.screen');
+             if (!c || !c.width || !c.height) return false;
+             const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+             for (let k = 0; k < d.length; k += 4) if (d[k] | d[k + 1] | d[k + 2]) return true;
+             return false;",
+        )
+        .await
+        .as_bool()
+        .unwrap_or(false)
+    }
+
     pub async fn screen_samples(&self, n: u32) -> Vec<u32> {
         let v = js(
             &self.page,

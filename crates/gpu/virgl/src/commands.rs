@@ -93,8 +93,9 @@ impl Commands {
                     self.drop_backing(id);
                     let mut iov: Vec<v::iovec> = (0..count)
                         .map(|k| v::iovec {
-                            iov_base: a(2 + 2 * k) as usize as *mut c_void,
-                            iov_len: a(3 + 2 * k) as usize,
+                            iov_base: (a(2 + 3 * k) as u64 | (a(3 + 3 * k) as u64) << 32) as usize
+                                as *mut c_void,
+                            iov_len: a(4 + 3 * k) as usize,
                         })
                         .collect();
                     if v::virgl_renderer_resource_attach_iov(

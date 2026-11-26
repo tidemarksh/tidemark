@@ -1301,8 +1301,9 @@ pub fn emit(
             (N64, I64),
             (N32, I32),
             (NX, ValType::V128),
-            (3, I32),
-            (1, I64),
+            // entry, why; then the vCPU's block (an address: i64) and the delta
+            (2, I32),
+            (2, I64),
         ],
         code: &code,
         shared_memory,
