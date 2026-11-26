@@ -25,7 +25,9 @@ export const CTL = {
   /** the page's text terminal: columns and rows (the guest's virtio console takes them; 0: not known) */
   COLS: 10,
   ROWS: 11,
-  WORDS: 12,
+  /** when the guest's console last wrote something (seconds of the page's clock, as `Date.now() / 1000`) */
+  CONSOLE_AT: 12,
+  WORDS: 13,
 } as const;
 
 /** Input from the page for the device thread (keys, the pointer): a ring of events of 4 words each, after a read
@@ -96,6 +98,9 @@ export interface Common {
   /** the guest's Vulkan is offered (a 3D screen, when the browser has WebGPU and the machine tab asked for it): the
    *  Vulkan renderer runs in the GPU worker on the VM's memory, in a room of its own (design: memory-ja.md) */
   vulkan: boolean;
+  /** the machine's state in the log when the guest's console has been silent this many seconds (and every ten minutes
+   *  while it stays silent); 0: never. The machine tab's `describe` parameter, for diagnosis */
+  describe: number;
 }
 
 /** To the first thread: it builds the machine and runs processor 0. */

@@ -238,6 +238,7 @@ export class VmMachine implements Machine {
         },
         restore,
         vulkan: await this.vulkanOffered(),
+        describe: Number(new URLSearchParams(location.search).get("describe") ?? 0) || 0,
       });
     } catch (error) {
       this.log(`The machine could not start: ${error instanceof Error ? error.message : String(error)}`);
@@ -335,6 +336,7 @@ export class VmMachine implements Machine {
       events: first.events,
       suspend: first.suspend,
       vulkan: first.vulkan,
+      describe: first.describe,
     };
     this.receive = (message) => {
       if (message.type === "console") {

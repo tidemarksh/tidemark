@@ -323,8 +323,13 @@ impl Web {
         self.open_machine_with(id, dir, &[]).await
     }
 
-    /// The machine's tab with its parameters (as `virgl-check`).
+    /// The machine's tab with its parameters (as `virgl-check`); with `TM_BROWSER_DESCRIBE=<seconds>`, also the tab's
+    /// `describe` (the machine's state in its log when the guest's console stays silent that long).
     pub async fn open_machine_with(&self, id: &str, dir: &Path, parameters: &[&str]) -> Machine {
+        let mut parameters: Vec<String> = parameters.iter().map(|p| p.to_string()).collect();
+        if let Ok(seconds) = std::env::var("TM_BROWSER_DESCRIBE") {
+            parameters.push(format!("describe={seconds}"));
+        }
         let query = if parameters.is_empty() {
             String::new()
         } else {

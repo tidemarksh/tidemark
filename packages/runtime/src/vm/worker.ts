@@ -106,7 +106,10 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   const host = {
     host_now_ns: () => (performance.timeOrigin + performance.now()) * 1e6,
     host_wall_ms: () => Date.now(),
-    host_console_out: (ptr: number, len: number) => post({ type: "console", bytes: bytes(ptr, len).slice() }),
+    host_console_out: (ptr: number, len: number) => {
+      Atomics.store(ctl, CTL.CONSOLE_AT, Math.floor(Date.now() / 1000));
+      post({ type: "console", bytes: bytes(ptr, len).slice() });
+    },
     host_console_in: (ptr: number, len: number) => {
       const out = bytes(ptr, len);
       let head = Atomics.load(ctl, CTL.INPUT_HEAD);
@@ -199,8 +202,23 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
       Atomics.store(events, EVENTS.READ, read);
     };
     let refused = false;
+    // (the machine's state in the log when the console stays silent, if asked: the last time it was written)
+    let described = 0;
+    const room = 1 << 16;
+    let dump = 0;
+    Atomics.store(ctl, CTL.CONSOLE_AT, Math.floor(Date.now() / 1000));
     for (;;) {
       takeEvents();
+      if (start.describe > 0) {
+        const now = Math.floor(Date.now() / 1000);
+        const quiet = now - Atomics.load(ctl, CTL.CONSOLE_AT);
+        if (quiet >= start.describe && now - described >= 600) {
+          described = now;
+          if (dump === 0) dump = x.tm_alloc(room);
+          const n = x.tm_describe(dump, room);
+          post({ type: "log", text: `the console has been silent ${quiet} s; the machine:\n${text(dump, n)}` });
+        }
+      }
       const polled = x.tm_poll(
         Atomics.load(ctl, CTL.STOP),
         Atomics.exchange(ctl, CTL.POWER_BUTTON, 0),

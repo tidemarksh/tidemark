@@ -499,6 +499,20 @@ pub extern "C" fn tm_gpu_link() -> usize {
     })
 }
 
+/// The machine's state, for diagnosis (each processor's last exit, the interrupt controllers, the devices: as the
+/// terminal tool writes it when the console stays silent), written at `out` (up to `cap` bytes); its length.
+///
+/// # Safety
+/// `out..out + cap` is the module's memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_describe(out: *mut u8, cap: usize) -> usize {
+    let text = vm().smp.describe();
+    let n = text.len().min(cap);
+    // SAFETY: the caller's buffer of `cap` bytes
+    unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), out, n) };
+    n
+}
+
 /// The words the GPU shares with the GPU worker's Vulkan renderer, or 0 if the machine does not offer the guest's
 /// Vulkan.
 #[unsafe(no_mangle)]

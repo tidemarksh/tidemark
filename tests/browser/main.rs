@@ -25,7 +25,9 @@
 //! TM_IMAGES=<directory> cargo test -p tm-tests --test browser -- --ignored --nocapture --test-threads 1
 //! ```
 //!
-//! `TM_BROWSER_MACHINES` (default `x86_64-q35,aarch64-virt`) chooses the machine kinds. Profiles and screenshots are kept in
+//! `TM_BROWSER_MACHINES` (default `x86_64-q35,aarch64-virt`) chooses the machine kinds. With `TM_BROWSER_KEEP`, a failed
+//! check or a wait that timed out leaves the machine running for an hour; with `TM_BROWSER_DESCRIBE=<seconds>`, the
+//! machine's state goes to its log when the guest's console stays silent that long (both for diagnosis). Profiles and screenshots are kept in
 //! `target/browser/`.
 
 mod web;
