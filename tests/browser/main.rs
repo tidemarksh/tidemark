@@ -18,6 +18,12 @@
 //!   program draws the same pictures with it as with lavapipe (headless, on SwiftShader's WebGPU), its mapped memory as
 //!   fast as RAM and a 256 MiB upload whole; vkcube turns on the screen, vkmark gives a score.
 //!
+//! - `four_workloads`: the four workloads of the performance goal (design/requirements-ja.md), each in an x86 machine of
+//!   its own made from its disk image (`TM_WORKLOADS`: the directory of wl-py.raw, wl-rust.raw, wl-node.raw and
+//!   wl-go.raw; `TM_WORKLOADS_ONLY` chooses some, as `python,go`): Python's on 1 processor, Rust's on 8, Node's on 4,
+//!   Go's on 16, 2000 MiB each; the time each takes and that its output is the one it gives natively
+//!   (design/memory-ja.md 6c). Measurement, not a check of the product: only this test needs `TM_WORKLOADS`.
+//!
 //! They need the images (`TM_IMAGES`: debian-13-genericcloud-amd64.qcow2, -arm64.qcow2,
 //! debian-13.8.0-amd64-netinst.iso, -arm64-netinst.iso) and take long, so they run only when asked:
 //!
@@ -27,8 +33,8 @@
 //!
 //! `TM_BROWSER_MACHINES` (default `x86_64-q35,aarch64-virt`) chooses the machine kinds. With `TM_BROWSER_KEEP`, a failed
 //! check or a wait that timed out leaves the machine running for an hour; with `TM_BROWSER_DESCRIBE=<seconds>`, the
-//! machine's state goes to its log when the guest's console stays silent that long (both for diagnosis). Profiles and screenshots are kept in
-//! `target/browser/`.
+//! machine's state goes to its log when the guest's console stays silent that long (both for diagnosis). Profiles and
+//! screenshots are kept in `target/browser/`.
 
 mod web;
 
@@ -110,6 +116,7 @@ async fn a_cloud_machine_works() {
                 display: "Serial terminal only",
                 password: Some(PASSWORD),
                 size: None,
+                cpus: None,
             })
             .await;
         let m = web.open_machine(&id, &dir).await;
@@ -231,6 +238,7 @@ async fn an_iso_boots() {
                 display: "Serial terminal only",
                 password: None,
                 size: None,
+                cpus: None,
             })
             .await;
         let m = web.open_machine(&id, &dir).await;
@@ -275,6 +283,7 @@ async fn sizes_boot() {
                     },
                     password: Some(PASSWORD),
                     size: Some(size),
+                    cpus: None,
                 })
                 .await;
             let m = web.open_machine(&id, &dir).await;
@@ -373,6 +382,7 @@ async fn on_the_generic_kernel(
             display: "VirGL GPU",
             password: Some(PASSWORD),
             size: None,
+            cpus: None,
         })
         .await;
     let m = web.open_machine_with(&id, &dir, parameters).await;
@@ -706,5 +716,153 @@ async fn vulkan_draws() {
         );
         m.line("sudo poweroff").await;
         m.wait_status("Stopped", Duration::from_secs(300)).await;
+    }
+}
+
+/// One of the four workloads of the performance goal, as the earlier proof of concept ran it in the same disk images
+/// (its `design/measure/workloads.sh` is in each, at /root/w): the image, the processors, what the run needs in its
+/// environment (after `. /root/.tmenv`), the run, and the command whose output shows the run did what it does natively,
+/// with that output.
+struct Workload {
+    name: &'static str,
+    image: &'static str,
+    cpus: u32,
+    env: &'static str,
+    run: &'static str,
+    check: &'static str,
+    want: &'static str,
+}
+
+const WORKLOADS: [Workload; 4] = [
+    Workload {
+        name: "python",
+        image: "wl-py.raw",
+        cpus: 1,
+        env: "PY=/root/w/venv-rich/bin/python JOBS=1",
+        // (rich's tests; 8 fail with the image's pygments, natively too: the run is the workload)
+        run: "cd /root/w/src/rich && $PY -m pytest -q -p no:cacheprovider tests > /tmp/py.out",
+        check: "tail -1 /tmp/py.out",
+        want: "8 failed, 948 passed, 25 skipped",
+    },
+    Workload {
+        name: "rust",
+        image: "wl-rust.raw",
+        cpus: 8,
+        env: "JOBS=8",
+        run: "/root/w/workloads.sh rust run",
+        check: "echo \"RG $(/root/w/out/rg/debug/rg --version | head -1) COUNT $(/root/w/out/rg/debug/rg -c fn \
+                /root/w/src/ripgrep/crates/core/main.rs) SHA $(sha256sum /root/w/out/rg/debug/rg | cut -c1-16)\"",
+        want: "RG ripgrep 15.2.0 (rev e89fff89ac) COUNT 11 SHA 74acfefbd902de2b",
+    },
+    Workload {
+        name: "node",
+        image: "wl-node.raw",
+        cpus: 4,
+        env: "JOBS=4",
+        run: "/root/w/workloads.sh node run",
+        check: "cd /root/w/src/typescript && echo \"FILES $(find built -type f | wc -l) SUM $(find built -type f | sort \
+                | xargs sha256sum | sha256sum | cut -c1-16)\"; cd /root",
+        want: "FILES 162 SUM c1855961bed2a4b6",
+    },
+    Workload {
+        name: "go",
+        image: "wl-go.raw",
+        cpus: 16,
+        env: "JOBS=16",
+        run: "/root/w/workloads.sh go run",
+        check: "echo \"CADDY $(/root/w/out/caddy version | head -1 | cut -c1-40) SHA $(sha256sum /root/w/out/caddy \
+                | cut -c1-16)\"",
+        want: "CADDY 72dd0fb067f6d7826c7f79907670ba4a713bfe37 SHA edff8b4a02f420f7",
+    },
+];
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the workloads' disk images (TM_WORKLOADS) and the dev server, and takes long"]
+async fn four_workloads() {
+    let images =
+        PathBuf::from(std::env::var("TM_WORKLOADS").expect("TM_WORKLOADS: the workloads' images"));
+    let only = env_or("TM_WORKLOADS_ONLY", "python,rust,node,go");
+    for w in WORKLOADS
+        .iter()
+        .filter(|w| only.split(',').any(|o| o.trim() == w.name))
+    {
+        let (web, dir) = browser("workload", w.name).await;
+        let name = format!("workload-{}", w.name);
+        let t = Instant::now();
+        let id = web
+            .create(&NewMachine {
+                card: "From a cloud image",
+                image: &images.join(w.image),
+                name: &name,
+                kind: "x86_64-q35",
+                display: "Serial terminal only",
+                password: Some(PASSWORD),
+                size: None,
+                cpus: Some(w.cpus),
+            })
+            .await;
+        let imported = t.elapsed().as_secs();
+        let m = web.open_machine(&id, &dir).await;
+        let t = Instant::now();
+        m.start().await;
+        m.wait_line("the login prompt", Duration::from_secs(1800), |l| {
+            l.contains(" login:")
+        })
+        .await;
+        let booted = t.elapsed().as_secs();
+        m.login("alice", PASSWORD).await;
+        // (as root, as the workloads were made: the image's default user keeps its sudo without a password)
+        m.line("sudo -i").await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let prepared = m
+            .run(
+                1,
+                &format!(
+                    ". /root/.tmenv; export W=/root/w HOME=/root {}; /root/w/workloads.sh {} prepare; sync; \
+                     echo prepared $?",
+                    w.env, w.name
+                ),
+                Duration::from_secs(1800),
+            )
+            .await;
+        assert!(
+            prepared.iter().any(|l| l == "prepared 0"),
+            "{}: preparing: {prepared:?}",
+            w.name
+        );
+        let ran = m
+            .run(
+                2,
+                &format!(
+                    "s=$(date +%s%N); {}; rc=$?; e=$(date +%s%N); echo \"RESULT rc=$rc wall_ms=$(( (e - s) / 1000000 ))\"",
+                    w.run
+                ),
+                Duration::from_secs(4 * 3600),
+            )
+            .await;
+        let result = ran
+            .iter()
+            .find(|l| l.starts_with("RESULT "))
+            .unwrap_or_else(|| panic!("{}: no result: {ran:?}", w.name))
+            .clone();
+        let checked = m.run(3, w.check, Duration::from_secs(600)).await;
+        println!(
+            "{}: {} processors; imported in {imported} s, login prompt after {booted} s; {result}; {checked:?}",
+            w.name, w.cpus
+        );
+        // (pytest ends with 1 when tests fail, as 8 do natively too)
+        let rc_ok = if w.name == "python" { "rc=1 " } else { "rc=0 " };
+        m.expect(
+            &format!("{}: the run's exit status", w.name),
+            result.contains(rc_ok),
+            true,
+        )
+        .await;
+        m.expect(
+            &format!("{}: the output is the native one", w.name),
+            checked.iter().any(|l| l.contains(w.want)),
+            true,
+        )
+        .await;
     }
 }

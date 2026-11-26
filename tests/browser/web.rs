@@ -81,6 +81,8 @@ pub struct NewMachine<'a> {
     pub display: &'a str,
     pub password: Option<&'a str>,
     pub size: Option<&'a str>,
+    /// the processors, without a size (default 2; the memory is then 2000 MiB)
+    pub cpus: Option<u32>,
 }
 
 impl Web {
@@ -219,6 +221,7 @@ impl Web {
             display,
             password,
             size,
+            cpus,
         } = *new;
         js(&self.page, "location.hash = '#/';").await;
         self.wait_for("the machine list", "!!document.querySelector('table.grid')")
@@ -255,6 +258,7 @@ impl Web {
             .expect("the image chosen");
         let password_js = password.map_or("null".to_string(), |p| format!("{p:?}"));
         let size_js = size.map_or("null".to_string(), |z| format!("{z:?}"));
+        let cpus = cpus.unwrap_or(2);
         js(
             &self.page,
             &format!(
@@ -278,7 +282,7 @@ impl Web {
                      if (!choice) throw new Error("no size " + size);
                      choice.querySelector("input").click();
                    }} else {{
-                     tm.fill(tm.field(d, "vCPUs"), "2");
+                     tm.fill(tm.field(d, "vCPUs"), "{cpus}");
                      tm.fill(tm.field(d, "Memory (MiB)"), "2000");
                    }}
                    const display = tm.field(d, "Display");
@@ -293,8 +297,8 @@ impl Web {
             ),
         )
         .await;
-        // (the image is imported into the machine's disk: a few hundred MB)
-        until("the machine to be created", Duration::from_secs(900), || async {
+        // (the image is imported into the machine's disk: a few hundred MB, or several GB in a disk of tens of GB)
+        until("the machine to be created", Duration::from_secs(3600), || async {
             let v = js(
                 &self.page,
                 &format!(
