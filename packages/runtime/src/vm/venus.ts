@@ -1,4 +1,4 @@
-// The guest Vulkan renderer in the GPU worker: its module (crates/gpu/venus, built by `cargo xtask wasm` into
+// The guest Vulkan renderer in the GPU worker: its module (crates/io/gpu/venus, built by `cargo xtask wasm` into
 // packages/webui/public/gpu/venus/) on the VM's own memory, in a room of its own, on this
 // worker's WebGPU device. The module runs what the device hands it; this drives it, as only a worker can: it
 // waits for the device's doorbell, and gives the module its turns (soon again while the renderer's threads are busy).
@@ -56,7 +56,7 @@ export async function runVenus(
     const factory = (await import(/* @vite-ignore */ url)).default as (options: object) => Promise<Module>;
     m = await factory({
       wasmMemory: memory,
-      // the guest's memory: the pool the renderer shares with the guest is there (crates/gpu/rt/guest.js)
+      // the guest's memory: the pool the renderer shares with the guest is there (crates/io/gpu/rt/guest.js)
       guestMemory: guest,
       preinitializedWebGPUDevice: device,
       locateFile: (file: string) => new URL(file, url).href,

@@ -1,4 +1,4 @@
-//! The renderers' modules for the machine tab's GPU worker: each `crates/gpu/<crate>/module.toml` is that crate built
+//! The renderers' modules for the machine tab's GPU worker: each `crates/io/gpu/<crate>/module.toml` is that crate built
 //! for wasm (a static library, without std: its allocator is the module's malloc) and linked by Emscripten with the
 //! third_party libraries it names (`cargo xtask third-party` builds them), into `packages/webui/public/<out>`, with
 //! their notices beside it. This file knows how to build and link, not any renderer.
@@ -41,7 +41,7 @@ struct ExtraNotice {
 
 /// The crates with a module.toml.
 fn modules(root: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(root.join("crates/gpu"))
+    let mut v: Vec<PathBuf> = std::fs::read_dir(root.join("crates/io/gpu"))
         .map(|d| {
             d.filter_map(|e| e.ok())
                 .map(|e| e.path())
@@ -189,7 +189,7 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
         }
         // the renderers' runtime's reach into the guest's memory (tm_gpu_rt::guest): every renderer links it
         link.arg("--js-library")
-            .arg(root.join("crates/gpu/rt/guest.js"));
+            .arg(root.join("crates/io/gpu/rt/guest.js"));
         if !run(&format!("linking {}", m.out), &mut link) {
             return ExitCode::FAILURE;
         }

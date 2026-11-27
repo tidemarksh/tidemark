@@ -1,6 +1,6 @@
 /* In place of libepoxy's gl.h: the GL enums and functions virglrenderer names, from the Khronos headers Emscripten
  * ships (desktop GL 4.6 and the GLES extensions). Calls go to Emscripten's WebGL2 layer, but for those WebGL2 does not
- * answer as GL does, which go to the renderer's own (crates/gpu/virgl/src/webgl: the buffer maps, the errors, the
+ * answer as GL does, which go to the renderer's own (crates/io/gpu/virgl/src/webgl: the buffer maps, the errors, the
  * calls that set the context's state, the functions WebGL2 lacks, libepoxy's answers: the context is GLES 3.0). */
 #ifndef TM_EPOXY_GL_H
 #define TM_EPOXY_GL_H

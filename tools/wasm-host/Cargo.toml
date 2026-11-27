@@ -7,7 +7,7 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
-tm-engine = { path = "../../crates/engine" }
+tm-engine = { path = "../../crates/engine/core" }
 wasm-encoder = "0.262"
 wasmtime = { version = "49", default-features = false, features = [
   "cranelift",

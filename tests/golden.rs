@@ -22,7 +22,7 @@ fn slot_for(t: u64) -> Option<(u32, u64)> {
 mod x86_64 {
     use super::*;
     use iced_x86::{Decoder, DecoderOptions, Instruction};
-    use tm_isa_x86_64::engine::{emit, is_terminal, rt, unit};
+    use tm_cpu_x86_64::engine::{emit, is_terminal, rt, unit};
 
     /// With a 32-bit guest memory: (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED32: &[(&str, usize, u64)] = &[
@@ -139,7 +139,7 @@ mod x86_64 {
 
 mod aarch64 {
     use super::*;
-    use tm_isa_aarch64::engine::{self as unit, lower as emit};
+    use tm_cpu_aarch64::engine::{self as unit, lower as emit};
 
     /// With a 32-bit guest memory: (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED32: &[(&str, usize, u64)] = &[

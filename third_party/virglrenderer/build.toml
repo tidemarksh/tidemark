@@ -2,9 +2,9 @@
 # `virglrenderer`) and its Vulkan renderer (Venus: `vkr`, compiled against Mesa's util, the one util library of the
 # Vulkan renderer's module). The project is fetched at a fixed commit into target/, the toolchain is the one on PATH at
 # the version named here (`nix develop` has it), with the headers in include/ (the configuration meson would write, a
-# gl.h in place of libepoxy's that points virglrenderer's GL calls at WebGL2 or at what crates/gpu/virgl answers them
+# gl.h in place of libepoxy's that points virglrenderer's GL calls at WebGL2 or at what crates/io/gpu/virgl answers them
 # with, and what Emscripten lacks). The libraries and their notice go to target/third_party/virglrenderer/; the modules
-# that link them are crates/gpu/virgl and crates/gpu/venus (module.toml).
+# that link them are crates/io/gpu/virgl and crates/io/gpu/venus (module.toml).
 
 # (vkr builds against Mesa's util)
 after = ["mesa"]

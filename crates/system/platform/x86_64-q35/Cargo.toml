@@ -1,0 +1,17 @@
+[package]
+name = "tm-platform-x86_64-q35"
+description = "The PC around the CPUs: APICs, serial, RTC, PCI with a virtio disk, ACPI, the CPU it presents (CPUID), and the Linux boot protocol."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ciborium = "0.2"
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+tm-cpu-x86_64 = { path = "../../../engine/cpu/x86_64" }
+tm-machine = { path = "../../machine" }
+tm-engine-api = { path = "../../../engine/api" }
+tm-memory = { path = "../../../engine/memory" }
+tm-devices = { path = "../../../io/devices" }
+acpi_tables = "0.2.1"

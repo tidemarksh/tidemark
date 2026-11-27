@@ -1809,6 +1809,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "tm-cpu-aarch64"
+version = "0.1.0"
+dependencies = [
+ "rustc_apfloat",
+ "serde",
+ "tm-engine",
+ "tm-engine-api",
+ "tm-memory",
+ "wasm-encoder 0.262.0",
+]
+
+[[package]]
+name = "tm-cpu-x86_64"
+version = "0.1.0"
+dependencies = [
+ "iced-x86",
+ "rustc_apfloat",
+ "serde",
+ "tm-engine",
+ "tm-engine-api",
+ "tm-memory",
+ "wasm-encoder 0.262.0",
+]
+
+[[package]]
 name = "tm-devices"
 version = "0.1.0"
 dependencies = [
@@ -1906,31 +1931,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tm-isa-aarch64"
-version = "0.1.0"
-dependencies = [
- "rustc_apfloat",
- "serde",
- "tm-engine",
- "tm-engine-api",
- "tm-memory",
- "wasm-encoder 0.262.0",
-]
-
-[[package]]
-name = "tm-isa-x86_64"
-version = "0.1.0"
-dependencies = [
- "iced-x86",
- "rustc_apfloat",
- "serde",
- "tm-engine",
- "tm-engine-api",
- "tm-memory",
- "wasm-encoder 0.262.0",
-]
-
-[[package]]
 name = "tm-machine"
 version = "0.1.0"
 dependencies = [
@@ -1962,10 +1962,10 @@ version = "0.1.0"
 dependencies = [
  "ciborium",
  "serde",
+ "tm-cpu-aarch64",
  "tm-devices",
  "tm-engine",
  "tm-engine-api",
- "tm-isa-aarch64",
  "tm-machine",
  "tm-memory",
 ]
@@ -1977,9 +1977,9 @@ dependencies = [
  "acpi_tables",
  "ciborium",
  "serde",
+ "tm-cpu-x86_64",
  "tm-devices",
  "tm-engine-api",
- "tm-isa-x86_64",
  "tm-machine",
  "tm-memory",
 ]
@@ -2025,10 +2025,10 @@ dependencies = [
  "futures",
  "iced-x86",
  "serde_json",
+ "tm-cpu-aarch64",
+ "tm-cpu-x86_64",
  "tm-devices",
  "tm-engine",
- "tm-isa-aarch64",
- "tm-isa-x86_64",
  "tokio",
  "wasmparser 0.258.3",
 ]

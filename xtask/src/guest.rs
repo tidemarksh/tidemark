@@ -1,7 +1,7 @@
 //! The VM module's second memory, the guest's: after linking, the module imports it
 //! (`env.guest`, shared; 32-bit up to 4 GiB, or 64-bit up to 16 GiB for a larger machine: one module of each kind;
 //! memory 1, as the module imports its own memory first) and the
-//! functions `crates/memory/src/guest.rs` declares get their bodies on it. Rust cannot address a second memory, so
+//! functions `crates/engine/memory/src/guest.rs` declares get their bodies on it. Rust cannot address a second memory, so
 //! it calls those functions, whose bodies until now call an import; here each body becomes the few instructions its
 //! name says. They are found by their exports, keep their types and their indices (nothing is added to or taken from
 //! the function space), and V8 compiles them into their callers.

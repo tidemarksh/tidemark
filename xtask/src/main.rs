@@ -30,16 +30,16 @@ fn print_usage() {
     eprintln!(
         "usage: cargo xtask <command>\n\n\
          commands:\n  \
-         wasm       build the VM's wasm module for each machine kind (each feature of crates/wasm) into\n             \
+         wasm       build the VM's wasm module for each machine kind (each feature of crates/system/wasm) into\n             \
          packages/webui/public/<kind>/tidemark.wasm, with what the kind offers (machine.json) and the list of\n             \
-         kinds (machines.json); and the GPU renderers' modules (crates/gpu/*/module.toml, linking the\n             \
+         kinds (machines.json); and the GPU renderers' modules (crates/io/gpu/*/module.toml, linking the\n             \
          third_party libraries)\n  \
-         firmware   build the UEFI firmware of each machine kind (firmware/<kind>/firmware.toml) into\n             \
+         firmware   build the UEFI firmware of each machine kind (third_party/edk2/<kind>.toml) into\n             \
          packages/webui/public/<kind>/firmware/; `firmware <kind>` builds one\n  \
          third-party  build the external projects the browser side uses (third_party/<project>/build.toml;\n             \
          the project and its toolchain fetched) into packages/webui/public/third_party/<project>/;\n             \
          `third-party <project>` builds one\n  \
-         bindings     make the Rust bindings of C headers (crates/gpu/*/bindings.toml) with bindgen; committed"
+         bindings     make the Rust bindings of C headers (crates/io/gpu/*/bindings.toml) with bindgen; committed"
     );
 }
 
@@ -282,22 +282,22 @@ pub(crate) fn run(what: &str, cmd: &mut Command) -> bool {
     }
 }
 
-/// The machine kinds: the features of crates/wasm (each brings its machine crate).
+/// The machine kinds: the features of crates/system/wasm (each brings its machine crate).
 fn machine_kinds(root: &Path) -> Vec<String> {
     // (in the order the file lists them: the first is the web UI's usual one)
-    let text = std::fs::read_to_string(root.join("crates/wasm/Cargo.toml"))
-        .expect("read crates/wasm/Cargo.toml");
-    let m: toml::Table = toml::from_str(&text).expect("crates/wasm/Cargo.toml");
+    let text = std::fs::read_to_string(root.join("crates/system/wasm/Cargo.toml"))
+        .expect("read crates/system/wasm/Cargo.toml");
+    let m: toml::Table = toml::from_str(&text).expect("crates/system/wasm/Cargo.toml");
     m.get("features")
         .and_then(|f| f.as_table())
         .map(|f| f.keys().filter(|k| *k != "default").cloned().collect())
         .unwrap_or_default()
 }
 
-/// How a machine kind's firmware is built (`firmware/<kind>/firmware.toml`).
+/// How a machine kind's firmware is built (`third_party/edk2/<kind>.toml`).
 #[derive(serde::Deserialize)]
 struct FirmwareTarget {
-    /// the machine kind (its directory under firmware/), not in the file
+    /// the machine kind (the file's name), not in the file
     #[serde(skip)]
     name: String,
     /// what it is, for its notice
@@ -339,17 +339,20 @@ fn expand_env(s: &str) -> Result<String, String> {
     ))
 }
 
-/// The machine kinds whose firmware is built: the directories of firmware/ with a firmware.toml.
+/// The machine kinds whose firmware is built: the files `<kind>.toml` of third_party/edk2/.
 fn firmware_targets(root: &Path) -> Vec<FirmwareTarget> {
     let mut targets = Vec::new();
-    for entry in std::fs::read_dir(root.join("firmware")).expect("read firmware/") {
-        let dir = entry.expect("read firmware/").path();
-        let Ok(text) = std::fs::read_to_string(dir.join("firmware.toml")) else {
+    let dir = root.join("third_party/edk2");
+    for entry in std::fs::read_dir(&dir).expect("read third_party/edk2/") {
+        let file = entry.expect("read third_party/edk2/").path();
+        if file.extension().is_none_or(|e| e != "toml") {
             continue;
-        };
-        let mut t: FirmwareTarget = toml::from_str(&text)
-            .unwrap_or_else(|e| panic!("{}: {e}", dir.join("firmware.toml").display()));
-        t.name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        }
+        let text =
+            std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        let mut t: FirmwareTarget =
+            toml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        t.name = file.file_stem().unwrap().to_string_lossy().into_owned();
         targets.push(t);
     }
     targets.sort_by(|a, b| a.name.cmp(&b.name));

@@ -63,7 +63,7 @@ fn machine(kind: &str) -> (&'static str, &'static str, PathBuf, PathBuf) {
 /// The machine's disk: the cloud image grown to this, as the web UI's default.
 const DISK_BYTES: u64 = 8 << 30;
 
-/// Import a cloud image into a new disk of `size` bytes, as the web UI does (`crates/wasm/src/image.rs`): the
+/// Import a cloud image into a new disk of `size` bytes, as the web UI does (`crates/system/wasm/src/image.rs`): the
 /// image's clusters read by `qcow2::Source` (whatever compression it uses), written into a qcow2 of our own, which
 /// is then grown.
 fn import(from: &Path, to: &Path, size: u64) {

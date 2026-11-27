@@ -98,7 +98,7 @@ pub fn bindings() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut crates: Vec<PathBuf> = std::fs::read_dir(root.join("crates/gpu"))
+    let mut crates: Vec<PathBuf> = std::fs::read_dir(root.join("crates/io/gpu"))
         .map(|d| {
             d.filter_map(|e| e.ok())
                 .map(|e| e.path())

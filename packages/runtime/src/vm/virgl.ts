@@ -1,6 +1,6 @@
-// The guest OpenGL renderer in the GPU worker: its module (crates/gpu/virgl, built by `cargo xtask wasm` into
+// The guest OpenGL renderer in the GPU worker: its module (crates/io/gpu/virgl, built by `cargo xtask wasm` into
 // packages/webui/public/gpu/virgl/) on the screen's canvas and on the VM's own memory. The module runs what the device
-// (crates/devices/src/virtio/gpu/context.rs) hands it through their link; this drives it, as only a worker can: it
+// (crates/io/devices/src/virtio/gpu/context.rs) hands it through their link; this drives it, as only a worker can: it
 // waits for the device's doorbell, gives the module its turns, and has the screen show what it draws.
 
 import type { Screen } from "./screen.ts";
@@ -37,7 +37,7 @@ export async function runVirgl(start: GpuStart, screen: Screen, log: (text: stri
     const factory = (await import(/* @vite-ignore */ url)).default as (options: object) => Promise<Module>;
     m = await factory({
       wasmMemory: memory,
-      // the guest's memory: the guest's pages and the Vulkan pool are there (crates/gpu/rt/guest.js)
+      // the guest's memory: the guest's pages and the Vulkan pool are there (crates/io/gpu/rt/guest.js)
       guestMemory: start.guest,
       canvas: screen.canvas,
       locateFile: (file: string) => new URL(file, url).href,

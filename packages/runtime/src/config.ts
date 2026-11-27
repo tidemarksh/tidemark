@@ -2,7 +2,7 @@
 //
 // Only the user's choices are saved. Defaults are applied when a machine starts, so that a product update can change
 // a default without rewriting saved machines. The authoritative shape will be defined by the Rust side
-// (crates/machine), which builds a machine from it; this TypeScript shape is the first version of it.
+// (crates/system/machine), which builds a machine from it; this TypeScript shape is the first version of it.
 
 /** Version of the saved shape. Bump it when the shape changes, and migrate old saves when reading them. */
 export const VM_CONFIG_VERSION = 11;

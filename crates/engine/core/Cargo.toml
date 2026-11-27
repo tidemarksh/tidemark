@@ -1,0 +1,12 @@
+[package]
+name = "tm-engine"
+description = "The part of the engine that does not depend on the instruction set: where translated code lives and runs, the tables translated code reads, the structuring of control flow."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tm-engine-api = { path = "../api" }
+tm-memory = { path = "../memory" }
+wasm-encoder = "0.262"

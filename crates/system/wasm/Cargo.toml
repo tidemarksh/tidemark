@@ -1,0 +1,30 @@
+[package]
+name = "tm-wasm"
+description = "The VM as one wasm module for the browser: the engine, the machine and the scheduling loop behind a small C interface for the host."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# The machine kind the module runs (one per module): its crate brings its instruction set's engine.
+x86_64-q35 = ["dep:tm-platform-x86_64-q35"]
+aarch64-virt = ["dep:tm-platform-aarch64-virt"]
+
+[dependencies]
+tm-engine-api = { path = "../../engine/api" }
+tm-engine = { path = "../../engine/core" }
+tm-platform-x86_64-q35 = { path = "../platform/x86_64-q35", optional = true }
+tm-devices = { path = "../../io/devices" }
+tm-memory = { path = "../../engine/memory" }
+tm-netstack = { path = "../../io/netstack" }
+tm-vmm = { path = "../vmm" }
+tm-platform-aarch64-virt = { path = "../platform/aarch64-virt", optional = true }
+tm-machine = { path = "../machine" }
+# the guests' internet: Wisp to the relay
+tm-relay-proto = { path = "../../io/relay-proto" }
+# the cloud-init user's password, hashed in the page
+sha-crypt = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }

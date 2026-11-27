@@ -4,7 +4,7 @@
 # rendering, dynamic state, command buffers), and the shader compiler it calls (SPIR-V to NIR, NIR, the GLSL types). The project is
 # fetched at a fixed commit into target/; the toolchain is the one on PATH at the version named here (`nix develop`
 # has it). The libraries and the notice go to target/third_party/mesa/; the module that links them is
-# crates/gpu/venus (module.toml).
+# crates/io/gpu/venus (module.toml).
 #
 # The libraries, their sources and flags, and the generators below are Mesa's own (its meson.build files), as
 # `meson introspect --targets` gives them for a build configured for Emscripten with the virtio Vulkan driver (which

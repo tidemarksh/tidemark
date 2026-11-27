@@ -1,8 +1,8 @@
 /*
  * The guest's memory, beside the renderer's: the bytes the renderer shares with the guest (a
  * resource's backing pages, Venus's rings and reply streams) are in the guest's memory, which C here cannot point
- * into. guest-memory.patch has virglrenderer reach them through these (crates/gpu/rt/src/wasm/guest.rs; the OpenGL
- * renderer's iovec records: crates/gpu/virgl/src/commands.rs).
+ * into. guest-memory.patch has virglrenderer reach them through these (crates/io/gpu/rt/src/wasm/guest.rs; the OpenGL
+ * renderer's iovec records: crates/io/gpu/virgl/src/commands.rs).
  */
 #ifndef TM_GUEST_H
 #define TM_GUEST_H

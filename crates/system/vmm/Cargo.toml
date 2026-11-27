@@ -1,0 +1,13 @@
+[package]
+name = "tm-vmm"
+description = "Running vCPUs against the machine: when to run, when to look at the devices, when to wait."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tm-devices = { path = "../../io/devices" }
+tm-engine-api = { path = "../../engine/api" }
+tm-machine = { path = "../machine" }
+tm-memory = { path = "../../engine/memory" }
