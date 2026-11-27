@@ -1359,7 +1359,7 @@ impl<A: Arch> TranslatingVcpu<A> {
         let cell = u.cell;
         let st = A::state(&self.rt);
         let mode = A::mode(st);
-        let user = A::user(A::level(&st));
+        let user = A::user(A::level(st));
         // (a page of a jump table is data: it is mapped for reading, not for execution)
         let ucpl = u.key.cpl;
         let mut all_global = true;
@@ -2413,148 +2413,141 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
             let weight = std::mem::replace(&mut self.heat_weight, 1);
             let xl0 = self.xl_count;
             let mut not_entry = false;
-            if !straight && A::translatable(A::state(&self.rt)) {
-                if let Some(key) = A::key_at(self, rip) {
-                    // (slot, entry, delta) of the entry at RIP, if RIP is one
-                    let at_entry = |me: &Self| {
-                        me.entry_of.get(&key).map(|&(slot, idx)| {
-                            (
-                                slot,
-                                idx,
-                                rip.wrapping_sub(
-                                    me.units[slot as usize].as_ref().unwrap().entries[idx as usize],
-                                ),
-                            )
-                        })
-                    };
-                    // (another vCPU has made a newer recipe of the unit: this one follows it)
-                    // (2026-11-23: only if that recipe can be taken as it is here, and has no fewer entries than
-                    // the translation this vCPU runs. Following used to translate when it could not be taken, for
-                    // instance because a page the recipe reads, a jump table, is not mapped yet in the process
-                    // this vCPU runs: that made a newer recipe again, which the others followed in the same way.
-                    // Measured: Go at 16 processors, one function of 2,281 instructions translated 9,616 times in
-                    // 150 s; Node at 4, 5.5 GB of wasm in 200 s. Neither workload finished.)
-                    if let Some((slot, _, delta)) = at_entry(self) {
-                        let newest = self.world.versions[slot as usize].load(Ordering::SeqCst);
-                        if self.units[slot as usize].as_ref().unwrap().version != newest {
-                            if self.can_take(slot, delta, true) {
-                                self.translate(slot, machine, None, delta);
-                            } else {
-                                self.units[slot as usize].as_mut().unwrap().version = newest;
-                            }
+            if !straight
+                && A::translatable(A::state(&self.rt))
+                && let Some(key) = A::key_at(self, rip)
+            {
+                // (slot, entry, delta) of the entry at RIP, if RIP is one
+                let at_entry = |me: &Self| {
+                    me.entry_of.get(&key).map(|&(slot, idx)| {
+                        (
+                            slot,
+                            idx,
+                            rip.wrapping_sub(
+                                me.units[slot as usize].as_ref().unwrap().entries[idx as usize],
+                            ),
+                        )
+                    })
+                };
+                // (another vCPU has made a newer recipe of the unit: this one follows it)
+                // (2026-11-23: only if that recipe can be taken as it is here, and has no fewer entries than
+                // the translation this vCPU runs. Following used to translate when it could not be taken, for
+                // instance because a page the recipe reads, a jump table, is not mapped yet in the process
+                // this vCPU runs: that made a newer recipe again, which the others followed in the same way.
+                // Measured: Go at 16 processors, one function of 2,281 instructions translated 9,616 times in
+                // 150 s; Node at 4, 5.5 GB of wasm in 200 s. Neither workload finished.)
+                if let Some((slot, _, delta)) = at_entry(self) {
+                    let newest = self.world.versions[slot as usize].load(Ordering::SeqCst);
+                    if self.units[slot as usize].as_ref().unwrap().version != newest {
+                        if self.can_take(slot, delta, true) {
+                            self.translate(slot, machine, None, delta);
+                        } else {
+                            self.units[slot as usize].as_mut().unwrap().version = newest;
                         }
                     }
-                    match at_entry(self) {
-                        Some((slot, idx, delta)) => {
-                            if self.verified(slot, delta) || self.verify(slot, delta) {
-                                run = Some((slot, idx, delta));
-                            }
+                }
+                match at_entry(self) {
+                    Some((slot, idx, delta)) => {
+                        if self.verified(slot, delta) || self.verify(slot, delta) {
+                            run = Some((slot, idx, delta));
                         }
-                        // (inside a function whose jump there was just learned: not the start of anything)
-                        None if self.no_heat && !at_call => not_entry = true,
-                        None => {
-                            not_entry = true;
-                            // a function is translated when it has been called often enough; code that the
-                            // dispatcher keeps arriving at some other way, when that has happened much more often
-                            if at_call && !by_jump && self.known_fn.insert((key.cpl, rip)) {
-                                self.world.known.lock().unwrap().insert((key.cpl, rip));
-                            }
-                            // (2026-11-23) the first arrival here: a recipe another vCPU made is taken at once
-                            // (2026-11-24) and again each time the count of arrivals passes a power of two: a recipe
-                            // made after this vCPU first arrived was taken only when its own count became hot.
-                            // Counted: 13% of the instructions the block interpreter ran in Rust at 8 processors were at
-                            // the entries of units another vCPU had a recipe for that could be taken here.
-                            let inc = (if at_call { 8 } else { 1 }) * weight;
-                            let before0 = self.heat.get(&key).copied().unwrap_or(0);
-                            // (2026-11-26, `TAKE_HEAT`): only from that heat on. In Chromium an installation costs
-                            // about 3.8 ms (Node: 0.45 ms): `new WebAssembly.Module` validates every byte again.
-                            if (before0 == 0 || (before0 + inc).ilog2() > before0.ilog2())
-                                && (before0 + inc) as u64 >= TAKE_HEAT
-                            {
-                                if let Some((s, delta)) = self.known_elsewhere(key, rip) {
-                                    if !self.too_big.contains(&s)
-                                        && self.can_take(s, delta, true)
-                                        && self.translate(s, machine, None, delta)
-                                    {
-                                        run = at_entry(self)
-                                            .filter(|&(slot, _, delta)| self.verified(slot, delta));
-                                    }
+                    }
+                    // (inside a function whose jump there was just learned: not the start of anything)
+                    None if self.no_heat && !at_call => not_entry = true,
+                    None => {
+                        not_entry = true;
+                        // a function is translated when it has been called often enough; code that the
+                        // dispatcher keeps arriving at some other way, when that has happened much more often
+                        if at_call && !by_jump && self.known_fn.insert((key.cpl, rip)) {
+                            self.world.known.lock().unwrap().insert((key.cpl, rip));
+                        }
+                        // (2026-11-23) the first arrival here: a recipe another vCPU made is taken at once
+                        // (2026-11-24) and again each time the count of arrivals passes a power of two: a recipe
+                        // made after this vCPU first arrived was taken only when its own count became hot.
+                        // Counted: 13% of the instructions the block interpreter ran in Rust at 8 processors were at
+                        // the entries of units another vCPU had a recipe for that could be taken here.
+                        let inc = (if at_call { 8 } else { 1 }) * weight;
+                        let before0 = self.heat.get(&key).copied().unwrap_or(0);
+                        // (2026-11-26, `TAKE_HEAT`): only from that heat on. In Chromium an installation costs
+                        // about 3.8 ms (Node: 0.45 ms): `new WebAssembly.Module` validates every byte again.
+                        if (before0 == 0 || (before0 + inc).ilog2() > before0.ilog2())
+                            && (before0 + inc) as u64 >= TAKE_HEAT
+                            && let Some((s, delta)) = self.known_elsewhere(key, rip)
+                            && !self.too_big.contains(&s)
+                            && self.can_take(s, delta, true)
+                            && self.translate(s, machine, None, delta)
+                        {
+                            run = at_entry(self)
+                                .filter(|&(slot, _, delta)| self.verified(slot, delta));
+                        }
+                        let h = self.heat.entry(key).or_insert(0);
+                        let before = *h;
+                        *h += (if at_call { 8 } else { 1 }) * weight;
+                        // A function that has become warm may be taken along by a translation
+                        let warm = self.hot * 8 / WARM_DIV;
+                        if at_call && !by_jump && before < warm && *h >= warm && *h < self.hot * 8 {
+                            self.warm_q.push((key, rip));
+                        }
+                        if *h >= self.hot * 8 {
+                            self.heat.remove(&key);
+                            // An address that is not the target of a call is, most likely, inside a function
+                            // (the head of its hottest loop): it becomes an entry of that function's unit. Only
+                            // if no known function contains it is it translated as if a function began there.
+                            let outer = (!self.known_fn.contains(&(key.cpl, rip)))
+                                .then(|| {
+                                    self.known_fn
+                                        .range(
+                                            (key.cpl, rip.saturating_sub(0x1_0000))..(key.cpl, rip),
+                                        )
+                                        .next_back()
+                                        .copied()
+                                })
+                                .flatten()
+                                .and_then(|(_, f)| A::key_at(self, f).map(|k| (k, f)));
+                            let mut done = false;
+                            if let Some((fkey, f)) = outer {
+                                let fslot = self.slot_of(fkey, f);
+                                let u = self.units[fslot as usize].as_ref().unwrap();
+                                let delta = f.wrapping_sub(u.orig);
+                                let inside = rip.wrapping_sub(delta);
+                                if u.translated && (u.lo..u.hi).contains(&inside) {
+                                    // the function is translated already: the address is collected, and the
+                                    // function translated again when enough have been
+                                    self.learn(fslot, inside, self.hot * 8, delta, machine);
+                                    done = true;
+                                } else if self.inflight.contains(&fslot)
+                                    || self
+                                        .pending
+                                        .iter()
+                                        .any(|p| p.units.iter().any(|x| x.0 == fslot))
+                                {
+                                    // (the function's module is being compiled: the address is
+                                    // looked at again when it has become hot once more)
+                                    done = true;
+                                } else if !u.translated {
+                                    done = self.translate(fslot, machine, Some(inside), delta);
                                 }
                             }
-                            let h = self.heat.entry(key).or_insert(0);
-                            let before = *h;
-                            *h += (if at_call { 8 } else { 1 }) * weight;
-                            // A function that has become warm may be taken along by a translation
-                            let warm = self.hot * 8 / WARM_DIV;
-                            if at_call
-                                && !by_jump
-                                && before < warm
-                                && *h >= warm
-                                && *h < self.hot * 8
-                            {
-                                self.warm_q.push((key, rip));
+                            if !done {
+                                let slot = self.slot_of(key, rip);
+                                let delta = rip
+                                    .wrapping_sub(self.units[slot as usize].as_ref().unwrap().orig);
+                                self.translate(slot, machine, None, delta);
                             }
-                            if *h >= self.hot * 8 {
-                                self.heat.remove(&key);
-                                // An address that is not the target of a call is, most likely, inside a function
-                                // (the head of its hottest loop): it becomes an entry of that function's unit. Only
-                                // if no known function contains it is it translated as if a function began there.
-                                let outer = (!self.known_fn.contains(&(key.cpl, rip)))
-                                    .then(|| {
-                                        self.known_fn
-                                            .range(
-                                                (key.cpl, rip.saturating_sub(0x1_0000))
-                                                    ..(key.cpl, rip),
-                                            )
-                                            .next_back()
-                                            .copied()
-                                    })
-                                    .flatten()
-                                    .and_then(|(_, f)| A::key_at(self, f).map(|k| (k, f)));
-                                let mut done = false;
-                                if let Some((fkey, f)) = outer {
-                                    let fslot = self.slot_of(fkey, f);
-                                    let u = self.units[fslot as usize].as_ref().unwrap();
-                                    let delta = f.wrapping_sub(u.orig);
-                                    let inside = rip.wrapping_sub(delta);
-                                    if u.translated && (u.lo..u.hi).contains(&inside) {
-                                        // the function is translated already: the address is collected, and the
-                                        // function translated again when enough have been
-                                        self.learn(fslot, inside, self.hot * 8, delta, machine);
-                                        done = true;
-                                    } else if self.inflight.contains(&fslot)
-                                        || self
-                                            .pending
-                                            .iter()
-                                            .any(|p| p.units.iter().any(|x| x.0 == fslot))
-                                    {
-                                        // (the function's module is being compiled: the address is
-                                        // looked at again when it has become hot once more)
-                                        done = true;
-                                    } else if !u.translated {
-                                        done = self.translate(fslot, machine, Some(inside), delta);
-                                    }
-                                }
-                                if !done {
-                                    let slot = self.slot_of(key, rip);
-                                    let delta = rip.wrapping_sub(
-                                        self.units[slot as usize].as_ref().unwrap().orig,
-                                    );
-                                    self.translate(slot, machine, None, delta);
-                                }
-                                run = at_entry(self)
-                                    .filter(|&(slot, _, delta)| self.verified(slot, delta));
-                            }
+                            run = at_entry(self)
+                                .filter(|&(slot, _, delta)| self.verified(slot, delta));
                         }
                     }
                 }
             }
             // (a broadcast invalidation caught up with on the way in: the unit is verified again)
-            if let (true, Some((slot, _, delta))) = (A::BROADCAST_TLBI, run) {
-                if !self.tlbi_enter() && !self.verified(slot, delta) && !self.verify(slot, delta) {
-                    self.inside.store(u64::MAX, Ordering::SeqCst);
-                    run = None;
-                }
+            if let (true, Some((slot, _, delta))) = (A::BROADCAST_TLBI, run)
+                && !self.tlbi_enter()
+                && !self.verified(slot, delta)
+                && !self.verify(slot, delta)
+            {
+                self.inside.store(u64::MAX, Ordering::SeqCst);
+                run = None;
             }
             if let Some((mut slot, mut idx, mut delta)) = run {
                 {
@@ -2656,12 +2649,11 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                     // to the address, looked the entry up, verified, and rebuilt and wrote back the whole state.
                     // Counted, Go at 16 processors: 344 M verifications again of user units, of 768 M turns: after
                     // every switch of address space each unit returned to is verified once.
-                    if unsafe { *self.cell(r.4) } != self.epoch_of(r.1)
-                        || unsafe { *self.cell64(r.4 + 8) } != r.6
+                    if (unsafe { *self.cell(r.4) } != self.epoch_of(r.1)
+                        || unsafe { *self.cell64(r.4 + 8) } != r.6)
+                        && !self.verify(r.2, r.6)
                     {
-                        if !self.verify(r.2, r.6) {
-                            break;
-                        }
+                        break;
                     }
                     unsafe {
                         *self.rt.ctx32(ctx::CALLT) = 0;
@@ -2851,15 +2843,15 @@ impl<'a, A: Arch> Snap<'a, A> {
         buf[..n0].copy_from_slice(&self.snaps.borrow()[&l.page][o..o + n0]);
         let mut n = n0;
         let mut second = None;
-        if n0 < buf.len() {
-            if let Ok(l2) = self.walk((at & !0xfff).wrapping_add(4096), Use::Fetch) {
-                if self.mem.locate(l2.page, 4096).is_some() && self.keep(l2.page) {
-                    let m = buf.len();
-                    buf[n0..m].copy_from_slice(&self.snaps.borrow()[&l2.page][..m - n0]);
-                    n = m;
-                    second = Some(l2.page);
-                }
-            }
+        if n0 < buf.len()
+            && let Ok(l2) = self.walk((at & !0xfff).wrapping_add(4096), Use::Fetch)
+            && self.mem.locate(l2.page, 4096).is_some()
+            && self.keep(l2.page)
+        {
+            let m = buf.len();
+            buf[n0..m].copy_from_slice(&self.snaps.borrow()[&l2.page][..m - n0]);
+            n = m;
+            second = Some(l2.page);
         }
         Some((n, l.page, second))
     }

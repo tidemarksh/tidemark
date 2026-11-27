@@ -181,7 +181,7 @@ impl Runtime {
             let a = pa + k as u64;
             let n = [8usize, 4, 2, 1]
                 .into_iter()
-                .find(|n| a % *n as u64 == 0 && k + n <= out.len())
+                .find(|n| a.is_multiple_of(*n as u64) && k + n <= out.len())
                 .unwrap();
             let v = self.machine().mmio_read(a, n as u32);
             out[k..k + n].copy_from_slice(&v.to_le_bytes()[..n]);
@@ -222,7 +222,7 @@ impl Runtime {
             let a = pa + k as u64;
             let n = [8usize, 4, 2, 1]
                 .into_iter()
-                .find(|n| a % *n as u64 == 0 && k + n <= data.len())
+                .find(|n| a.is_multiple_of(*n as u64) && k + n <= data.len())
                 .unwrap();
             let mut b = [0u8; 8];
             b[..n].copy_from_slice(&data[k..k + n]);
@@ -463,14 +463,14 @@ pub extern "C" fn rt_cas(addr: u64, size: u32, old: u64, new: u64) -> u32 {
             return 1;
         }
     };
-    if ps[1].1 == 0 {
-        if let Ok(done) = r.mem.compare_exchange_unobserved(ps[0].0, size, old, new) {
-            if done {
-                r.wrote(ps[0].0, size as u64);
-                r.tlb_fill(addr, size as u64, true);
-            }
-            return done as u32;
+    if ps[1].1 == 0
+        && let Ok(done) = r.mem.compare_exchange_unobserved(ps[0].0, size, old, new)
+    {
+        if done {
+            r.wrote(ps[0].0, size as u64);
+            r.tlb_fill(addr, size as u64, true);
         }
+        return done as u32;
     }
     // across two pages, or a device: no atomicity to be had
     if let Err(e) = r.write(addr, &new.to_le_bytes()[..size as usize]) {

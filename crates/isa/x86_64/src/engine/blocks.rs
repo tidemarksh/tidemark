@@ -208,11 +208,10 @@ pub fn decode_op(i: &Instruction, off: u16) -> Op {
             (OpKind::Register, OpKind::Register) => {
                 if let (Some((d, ds)), Some((s, ss))) =
                     (gpr(i.op0_register()), gpr(i.op1_register()))
+                    && ds == ss
                 {
-                    if ds == ss {
-                        (op.r0, op.r1, op.size) = (d, s, ds);
-                        done(&mut op, K::MovRR);
-                    }
+                    (op.r0, op.r1, op.size) = (d, s, ds);
+                    done(&mut op, K::MovRR);
                 }
             }
             (OpKind::Register, k) if is_imm(k) => {
@@ -222,27 +221,29 @@ pub fn decode_op(i: &Instruction, off: u16) -> Op {
                 }
             }
             (OpKind::Register, OpKind::Memory) => {
-                if let (Some((d, ds)), Some(ms)) = (gpr(i.op0_register()), msize(i)) {
-                    if ds == ms && mem(i, &mut op) {
-                        (op.r0, op.size) = (d, ds);
-                        done(&mut op, K::Load);
-                    }
+                if let (Some((d, ds)), Some(ms)) = (gpr(i.op0_register()), msize(i))
+                    && ds == ms
+                    && mem(i, &mut op)
+                {
+                    (op.r0, op.size) = (d, ds);
+                    done(&mut op, K::Load);
                 }
             }
             (OpKind::Memory, OpKind::Register) => {
-                if let (Some((s, ss)), Some(ms)) = (gpr(i.op1_register()), msize(i)) {
-                    if ss == ms && mem(i, &mut op) {
-                        (op.r0, op.size) = (s, ss);
-                        done(&mut op, K::Store);
-                    }
+                if let (Some((s, ss)), Some(ms)) = (gpr(i.op1_register()), msize(i))
+                    && ss == ms
+                    && mem(i, &mut op)
+                {
+                    (op.r0, op.size) = (s, ss);
+                    done(&mut op, K::Store);
                 }
             }
             (OpKind::Memory, k) if is_imm(k) => {
-                if let Some(ms) = msize(i) {
-                    if mem(i, &mut op) {
-                        (op.size, op.imm) = (ms, i.immediate(1) & mask(ms as u32));
-                        done(&mut op, K::StoreI);
-                    }
+                if let Some(ms) = msize(i)
+                    && mem(i, &mut op)
+                {
+                    (op.size, op.imm) = (ms, i.immediate(1) & mask(ms as u32));
+                    done(&mut op, K::StoreI);
                 }
             }
             _ => {}
@@ -251,30 +252,31 @@ pub fn decode_op(i: &Instruction, off: u16) -> Op {
             let zx = i.mnemonic() == M::Movzx;
             if let Some((d, ds)) = gpr(i.op0_register()) {
                 if k1 == OpKind::Register {
-                    if let Some((s, ss)) = gpr(i.op1_register()) {
-                        if ss < ds {
-                            (op.r0, op.r1, op.size, op.aux) = (d, s, ds, ss as u16);
-                            done(&mut op, if zx { K::MovzxRR } else { K::MovsxRR });
-                        }
+                    if let Some((s, ss)) = gpr(i.op1_register())
+                        && ss < ds
+                    {
+                        (op.r0, op.r1, op.size, op.aux) = (d, s, ds, ss as u16);
+                        done(&mut op, if zx { K::MovzxRR } else { K::MovsxRR });
                     }
-                } else if k1 == OpKind::Memory {
-                    if let Some(ms) = msize(i) {
-                        if ms < ds && mem(i, &mut op) {
-                            (op.r0, op.size, op.aux) = (d, ds, ms as u16);
-                            done(&mut op, if zx { K::MovzxRM } else { K::MovsxRM });
-                        }
-                    }
+                } else if k1 == OpKind::Memory
+                    && let Some(ms) = msize(i)
+                    && ms < ds
+                    && mem(i, &mut op)
+                {
+                    (op.r0, op.size, op.aux) = (d, ds, ms as u16);
+                    done(&mut op, if zx { K::MovzxRM } else { K::MovsxRM });
                 }
             }
         }
         M::Lea if n == 2 && k0 == OpKind::Register && k1 == OpKind::Memory => {
-            if let Some((d, ds)) = gpr(i.op0_register()) {
-                if ds >= 4 && mem(i, &mut op) {
-                    // (the address without the segment's base)
-                    op.seg = 0;
-                    (op.r0, op.size) = (d, ds);
-                    done(&mut op, K::Lea);
-                }
+            if let Some((d, ds)) = gpr(i.op0_register())
+                && ds >= 4
+                && mem(i, &mut op)
+            {
+                // (the address without the segment's base)
+                op.seg = 0;
+                (op.r0, op.size) = (d, ds);
+                done(&mut op, K::Lea);
             }
         }
         M::Add | M::Or | M::And | M::Sub | M::Xor | M::Cmp | M::Test if n == 2 => {
@@ -291,11 +293,10 @@ pub fn decode_op(i: &Instruction, off: u16) -> Op {
                 (OpKind::Register, OpKind::Register) => {
                     if let (Some((d, ds)), Some((s, ss))) =
                         (gpr(i.op0_register()), gpr(i.op1_register()))
+                        && ds == ss
                     {
-                        if ds == ss {
-                            (op.r0, op.r1, op.size) = (d, s, ds);
-                            done(&mut op, K::AluRR);
-                        }
+                        (op.r0, op.r1, op.size) = (d, s, ds);
+                        done(&mut op, K::AluRR);
                     }
                 }
                 (OpKind::Register, k) if is_imm(k) => {
@@ -305,27 +306,29 @@ pub fn decode_op(i: &Instruction, off: u16) -> Op {
                     }
                 }
                 (OpKind::Register, OpKind::Memory) => {
-                    if let (Some((d, ds)), Some(ms)) = (gpr(i.op0_register()), msize(i)) {
-                        if ds == ms && mem(i, &mut op) {
-                            (op.r0, op.size) = (d, ds);
-                            done(&mut op, K::AluRM);
-                        }
+                    if let (Some((d, ds)), Some(ms)) = (gpr(i.op0_register()), msize(i))
+                        && ds == ms
+                        && mem(i, &mut op)
+                    {
+                        (op.r0, op.size) = (d, ds);
+                        done(&mut op, K::AluRM);
                     }
                 }
                 (OpKind::Memory, OpKind::Register) => {
-                    if let (Some((s, ss)), Some(ms)) = (gpr(i.op1_register()), msize(i)) {
-                        if ss == ms && mem(i, &mut op) {
-                            (op.r0, op.size) = (s, ss);
-                            done(&mut op, K::AluMR);
-                        }
+                    if let (Some((s, ss)), Some(ms)) = (gpr(i.op1_register()), msize(i))
+                        && ss == ms
+                        && mem(i, &mut op)
+                    {
+                        (op.r0, op.size) = (s, ss);
+                        done(&mut op, K::AluMR);
                     }
                 }
                 (OpKind::Memory, k) if is_imm(k) => {
-                    if let Some(ms) = msize(i) {
-                        if mem(i, &mut op) {
-                            (op.size, op.imm) = (ms, i.immediate(1) & mask(ms as u32));
-                            done(&mut op, K::AluMI);
-                        }
+                    if let Some(ms) = msize(i)
+                        && mem(i, &mut op)
+                    {
+                        (op.size, op.imm) = (ms, i.immediate(1) & mask(ms as u32));
+                        done(&mut op, K::AluMI);
                     }
                 }
                 _ => {}
@@ -381,10 +384,8 @@ pub fn decode_op(i: &Instruction, off: u16) -> Op {
                         done(&mut op, if call { K::CallR } else { K::JmpR });
                     }
                 }
-                OpKind::Memory => {
-                    if msize(i) == Some(8) && mem(i, &mut op) {
-                        done(&mut op, if call { K::CallM } else { K::JmpM });
-                    }
+                OpKind::Memory if msize(i) == Some(8) && mem(i, &mut op) => {
+                    done(&mut op, if call { K::CallM } else { K::JmpM });
                 }
                 _ => {}
             }
@@ -425,11 +426,10 @@ pub fn decode_op(i: &Instruction, off: u16) -> Op {
                     gpr(i.op0_register()),
                     gpr(i.op1_register()),
                     cc(i.condition_code()),
-                ) {
-                    if ds == ss {
-                        (op.r0, op.r1, op.size, op.aux) = (d, s, ds, c);
-                        done(&mut op, K::CmovRR);
-                    }
+                ) && ds == ss
+                {
+                    (op.r0, op.r1, op.size, op.aux) = (d, s, ds, c);
+                    done(&mut op, K::CmovRR);
                 }
             } else if n == 1
                 && k0 == OpKind::Register
@@ -452,11 +452,10 @@ pub fn decode_op(i: &Instruction, off: u16) -> Op {
                         | M::Sets
                         | M::Setns
                 )
+                && let (Some((d, 1)), Some(c)) = (gpr(i.op0_register()), cc(i.condition_code()))
             {
-                if let (Some((d, 1)), Some(c)) = (gpr(i.op0_register()), cc(i.condition_code())) {
-                    (op.r0, op.size, op.aux) = (d, 1, c);
-                    done(&mut op, K::SetccR);
-                }
+                (op.r0, op.size, op.aux) = (d, 1, c);
+                done(&mut op, K::SetccR);
             }
         }
     }

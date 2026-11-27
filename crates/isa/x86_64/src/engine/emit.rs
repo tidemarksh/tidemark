@@ -320,8 +320,7 @@ impl<'a> Emitter<'a> {
 
     /// Leave the unit: the dispatcher (or the calling unit) continues at `rip`.
     fn exit(&mut self, rip: TV, status: u32, reason: u32) {
-        let r = self.exit_inner(rip, status, reason);
-        r
+        self.exit_inner(rip, status, reason);
     }
     fn exit_inner(&mut self, rip: TV, status: u32, reason: u32) {
         // (Measured: one shared epilogue for the rare exits, writing the locals named by a mask, made the code a
@@ -406,8 +405,7 @@ impl<'a> Emitter<'a> {
     }
     /// After a runtime function that can raise an exception or notice a write to code.
     fn after_rt(&mut self) {
-        let r = self.after_rt_inner();
-        r
+        self.after_rt_inner();
     }
     fn after_rt_inner(&mut self) {
         self.ctx_load32(ctx::EXC);
@@ -516,8 +514,7 @@ impl<'a> Emitter<'a> {
         self.dirty |= bits;
     }
     fn attention_check(&mut self, at: u64) {
-        let r = self.attention_check_inner(at);
-        r
+        self.attention_check_inner(at);
     }
     fn attention_check_inner(&mut self, at: u64) {
         self.ctx_load32(ctx::ATTN);
@@ -535,10 +532,10 @@ impl<'a> Emitter<'a> {
             self.known
         } else {
             None
-        } {
-            if matches!(size, 1 | 2 | 4 | 8) && self.flags_inline(k, size) {
-                return;
-            }
+        } && matches!(size, 1 | 2 | 4 | 8)
+            && self.flags_inline(k, size)
+        {
+            return;
         }
         for l in [L_FK, L_FSZ, L_FA, L_FB, L_FR, L_FX] {
             self.e(W::LocalGet(l));
@@ -764,8 +761,7 @@ impl<'a> Emitter<'a> {
         }
     }
     fn load_inline(&mut self, addr: TV, size: u32, for_write: bool) -> TV {
-        let r = self.load_inline_inner(addr, size, for_write);
-        r
+        self.load_inline_inner(addr, size, for_write)
     }
     fn load_inline_inner(&mut self, addr: TV, size: u32, for_write: bool) -> TV {
         if self.direct(addr, size) {
@@ -1869,18 +1865,17 @@ impl<'u, 'a> Body<'u, 'a> {
                     && !header
                     && x != self.root
                     && self.unit.entry_index(self.unit.blocks[x].start).is_none()
+                    && let Some((seen, k)) = self.edge_known.get(&x)
                 {
-                    if let Some((seen, k)) = self.edge_known.get(&x) {
-                        let all = (0..self.root).all(|b| {
-                            !self.succ[b].contains(&x)
-                                || self.shape.cut.contains(&(b, x))
-                                || self.shape.rpo[b] == usize::MAX
-                                || self.shape.rpo[b] >= self.shape.rpo[x]
-                                || seen.contains(&b)
-                        });
-                        if all {
-                            self.em.known = *k;
-                        }
+                    let all = (0..self.root).all(|b| {
+                        !self.succ[b].contains(&x)
+                            || self.shape.cut.contains(&(b, x))
+                            || self.shape.rpo[b] == usize::MAX
+                            || self.shape.rpo[b] >= self.shape.rpo[x]
+                            || seen.contains(&b)
+                    });
+                    if all {
+                        self.em.known = *k;
                     }
                 }
             }
@@ -2318,57 +2313,55 @@ impl<'u, 'a> Body<'u, 'a> {
                     && i.memory_index() != Register::None
                     && i.memory_index_scale() == 8
                     && !(self.is_terminal)(i)
-                {
-                    if let Some(no) = self
+                    && let Some(no) = self
                         .gotos
                         .iter()
                         .position(|t| *t == i.memory_displacement64())
-                    {
-                        let (r, _, _) = crate::sem::gpr_info(i.memory_index());
-                        let idx = crate::sem::get_reg(&mut self.em, r, 8, false);
-                        self.em.sync();
-                        self.em.attention_check(i.ip());
-                        self.em.open(W::Block(BlockType::Empty), Frame::Inner);
-                        self.em.e(W::LocalGet(L_LEAVE));
-                        self.em.e(W::BrIf(0));
-                        self.em.push(idx);
-                        self.em.e(W::I64Const(256));
-                        self.em.e(W::I64LtU);
-                        self.em.open(W::If(BlockType::Empty), Frame::Inner);
-                        self.em.ctx_addr();
-                        self.em.e(W::I32Load(ma(
-                            CELLS_OFF + self.slot as u64 * CELL_BYTES + 16,
-                            2,
-                        )));
-                        self.em.push(idx);
-                        self.em.e(W::I32WrapI64);
-                        self.em.e(W::I32Const(3));
-                        self.em.e(W::I32Shl);
-                        self.em.e(W::I32Add);
-                        self.em.e(W::I32Load(ma(
-                            ((table.mask as u64 + 1) + 256 * no as u64) * 8,
-                            2,
-                        )));
-                        self.em.e(W::LocalTee(L_E));
-                        self.em.e(W::I32Const(-1));
-                        self.em.e(W::I32Ne);
-                        self.em.open(W::If(BlockType::Empty), Frame::Inner);
-                        if self.em.sp_plan.is_some() {
-                            self.em.off_plan(L_E);
-                        }
-                        self.em.e(W::LocalGet(L_E));
-                        self.em.e(W::LocalSet(L_ENTRY));
-                        let f = self
-                            .em
-                            .frames
-                            .iter()
-                            .rposition(|f| *f == Frame::Loop(self.root))
-                            .expect("head frame");
-                        self.em.e(W::Br(self.em.depth_of(f)));
-                        self.em.close();
-                        self.em.close();
-                        self.em.close();
+                {
+                    let (r, _, _) = crate::sem::gpr_info(i.memory_index());
+                    let idx = crate::sem::get_reg(&mut self.em, r, 8, false);
+                    self.em.sync();
+                    self.em.attention_check(i.ip());
+                    self.em.open(W::Block(BlockType::Empty), Frame::Inner);
+                    self.em.e(W::LocalGet(L_LEAVE));
+                    self.em.e(W::BrIf(0));
+                    self.em.push(idx);
+                    self.em.e(W::I64Const(256));
+                    self.em.e(W::I64LtU);
+                    self.em.open(W::If(BlockType::Empty), Frame::Inner);
+                    self.em.ctx_addr();
+                    self.em.e(W::I32Load(ma(
+                        CELLS_OFF + self.slot as u64 * CELL_BYTES + 16,
+                        2,
+                    )));
+                    self.em.push(idx);
+                    self.em.e(W::I32WrapI64);
+                    self.em.e(W::I32Const(3));
+                    self.em.e(W::I32Shl);
+                    self.em.e(W::I32Add);
+                    self.em.e(W::I32Load(ma(
+                        ((table.mask as u64 + 1) + 256 * no as u64) * 8,
+                        2,
+                    )));
+                    self.em.e(W::LocalTee(L_E));
+                    self.em.e(W::I32Const(-1));
+                    self.em.e(W::I32Ne);
+                    self.em.open(W::If(BlockType::Empty), Frame::Inner);
+                    if self.em.sp_plan.is_some() {
+                        self.em.off_plan(L_E);
                     }
+                    self.em.e(W::LocalGet(L_E));
+                    self.em.e(W::LocalSet(L_ENTRY));
+                    let f = self
+                        .em
+                        .frames
+                        .iter()
+                        .rposition(|f| *f == Frame::Loop(self.root))
+                        .expect("head frame");
+                    self.em.e(W::Br(self.em.depth_of(f)));
+                    self.em.close();
+                    self.em.close();
+                    self.em.close();
                 }
             }
             let last = n + 1 == blk.insns.len();

@@ -193,24 +193,25 @@ fn before(v: &mut V, machine: &mut dyn Machine, attn: u32) -> Before {
     } else if attn != 0 {
         unsafe { *v.rt.ctx32(ctx::DEFER) = 1 };
     }
-    if v.rt.st.rflags & rflags::IF != 0 && !v.rt.st.interrupt_shadow {
-        if let Some(vector) = machine.pending_interrupt() {
-            machine.acknowledge_interrupt(vector);
-            v.interrupts += 1;
-            let mem = v.mem();
-            let mut wm = WalkMem {
-                mem,
-                platform: machine,
-            };
-            let r = deliver_interrupt(&mut v.rt.st, &mut wm, vector, &mut v.own.effects);
-            apply_effects(v);
-            // (the handler is the entry of a function)
-            v.at_call = true;
-            return match step_result(v, r) {
-                Ok(()) => Before::Again,
-                Err(e) => Before::Exit(e),
-            };
-        }
+    if v.rt.st.rflags & rflags::IF != 0
+        && !v.rt.st.interrupt_shadow
+        && let Some(vector) = machine.pending_interrupt()
+    {
+        machine.acknowledge_interrupt(vector);
+        v.interrupts += 1;
+        let mem = v.mem();
+        let mut wm = WalkMem {
+            mem,
+            platform: machine,
+        };
+        let r = deliver_interrupt(&mut v.rt.st, &mut wm, vector, &mut v.own.effects);
+        apply_effects(v);
+        // (the handler is the entry of a function)
+        v.at_call = true;
+        return match step_result(v, r) {
+            Ok(()) => Before::Again,
+            Err(e) => Before::Exit(e),
+        };
     }
     if v.rt.st.activity == Activity::Halted {
         return Before::Exit(Exit::Halted);
@@ -488,14 +489,13 @@ fn run_blocks(
                 at,
                 &v.own.interp.raw[b.raw as usize..b.raw as usize + b.bytes as usize],
             );
-        if !valid {
-            if !v
+        if !valid
+            && !v
                 .own
                 .interp
                 .build(slot, pa, rip, cpl, &v.rt.mem, at, is_sys_cached)
-            {
-                return (n, call, n > 0 && !arrived, None);
-            }
+        {
+            return (n, call, n > 0 && !arrived, None);
         }
         let b = &mut v.own.interp.table[slot];
         if arrived {
@@ -722,19 +722,18 @@ pub(super) fn lower(
             gotos.push(t);
         }
     }
-    if level == 3 {
-        if let (Some((t, cells)), Some(off)) =
+    if level == 3
+        && let (Some((t, cells)), Some(off)) =
             (table.as_mut(), emit::entries_off_plan(u, &is_terminal))
-        {
-            let hashed = t.mask as usize + 1;
-            for (n, c) in cells.iter_mut().enumerate() {
-                if n < hashed {
-                    if c.0 != u32::MAX && off[c.1 as usize] {
-                        c.1 |= 1 << 31;
-                    }
-                } else if c.0 != u32::MAX && off[c.0 as usize] {
-                    c.0 |= 1 << 31;
+    {
+        let hashed = t.mask as usize + 1;
+        for (n, c) in cells.iter_mut().enumerate() {
+            if n < hashed {
+                if c.0 != u32::MAX && off[c.1 as usize] {
+                    c.1 |= 1 << 31;
                 }
+            } else if c.0 != u32::MAX && off[c.0 as usize] {
+                c.0 |= 1 << 31;
             }
         }
     }

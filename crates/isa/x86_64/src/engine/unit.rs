@@ -412,10 +412,10 @@ pub fn successors(u: &Unit, b: usize, is_terminal: &dyn Fn(&Instruction) -> bool
         FlowControl::UnconditionalBranch => inside(last.near_branch_target()).into_iter().collect(),
         FlowControl::ConditionalBranch => {
             let mut v: Vec<usize> = inside(last.near_branch_target()).into_iter().collect();
-            if let Some(n) = inside(blk.end) {
-                if !v.contains(&n) {
-                    v.push(n);
-                }
+            if let Some(n) = inside(blk.end)
+                && !v.contains(&n)
+            {
+                v.push(n);
             }
             v
         }
