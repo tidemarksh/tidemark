@@ -229,6 +229,9 @@ impl Drop for Backing {
 unsafe impl Send for Backing {}
 unsafe impl Sync for Backing {}
 
+/// A region a look found: its guest address, its length, its offset in the store.
+type Found = (u64, u64, u64);
+
 /// The most regions the map keeps where it is read without a lock ([`Table`]); with more, readers take the lock.
 const TABLE_SLOTS: usize = 4096;
 
@@ -275,9 +278,9 @@ impl Table {
         self.seq.store(s + 2, Ordering::Release);
     }
 
-    /// The region that holds `addr` (its guest address, length, offset in the store), or none, and the sequence word
-    /// it was read at; `Err` if the map has more regions than the slots.
-    fn find(&self, addr: u64) -> Result<(Option<(u64, u64, u64)>, u64), ()> {
+    /// The region that holds `addr`, or none, and the sequence word it was read at; `Err` if the map has more regions
+    /// than the slots.
+    fn find(&self, addr: u64) -> Result<(Option<Found>, u64), ()> {
         loop {
             let s = self.seq.load(Ordering::Acquire);
             if s & 1 == 0 {

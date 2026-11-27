@@ -381,8 +381,15 @@ mod tests {
         s.activity = Activity::Halted;
         s.interrupt_shadow = true;
         let bytes = shared::state_bytes(&s);
-        assert!(bytes.len() as u64 <= shared::STATE_MOST, "{} bytes", bytes.len());
+        assert!(
+            bytes.len() as u64 <= shared::STATE_MOST,
+            "{} bytes",
+            bytes.len()
+        );
         assert_eq!(shared::state_from::<ArchState>(&bytes), Some(s));
-        assert_eq!(shared::state_from::<ArchState>(&bytes[..bytes.len() - 1]), None);
+        assert_eq!(
+            shared::state_from::<ArchState>(&bytes[..bytes.len() - 1]),
+            None
+        );
     }
 }
