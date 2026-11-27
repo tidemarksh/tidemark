@@ -6,13 +6,13 @@ use std::sync::{Mutex, OnceLock};
 
 use tm_devices::Signal;
 use tm_devices::qcow2::Qcow2;
-use tm_engine::dispatch::FnEngine;
+use tm_engine::translator::Translator;
 use tm_engine_api::{Engine, PhysMem, VcpuId};
 use tm_machine::{Boot, BootKind, Build, Config, Front, Host, Machine as _, Nic, Screen, State};
 use tm_vmm::End;
 use tm_vmm::smp::Smp;
 
-use crate::platform::{Machine, Translating};
+use crate::platform::{Machine, TranslatingEngine};
 
 use crate::code::JsSpace;
 use crate::{leak, log, net, seed_volume, storage, unpack_list, unpack_named};
@@ -41,7 +41,7 @@ impl Host for WasmHost {
 }
 
 struct Vm {
-    engine: FnEngine<Translating>,
+    engine: TranslatingEngine,
     mem: PhysMem,
     smp: Smp<Machine>,
     /// the state the first processor starts in (taken by its thread)
@@ -226,7 +226,7 @@ pub unsafe extern "C" fn tm_boot(
             ));
             return -1;
         }
-        let engine = FnEngine::<Translating>::new(
+        let engine = TranslatingEngine::make(
             Box::new(|ram| {
                 // the engine's own data in the module's memory, at low addresses, which the compiler of translated
                 // code folds into its instructions (above 2 GiB it cannot)
@@ -247,8 +247,9 @@ pub unsafe extern "C" fn tm_boot(
                     arena: (arena, arena + crate::code::ARENA),
                 }) as std::sync::Arc<dyn tm_engine::host::Space>
             }),
-            tm_engine::dispatch::HOT,
+            TranslatingEngine::HOT,
         );
+        engine.set_cpus(cpus as usize);
         let mem = engine.new_ram(backing, regions);
         // The heap the VM will need while it runs is taken from the host now, in one piece, and given back to the
         // allocator: the linear memory then does not grow while the guest runs. Each growth makes V8 update every
@@ -399,6 +400,13 @@ pub extern "C" fn tm_run_disk() -> i32 {
 /// the host wants the machine to stop; `power_button` != 0: the ACPI power button was pressed; `paused` != 0: the
 /// machine is to stand paused (its processors wait, its clock stands still), 0: to run; `save` != 0: the paused
 /// machine's state is wanted (Suspend); `cols` x `rows`: the page's terminal (the virtio console's size, 0: none). Returns 1 once the machine has stopped, 2 when its state was taken (the
+/// Translate for the processors on the calling thread (a thread of its own), for as long as the machine runs. Returns
+/// at once for an engine that translates on the processors' threads.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_translate() {
+    vm().engine.serve();
+}
+
 /// machine is frozen; `tm_saved` gives the state), 3 when it cannot be (a VirGL GPU's renderer holds the guest's 3D,
 /// which the state does not have), 0 otherwise. A save that is given up (`save` back to 0) unfreezes
 /// the machine.

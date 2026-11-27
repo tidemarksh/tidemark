@@ -9,4 +9,11 @@ publish.workspace = true
 [dependencies]
 tm-engine = { path = "../../crates/engine" }
 wasm-encoder = "0.262"
-wasmtime = { version = "49", default-features = false, features = ["cranelift", "runtime", "std", "threads"] }
+wasmtime = { version = "49", default-features = false, features = [
+  "cranelift",
+  "runtime",
+  "std",
+  "threads",
+  "gc",
+  "gc-drc",
+] }

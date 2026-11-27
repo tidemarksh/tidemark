@@ -158,13 +158,13 @@ fn main() {
         #[cfg(feature = "x86_64-q35")]
         Some("x86_64-q35") => machine::run::<
             tm_platform_x86_64_q35::Machine,
-            tm_platform_x86_64_q35::Translating,
+            tm_platform_x86_64_q35::TranslatingEngine,
             tm_platform_x86_64_q35::Interpreting,
         >(a),
         #[cfg(feature = "aarch64-virt")]
         Some("aarch64-virt") => machine::run::<
             tm_platform_aarch64_virt::Machine,
-            tm_platform_aarch64_virt::Translating,
+            tm_platform_aarch64_virt::TranslatingEngine,
             tm_platform_aarch64_virt::Interpreting,
         >(a),
         _ => usage(),

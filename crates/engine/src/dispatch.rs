@@ -281,6 +281,22 @@ impl<T: Target> FnEngine<T> {
     }
 }
 
+impl<T: Target> crate::translator::Translator for FnEngine<T> {
+    const HOT: u32 = HOT;
+    fn make(make_space: Box<dyn FnOnce(u64) -> Arc<dyn host::Space> + Send>, hot: u32) -> Self {
+        FnEngine::new(make_space, hot)
+    }
+    fn runtime() -> Vec<host::RtFn> {
+        T::runtime()
+    }
+    fn steps(v: &FnVcpu<T>) -> u64 {
+        v.steps
+    }
+    fn report(v: &FnVcpu<T>) -> String {
+        v.stats.to_string()
+    }
+}
+
 impl<T: Target> Engine for FnEngine<T> {
     type Isa = T::Isa;
     type Vcpu = FnVcpu<T>;

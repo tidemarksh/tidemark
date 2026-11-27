@@ -22,21 +22,21 @@ fn slot_for(t: u64) -> Option<(u32, u64)> {
 mod x86_64 {
     use super::*;
     use iced_x86::{Decoder, DecoderOptions, Instruction};
-    use tm_isa_x86_64::engine::{self as unit, lower as emit, rt};
+    use tm_isa_x86_64::engine::{emit, is_terminal, rt, unit};
 
     /// (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED: &[(&str, usize, u64)] = &[
-        ("addv", 7236, 0xe8006b5824819a2d),
-        ("bits", 3169, 0xe1c4e03cc67f18ad),
-        ("calls", 1229, 0xd740522537547118),
-        ("classify", 1226, 0x69b57f3b36e6334e),
-        ("copy", 9391, 0xc5ec12623ca37a81),
-        ("dispatch", 6351, 0xfbe4248212139cbb),
-        ("divide", 3046, 0xb68ec654407373e6),
-        ("helper", 899, 0xd7f8fb91d374b2cb),
-        ("poly", 3690, 0x2e072846ed97531a),
-        ("strlen_", 1169, 0x4467138363e0e390),
-        ("sum", 3481, 0x1b98b4357e237f89),
+        ("addv", 6601, 0x1b981b1726e20e02),
+        ("bits", 3083, 0xf7677ca4d73625cf),
+        ("calls", 1623, 0xd17362cccfcf0a10),
+        ("classify", 1208, 0xf44615708bde9295),
+        ("copy", 8241, 0x6e7aa9fc6418be52),
+        ("dispatch", 6451, 0xdcbd40498d5bbbea),
+        ("divide", 3067, 0x56046430a877f55e),
+        ("helper", 1123, 0x37a3c5a7722edeec),
+        ("poly", 3564, 0xb009d7be9ee90ad5),
+        ("strlen_", 1176, 0x8af69586a60605f5),
+        ("sum", 3178, 0xe3d647b3f63fa75d),
     ];
 
     fn translate(image: &Image, entry: u64, size: u64) -> Vec<u8> {
@@ -51,13 +51,20 @@ mod x86_64 {
                 .get(..4)
                 .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
         };
-        let mut u = unit::discover(entry, &[], &mut decode, &leaves(entry), &mut read32)
-            .unwrap_or_else(|| panic!("nothing found at {entry:#x}"));
+        let mut u = unit::discover(
+            entry,
+            &[],
+            &mut decode,
+            &is_terminal,
+            &leaves(entry),
+            &mut read32,
+        )
+        .unwrap_or_else(|| panic!("nothing found at {entry:#x}"));
         assert!(
             u.hi <= entry + size + 16,
             "the unit stays near the function"
         );
-        emit::settle_entries(&mut u);
+        emit::settle_entries(&mut u, &is_terminal);
         let table = u
             .has_indirect_jump
             .then(|| emit::EntryTable::plan(&u.entries, u.lo));
@@ -69,17 +76,21 @@ mod x86_64 {
                 ops.len() as u32 - 1
             }
         };
-        emit::emit(
+        // (as the engine builds a unit: its function's body, in a module of its own)
+        let f = emit::emit(
             &mut u,
+            &is_terminal,
             false,
             SLOT,
             0,
-            table.as_ref().map(|t| t.0),
-            true,
+            table.map(|t| t.0),
+            &[],
             &mut slot_for,
             &mut op_index,
-        )
-        .wasm
+            0,
+            0,
+        );
+        emit::module(&[&f], true)
     }
 
     #[test]

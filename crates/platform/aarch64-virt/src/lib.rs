@@ -40,6 +40,8 @@ pub type Machine = Virt;
 pub use tm_isa_aarch64::engine::Interpreting;
 /// Its instruction set's translating engine.
 pub use tm_isa_aarch64::engine::Translating;
+/// The translating engine made for it.
+pub type TranslatingEngine = tm_engine::dispatch::FnEngine<Translating>;
 
 /// Guest memory for fw_cfg's DMA.
 struct Dma<'a>(&'a PhysMem);

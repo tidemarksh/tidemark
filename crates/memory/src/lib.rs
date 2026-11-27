@@ -540,6 +540,65 @@ impl PhysMem {
         self.inner.backing.copy_in(off, data);
     }
 
+    /// As [`PhysMem::read_store`], `size` bytes (1, 2, 4 or 8) at `off` as a little-endian value.
+    #[inline]
+    pub fn load_store(&self, off: u64, size: u32) -> u64 {
+        self.check_store(off, size as u64);
+        let mut b = [0u8; 8];
+        self.inner.backing.copy_out(off, &mut b[..size as usize]);
+        u64::from_le_bytes(b)
+    }
+
+    /// Whether the store's bytes at `off` are `expected` (compared where they are, without a copy).
+    pub fn store_matches(&self, off: u64, expected: &[u8]) -> bool {
+        self.check_store(off, expected.len() as u64);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            // SAFETY: inside the store (checked)
+            unsafe {
+                std::slice::from_raw_parts(self.inner.backing.p(off), expected.len()) == expected
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let at = self.inner.backing.at + off;
+            let mut k = 0;
+            while k + 8 <= expected.len() {
+                let want = u64::from_le_bytes(expected[k..k + 8].try_into().unwrap());
+                if guest::tm_guest_get64(at + k as u64) != want {
+                    return false;
+                }
+                k += 8;
+            }
+            expected[k..]
+                .iter()
+                .enumerate()
+                .all(|(j, &b)| guest::tm_guest_get8(at + (k + j) as u64) as u8 == b)
+        }
+    }
+
+    /// As [`PhysMem::write_store`], the low `size` bytes (1, 2, 4 or 8) of `v` at `off`.
+    #[inline]
+    pub fn put_store(&self, off: u64, size: u32, v: u64) {
+        self.check_store(off, size as u64);
+        self.inner
+            .backing
+            .copy_in(off, &v.to_le_bytes()[..size as usize]);
+    }
+
+    /// Whether the store's bytes at `off` are aligned to `n` (a power of two) where they are (an atomic access needs
+    /// it).
+    pub fn store_aligned(&self, off: u64, n: u64) -> bool {
+        self.inner.backing.aligned(off, n)
+    }
+
+    /// As [`PhysMem::read_store`], a compare-and-exchange of `size` bytes (1, 2, 4 or 8; little-endian values) at an
+    /// offset aligned to them ([`PhysMem::store_aligned`]): whether it exchanged. The observer is not told.
+    pub fn compare_exchange_store(&self, off: u64, size: u32, old: u64, new: u64) -> bool {
+        self.check_store(off, size as u64);
+        self.inner.backing.cmpxchg(off, size, old, new)
+    }
+
     fn check_store(&self, off: u64, len: u64) {
         assert!(
             off.checked_add(len)

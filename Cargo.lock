@@ -1963,6 +1963,7 @@ dependencies = [
  "ciborium",
  "serde",
  "tm-devices",
+ "tm-engine",
  "tm-engine-api",
  "tm-isa-aarch64",
  "tm-machine",

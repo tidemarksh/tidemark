@@ -95,6 +95,8 @@ impl WasmtimeSpace {
         config.wasm_tail_call(true);
         config.wasm_multi_memory(true);
         config.wasm_memory64(true);
+        // (the glue functions of the x86 engine throw to leave a unit)
+        config.wasm_exceptions(true);
         // (TM_WASM_OPT=none: compiled faster, run slower; the browser starts with its baseline compiler)
         if std::env::var("TM_WASM_OPT").as_deref() == Ok("none") {
             config.cranelift_opt_level(wasmtime::OptLevel::None);
@@ -270,6 +272,36 @@ impl CodeHost for WasmtimeHost {
             .set(&mut self.store, slot as u64, Ref::Func(Some(f)))
             .map_err(|e| format!("{e:#}"))
     }
+    fn install_fns(&mut self, fns: &[(u32, u32)], at: u64, len: u64) -> Result<(), String> {
+        let wasm = self
+            .modules
+            .lock()
+            .unwrap()
+            .get(&at)
+            .cloned()
+            .ok_or("nothing in the store there")?;
+        assert_eq!(wasm.len() as u64, len);
+        let module = Module::new(&self.engine, &wasm[..]).map_err(|e| format!("{e:#}"))?;
+        let inst =
+            Instance::new(&mut self.store, &module, &self.imports).map_err(|e| format!("{e:#}"))?;
+        for &(slot, k) in fns {
+            let f = inst
+                .get_func(&mut self.store, &format!("f{k}"))
+                .ok_or_else(|| format!("no export f{k}"))?;
+            let typed = f
+                .typed::<(), i32>(&self.store)
+                .map_err(|e| format!("{e:#}"))?;
+            if self.funcs.len() <= slot as usize {
+                self.funcs.resize(slot as usize + 1, None);
+            }
+            self.funcs[slot as usize] = Some(typed);
+            self.table
+                .set(&mut self.store, slot as u64, Ref::Func(Some(f)))
+                .map_err(|e| format!("{e:#}"))?;
+        }
+        Ok(())
+    }
+
     fn clear(&mut self, slot: u32) {
         if let Some(f) = self.funcs.get_mut(slot as usize) {
             *f = None;

@@ -88,7 +88,7 @@ pub fn walk(
     user: bool,
 ) -> Result<Leaf, Exception> {
     loop {
-        if let Some(l) = walk_once(mode, mem, va, access, user)? {
+        if let Some(l) = walk_once(mode, mem, va, access, user, true)? {
             return Ok(l);
         }
     }
@@ -99,12 +99,28 @@ fn set_bits(mem: &PhysMem, at: u64, old: u64, new: u64) -> bool {
     mem.compare_exchange_u64(at, old, new).unwrap_or(true)
 }
 
+/// As [`walk`], but nothing is written: no accessed or dirty bit is set (`dirty` in the result is the bit as it
+/// is). For whoever looks at a mapping without being the processor that has these paging structures loaded now:
+/// the thread that translates walks the structures a processor had when it asked, and by then they may have been
+/// given back and hold the guest's data, whose words with bit 0 set would get bit 5.
+pub fn walk_peek(
+    mode: &PagingMode,
+    mem: &PhysMem,
+    va: u64,
+    access: Access,
+    user: bool,
+) -> Result<Leaf, Exception> {
+    walk_once(mode, mem, va, access, user, false)
+        .map(|l| l.expect("a walk that writes nothing does not start over"))
+}
+
 fn walk_once(
     m: &PagingMode,
     mem: &PhysMem,
     va: u64,
     access: Access,
     user: bool,
+    set: bool,
 ) -> Result<Option<Leaf>, Exception> {
     if !m.paging {
         return Ok(Some(Leaf {
@@ -156,7 +172,7 @@ fn walk_once(
         }
         let leaf = level == 3 || (ps && (level == 1 || level == 2));
         if !leaf {
-            if e & 0x20 == 0 && !set_bits(mem, at, e, e | 0x20) {
+            if set && e & 0x20 == 0 && !set_bits(mem, at, e, e | 0x20) {
                 return Ok(None);
             }
             table = e & ADDR_MASK;
@@ -171,12 +187,15 @@ fn walk_once(
         if denied {
             return Err(Exception::pf(va, errbase | pf::P));
         }
-        let mut n = e | 0x20;
-        if write {
-            n |= 0x40;
-        }
-        if n != e && !set_bits(mem, at, e, n) {
-            return Ok(None);
+        let mut n = e;
+        if set {
+            n |= 0x20;
+            if write {
+                n |= 0x40;
+            }
+            if n != e && !set_bits(mem, at, e, n) {
+                return Ok(None);
+            }
         }
         let size = match level {
             1 => 1u64 << 30,

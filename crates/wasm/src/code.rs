@@ -11,6 +11,17 @@ unsafe extern "C" {
     /// compile the module of `len` bytes at `at` in the store and put its function `f` into table index `index`;
     /// 0 = failed
     fn host_install(index: u32, at: f64, len: usize) -> i32;
+    /// compile the module of `len` bytes at `at` in the store and put, for each of the `count` pairs (table index,
+    /// k) at `pairs`, its function `f<k>` into the table index; 0 = failed
+    fn host_install_fns(pairs: *const u32, count: usize, at: f64, len: usize) -> i32;
+    /// hand the module at `at` in the store to a thread that compiles ahead (`CodeHost::precompile`); 0 = there is
+    /// none, or it has too much to do
+    fn host_precompile(at: f64, len: usize, fns: u32, flag: u32, ctx: u32) -> i32;
+    /// nonzero: the host has compiled modules for this thread that it can hand over only outside the VM's run
+    /// (`CodeHost::inbox`)
+    fn host_inbox() -> i32;
+    /// the room at `at` in the store of built modules is free again
+    fn host_store_freed(at: f64);
     /// copy (ptr, len) into the store of built modules at `at`
     fn host_store_put(at: f64, ptr: *const u8, len: usize);
     /// bytes of the store of built modules
@@ -67,6 +78,9 @@ impl tm_engine::host::Space for JsSpace {
     fn store_put(&self, at: u64, wasm: &[u8]) {
         unsafe { host_store_put(at as f64, wasm.as_ptr(), wasm.len()) }
     }
+    fn store_freed(&self, at: u64) {
+        unsafe { host_store_freed(at as f64) }
+    }
 }
 
 struct JsHost {
@@ -92,6 +106,23 @@ impl CodeHost for JsHost {
         } else {
             Err("the host could not compile the module".into())
         }
+    }
+    fn install_fns(&mut self, fns: &[(u32, u32)], at: u64, len: u64) -> Result<(), String> {
+        let pairs: Vec<u32> = fns
+            .iter()
+            .flat_map(|&(slot, k)| [self.tbase + slot, k])
+            .collect();
+        if unsafe { host_install_fns(pairs.as_ptr(), fns.len(), at as f64, len as usize) } != 0 {
+            Ok(())
+        } else {
+            Err("the host could not compile the module".into())
+        }
+    }
+    fn precompile(&mut self, at: u64, len: u64, fns: u32, flag: u32, ctx: u32) -> bool {
+        unsafe { host_precompile(at as f64, len as usize, fns, flag, ctx) != 0 }
+    }
+    fn inbox(&mut self) -> bool {
+        unsafe { host_inbox() != 0 }
     }
     fn clear(&mut self, slot: u32) {
         unsafe { host_clear(self.tbase + slot) }

@@ -48,6 +48,8 @@ pub trait Space: Send + Sync {
     fn store_bytes(&self) -> u64;
     /// Put a module into the store at `at`.
     fn store_put(&self, at: u64, wasm: &[u8]);
+    /// The room at `at` is free again: whoever holds the module that was made of its bytes may let it go.
+    fn store_freed(&self, _at: u64) {}
 }
 
 /// Where the translated code of one vCPU is compiled and called: a function table of its thread.
@@ -64,6 +66,22 @@ pub trait CodeHost {
     fn reserve_once(&mut self, _slot: u32) {}
     /// Compile the module of `len` bytes at `at` in the store and put its function into the table slot.
     fn install(&mut self, slot: u32, at: u64, len: u64) -> Result<(), String>;
+    /// Compile the module of `len` bytes at `at` in the store (its functions are exported as `f0`, `f1`, ...) and
+    /// put, for each (slot, k), its function `k` into the table slot (several units in one module).
+    fn install_fns(&mut self, fns: &[(u32, u32)], at: u64, len: u64) -> Result<(), String>;
+    /// Ask another thread to compile the module of `len` bytes at `at` in the store ahead of this one: it
+    /// instantiates the module with `ctx` as its block (a block in which every unit returns at once), calls its
+    /// `fns` functions once each (the host's engine then has their first-tier code, for every thread), and stores 1
+    /// in the word at `flag`. False: the host has no such thread.
+    fn precompile(&mut self, _at: u64, _len: u64, _fns: u32, _flag: u32, _ctx: u32) -> bool {
+        false
+    }
+    /// True: the host has compiled modules for this thread that it can hand over only once the vCPU's run has
+    /// returned (the modules the compiling threads made, as objects: making one again from the bytes is dear in a
+    /// browser). The vCPU then returns `Exit::Stopped`, and is run again at once.
+    fn inbox(&mut self) -> bool {
+        false
+    }
     /// Empty the slot (calls to it then return `EXITED`).
     fn clear(&mut self, slot: u32);
     /// Call the function in the slot.

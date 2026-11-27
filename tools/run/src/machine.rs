@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tm_devices::{Disk, Signal};
-use tm_engine::dispatch::{FnEngine, HOT, Target};
 use tm_engine::interp::InterpEngine;
+use tm_engine::translator::Translator;
 use tm_engine_api::{Engine, VcpuId};
 use tm_machine::{Boot, BootKind, Build, Config, Files, Front, Host, Nic};
 use tm_vmm::End;
@@ -77,7 +77,7 @@ impl Host for TermHost {
 pub fn run<M, T, I>(a: Args)
 where
     M: Build + Front + Files,
-    T: Target<Isa = M::Isa>,
+    T: Translator<Isa = M::Isa> + Sync,
     I: tm_engine::interp::Interpret<Isa = M::Isa>,
 {
     if a.info {
@@ -86,18 +86,18 @@ where
     }
     match a.engine {
         EngineKind::Fn => {
-            let engine = FnEngine::<T>::new(
+            let engine = T::make(
                 Box::new(|bytes| {
                     Arc::new(tm_wasm_host::WasmtimeSpace::new(
                         bytes,
                         tm_wasm_host::runtime_imports(T::runtime()),
                     )) as Arc<dyn tm_engine::host::Space>
                 }),
-                a.hot.unwrap_or(HOT),
+                a.hot.unwrap_or(T::HOT),
             );
             go::<M, _>(engine, a, None, |v| {
-                eprintln!("[{}]", v.stats);
-                v.steps
+                eprintln!("[{}]", T::report(v));
+                T::steps(v)
             })
         }
         EngineKind::Interp => {

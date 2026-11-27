@@ -45,6 +45,17 @@ export const INPUT_BYTES = 4096;
 /** The size of one piece of the store of built modules. */
 export const STORE_PIECE = 2 ** 30;
 
+/** The ring of requests to the threads that compile translated code ahead of the processors (an Int32Array on a
+ *  SharedArrayBuffer, `Common.compile`): the number of requests written, the number taken, a word the compiling
+ *  threads sleep on; then the entries, 8 words each: a stamp (the request's number + 1, once it is written), the piece
+ *  of the store and the offset in it, the module's length, how many functions it has, the offset in the VM's memory
+ *  of the word to set when they are compiled, the offset of the block to give the module
+ *  (`tm_engine::host::CodeHost::precompile`). */
+export const COMPILE = { WRITTEN: 0, TAKEN: 1, WAKE: 2, FIRST: 8, ENTRIES: 1024, WORDS: 8 + 1024 * 8 } as const;
+
+/** How many threads compile translated code ahead of the processors. */
+export const COMPILERS = 4;
+
 /** A disk: its image's file in the browser's storage (a path under the storage's root), and its size. */
 export interface DiskStart {
   path: string[];
@@ -92,6 +103,8 @@ export interface Common {
   ctl: SharedArrayBuffer;
   input: SharedArrayBuffer;
   events: SharedArrayBuffer;
+  /** the ring of modules for the threads that compile ahead (`COMPILE`) */
+  compile: SharedArrayBuffer;
   /** where a suspended machine's saved state is kept: its guest memory and the machine's state */
   suspend: { memory: string[]; state: string[] };
   /** the guest's Vulkan is offered (a 3D screen, when the browser has WebGPU and the machine tab asked for it): the
@@ -136,7 +149,8 @@ export interface ThreadRoom {
 /** To every other thread: a processor, the one that looks at the devices every millisecond, the one that serves
  *  the disks, or the one that carries the network cards' frames (it never blocks, so it can hear the networks). */
 export interface ThreadStart extends Common, ThreadRoom {
-  role: "cpu" | "devices" | "disk" | "net";
+  /** "translate": the thread the engine translates on (`tm_translate`) */
+  role: "cpu" | "devices" | "disk" | "net" | "translate";
   /** the processor's number (role "cpu") */
   cpu: number;
   module: WebAssembly.Module;
@@ -187,6 +201,15 @@ export const END = [
   "stopped at something the engine does not implement",
   "stopped: its disk image could not be used",
 ] as const;
+
+/** To a thread that compiles translated code ahead of the processors: it does not run the VM's module. */
+export interface CompilerStart {
+  role: "compiler";
+  memory: WebAssembly.Memory;
+  guest: WebAssembly.Memory;
+  store: SharedArrayBuffer[];
+  compile: SharedArrayBuffer;
+}
 
 /** What the page gives a 3D GPU's worker (gpu-worker.ts). */
 export interface GpuStart {

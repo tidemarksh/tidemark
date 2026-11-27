@@ -28,6 +28,9 @@ import {
   EVENT_MOUSE,
   EVENT_POINTER,
   EVENT_WHEEL,
+  COMPILE,
+  COMPILERS,
+  type CompilerStart,
   type FirstStart,
   INPUT_BYTES,
   type NetworkStart,
@@ -234,6 +237,7 @@ export class VmMachine implements Machine {
         ctl: new SharedArrayBuffer(CTL.WORDS * 4),
         input: new SharedArrayBuffer(INPUT_BYTES),
         events: new SharedArrayBuffer(EVENTS_BYTES),
+        compile: new SharedArrayBuffer(COMPILE.WORDS * 4),
         suspend: {
           memory: this.store.vmFilePath(this.config.id, SUSPEND_FILES.memory),
           state: this.store.vmFilePath(this.config.id, SUSPEND_FILES.state),
@@ -337,6 +341,7 @@ export class VmMachine implements Machine {
       ctl: first.ctl,
       input: first.input,
       events: first.events,
+      compile: first.compile,
       suspend: first.suspend,
       vulkan: first.vulkan,
       describe: first.describe,
@@ -363,6 +368,7 @@ export class VmMachine implements Machine {
           "devices",
           ...(files ? ["disk" as const] : []),
           ...(first.nics.length > 0 ? ["net" as const] : []),
+          "translate",
         ];
         message.rooms.forEach((room, n) => {
           const role = roles[n];
@@ -377,6 +383,16 @@ export class VmMachine implements Machine {
             ...common,
           } satisfies ThreadStart);
         });
+        // the threads that compile translated code ahead
+        for (let n = 0; n < COMPILERS; n++) {
+          this.spawn().postMessage({
+            role: "compiler",
+            memory: message.memory,
+            guest: message.guest,
+            store: first.store,
+            compile: first.compile,
+          } satisfies CompilerStart);
+        }
         this.setState("running");
       } else if (message.type === "saving") {
         this.log("Saving the machine's state...");

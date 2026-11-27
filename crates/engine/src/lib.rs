@@ -14,6 +14,7 @@ pub mod layout;
 pub mod rt;
 pub mod shape;
 pub mod tlb;
+pub mod translator;
 pub mod unit;
 pub mod wasm;
 pub mod world;

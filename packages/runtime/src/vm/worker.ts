@@ -4,6 +4,8 @@
 // logs and the end are posted to the page.
 
 import {
+  COMPILE,
+  type CompilerStart,
   CTL,
   EVENTS,
   EVENT_KEY,
@@ -48,8 +50,73 @@ const VULKAN_PAGES = 8192;
 /** The start of the renderer's room: the module's allocator must not reach it. */
 const VIRGL_BASE = 64 << 20;
 
-scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
+/** A thread that compiles ahead: it takes a module of translated units from the ring, makes it, and calls each of its
+ *  functions once with a block in which a unit returns at once (the block's attention word is set): the call makes the
+ *  browser's engine compile the function's first-tier code, which it keeps for a module's bytes for every thread of
+ *  the page. Then it sets the word the processor's thread looks at. */
+function compileAhead(start: CompilerStart): never {
+  const ring = new Int32Array(start.compile);
+  const table = new WebAssembly.Table({ element: "anyfunc", initial: 1 });
+  const [zero, none, zero32] = [() => 0n, () => {}, () => 0];
+  const rt = {
+    load: zero,
+    store: none,
+    load128: none,
+    store128: none,
+    flags: zero,
+    div: zero,
+    mulhi: zero,
+    slot: zero32,
+    vop: none,
+    fop: zero,
+    cas: zero32,
+  };
+  // (the modules are kept a while: the browser keeps their code while some thread holds the module)
+  const kept: WebAssembly.Module[] = [];
+  for (;;) {
+    const wake = Atomics.load(ring, COMPILE.WAKE);
+    const seq = Atomics.load(ring, COMPILE.TAKEN);
+    if (seq === Atomics.load(ring, COMPILE.WRITTEN)) {
+      Atomics.wait(ring, COMPILE.WAKE, wake);
+      continue;
+    }
+    if (Atomics.compareExchange(ring, COMPILE.TAKEN, seq, seq + 1) !== seq) continue;
+    const e = COMPILE.FIRST + (seq % COMPILE.ENTRIES) * 8;
+    while (Atomics.load(ring, e) !== seq + 1) {
+      // (the writer is between taking the number and writing the entry)
+    }
+    const [piece, off, len, fns, flag, ctx] = [
+      ring[e + 1],
+      ring[e + 2],
+      ring[e + 3],
+      ring[e + 4],
+      ring[e + 5] >>> 0,
+      ring[e + 6],
+    ];
+    try {
+      const mod = new WebAssembly.Module(new Uint8Array(start.store[piece], off, len).slice());
+      const unit = new WebAssembly.Instance(mod, {
+        env: {
+          memory: start.memory,
+          guest: start.guest,
+          table,
+          ctx: new WebAssembly.Global({ value: "i32", mutable: false }, ctx),
+        },
+        rt,
+      });
+      for (let k = 0; k < fns; k++) (unit.exports["f" + k] as () => number)();
+      kept.push(mod);
+      if (kept.length > 2048) kept.splice(0, kept.length >> 1);
+    } catch (error) {
+      post({ type: "log", text: `compiling ahead failed: ${String(error)}` });
+    }
+    Atomics.store(new Int32Array(start.memory.buffer), flag >>> 2, 1);
+  }
+}
+
+scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | CompilerStart>) => {
   const start = event.data;
+  if (start.role === "compiler") compileAhead(start);
   // the files thread holds the disk images (storage 0, 1, ...) and the firmware's variable store (the storage after
   // them)
   const files: SyncAccessHandle[] = [];
@@ -145,6 +212,42 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
         return 0;
       }
     },
+    // one module of several units: its functions f<k> go into the table indices of the pairs
+    host_install_fns: (pairs: number, count: number, at: number, len: number) => {
+      try {
+        const code = piece(start.store, at, len).slice();
+        const unit = new WebAssembly.Instance(new WebAssembly.Module(code), unitImports);
+        const p = new Uint32Array(memory.buffer, pairs >>> 0, 2 * count);
+        for (let i = 0; i < count; i++) {
+          ensure(p[2 * i]);
+          put(p[2 * i], unit.exports["f" + p[2 * i + 1]]);
+        }
+        return 1;
+      } catch (error) {
+        post({ type: "log", text: `a translated module was rejected: ${String(error)}` });
+        return 0;
+      }
+    },
+    // a module for the threads that compile ahead (0: the ring is full)
+    host_precompile: (at: number, len: number, fns: number, flag: number, ctx: number) => {
+      const ring = new Int32Array(start.compile);
+      if (Atomics.load(ring, COMPILE.WRITTEN) - Atomics.load(ring, COMPILE.TAKEN) >= COMPILE.ENTRIES - 8) return 0;
+      const seq = Atomics.add(ring, COMPILE.WRITTEN, 1);
+      const e = COMPILE.FIRST + (seq % COMPILE.ENTRIES) * 8;
+      ring[e + 1] = Math.floor(at / STORE_PIECE);
+      ring[e + 2] = at % STORE_PIECE;
+      ring[e + 3] = len;
+      ring[e + 4] = fns;
+      ring[e + 5] = flag;
+      ring[e + 6] = ctx;
+      Atomics.store(ring, e, seq + 1);
+      Atomics.add(ring, COMPILE.WAKE, 1);
+      Atomics.notify(ring, COMPILE.WAKE, 1);
+      return 1;
+    },
+    // (compiled modules are not handed between threads: each makes its own from the bytes)
+    host_inbox: () => 0,
+    host_store_freed: () => {},
     host_ensure: (index: number) => ensure(index),
     host_clear: (index: number) => {
       ensure(index);
@@ -244,6 +347,11 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   }
   if (start.role === "cpu") {
     x.tm_run_cpu(start.cpu);
+    return;
+  }
+  if (start.role === "translate") {
+    // (for as long as the machine runs; at once for an engine that translates on the processors' threads)
+    x.tm_translate();
     return;
   }
   if (start.role === "net") {
@@ -365,13 +473,14 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
       return;
     }
   }
-  // room for the other processors' threads, the device thread and the disk thread
+  // room for the other processors' threads, the device thread, the disk thread, the network thread
   const [tlsSize, tlsAlign] = [x.__tls_size.value as number, Math.max(x.__tls_align.value as number, 16)];
   const rooms: ThreadRoom[] = [];
   const filesThread =
     first.disks.length > 0 || first.cds.some((cd) => cd !== null) || first.vars !== null || first.seed.length > 0;
   const netThread = first.nics.length > 0;
-  for (let n = 0; n < first.cpus + (filesThread ? 1 : 0) + (netThread ? 1 : 0); n++) {
+  // (and the thread the engine translates on)
+  for (let n = 0; n < first.cpus + (filesThread ? 1 : 0) + (netThread ? 1 : 0) + 1; n++) {
     const stack = x.tm_alloc(STACK_BYTES) >>> 0;
     const raw = x.tm_alloc(tlsSize + tlsAlign) >>> 0;
     rooms.push({ stackTop: stack + STACK_BYTES, tls: Math.ceil(raw / tlsAlign) * tlsAlign });
