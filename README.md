@@ -82,10 +82,14 @@ cargo test --workspace
 QEMU_IMG=/path/to/qemu-img cargo test -p tm-devices   # also checks the qcow2 images against QEMU's tools
 ```
 
-The firmware is the EDK2 commit named in its `firmware.toml`, built unmodified, with its license notices next to it (`NOTICE.txt`, `LICENSES/`). `tools/run` runs
+The firmware is the EDK2 commit named in its machine kind's `third_party/edk2/<kind>.toml`, built unmodified, with its license notices next to it (`NOTICE.txt`, `LICENSES/`). `tools/run` runs
 a machine of any kind on the terminal, interpreted or translated (wasmtime), for development and the native tests. The TypeScript
 side uses Vite+ (`vp`) for building, checking and testing, and Solid 2.0 for the web UI.
 
 ## License
 
-Apache-2.0 (`LICENSE`).
+Licensed under either of the Apache License, Version 2.0 (`LICENSE-APACHE`) or the MIT license (`LICENSE-MIT`), at
+your option. What is under `third_party/` is under its own project's license.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work, as defined
+in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
