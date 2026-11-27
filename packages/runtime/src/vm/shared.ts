@@ -26,7 +26,11 @@ export const CTL = {
   ROWS: 11,
   /** when the guest's console last wrote something (seconds of the page's clock, as `Date.now() / 1000`) */
   CONSOLE_AT: 12,
-  WORDS: 13,
+  /** how many modules the threads that compile ahead have sent the processors' threads */
+  MODS: 13,
+  /** per thread that compiles ahead (`COMPILERS` words): how many of its modules the processors' threads took */
+  ACKS: 14,
+  WORDS: 14 + 4,
 } as const;
 
 /** Input from the page for the device thread (keys, the pointer): a ring of events of 4 words each, after a read
@@ -59,6 +63,40 @@ export const COMPILE = { WRITTEN: 0, TAKEN: 1, WAKE: 2, FIRST: 8, ENTRIES: 1024,
 
 /** How many threads compile translated code ahead of the processors. */
 export const COMPILERS = 4;
+
+/** The ring of places in the store that became free (`Common.freed`, an Int32Array: the count written, then the
+ *  places / 256): a processor's thread lets go of the modules it was sent for them. */
+export const FREED_RING = 1 << 16;
+
+/** A module a thread that compiles ahead made, sent to a processor's thread before its code is made: the compiling
+ *  thread (`from`), the module's place and length in the store, and the fingerprint of its bytes. */
+export interface ModMessage {
+  from: number;
+  at: number;
+  len: number;
+  a: number;
+  b: number;
+  mod: WebAssembly.Module;
+}
+
+/** Two 32-bit hashes of `len` bytes at `off` (a multiple of 4) of `buf`: whether a module was made of the bytes that
+ *  are there now. */
+export function fingerprint(buf: ArrayBufferLike, off: number, len: number): [number, number] {
+  const w = new Uint32Array(buf, off, len >>> 2);
+  let a = 0x811c9dc5 | 0;
+  let b = 0x9e3779b9 | 0;
+  for (let i = 0; i < w.length; i++) {
+    const x = w[i];
+    a = Math.imul(a ^ x, 0x01000193);
+    b = (Math.imul(b, 31) + x + (b >>> 27)) | 0;
+  }
+  const tail = new Uint8Array(buf, off + (len & ~3), len & 3);
+  for (let i = 0; i < tail.length; i++) {
+    a = Math.imul(a ^ tail[i], 0x01000193);
+    b = (Math.imul(b, 31) + tail[i]) | 0;
+  }
+  return [a, b];
+}
 
 /** A disk: its image's file in the browser's storage (a path under the storage's root), and its size. */
 export interface DiskStart {
@@ -109,6 +147,8 @@ export interface Common {
   events: SharedArrayBuffer;
   /** the ring of modules for the threads that compile ahead (`COMPILE`) */
   compile: SharedArrayBuffer;
+  /** the ring of places in the store that became free (`FREED_RING`) */
+  freed: SharedArrayBuffer;
   /** where a suspended machine's saved state is kept: its guest memory and the machine's state */
   suspend: { memory: string[]; state: string[] };
   /** the guest's Vulkan is offered (a 3D screen, when the browser has WebGPU and the machine tab asked for it): the
@@ -125,6 +165,8 @@ export interface FirstStart extends Common {
   /** the machine's id (its SMBIOS UUID comes from it) */
   id: string;
   cpus: number;
+  /** processor 0's thread: a port from each thread that compiles ahead (`ThreadStart.mods`) */
+  mods: MessagePort[];
   wasm: Uint8Array;
   /** the firmware's code and its variable store as it is now (both empty: a kernel is started directly) */
   firmware: Uint8Array;
@@ -157,6 +199,8 @@ export interface ThreadStart extends Common, ThreadRoom {
   role: "cpu" | "devices" | "disk" | "net" | "translate";
   /** the processor's number (role "cpu") */
   cpu: number;
+  /** a processor's thread: a port from each thread that compiles ahead, which sends it the modules it makes */
+  mods: MessagePort[];
   module: WebAssembly.Module;
   /** the VM's memory (32-bit) */
   memory: WebAssembly.Memory;
@@ -209,10 +253,15 @@ export const END = [
 /** To a thread that compiles translated code ahead of the processors: it does not run the VM's module. */
 export interface CompilerStart {
   role: "compiler";
+  /** which of the threads that compile ahead it is */
+  n: number;
   memory: WebAssembly.Memory;
   guest: WebAssembly.Memory;
   store: SharedArrayBuffer[];
   compile: SharedArrayBuffer;
+  ctl: SharedArrayBuffer;
+  /** a port to each processor's thread, to send it the modules made here */
+  mods: MessagePort[];
 }
 
 /** What the page gives a 3D GPU's worker (gpu-worker.ts). */

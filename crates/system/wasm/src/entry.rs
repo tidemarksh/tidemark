@@ -308,36 +308,52 @@ pub unsafe extern "C" fn tm_boot(
     }
 }
 
-/// Run processor `k` on the calling thread, until the machine stops.
+type Vcpu = <TranslatingEngine as Engine>::Vcpu;
+
+thread_local! {
+    /// The vCPU of this thread's processor between two calls of `tm_run_cpu` (the page was given the thread).
+    static CPU: std::cell::RefCell<Option<Vcpu>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run processor `k` on the calling thread. Returns 0 once the machine has stopped; 1 when other threads have sent
+/// this thread something it is to be handed (`host_inbox`): the page takes it, then calls again.
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_run_cpu(k: u32) {
+pub extern "C" fn tm_run_cpu(k: u32) -> u32 {
     let v = vm();
     let k = k as usize;
-    // a restored machine: each processor from its saved state (none: it waits for its startup IPI as at boot)
-    let restored = v
-        .restored
-        .lock()
-        .unwrap()
-        .as_mut()
-        .map(|cpus| cpus[k].take());
-    if let Some(Some(state)) = restored {
-        let mut vcpu = v.engine.new_vcpu(VcpuId(k as u32), v.mem.clone(), state);
-        v.smp.run(k, &mut vcpu);
-        return;
-    }
-    if k == 0 {
-        let state = v
-            .first
-            .lock()
-            .unwrap()
-            .take()
-            .expect("processor 0 runs once");
-        let mut vcpu = v.engine.new_vcpu(VcpuId(0), v.mem.clone(), state);
-        v.smp.run(0, &mut vcpu);
-    } else {
-        v.smp.run_ap(k, |state| {
+    let mut vcpu = match CPU.with(|c| c.borrow_mut().take()) {
+        Some(vcpu) => vcpu,
+        None => {
+            // a restored machine: each processor from its saved state (none: it waits for its startup IPI as at
+            // boot)
+            let restored = v
+                .restored
+                .lock()
+                .unwrap()
+                .as_mut()
+                .map(|cpus| cpus[k].take());
+            let state = match restored {
+                Some(Some(state)) => Some(state),
+                _ if k == 0 => Some(
+                    v.first
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .expect("processor 0 runs once"),
+                ),
+                _ => v.smp.ap_start(k),
+            };
+            let Some(state) = state else {
+                return 0;
+            };
             v.engine.new_vcpu(VcpuId(k as u32), v.mem.clone(), state)
-        });
+        }
+    };
+    if v.smp.run_some(k, &mut vcpu, &mut crate::code::inbox) {
+        0
+    } else {
+        CPU.with(|c| *c.borrow_mut() = Some(vcpu));
+        1
     }
 }
 

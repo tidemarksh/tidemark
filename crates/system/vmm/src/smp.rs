@@ -12,34 +12,52 @@
 //! thread that serves the disks holds no request, the machine's state is taken and the machine frozen (nothing from
 //! outside changes it until it stops). A saved state is taken onto a machine built anew before its processors run.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
+use std::sync::{Arc, Condvar, Mutex, TryLockError};
 use std::time::Duration;
 
 use tm_engine_api::{Exit, Kick, KickReason, Vcpu};
-use tm_machine::{Clock, Cpu, Machine, PowerRequest, Seat, State};
+use tm_machine::{Clock, Cpu, Locked, Machine, PowerRequest, Seat, State};
 
 use crate::End;
 use crate::time::PausableTime;
 
 /// The longest a halted processor sleeps before it looks again.
 const MAX_IDLE: Duration = Duration::from_millis(10);
+/// A halted processor sleeps in pieces of this, between which its thread may be given back to its host
+/// ([`Smp::run_some`]).
+const IDLE_PIECE: Duration = Duration::from_millis(1);
+
+/// What one thread writes often and others read or write too: alone on its cache lines. (Side by side, a store by
+/// one processor makes the others' next read of the line wait: the per-processor words, and the words every taking
+/// of the machine's lock writes beside what every processor reads at every turn of its dispatcher.)
+#[repr(align(128))]
+struct Apart<T>(T);
+
+impl<T> std::ops::Deref for Apart<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
 
 pub struct Smp<M: Machine> {
-    machine: Mutex<M>,
+    machine: Apart<Mutex<M>>,
+    /// the machine's lock is held (set by the holder: a waiter looks at this word, not at the lock)
+    held: Apart<AtomicBool>,
     cpus: usize,
     /// per processor: an interrupt may be deliverable (set under the machine's lock by whoever raises one; cleared
     /// by the processor when it has looked and found none)
-    hints: Vec<AtomicBool>,
+    hints: Vec<Apart<AtomicBool>>,
     kickers: Mutex<Vec<Option<Arc<dyn Kick>>>>,
     /// per processor: something happened while it sleeps (halted, or waiting to be started)
-    wake: Vec<(Mutex<bool>, Condvar)>,
-    stop: AtomicBool,
+    wake: Vec<Apart<(Mutex<bool>, Condvar)>>,
+    stop: Apart<AtomicBool>,
     end: Mutex<Option<End>>,
     /// processors halted so that only a start wakes them (bit per processor): when all are, the machine ends
-    dormant: AtomicU64,
+    dormant: Apart<AtomicU64>,
     /// per processor: a start was asked for it while it ran (it stops to take it)
-    start: Vec<AtomicBool>,
+    start: Vec<Apart<AtomicBool>>,
     /// the machine's clock and the time it was started at: for the processors' counters, without the machine's lock
     clock: Clock,
     boot_ns: AtomicU64,
@@ -49,7 +67,7 @@ pub struct Smp<M: Machine> {
     /// the thread that serves the disks holds requests it took and has not completed
     pub io_busy: AtomicBool,
     /// the generation of the guest-physical map the processors were last told about
-    map_told: AtomicU64,
+    map_told: Apart<AtomicU64>,
     /// the machine is paused: the processors wait on `resumed`
     paused: Mutex<bool>,
     resumed: Condvar,
@@ -73,18 +91,19 @@ impl<M: Machine> Smp<M> {
             parked: (0..cpus).map(|_| Mutex::new(None)).collect(),
             last: (0..cpus).map(|_| Mutex::new(String::new())).collect(),
             io_busy: AtomicBool::new(false),
-            machine: Mutex::new(machine),
+            machine: Apart(Mutex::new(machine)),
+            held: Apart(AtomicBool::new(false)),
             cpus,
-            hints: (0..cpus).map(|_| AtomicBool::new(true)).collect(),
+            hints: (0..cpus).map(|_| Apart(AtomicBool::new(true))).collect(),
             kickers: Mutex::new(vec![None; cpus]),
             wake: (0..cpus)
-                .map(|_| (Mutex::new(false), Condvar::new()))
+                .map(|_| Apart((Mutex::new(false), Condvar::new())))
                 .collect(),
-            stop: AtomicBool::new(false),
+            stop: Apart(AtomicBool::new(false)),
             end: Mutex::new(None),
-            dormant: AtomicU64::new(0),
-            start: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
-            map_told: AtomicU64::new(0),
+            dormant: Apart(AtomicU64::new(0)),
+            start: (0..cpus).map(|_| Apart(AtomicBool::new(false))).collect(),
+            map_told: Apart(AtomicU64::new(0)),
         }
     }
 
@@ -92,22 +111,49 @@ impl<M: Machine> Smp<M> {
         self.cpus
     }
 
-    /// The machine (one lock for the whole machine).
-    pub fn machine(&self) -> MutexGuard<'_, M> {
-        self.machine.lock().unwrap()
+    /// The machine (one lock for the whole machine). A thread that sleeps on a lock is woken long after it is free
+    /// (in Chromium about a millisecond; tens of microseconds natively): a waiter first looks for a while at the
+    /// word the holder sets, without touching the lock, and sleeps only if it stays held.
+    pub fn machine(&self) -> Locked<'_, M> {
+        let take = || match self.machine.try_lock() {
+            Ok(g) => Some(g),
+            Err(TryLockError::WouldBlock) => None,
+            Err(TryLockError::Poisoned(e)) => panic!("the machine's lock: {e}"),
+        };
+        if let Some(g) = take() {
+            return Locked::new(g, &self.held);
+        }
+        for _ in 0..64 {
+            let mut n = 0u32;
+            while self.held.load(Relaxed) && n < 1024 {
+                std::hint::spin_loop();
+                n += 1;
+            }
+            if let Some(g) = take() {
+                return Locked::new(g, &self.held);
+            }
+            // (taken, though the word said free: the holder is between the two)
+            for _ in 0..64 {
+                std::hint::black_box(self.held.load(Relaxed));
+            }
+        }
+        Locked::new(self.machine.lock().unwrap(), &self.held)
     }
 
     fn notify(&self, k: usize) {
-        *self.wake[k].0.lock().unwrap() = true;
-        self.wake[k].1.notify_all();
+        let (flag, cv) = &*self.wake[k];
+        *flag.lock().unwrap() = true;
+        cv.notify_all();
     }
 
     /// After anything was done to the machine under its lock by processor `me` (or by nobody): pass on the
     /// interrupts raised for processors, and a request to power off or reset.
     fn after(&self, m: &mut M, me: Option<usize>) {
         // the guest-physical map changed: every processor looks (its engine drops what it translated from the map)
+        // (read first: every processor comes here after every access to the machine, and a store would make the
+        // word's line travel between them)
         let map = m.mem().generation();
-        if self.map_told.swap(map, SeqCst) != map {
+        if self.map_told.load(SeqCst) != map && self.map_told.swap(map, SeqCst) != map {
             for kick in self.kickers.lock().unwrap().iter().flatten() {
                 kick.kick(KickReason::Interrupt);
             }
@@ -278,7 +324,7 @@ impl<M: Machine> Smp<M> {
 
     /// True: woken; false: the time passed.
     fn sleep(&self, k: usize, at_most: Duration) -> bool {
-        let (flag, cv) = &self.wake[k];
+        let (flag, cv) = &*self.wake[k];
         let mut woken = flag.lock().unwrap();
         if !*woken {
             woken = cv.wait_timeout(woken, at_most).unwrap().0;
@@ -288,8 +334,24 @@ impl<M: Machine> Smp<M> {
 
     /// Run processor `k` until the run ends.
     pub fn run<V: Vcpu<Isa = M::Isa> + ?Sized>(&self, k: usize, vcpu: &mut V) {
+        self.run_some(k, vcpu, &mut || false);
+    }
+
+    /// Run processor `k` until the run ends (true) or, whenever the vCPU comes back from running or a piece of a
+    /// halted processor's sleep ends, `pause` says to give the thread back to its host (false: the caller comes
+    /// back with the same vCPU). (A browser's thread is handed what other threads send it, as the modules the threads
+    /// that compile ahead made, only between two calls into the module.)
+    pub fn run_some<V: Vcpu<Isa = M::Isa> + ?Sized>(
+        &self,
+        k: usize,
+        vcpu: &mut V,
+        pause: &mut dyn FnMut() -> bool,
+    ) -> bool {
         self.kickers.lock().unwrap()[k] = Some(vcpu.kicker());
         while !self.stopped() {
+            if pause() {
+                return false;
+            }
             if self.is_paused() {
                 self.park(k, Some(vcpu.state()));
                 continue;
@@ -303,7 +365,9 @@ impl<M: Machine> Smp<M> {
             }
             let st = vcpu.state();
             if M::dormant(&st) {
-                self.dormant_until_started(k, vcpu, st);
+                if !self.dormant_until_started(k, vcpu, st, pause) {
+                    return false;
+                }
                 continue;
             }
             let exit = M::with_port(Cpu { seat: self, k }, |port| vcpu.run(port));
@@ -330,8 +394,18 @@ impl<M: Machine> Smp<M> {
                             })
                         }
                     };
-                    if !wait.is_zero() {
-                        self.sleep(k, wait);
+                    let mut left = wait;
+                    while !left.is_zero() {
+                        let piece = left.min(IDLE_PIECE);
+                        if self.sleep(k, piece) {
+                            break;
+                        }
+                        left -= piece;
+                        if pause() {
+                            // (it looks again when it comes back)
+                            self.hints[k].store(true, SeqCst);
+                            return false;
+                        }
                     }
                     // (it looks again: an interrupt may have come that nobody woke it for)
                     self.hints[k].store(true, SeqCst);
@@ -340,16 +414,19 @@ impl<M: Machine> Smp<M> {
                 Exit::Unsupported { pc, what } => self.finish(End::Unsupported { pc, what }),
             }
         }
+        true
     }
 
     /// The processor is halted so that only a start wakes it (firmware parks the other processors that way, an
     /// operating system turns them off): until one comes. The machine ends when every processor is so.
+    /// False: `pause` asked for the thread before a start came (it is dormant still).
     fn dormant_until_started<V: Vcpu<Isa = M::Isa> + ?Sized>(
         &self,
         k: usize,
         vcpu: &mut V,
         st: State<M>,
-    ) {
+        pause: &mut dyn FnMut() -> bool,
+    ) -> bool {
         let all = self.dormant.fetch_or(1 << k, SeqCst) | 1 << k;
         if all.count_ones() as usize == self.cpus {
             self.finish(End::Dead { pc: M::pc(&st) });
@@ -364,9 +441,13 @@ impl<M: Machine> Smp<M> {
                 vcpu.set_state(&new);
                 break;
             }
-            self.sleep(k, MAX_IDLE);
+            self.sleep(k, IDLE_PIECE);
+            if pause() {
+                return false;
+            }
         }
         self.dormant.fetch_and(!(1 << k), SeqCst);
+        true
     }
 
     /// A processor other than the first: it waits until it is started, then the vCPU is made from the state it
@@ -376,7 +457,15 @@ impl<M: Machine> Smp<M> {
         k: usize,
         make: impl FnOnce(State<M>) -> V,
     ) -> Option<V> {
-        let state = loop {
+        let mut vcpu = make(self.ap_start(k)?);
+        self.run(k, &mut vcpu);
+        Some(vcpu)
+    }
+
+    /// A processor other than the first: wait until it is started; the state it starts in (none: the run ended
+    /// first).
+    pub fn ap_start(&self, k: usize) -> Option<State<M>> {
+        loop {
             if self.stopped() {
                 return None;
             }
@@ -387,13 +476,10 @@ impl<M: Machine> Smp<M> {
             }
             self.start[k].store(false, SeqCst);
             if let Some(st) = self.machine().take_start(k, None) {
-                break st;
+                return Some(st);
             }
             self.sleep(k, MAX_IDLE);
-        };
-        let mut vcpu = make(state);
-        self.run(k, &mut vcpu);
-        Some(vcpu)
+        }
     }
 }
 
@@ -403,7 +489,7 @@ impl<M: Machine> Seat<M> for Smp<M> {
         f(&mut m);
         self.after(&mut m, Some(k));
     }
-    fn lock(&self) -> MutexGuard<'_, M> {
+    fn lock(&self) -> Locked<'_, M> {
         self.machine()
     }
     fn hint(&self, k: usize) -> &AtomicBool {

@@ -30,6 +30,7 @@ import {
   EVENT_WHEEL,
   COMPILE,
   COMPILERS,
+  FREED_RING,
   GUEST32_MIB,
   type CompilerStart,
   type FirstStart,
@@ -75,6 +76,9 @@ export class VmMachine implements Machine {
   private readonly logs = new Emitter<string>();
   private readonly output = new Emitter<Uint8Array>();
   private workers: Worker[] = [];
+  /** this run's ports between the threads that compile ahead and the processors' threads (by compiler, by processor) */
+  private compilerPorts: MessagePort[][] = [];
+  private cpuPorts: MessagePort[][] = [];
   private ctl: Int32Array | undefined;
   private inputRing: Uint8Array | undefined;
   private pending: number[] = [];
@@ -242,6 +246,9 @@ export class VmMachine implements Machine {
         input: new SharedArrayBuffer(INPUT_BYTES),
         events: new SharedArrayBuffer(EVENTS_BYTES),
         compile: new SharedArrayBuffer(COMPILE.WORDS * 4),
+        freed: new SharedArrayBuffer((1 + FREED_RING) * 4),
+        // (the ports from the threads that compile ahead: made for each run)
+        mods: [],
         suspend: {
           memory: this.store.vmFilePath(this.config.id, SUSPEND_FILES.memory),
           state: this.store.vmFilePath(this.config.id, SUSPEND_FILES.state),
@@ -346,6 +353,7 @@ export class VmMachine implements Machine {
       input: first.input,
       events: first.events,
       compile: first.compile,
+      freed: first.freed,
       suspend: first.suspend,
       vulkan: first.vulkan,
       describe: first.describe,
@@ -377,25 +385,37 @@ export class VmMachine implements Machine {
         message.rooms.forEach((room, n) => {
           const role = roles[n];
           if (role === "disk") this.diskOpen = true;
-          this.spawn().postMessage({
-            role,
-            cpu: n + 1,
-            module: message.module,
-            memory: message.memory,
-            guest: message.guest,
-            ...room,
-            ...common,
-          } satisfies ThreadStart);
+          const mods = role === "cpu" ? this.cpuPorts[n + 1] : [];
+          this.spawn().postMessage(
+            {
+              role,
+              cpu: n + 1,
+              mods,
+              module: message.module,
+              memory: message.memory,
+              guest: message.guest,
+              ...room,
+              ...common,
+            } satisfies ThreadStart,
+            mods,
+          );
         });
         // the threads that compile translated code ahead
         for (let n = 0; n < COMPILERS; n++) {
-          this.spawn().postMessage({
-            role: "compiler",
-            memory: message.memory,
-            guest: message.guest,
-            store: first.store,
-            compile: first.compile,
-          } satisfies CompilerStart);
+          const mods = this.compilerPorts[n];
+          this.spawn().postMessage(
+            {
+              role: "compiler",
+              n,
+              memory: message.memory,
+              guest: message.guest,
+              store: first.store,
+              compile: first.compile,
+              ctl: first.ctl,
+              mods,
+            } satisfies CompilerStart,
+            mods,
+          );
         }
         this.setState("running");
       } else if (message.type === "saving") {
@@ -430,7 +450,23 @@ export class VmMachine implements Machine {
         this.end(message.code);
       }
     };
-    this.spawn().postMessage(first);
+    // A port from each thread that compiles ahead to each processor's thread: the modules made there are sent to
+    // every processor's thread before their code is made (the browser counts the code of a module against each
+    // thread that gets the module, at the moment it gets it: modules made on each thread from the bytes, as before,
+    // made the collector run without end once that count passed about 8 GB in a thread)
+    const toCpus: MessagePort[][] = Array.from({ length: COMPILERS }, () => []);
+    const fromCompilers: MessagePort[][] = Array.from({ length: first.cpus }, () => []);
+    for (let n = 0; n < COMPILERS; n++) {
+      for (let k = 0; k < first.cpus; k++) {
+        const channel = new MessageChannel();
+        toCpus[n].push(channel.port1);
+        fromCompilers[k].push(channel.port2);
+      }
+    }
+    this.compilerPorts = toCpus;
+    this.cpuPorts = fromCompilers;
+    const start = { ...first, mods: fromCompilers[0] };
+    this.spawn().postMessage(start, start.mods);
   }
 
   private end(code: number): void {

@@ -13,6 +13,7 @@ pub mod smbios;
 pub mod state;
 
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, MutexGuard};
 
 pub use config::{Boot, BootKind, Build, Config, Host, Nic, Screen, VULKAN_POOL};
@@ -108,12 +109,46 @@ pub trait Seat<M: ?Sized> {
     /// Do `f` to the machine under its lock, as processor `k`, then pass on what it raised.
     fn with(&self, k: usize, f: &mut dyn FnMut(&mut M));
     /// The machine, locked, nothing passed on afterwards.
-    fn lock(&self) -> MutexGuard<'_, M>;
+    fn lock(&self) -> Locked<'_, M>;
     /// Processor `k`'s hint: an interrupt may be deliverable to it (set by whoever raises one).
     fn hint(&self, k: usize) -> &AtomicBool;
     /// The machine's time now (without its lock), and the time it was started at.
     fn now_ns(&self) -> u64;
     fn boot_ns(&self) -> u64;
+}
+
+/// The machine under its lock, and the word that says it is held: whoever waits for the lock looks at the word
+/// rather than at the lock (see the scheduler's `Smp::machine`).
+pub struct Locked<'a, M: ?Sized> {
+    guard: MutexGuard<'a, M>,
+    held: &'a AtomicBool,
+}
+
+impl<'a, M: ?Sized> Locked<'a, M> {
+    /// The lock taken: the word is set.
+    pub fn new(guard: MutexGuard<'a, M>, held: &'a AtomicBool) -> Locked<'a, M> {
+        held.store(true, Ordering::Relaxed);
+        Locked { guard, held }
+    }
+}
+
+impl<M: ?Sized> std::ops::Deref for Locked<'_, M> {
+    type Target = M;
+    fn deref(&self) -> &M {
+        &self.guard
+    }
+}
+
+impl<M: ?Sized> std::ops::DerefMut for Locked<'_, M> {
+    fn deref_mut(&mut self) -> &mut M {
+        &mut self.guard
+    }
+}
+
+impl<M: ?Sized> Drop for Locked<'_, M> {
+    fn drop(&mut self) {
+        self.held.store(false, Ordering::Relaxed);
+    }
 }
 
 /// One processor's seat at the machine: how its view of the machine ([`Machine::with_port`]) reaches it.

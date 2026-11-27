@@ -5,6 +5,9 @@
 
 import {
   COMPILE,
+  FREED_RING,
+  type ModMessage,
+  fingerprint,
   GUEST32_MIB,
   type CompilerStart,
   CTL,
@@ -57,6 +60,7 @@ const VIRGL_BASE = 64 << 20;
  *  the page. Then it sets the word the processor's thread looks at. */
 function compileAhead(start: CompilerStart): never {
   const ring = new Int32Array(start.compile);
+  const ctl = new Int32Array(start.ctl);
   const table = new WebAssembly.Table({ element: "anyfunc", initial: 1 });
   // (the runtime functions a module imports are never called here: a unit returns at once, the block's attention
   // word being set; each is given a function that does nothing)
@@ -90,7 +94,26 @@ function compileAhead(start: CompilerStart): never {
       ring[e + 6],
     ];
     try {
-      const mod = new WebAssembly.Module(new Uint8Array(start.store[piece], off, len).slice());
+      const code = new Uint8Array(start.store[piece], off, len).slice();
+      const mod = new WebAssembly.Module(code);
+      // The module goes to every processor's thread before its code is made, and this thread waits (3 ms at most)
+      // until they have taken it. The browser counts against a thread, as memory held outside its heap, the size of
+      // the code a module has when the thread gets the module: made on each thread, or sent once compiled, that count
+      // grows by the code of every module, and past about 8 GB in a thread its collector runs every few megabytes.
+      if (start.mods.length !== 0) {
+        const [a, b] = fingerprint(code.buffer, 0, len);
+        const message: ModMessage = { from: start.n, at: piece * STORE_PIECE + off, len, a, b, mod };
+        const before = Atomics.load(ctl, CTL.ACKS + start.n);
+        for (const port of start.mods) port.postMessage(message);
+        Atomics.add(ctl, CTL.MODS, 1);
+        const until = performance.now() + 3;
+        for (;;) {
+          const now = Atomics.load(ctl, CTL.ACKS + start.n);
+          const left = until - performance.now();
+          if (now - before >= start.mods.length || left <= 0) break;
+          Atomics.wait(ctl, CTL.ACKS + start.n, now, left);
+        }
+      }
       const unit = new WebAssembly.Instance(mod, {
         env: {
           memory: start.memory,
@@ -102,7 +125,8 @@ function compileAhead(start: CompilerStart): never {
       });
       for (let k = 0; k < fns; k++) (unit.exports["f" + k] as () => number)();
       kept.push(mod);
-      if (kept.length > 2048) kept.splice(0, kept.length >> 1);
+      // (the processors' threads hold the modules sent to them)
+      if (kept.length > (start.mods.length !== 0 ? 64 : 2048)) kept.splice(0, kept.length >> 1);
     } catch (error) {
       post({ type: "log", text: `compiling ahead failed: ${String(error)}` });
     }
@@ -160,6 +184,65 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
   };
   const put = (index: number, f: unknown) => table.set(index, f);
 
+  // A processor's thread: the modules the threads that compile ahead sent it, by their place in the store, kept until
+  // it installs one (in a Rust build a processor takes most of the others' recipes sooner or later) or the place is
+  // freed. Messages arrive only between two calls into the module: the run gives the thread back when some are due.
+  const mods = start.role === "first" || start.role === "cpu" ? start.mods : [];
+  const given = new Map<number, ModMessage>();
+  let received = 0;
+  for (const port of mods) {
+    port.onmessage = (event: MessageEvent<ModMessage>) => {
+      received++;
+      given.set(event.data.at, event.data);
+      Atomics.add(ctl, CTL.ACKS + event.data.from, 1);
+      Atomics.notify(ctl, CTL.ACKS + event.data.from);
+    };
+  }
+  let modsSeen = 0;
+  let lastTurn = 0;
+  // Modules of places that became free are let go (the last 64 freed are left: their entries may not be written
+  // yet). Every 2,000 let go, the collector is made to run: a thread that is sent its modules before their code
+  // exists hardly ever collects by itself, and what it let go would stay, its bytes and its code.
+  const freed = new Int32Array(start.freed);
+  let freedSeen = 0;
+  let dropped = 0;
+  let collectedAt = 0;
+  const dropFreed = () => {
+    const end = Atomics.load(freed, 0) - 64;
+    if (end - freedSeen > FREED_RING - 64) {
+      given.clear();
+      freedSeen = end;
+    }
+    for (; freedSeen < end; freedSeen++) {
+      if (given.delete(Atomics.load(freed, 1 + (freedSeen & (FREED_RING - 1))) * 256)) dropped++;
+    }
+    if (dropped - collectedAt >= 2000) {
+      collectedAt = dropped;
+      // (array buffers nobody uses, 512 MiB in all, never touched: no memory behind them)
+      for (let i = 0; i < 16; i++) new ArrayBuffer(32 * 2 ** 20);
+    }
+  };
+  /** The module of the `len` bytes at `at` in the store: the one this thread was sent or made before, if the bytes
+   *  are still those it was made of; else made here from a copy of the bytes (which cannot change under the
+   *  compiler). */
+  const moduleAt = (at: number, len: number): WebAssembly.Module => {
+    const got = given.get(at);
+    if (got !== undefined) {
+      if (got.len === len) {
+        const [a, b] = fingerprint(start.store[Math.floor(at / STORE_PIECE)], at % STORE_PIECE, len);
+        if (a === got.a && b === got.b) return got.mod;
+      }
+      given.delete(at);
+    }
+    const code = piece(start.store, at, len).slice();
+    const mod = new WebAssembly.Module(code);
+    if (mods.length !== 0) {
+      const [a, b] = fingerprint(code.buffer, 0, len);
+      given.set(at, { from: -1, at, len, a, b, mod });
+    }
+    return mod;
+  };
+
   const host = {
     host_now_ns: () => (performance.timeOrigin + performance.now()) * 1e6,
     host_wall_ms: () => Date.now(),
@@ -197,9 +280,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
     },
     host_install: (index: number, at: number, len: number) => {
       try {
-        // (a module is compiled from bytes that cannot change under the compiler: a copy)
-        const code = piece(start.store, at, len).slice();
-        const unit = new WebAssembly.Instance(new WebAssembly.Module(code), unitImports);
+        const unit = new WebAssembly.Instance(moduleAt(at, len), unitImports);
         ensure(index);
         put(index, unit.exports.f);
         return 1;
@@ -211,8 +292,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
     // one module of several units: its functions f<k> go into the table indices of the pairs
     host_install_fns: (pairs: number, count: number, at: number, len: number) => {
       try {
-        const code = piece(start.store, at, len).slice();
-        const unit = new WebAssembly.Instance(new WebAssembly.Module(code), unitImports);
+        const unit = new WebAssembly.Instance(moduleAt(at, len), unitImports);
         const p = new Uint32Array(memory.buffer, pairs >>> 0, 2 * count);
         for (let i = 0; i < count; i++) {
           ensure(p[2 * i]);
@@ -241,9 +321,14 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
       Atomics.notify(ring, COMPILE.WAKE, 1);
       return 1;
     },
-    // (compiled modules are not handed between threads: each makes its own from the bytes)
-    host_inbox: () => 0,
-    host_store_freed: () => {},
+    // modules were sent to this thread since it last went back to its event loop (at most every 0.2 ms): the
+    // processor's run returns, the messages are taken, and it is called again
+    host_inbox: () =>
+      mods.length !== 0 && Atomics.load(ctl, CTL.MODS) !== modsSeen && performance.now() - lastTurn >= 0.2 ? 1 : 0,
+    host_store_freed: (at: number) => {
+      const n = Atomics.add(freed, 0, 1);
+      Atomics.store(freed, 1 + (n & (FREED_RING - 1)), at / 256);
+    },
     host_ensure: (index: number) => ensure(index),
     host_clear: (index: number) => {
       ensure(index);
@@ -270,6 +355,35 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
       .map(([name, f]) => [name.slice(prefix.length), f as WebAssembly.ImportValue]),
   );
   unitImports = { env: { memory, guest, table }, rt };
+
+  // A processor runs until the machine stops. Whenever its run returns because modules were sent to this thread,
+  // turns of the event loop take the messages (a message to itself comes after those already queued; the ports are
+  // separate queues, and a turn need not empty them: turns until all those sent by now have come, 20 ms at most).
+  const own = new MessageChannel();
+  let wake: (() => void) | null = null;
+  own.port1.onmessage = () => {
+    const w = wake;
+    wake = null;
+    w?.();
+  };
+  const turn = () =>
+    new Promise<void>((resolve) => {
+      wake = resolve;
+      own.port2.postMessage(0);
+    });
+  const runCpu = async (k: number) => {
+    while (x.tm_run_cpu(k) === 1) {
+      const sent = Atomics.load(ctl, CTL.MODS);
+      const until = performance.now() + 20;
+      do {
+        await turn();
+      } while (received < sent && performance.now() < until);
+      dropFreed();
+      modsSeen = sent;
+      lastTurn = performance.now();
+    }
+    own.port1.close();
+  };
 
   if (start.role === "devices") {
     // timers and the console, every millisecond; a stop, the power button, the screen size and the keys and pointer
@@ -342,7 +456,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
     return;
   }
   if (start.role === "cpu") {
-    x.tm_run_cpu(start.cpu);
+    await runCpu(start.cpu);
     return;
   }
   if (start.role === "translate") {
@@ -490,7 +604,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
     });
   }
   post({ type: "threads", module, memory, guest, rooms });
-  x.tm_run_cpu(0);
+  await runCpu(0);
   post({ type: "ended", code: x.tm_end() });
 };
 

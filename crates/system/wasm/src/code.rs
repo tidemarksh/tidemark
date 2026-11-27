@@ -127,7 +127,7 @@ impl CodeHost for JsHost {
         unsafe { host_precompile(at as f64, len as usize, fns, flag, ctx) != 0 }
     }
     fn inbox(&mut self) -> bool {
-        unsafe { host_inbox() != 0 }
+        inbox()
     }
     fn clear(&mut self, slot: u32) {
         unsafe { host_clear(self.tbase + slot) }
@@ -138,4 +138,10 @@ impl CodeHost for JsHost {
             unsafe { std::mem::transmute((self.tbase + slot) as usize) };
         f()
     }
+}
+
+/// Other threads have sent this thread something it has not been handed yet (the modules the threads that compile
+/// ahead made): the run gives the thread back to the page for a while.
+pub(crate) fn inbox() -> bool {
+    unsafe { host_inbox() != 0 }
 }
