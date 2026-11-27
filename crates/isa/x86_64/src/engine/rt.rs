@@ -212,7 +212,7 @@ pub const EMPTY: TlbEntry = TlbEntry {
 /// What the x86 runtime functions work with: the dispatcher's part (`Core`) and the architectural state with what
 /// the walks remember.
 pub struct Runtime {
-    pub core: Core,
+    pub core: Core<super::X86>,
     /// The architectural state. While translated code runs, only the parts it cannot change are current here (the
     /// system registers, the segment descriptors): what the memory accesses need.
     pub st: ArchState,
@@ -227,13 +227,13 @@ pub struct Runtime {
 }
 
 impl std::ops::Deref for Runtime {
-    type Target = Core;
-    fn deref(&self) -> &Core {
+    type Target = Core<super::X86>;
+    fn deref(&self) -> &Core<super::X86> {
         &self.core
     }
 }
 impl std::ops::DerefMut for Runtime {
-    fn deref_mut(&mut self) -> &mut Core {
+    fn deref_mut(&mut self) -> &mut Core<super::X86> {
         &mut self.core
     }
 }

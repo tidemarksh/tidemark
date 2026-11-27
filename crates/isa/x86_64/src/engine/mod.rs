@@ -20,18 +20,19 @@ pub mod rt;
 pub mod unit;
 mod x86;
 
-pub use x86::is_terminal;
+pub use core::Core;
+pub use x86::{X86, is_terminal};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::Platform as Machine;
-use crate::arch::ArchState;
 use host::{CodeHost, EXITED};
-use rt::{ATTN_CHECK, ATTN_STOP, Runtime, ctx};
+use rt::{ATTN_CHECK, ATTN_STOP, ctx};
 pub use tm_engine::host;
-use tm_engine_api::{Engine, Exit, Kick, KickReason, PhysMem, Region, Vcpu, VcpuId, WriteObserver};
+use tm_engine_api::{
+    Engine, Exit, Isa, Kick, KickReason, PhysMem, Region, Vcpu, VcpuId, WriteObserver,
+};
 
 /// By default a unit is translated when its entry has been reached this many times. (Measured on the first Python
 /// run, two runs each: 3 -> 40.2 / 40.4 s, 8 -> 41.4 / 40.6 s, 24 -> 42.7 / 42.4 s.)
@@ -49,6 +50,119 @@ const FIRST_RETRANSLATION: u32 = 1;
 
 /// Size of the dispatcher's table of recently found entries.
 const RECENT: usize = 1 << 14;
+
+/// The architectural state of an instruction set's vCPU, and the machine its code runs on.
+pub type State<A> = <<A as Arch>::Isa as Isa>::State;
+pub type Machine<'m, A> = <<A as Arch>::Isa as Isa>::Machine<'m>;
+
+/// An instruction set, as the dispatcher sees it. What does not depend on the instruction set is the dispatcher's
+/// (`WarmVcpu`, `World`); what does is here: the state and how its addresses translate, the context block, what
+/// happens before a turn, the first stage and the reference, and a unit's translation.
+pub trait Arch: Sized + Send + Sync + 'static {
+    type Isa: Isa;
+    /// a vCPU's runtime: the dispatcher's part (`Core`) and the architectural state
+    type Rt: std::ops::DerefMut<Target = Core<Self>>;
+    /// what a vCPU keeps for the instruction set (its first stage)
+    type Own;
+    /// the runtime functions' operations kept in the world (indexed by translated code)
+    type Op: Copy + PartialEq + Send + Sync + 'static;
+    /// what a page walk depends on
+    type Mode: Copy;
+    /// a unit of guest code as found
+    type Unit;
+    /// a unit's translated function
+    type Emitted: Send + Sync;
+    /// the plan of a unit's table of entries (for its indirect jumps)
+    type Table: Copy + Send + Sync;
+    /// where the program counter is in the context block
+    const PC: u64;
+
+    fn new_rt(core: Core<Self>, st: State<Self>) -> Box<Self::Rt>;
+    fn state(rt: &Self::Rt) -> &State<Self>;
+    fn state_mut(rt: &mut Self::Rt) -> &mut State<Self>;
+    fn pc(st: &State<Self>) -> u64;
+    /// `cpus`: the machine's processors
+    fn new_own(cpus: usize) -> Self::Own;
+
+    fn mode(st: &State<Self>) -> Self::Mode;
+    /// the privilege level code runs at
+    fn level(st: &State<Self>) -> u8;
+    /// whether code at this level is user code
+    fn user(level: u8) -> bool;
+    /// walk the paging structures for `va`, as the processor does
+    fn walk(mode: &Self::Mode, mem: &PhysMem, va: u64, u: Use, user: bool) -> Result<Mapped, ()>;
+    /// the same without writing anything (the translating thread's walks)
+    fn walk_peek(
+        mode: &Self::Mode,
+        mem: &PhysMem,
+        va: u64,
+        u: Use,
+        user: bool,
+    ) -> Result<Mapped, ()>;
+    /// whether translated code can run in this state
+    fn translatable(st: &State<Self>) -> bool;
+
+    /// the context block from the architectural state, before translated code runs
+    fn to_ctx(v: &mut WarmVcpu<Self>);
+    /// and back, after
+    fn from_ctx(v: &mut WarmVcpu<Self>);
+    /// the key of the code at `va` as the vCPU sees it now
+    fn key_at(v: &WarmVcpu<Self>, va: u64) -> Option<Key>;
+    /// what the first stage remembers of code pages goes
+    fn forget_pages(v: &mut WarmVcpu<Self>);
+    /// before the turn's code runs (`attn`: what asked for the vCPU's attention)
+    fn before(v: &mut WarmVcpu<Self>, machine: &mut Machine<'_, Self>, attn: u32) -> Before;
+    /// translated code is about to run, and has left
+    fn enter(v: &mut WarmVcpu<Self>, machine: &mut Machine<'_, Self>);
+    fn leave(v: &mut WarmVcpu<Self>);
+    /// an exception translated code raised is delivered (`None`: there is none)
+    fn deliver_pending(
+        v: &mut WarmVcpu<Self>,
+        machine: &mut Machine<'_, Self>,
+    ) -> Option<Result<(), Exit>>;
+    /// one instruction by the reference
+    fn reference(v: &mut WarmVcpu<Self>, machine: &mut Machine<'_, Self>) -> Result<(), Exit>;
+    /// the first stage, from the program counter on (`fresh`: the place is known not to be an entry): the
+    /// instructions run, whether the last was a call, whether it went straight on, how it ended
+    fn first_stage(
+        v: &mut WarmVcpu<Self>,
+        machine: &mut Machine<'_, Self>,
+        fresh: bool,
+    ) -> (u32, bool, bool, Result<(), Exit>);
+
+    /// the unit of the function at `orig` (with the entries `more` besides)
+    fn discover(
+        snap: &Snap<Self>,
+        orig: u64,
+        more: &[u64],
+        leaves: &dyn Fn(u64) -> bool,
+    ) -> Option<Self::Unit>;
+    /// a unit's entries, the range of its code, its guest instructions
+    fn facts(u: &Self::Unit) -> (Vec<u64>, u64, u64, u32);
+    /// the targets the unit calls or jumps to outside itself (sorted), and of those, the ones it calls
+    fn callees(u: &Self::Unit) -> (Vec<u64>, std::collections::HashSet<u64>);
+    /// the unit's function and the plan of its table of entries
+    #[allow(clippy::too_many_arguments)]
+    fn lower(
+        u: &mut Self::Unit,
+        snap: &Snap<Self>,
+        level: u8,
+        slot: u32,
+        tbase: u32,
+        cbase: u64,
+        slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
+        op_index: &mut dyn FnMut(Self::Op) -> u32,
+    ) -> (Self::Emitted, Option<(Self::Table, Vec<(u32, u32)>)>);
+    /// a function's bytes, and whether the host would refuse it
+    fn size(e: &Self::Emitted) -> usize;
+    fn over(e: &Self::Emitted) -> bool;
+    /// the module of some units' functions (function `k` exported as `f<k>`)
+    fn module(fns: &[&Self::Emitted], shared_memory: bool) -> Vec<u8>;
+    /// the helper functions' modules, with the table slots they go into
+    fn glue_modules(shared_memory: bool) -> Vec<(u32, Vec<u8>)>;
+    /// the runtime functions translated code imports
+    fn runtime() -> Vec<host::RtFn>;
+}
 
 /// A hasher for maps whose keys are addresses and small numbers: one multiplication per word. (The standard one is
 /// made to resist chosen keys; the dispatcher looks up two such maps at every transfer of control it sees.)
@@ -78,9 +192,9 @@ type Fast<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Mix>>;
 /// What names a unit: where its entry is in physical memory, and the privilege level it runs at. (Not where it is
 /// in linear memory: the same code is mapped at different addresses in different processes.)
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-struct Key {
-    pa: u64,
-    cpl: u8,
+pub struct Key {
+    pub pa: u64,
+    pub cpl: u8,
 }
 
 struct UnitInfo {
@@ -262,7 +376,7 @@ struct Peer {
 }
 
 /// What the vCPUs of one engine share.
-pub struct World {
+pub struct World<A: Arch> {
     space: Arc<dyn host::Space>,
     /// Form S2: the block the thread that compiles ahead gives the units it calls: its attention word is set, so
     /// every unit returns at once
@@ -292,10 +406,10 @@ pub struct World {
     /// so that the code of a unit (which calls other units by slot) is the same for all.
     slots: Mutex<HashMap<Key, (u32, u64)>>,
     /// the vector and floating-point operations translated code refers to by index
-    pub ops: std::sync::RwLock<Vec<rt::Op>>,
+    pub ops: std::sync::RwLock<Vec<A::Op>>,
     /// How each unit was last translated, by slot: a vCPU that needs the unit translates it the same way, and gets
     /// the same bytes, which the host then compiles only once.
-    recipes: Mutex<HashMap<u32, Arc<Recipe>>>,
+    recipes: Mutex<HashMap<u32, Arc<Recipe<A>>>>,
     /// (2026-11-23) Where the entries of the recipes are (physical address and privilege level): the slot of the
     /// unit. A vCPU that arrives at such an address for the first time takes the recipe at once, instead of
     /// running the code in the first stage until it has itself arrived there as often as translating takes.
@@ -309,9 +423,9 @@ pub struct World {
     versions: Vec<AtomicU32>,
     /// Form U1: translations asked of the thread that translates, and what it made (for the vCPU that asked);
     /// whether that thread runs; the functions known to be functions (as `WarmVcpu::known_fn`, for that thread)
-    jobs: Mutex<std::collections::VecDeque<Job>>,
+    jobs: Mutex<std::collections::VecDeque<Job<A>>>,
     jobs_cv: std::sync::Condvar,
-    done: Mutex<Vec<DoneJob>>,
+    done: Mutex<Vec<DoneJob<A>>>,
     done_n: AtomicU32,
     offthread: std::sync::atomic::AtomicBool,
     known: Mutex<std::collections::BTreeSet<(u8, u64)>>,
@@ -328,10 +442,10 @@ struct Item {
 
 /// Form U1: units to translate into one module, with what the translation reads: the vCPU's state as it was
 /// when asked (its paging mode), the RAM, the block written into the code, the table's base.
-struct Job {
+struct Job<A: Arch> {
     me: usize,
     items: Vec<Item>,
-    st: ArchState,
+    st: State<A>,
     mem: PhysMem,
     cbase: u64,
     tbase: u32,
@@ -340,13 +454,13 @@ struct Job {
 /// Form U1: what the thread that translates made of a job: the module (handed to the threads that compile
 /// ahead, or not: its word is then set already), its units, each unit's entries as learned, the units that could not
 /// be translated (true: too large), the functions found, counts.
-struct DoneJob {
+struct DoneJob<A: Arch> {
     me: usize,
     flag: u64,
     at: u64,
     len: u64,
     handed: bool,
-    units: Vec<(u32, Arc<Recipe>, u64)>,
+    units: Vec<(u32, Arc<Recipe<A>>, u64)>,
     more: Vec<(u32, Vec<u64>)>,
     failed: Vec<(u32, bool)>,
     known: Vec<(u8, u64)>,
@@ -355,13 +469,13 @@ struct DoneJob {
 }
 
 /// Form S1: a built module in the store (the functions of one or more units), held by the recipes of its units.
-struct Stored {
-    world: std::sync::Weak<World>,
+struct Stored<A: Arch> {
+    world: std::sync::Weak<World<A>>,
     at: u64,
     len: u64,
 }
 
-impl Drop for Stored {
+impl<A: Arch> Drop for Stored<A> {
     fn drop(&mut self) {
         // (nobody can install it any more: its room in the store is free)
         if let Some(w) = self.world.upgrade() {
@@ -371,8 +485,8 @@ impl Drop for Stored {
 }
 
 /// The marks a translation holds on the pages it reads, until the unit is installed (the unit then holds its own).
-struct Held(Arc<World>, Vec<u64>, usize);
-impl Drop for Held {
+struct Held<A: Arch>(Arc<World<A>>, Vec<u64>, usize);
+impl<A: Arch> Drop for Held<A> {
     fn drop(&mut self) {
         for &page in &self.1 {
             self.0.release(self.2, page);
@@ -381,12 +495,12 @@ impl Drop for Held {
 }
 
 /// Form S1: a unit translated but not yet in a module.
-struct Prepared {
+struct Prepared<A: Arch> {
     slot: u32,
     delta: u64,
-    out: emit::Emitted,
+    out: A::Emitted,
     entries: Vec<u64>,
-    table: Option<(emit::EntryTable, Vec<(u32, u32)>)>,
+    table: Option<(A::Table, Vec<(u32, u32)>)>,
     lo: u64,
     hi: u64,
     insns: u32,
@@ -397,27 +511,27 @@ struct Prepared {
     /// the bytes of the code (and jump tables) on each of `pages`, as the translation read them (a translation made
     /// by the vCPU itself; the thread that translates hands its copy over separately)
     code: Vec<Vec<u8>>,
-    _held: Held,
+    _held: Held<A>,
 }
 
 /// Form S2: a module handed to the thread that compiles ahead, not installed yet: the word that thread sets,
 /// where the module is, the count of first-stage instructions when it was handed over, and its units (slot, recipe,
 /// where the code was mapped).
-struct PendingModule {
+struct PendingModule<A: Arch> {
     flag: u64,
     at: u64,
     len: u64,
-    units: Vec<(u32, Arc<Recipe>, u64)>,
+    units: Vec<(u32, Arc<Recipe<A>>, u64)>,
 }
 
-enum Built {
+enum Built<A: Arch> {
     /// nothing to put into a module: the unit was taken from another vCPU's recipe (true), or cannot be translated
     Done(bool),
-    Fn(Box<Prepared>),
+    Fn(Box<Prepared<A>>),
 }
 
 /// What, besides the guest's code itself, decides the bytes of a unit.
-struct Recipe {
+struct Recipe<A: Arch> {
     /// which recipe of the unit this is (`World::versions`)
     version: u32,
     /// entries learned at run time (targets of indirect jumps, hot addresses inside the function), in order
@@ -425,12 +539,12 @@ struct Recipe {
     /// the unit's entries, in order
     entries: Vec<u64>,
     /// the table of entries by address, if the unit has indirect jumps: its shape and its cells
-    table: Option<(emit::EntryTable, Vec<(u32, u32)>)>,
+    table: Option<(A::Table, Vec<(u32, u32)>)>,
     /// What was built from it, for the vCPUs that follow: the module (where it is in the store, its length), the
     /// extent of the code, the pages it is on (page as translated, physical page, first byte of code on it, one
     /// past the last), the slots it calls.
     /// (form S1: the module holds the functions of several units; this unit's is `f<index>`, of `size` bytes)
-    module: Arc<Stored>,
+    module: Arc<Stored<A>>,
     index: u32,
     size: u64,
     lo: u64,
@@ -446,7 +560,7 @@ struct Recipe {
     code: Vec<Vec<u8>>,
 }
 
-impl World {
+impl<A: Arch> World<A> {
     fn compile_ctx(&self) -> u64 {
         *self.compile_ctx.get_or_init(|| {
             let at = self.alloc(rt::BLOCK_BYTES, 4096);
@@ -541,7 +655,7 @@ impl World {
     }
 
     /// The index of an operation in the list translated code refers to.
-    fn op_index(&self, op: rt::Op) -> u32 {
+    fn op_index(&self, op: A::Op) -> u32 {
         if let Some(k) = self.ops.read().unwrap().iter().position(|o| *o == op) {
             return k as u32;
         }
@@ -687,16 +801,16 @@ impl World {
 }
 
 /// Writes that others than the engine make to guest RAM (devices, the boot loader).
-struct Outside(Arc<World>);
+struct Outside<A: Arch>(Arc<World<A>>);
 
-impl WriteObserver for Outside {
+impl<A: Arch> WriteObserver for Outside<A> {
     fn written(&self, addr: u64, len: u64) {
         self.0.tell(None, addr, len);
     }
 }
 
-pub struct WarmEngine {
-    world: std::sync::OnceLock<Arc<World>>,
+pub struct WarmEngine<A: Arch> {
+    world: std::sync::OnceLock<Arc<World<A>>>,
     /// makes the space once the size of the RAM is known
     make_space: Mutex<Option<Box<dyn FnOnce(u64) -> Arc<dyn host::Space> + Send>>>,
     hot: u32,
@@ -706,7 +820,7 @@ pub struct WarmEngine {
     cpus: std::sync::atomic::AtomicUsize,
 }
 
-impl WarmEngine {
+impl<A: Arch> WarmEngine<A> {
     /// Tell the engine how many processors the machine has (before the first is made).
     pub fn set_cpus(&self, cpus: usize) {
         self.cpus.store(cpus, Ordering::Relaxed);
@@ -740,7 +854,7 @@ impl WarmEngine {
     pub fn new(
         make_space: Box<dyn FnOnce(u64) -> Arc<dyn host::Space> + Send>,
         hot: u32,
-    ) -> WarmEngine {
+    ) -> WarmEngine<A> {
         WarmEngine {
             world: Default::default(),
             make_space: Mutex::new(Some(make_space)),
@@ -750,18 +864,18 @@ impl WarmEngine {
     }
 }
 
-impl tm_engine::translator::Translator for WarmEngine {
+impl<A: Arch> tm_engine::translator::Translator for WarmEngine<A> {
     const HOT: u32 = HOT;
     fn make(make_space: Box<dyn FnOnce(u64) -> Arc<dyn host::Space> + Send>, hot: u32) -> Self {
         WarmEngine::new(make_space, hot)
     }
     fn runtime() -> Vec<host::RtFn> {
-        rt::runtime()
+        A::runtime()
     }
-    fn steps(v: &WarmVcpu) -> u64 {
+    fn steps(v: &WarmVcpu<A>) -> u64 {
         v.stats.interpreted
     }
-    fn report(v: &WarmVcpu) -> String {
+    fn report(v: &WarmVcpu<A>) -> String {
         v.report()
     }
     fn set_cpus(&self, cpus: usize) {
@@ -772,9 +886,9 @@ impl tm_engine::translator::Translator for WarmEngine {
     }
 }
 
-impl Engine for WarmEngine {
-    type Isa = crate::X86_64;
-    type Vcpu = WarmVcpu;
+impl<A: Arch> Engine for WarmEngine<A> {
+    type Isa = A::Isa;
+    type Vcpu = WarmVcpu<A>;
 
     fn name(&self) -> &'static str {
         "warm"
@@ -835,7 +949,7 @@ impl Engine for WarmEngine {
     }
 
     /// (To be called on the thread that will run the vCPU: the code host belongs to the thread.)
-    fn new_vcpu(&self, id: VcpuId, mem: PhysMem, state: ArchState) -> WarmVcpu {
+    fn new_vcpu(&self, id: VcpuId, mem: PhysMem, state: State<A>) -> WarmVcpu<A> {
         let (map_seen, placements_seen) = (mem.generation(), mem.placements());
         let world = self.world.get().expect("new_ram comes first").clone();
         let mut host = world.space.code_host();
@@ -847,7 +961,7 @@ impl Engine for WarmEngine {
         {
             let mut glue = world.glue.lock().unwrap();
             if glue.is_empty() {
-                for (slot, wasm) in emit::glue_modules(world.space.shared_memory()) {
+                for (slot, wasm) in A::glue_modules(world.space.shared_memory()) {
                     let at = world.store_alloc(wasm.len() as u64);
                     world.space.store_put(at, &wasm);
                     glue.push((slot, at, wasm.len() as u64));
@@ -872,7 +986,7 @@ impl Engine for WarmEngine {
             });
             peers.len() - 1
         };
-        let core = rt::Core {
+        let core = Core {
             mem,
             world: world.clone(),
             me,
@@ -893,7 +1007,7 @@ impl Engine for WarmEngine {
             tlb_2m: [false; 2],
             tlb_1g: [Vec::new(), Vec::new()],
         };
-        let rt = x86::new_rt(core, state);
+        let rt = A::new_rt(core, state);
         unsafe {
             *rt.ctx32(ctx::EPOCH) = 1;
             *rt.ctx32(ctx::EPOCH_K) = 1;
@@ -931,7 +1045,7 @@ impl Engine for WarmEngine {
             by_jump: false,
             no_heat: false,
             recent: vec![(1, 0, 0, 0, 0, 0, 0); RECENT],
-            own: x86::Own::new(self.cpus.load(Ordering::Relaxed)),
+            own: A::new_own(self.cpus.load(Ordering::Relaxed)),
             interrupts: 0,
             code_at: [vec![0; 1024], vec![0; 1024]],
             code_at_2m: [vec![0; 1024], vec![0; 1024]],
@@ -951,7 +1065,7 @@ impl Engine for WarmEngine {
 
 /// (only to give a null machine pointer a type)
 
-pub struct WarmVcpu {
+pub struct WarmVcpu<A: Arch> {
     /// the guest-physical map's generation and the count of placements last seen (`PhysMem`)
     map_seen: u64,
     placements_seen: u64,
@@ -959,14 +1073,14 @@ pub struct WarmVcpu {
     hot: u32,
     /// compiles and calls this vCPU's translated code (it belongs to the vCPU's thread)
     host: Box<dyn CodeHost>,
-    world: Arc<World>,
+    world: Arc<World<A>>,
     me: usize,
     /// writes to guest RAM by others, until the dispatcher looks
     written: Arc<Written>,
     seen: Arc<Apart>,
     /// the generation of code pages at which the remembered translations were last forgotten
     taken_note: u64,
-    rt: Box<Runtime>,
+    rt: Box<A::Rt>,
     /// by slot
     /// (a pointer a slot: slots are the machine's, and a vCPU knows only the units it has met. As units in the
     /// list, 152 bytes a slot for every vCPU, the list was 11 MB a vCPU with 16 of them after four minutes of Go's
@@ -993,7 +1107,7 @@ pub struct WarmVcpu {
     /// the unit's translation count when found: the entry indices are those of that translation)
     recent: Vec<(u64, u8, u32, u32, u64, u32, u64)>,
     /// what the instruction set keeps for the vCPU (x86: the first stage)
-    own: x86::Own,
+    own: A::Own,
     /// interrupts delivered
     interrupts: u64,
     /// By kind of unit (user, kernel): the linear pages the units valid in the current epoch depend on, as a set of
@@ -1017,7 +1131,7 @@ pub struct WarmVcpu {
     /// Form S1: units that have become warm (key, where seen), newest last
     warm_q: Vec<(Key, u64)>,
     /// Form S2: modules handed to the thread that compiles ahead
-    pending: Vec<PendingModule>,
+    pending: Vec<PendingModule<A>>,
     /// Form U1: slots asked of the thread that translates, not reported yet
     inflight: std::collections::HashSet<u32>,
     /// Form U2: slots translated again on that thread, whose present translation runs until the new one is
@@ -1026,7 +1140,7 @@ pub struct WarmVcpu {
     pub stats: Stats,
 }
 
-impl WarmVcpu {
+impl<A: Arch> WarmVcpu<A> {
     /// The guest's memory, without counting one more holder of it. (The count is one word that every vCPU's thread
     /// would write on every turn of its dispatcher: measured with 16 vCPUs, about half of the dispatcher's time.)
     fn mem<'a>(&self) -> &'a PhysMem {
@@ -1037,7 +1151,7 @@ impl WarmVcpu {
     /// The mapping epoch the units of code at privilege level `cpl` are verified in.
     fn epoch_of(&self, cpl: u8) -> u32 {
         unsafe {
-            *self.rt.ctx32(if x86::user(cpl) {
+            *self.rt.ctx32(if A::user(cpl) {
                 ctx::EPOCH
             } else {
                 ctx::EPOCH_K
@@ -1080,7 +1194,7 @@ impl WarmVcpu {
             (u.pages.len(), u.key.cpl != 3)
         };
         // (as the unit's code is accessed when it runs: a kernel unit may be installed while user code runs)
-        let (mode, user) = (x86::mode(&self.rt.st), !kernel);
+        let (mode, user) = (A::mode(A::state(&self.rt)), !kernel);
         for k in 0..n {
             let (va, pa, _, _) = self.units[slot as usize].as_ref().unwrap().pages[k];
             let at = va.wrapping_add(delta);
@@ -1088,7 +1202,7 @@ impl WarmVcpu {
             self.code_at[kernel as usize][w] |= bit;
             if look {
                 let l = [Use::Fetch, Use::Read].iter().find_map(|&a| {
-                    x86::walk(&mode, &self.rt.mem, at, a, user)
+                    A::walk(&mode, &self.rt.mem, at, a, user)
                         .ok()
                         .filter(|l| l.page == pa)
                 });
@@ -1228,9 +1342,9 @@ impl WarmVcpu {
             return false;
         }
         let cell = u.cell;
-        let st = &self.rt.st;
-        let mode = x86::mode(st);
-        let user = x86::user(x86::level(&st));
+        let st = A::state(&self.rt);
+        let mode = A::mode(st);
+        let user = A::user(A::level(&st));
         // (form T: a page of a jump table is data: it is mapped for reading, not for execution)
         let ucpl = u.key.cpl;
         let mut all_global = true;
@@ -1238,7 +1352,7 @@ impl WarmVcpu {
         let mut large: Vec<(u64, u64)> = Vec::new();
         let ok = u.pages.iter().all(|&(va, pa, _, _)| {
             [Use::Fetch, Use::Read].iter().any(|&a| {
-                match x86::walk(&mode, &self.rt.mem, va.wrapping_add(delta), a, user) {
+                match A::walk(&mode, &self.rt.mem, va.wrapping_add(delta), a, user) {
                     Ok(l) if l.page == pa => {
                         all_global &= l.global;
                         if l.size > 4096 {
@@ -1293,9 +1407,12 @@ impl WarmVcpu {
     /// could then never be taken: every vCPU translated it for itself, each translation was a newer recipe, and
     /// the others followed it by translating again, without end. `verify` has had this rule since form T.)
     fn page_is_at(&self, va: u64, pa: u64, delta: u64) -> bool {
-        let (mode, user) = (x86::mode(&self.rt.st), x86::user(x86::level(&self.rt.st)));
+        let (mode, user) = (
+            A::mode(A::state(&self.rt)),
+            A::user(A::level(A::state(&self.rt))),
+        );
         [Use::Fetch, Use::Read].iter().any(|&a| {
-            x86::walk(&mode, &self.rt.mem, va.wrapping_add(delta), a, user)
+            A::walk(&mode, &self.rt.mem, va.wrapping_add(delta), a, user)
                 .is_ok_and(|l| l.page == pa)
         })
     }
@@ -1332,7 +1449,7 @@ impl WarmVcpu {
     fn translate(
         &mut self,
         slot: u32,
-        machine: &mut dyn Machine,
+        machine: &mut Machine<'_, A>,
         inside: Option<u64>,
         delta: u64,
     ) -> bool {
@@ -1417,8 +1534,8 @@ impl WarmVcpu {
     /// along (as `followers` chooses them).
     fn ask(&mut self, slot: u32, delta: u64) {
         let mut items = vec![self.item(slot, delta)];
-        let cpl = x86::level(&self.rt.st);
-        let mode = x86::mode(&self.rt.st);
+        let cpl = A::level(A::state(&self.rt));
+        let mode = A::mode(A::state(&self.rt));
         let warm = self.hot * 8 / WARM_DIV;
         let mut tried = 0;
         while items.len() < 16 && tried < 64 {
@@ -1429,7 +1546,7 @@ impl WarmVcpu {
             if key.cpl != cpl || self.heat.get(&key).is_none_or(|h| *h < warm) {
                 continue;
             }
-            let Ok(l) = x86::walk(&mode, &self.rt.mem, va, Use::Fetch, x86::user(cpl)) else {
+            let Ok(l) = A::walk(&mode, &self.rt.mem, va, Use::Fetch, A::user(cpl)) else {
                 continue;
             };
             if l.page | (va & 0xfff) != key.pa {
@@ -1465,7 +1582,7 @@ impl WarmVcpu {
         let job = Job {
             me: self.me,
             items,
-            st: self.rt.st.clone(),
+            st: A::state(&self.rt).clone(),
             mem: self.rt.mem.clone(),
             cbase,
             tbase: self.host.table_base(),
@@ -1477,9 +1594,9 @@ impl WarmVcpu {
     /// Form U1: take what the thread that translates made for this vCPU: the modules wait for the threads that
     /// compile ahead as S2's do.
     fn take_done(&mut self) {
-        let mine: Vec<DoneJob> = {
+        let mine: Vec<DoneJob<A>> = {
             let mut d = self.world.done.lock().unwrap();
-            let (m, rest): (Vec<DoneJob>, Vec<DoneJob>) = std::mem::take(&mut *d)
+            let (m, rest): (Vec<DoneJob<A>>, Vec<DoneJob<A>>) = std::mem::take(&mut *d)
                 .into_iter()
                 .partition(|x| x.me == self.me);
             *d = rest;
@@ -1523,13 +1640,13 @@ impl WarmVcpu {
     /// Form S1 (土台: flycast-wasm, ps2web, pico-risc-v, unkernel put several blocks into one module). A module costs
     /// the host a fixed time whatever is in it, so a translation takes along the units that are warm (called half
     /// as often as makes a unit translated) and mapped here now: they go into the same module.
-    fn followers(&mut self, all: &mut Vec<Prepared>, machine: &mut dyn Machine) {
+    fn followers(&mut self, all: &mut Vec<Prepared<A>>, machine: &mut Machine<'_, A>) {
         const MOST: usize = 16;
         const BYTES: usize = 512 << 10;
-        let cpl = x86::level(&self.rt.st);
-        let mode = x86::mode(&self.rt.st);
+        let cpl = A::level(A::state(&self.rt));
+        let mode = A::mode(A::state(&self.rt));
         let warm = self.hot * 8 / WARM_DIV;
-        let mut bytes = all[0].out.body.len();
+        let mut bytes = A::size(&all[0].out);
         let mut tried = 0;
         while all.len() < MOST && bytes < BYTES && tried < 4 * MOST {
             let Some((key, va)) = self.warm_q.pop() else {
@@ -1540,7 +1657,7 @@ impl WarmVcpu {
                 continue;
             }
             // (the same code is mapped where it was seen)
-            let Ok(l) = x86::walk(&mode, &self.rt.mem, va, Use::Fetch, x86::user(cpl)) else {
+            let Ok(l) = A::walk(&mode, &self.rt.mem, va, Use::Fetch, A::user(cpl)) else {
                 continue;
             };
             if l.page | (va & 0xfff) != key.pa {
@@ -1554,7 +1671,7 @@ impl WarmVcpu {
             let delta = va.wrapping_sub(u.orig);
             self.heat.remove(&key);
             if let Built::Fn(p) = self.build(slot, machine, None, delta) {
-                bytes += p.out.body.len();
+                bytes += A::size(&p.out);
                 all.push(*p);
             }
         }
@@ -1566,7 +1683,7 @@ impl WarmVcpu {
     /// Form S1: one module of the units' functions; each unit's recipe and its installation.
     /// Form S2 (`defer`): the module is handed to the thread that compiles ahead, if the host has one; the units
     /// are installed when it reports (`install_compiled`), and run by the first stage until then.
-    fn finish(&mut self, all: Vec<Prepared>, defer: bool) {
+    fn finish(&mut self, all: Vec<Prepared<A>>, defer: bool) {
         let wasm = module_of(&all, self.world.space.shared_memory());
         let (at, len) = (self.world.store_alloc(wasm.len() as u64), wasm.len() as u64);
         self.world.space.store_put(at, &wasm);
@@ -1576,7 +1693,7 @@ impl WarmVcpu {
             len,
         });
         self.stats.modules += 1;
-        let mut made: Vec<(u32, Arc<Recipe>, u64)> = Vec::with_capacity(all.len());
+        let mut made: Vec<(u32, Arc<Recipe<A>>, u64)> = Vec::with_capacity(all.len());
         // (the marks on the pages are held until the units are installed here, or the module is handed over)
         let mut helds = Vec::with_capacity(all.len());
         for (k, p) in all.into_iter().enumerate() {
@@ -1596,7 +1713,7 @@ impl WarmVcpu {
                 _held,
             } = p;
             helds.push(_held);
-            let size = out.body.len() as u64;
+            let size = A::size(&out) as u64;
             // the recipe, with what was built from it, for all vCPUs
             let recipe = {
                 let mut recipes = self.world.recipes.lock().unwrap();
@@ -1757,10 +1874,10 @@ impl WarmVcpu {
     fn build(
         &mut self,
         slot: u32,
-        machine: &mut dyn Machine,
+        machine: &mut Machine<'_, A>,
         inside: Option<u64>,
         delta: u64,
-    ) -> Built {
+    ) -> Built<A> {
         if self.too_big.contains(&slot) {
             return Built::Done(false);
         }
@@ -1819,13 +1936,16 @@ impl WarmVcpu {
             && (r.cbase == 0 || r.cbase == self.rt.ctx)
             && own.iter().chain(inside.iter()).all(|a| r.more.contains(a))
         {
-            let (mode, user) = (x86::mode(&self.rt.st), x86::user(x86::level(&self.rt.st)));
+            let (mode, user) = (
+                A::mode(A::state(&self.rt)),
+                A::user(A::level(A::state(&self.rt))),
+            );
             let unmapped = r
                 .pages
                 .iter()
                 .find(|&&(va, pa, _, _)| !self.page_is_at(va, pa, delta))
                 .is_some_and(|&(va, _, _, _)| {
-                    x86::walk(&mode, &self.rt.mem, va.wrapping_add(delta), Use::Read, user).is_err()
+                    A::walk(&mode, &self.rt.mem, va.wrapping_add(delta), Use::Read, user).is_err()
                 });
             if unmapped {
                 return Built::Done(false);
@@ -1840,7 +1960,7 @@ impl WarmVcpu {
                 .collect(),
             None => own,
         };
-        let st = self.rt.st.clone();
+        let st = A::state(&self.rt).clone();
         let mem = self.rt.mem.clone();
         let snap = Snap::new(&st, &mem, delta, Some((self.world.clone(), self.me)));
         let known = &self.known_fn;
@@ -1850,16 +1970,19 @@ impl WarmVcpu {
                     || t < orig
                     || t - orig > 0x1_0000)
         };
-        let mut found = x86::discover(&snap, orig, &more, &leaves);
+        let mut found = A::discover(&snap, orig, &more, &leaves);
         if let Some(a) = inside {
             // (a place inside another function's code is learned only if that function's unit holds it)
-            let has = found.as_ref().is_some_and(|u| (u.lo..u.hi).contains(&a));
+            let has = found.as_ref().is_some_and(|u| {
+                let (_, lo, hi, _) = A::facts(u);
+                (lo..hi).contains(&a)
+            });
             if !has {
                 return Built::Done(false);
             }
             if !more.contains(&a) {
                 more.push(a);
-                found = x86::discover(&snap, orig, &more, &leaves);
+                found = A::discover(&snap, orig, &more, &leaves);
             }
         }
         self.kill(slot);
@@ -1868,7 +1991,7 @@ impl WarmVcpu {
             return Built::Done(false);
         };
         let cpl = key.cpl;
-        let (callees, calls) = x86::callees(&unit);
+        let (callees, calls) = A::callees(&unit);
         let mut callee_slots: HashMap<u64, (u32, u64)> = HashMap::new();
         for t in callees {
             let now = t.wrapping_add(delta);
@@ -1889,7 +2012,7 @@ impl WarmVcpu {
         let mut slot_for = |t: u64| callee_slots.get(&t).copied();
         let tbase = self.host.table_base();
         let world = self.world.clone();
-        let mut op_index = |op: rt::Op| world.op_index(op);
+        let mut op_index = |op: A::Op| world.op_index(op);
         // the entries are final from here
         let cbase = if self.world.peers.lock().unwrap().len() == 1
             && self.rt.ctx + rt::BLOCK_BYTES < 1 << 31
@@ -1898,7 +2021,7 @@ impl WarmVcpu {
         } else {
             0
         };
-        let (out, table) = x86::lower(
+        let (out, table) = A::lower(
             &mut unit,
             &snap,
             cpl,
@@ -1909,13 +2032,13 @@ impl WarmVcpu {
             &mut op_index,
         );
         // (V8 compiles no function of more than 7,654,321 bytes: such a function stays with the first stage)
-        if out.over || out.body.len() > 7_000_000 {
+        if A::over(&out) || A::size(&out) > 7_000_000 {
             self.too_big.insert(slot);
             return Built::Done(false);
         }
         let mut callees: Vec<u32> = callee_slots.values().map(|c| c.0).collect();
         callees.sort_unstable();
-        let (entries, lo, hi, insns) = (unit.entries.clone(), unit.lo, unit.hi, unit.insns as u32);
+        let (entries, lo, hi, insns) = A::facts(&unit);
         // the bytes the unit was translated from, as read
         let code = snap.code_kept();
         let (pages, held) = snap.into_parts();
@@ -1940,7 +2063,7 @@ impl WarmVcpu {
     }
 
     /// Make the unit of `slot` what `r` built (the module is compiled by the host, here alone).
-    fn install(&mut self, slot: u32, r: &Recipe, delta: u64) {
+    fn install(&mut self, slot: u32, r: &Recipe<A>, delta: u64) {
         self.install_books(slot, r, delta);
         let fns = vec![(slot, r.index)];
         if let Err(e) = self.host.install_fns(&fns, r.module.at, r.module.len) {
@@ -1950,7 +2073,7 @@ impl WarmVcpu {
 
     /// Make the unit of `slot` what `r` built, but for handing the module to the host: note where its code and its
     /// entries are. The unit's code is mapped at its original place plus `delta` (checked by the caller).
-    fn install_books(&mut self, slot: u32, r: &Recipe, delta: u64) {
+    fn install_books(&mut self, slot: u32, r: &Recipe<A>, delta: u64) {
         let (key, orig) = {
             let u = self.units[slot as usize].as_ref().unwrap();
             (u.key, u.orig)
@@ -2040,7 +2163,7 @@ impl WarmVcpu {
         target: u64,
         weight: u32,
         delta: u64,
-        machine: &mut dyn Machine,
+        machine: &mut Machine<'_, A>,
     ) -> bool {
         let u = self.units[slot as usize].as_mut().unwrap();
         if !u.translated || !(u.lo..u.hi).contains(&target) || u.entries.contains(&target) {
@@ -2145,14 +2268,14 @@ impl WarmVcpu {
     }
 }
 
-impl Vcpu for WarmVcpu {
-    type Isa = crate::X86_64;
+impl<A: Arch> Vcpu for WarmVcpu<A> {
+    type Isa = A::Isa;
 
     fn id(&self) -> VcpuId {
         self.id
     }
 
-    fn run(&mut self, machine: &mut (dyn Machine + '_)) -> Exit {
+    fn run(&mut self, machine: &mut Machine<'_, A>) -> Exit {
         loop {
             self.stats.turns += 1;
             // (an exchange is a locked instruction: mostly there is nothing to take)
@@ -2171,7 +2294,7 @@ impl Vcpu for WarmVcpu {
             let (map, placed) = (self.rt.mem.generation(), self.rt.mem.placements());
             if map != self.map_seen || placed != self.placements_seen {
                 (self.map_seen, self.placements_seen) = (map, placed);
-                self.forget_pages();
+                A::forget_pages(self);
                 self.move_epoch(false);
                 self.move_epoch(true);
                 self.rt.tlb_flush();
@@ -2197,13 +2320,13 @@ impl Vcpu for WarmVcpu {
             if !self.pending.is_empty() {
                 self.install_compiled();
             }
-            match self.before(machine, attn) {
+            match A::before(self, machine, attn) {
                 Before::Exit(e) => return e,
                 Before::Again => continue,
                 Before::Run => {}
             }
             // translated code, if RIP is an entry of a unit that can run now
-            let rip = self.rt.st.rip;
+            let rip = A::pc(A::state(&self.rt));
             let at_call = std::mem::take(&mut self.at_call);
             let by_jump = std::mem::take(&mut self.by_jump);
             let straight = std::mem::take(&mut self.straight);
@@ -2213,8 +2336,8 @@ impl Vcpu for WarmVcpu {
             let weight = std::mem::replace(&mut self.heat_weight, 1);
             let xl0 = self.xl_count;
             let mut not_entry = false;
-            if !straight && x86::translatable(&self.rt.st) {
-                if let Some(key) = self.key_at(rip) {
+            if !straight && A::translatable(A::state(&self.rt)) {
+                if let Some(key) = A::key_at(self, rip) {
                     // (slot, entry, delta) of the entry at RIP, if RIP is one
                     let at_entry = |me: &Self| {
                         me.entry_of.get(&key).map(|&(slot, idx)| {
@@ -2310,7 +2433,7 @@ impl Vcpu for WarmVcpu {
                                             .copied()
                                     })
                                     .flatten()
-                                    .and_then(|(_, f)| self.key_at(f).map(|k| (k, f)));
+                                    .and_then(|(_, f)| A::key_at(self, f).map(|k| (k, f)));
                                 let mut done = false;
                                 if let Some((fkey, f)) = outer {
                                     let fslot = self.slot_of(fkey, f);
@@ -2355,7 +2478,7 @@ impl Vcpu for WarmVcpu {
                     let generation = unsafe { *self.cell(cell + 4) };
                     self.recent[(rip >> 1) as usize & (RECENT - 1)] = (
                         rip,
-                        x86::level(&self.rt.st),
+                        A::level(A::state(&self.rt)),
                         slot,
                         idx,
                         cell,
@@ -2366,9 +2489,9 @@ impl Vcpu for WarmVcpu {
                 // Pages that got code since this vCPU last looked: what it remembers of them might let it write
                 // them directly. While it is inside translated code, the others can see that it has taken note.
                 self.take_note();
-                self.to_ctx();
-                self.enter(machine);
-                let cpl = x86::level(&self.rt.st);
+                A::to_ctx(self);
+                A::enter(self, machine);
+                let cpl = A::level(A::state(&self.rt));
                 loop {
                     unsafe {
                         *self.rt.ctx32(ctx::ENTRY) = idx;
@@ -2403,7 +2526,7 @@ impl Vcpu for WarmVcpu {
                     {
                         break;
                     }
-                    let next = unsafe { *self.rt.ctx64(ctx::RIP) };
+                    let next = unsafe { *self.rt.ctx64(A::PC) };
                     let mut r = self.recent[(next >> 1) as usize & (RECENT - 1)];
                     if r.0 != next || r.1 != cpl || unsafe { *self.cell(r.4 + 4) } != r.5 {
                         // (2026-11-24) The table of recent entries has another address at this place (or the unit
@@ -2414,8 +2537,7 @@ impl Vcpu for WarmVcpu {
                         // What a full turn does more is left to it: an address that is no entry (the first stage
                         // runs it, and it is counted towards a translation), and a unit another vCPU has made a
                         // newer recipe of.
-                        let found = self
-                            .key_at(next)
+                        let found = A::key_at(self, next)
                             .and_then(|key| self.entry_of.get(&key).copied())
                             .and_then(|(slot, idx)| {
                                 let u = self.units[slot as usize].as_ref().unwrap();
@@ -2464,20 +2586,20 @@ impl Vcpu for WarmVcpu {
                     (slot, idx, delta) = (r.2, r.3, r.6);
                     self.stats.chained += 1;
                 }
-                self.leave();
+                A::leave(self);
                 self.seen.store(u64::MAX, Ordering::SeqCst);
-                self.from_ctx();
+                A::from_ctx(self);
                 self.no_heat = false;
                 if unsafe { *self.rt.ctx32(ctx::WHY) } == rt::why::INDIRECT_JUMP {
                     let jslot = unsafe { *self.rt.ctx32(ctx::JSLOT) };
                     // (the unit that jumped left its delta)
                     let d = unsafe { *self.rt.ctx64(ctx::DELTA) };
-                    let target = self.rt.st.rip.wrapping_sub(d);
+                    let target = A::pc(A::state(&self.rt)).wrapping_sub(d);
                     if jslot != 0 && self.learn(jslot - 1, target, 1, d, machine) {
                         self.no_heat = true;
                     }
                 }
-                if let Some(r) = self.deliver_pending(machine) {
+                if let Some(r) = A::deliver_pending(self, machine) {
                     if let Err(e) = r {
                         return e;
                     }
@@ -2495,7 +2617,7 @@ impl Vcpu for WarmVcpu {
                 // (the first stage writes through the remembered translations, as translated code does)
                 self.take_note();
                 let (n, call, straight, last) =
-                    self.warm_run(machine, not_entry && self.xl_count == xl0);
+                    A::first_stage(self, machine, not_entry && self.xl_count == xl0);
                 self.seen.store(u64::MAX, Ordering::SeqCst);
                 if n > 0 {
                     self.at_call = call;
@@ -2506,18 +2628,18 @@ impl Vcpu for WarmVcpu {
                     continue;
                 }
             }
-            if let Err(e) = self.reference(machine) {
+            if let Err(e) = A::reference(self, machine) {
                 return e;
             }
         }
     }
 
-    fn state(&mut self) -> ArchState {
-        self.rt.st.clone()
+    fn state(&mut self) -> State<A> {
+        A::state(&self.rt).clone()
     }
-    fn set_state(&mut self, state: &ArchState) {
-        self.rt.st = state.clone();
-        self.forget_pages();
+    fn set_state(&mut self, state: &State<A>) {
+        *A::state_mut(&mut self.rt) = state.clone();
+        A::forget_pages(self);
         // whatever was assumed about the mapping is void
         self.move_epoch(false);
         self.move_epoch(true);
@@ -2528,7 +2650,7 @@ impl Vcpu for WarmVcpu {
     }
 }
 
-impl WarmVcpu {
+impl<A: Arch> WarmVcpu<A> {
     /// What the vCPU did, for the log (counts and the largest units).
     pub fn report(&self) -> String {
         let s = &self.stats;
@@ -2560,27 +2682,27 @@ impl WarmVcpu {
 /// bytes of which pages the unit is made from. On a vCPU's own thread (`marked`) every page is marked as holding code
 /// before it is read, so that writes to it are seen from then on; on the thread that translates, pages are read as
 /// they are and walked without setting accessed bits, and the bytes are compared when the units are installed.
-pub struct Snap<'a> {
-    mode: x86::Mode,
+pub struct Snap<'a, A: Arch> {
+    mode: A::Mode,
     user: bool,
     mem: &'a PhysMem,
     /// where the unit's code is mapped now minus where it was found (the unit is read at its original addresses)
     pub delta: u64,
     snaps: std::cell::RefCell<HashMap<u64, Box<[u8; 4096]>>>,
-    held: Option<std::cell::RefCell<Held>>,
+    held: Option<std::cell::RefCell<Held<A>>>,
     pages: std::cell::RefCell<Vec<(u64, u64, u16, u16)>>,
 }
 
-impl<'a> Snap<'a> {
+impl<'a, A: Arch> Snap<'a, A> {
     fn new(
-        st: &ArchState,
+        st: &State<A>,
         mem: &'a PhysMem,
         delta: u64,
-        marked: Option<(Arc<World>, usize)>,
-    ) -> Snap<'a> {
+        marked: Option<(Arc<World<A>>, usize)>,
+    ) -> Snap<'a, A> {
         Snap {
-            mode: x86::mode(st),
-            user: x86::user(x86::level(st)),
+            mode: A::mode(st),
+            user: A::user(A::level(st)),
             mem,
             delta,
             snaps: Default::default(),
@@ -2591,9 +2713,9 @@ impl<'a> Snap<'a> {
     /// Walk the paging structures for `at` (an address as mapped now).
     pub fn walk(&self, at: u64, u: Use) -> Result<Mapped, ()> {
         if self.held.is_some() {
-            x86::walk(&self.mode, self.mem, at, u, self.user)
+            A::walk(&self.mode, self.mem, at, u, self.user)
         } else {
-            x86::walk_peek(&self.mode, self.mem, at, u, self.user)
+            A::walk_peek(&self.mode, self.mem, at, u, self.user)
         }
     }
     /// The bytes of page `pa` are kept (marked as code first on the vCPU's own thread): false if they cannot be.
@@ -2751,15 +2873,15 @@ impl<'a> Snap<'a> {
             .collect()
     }
     /// The pages the unit is made from (linear page, physical page, first and end byte), and the marks held.
-    fn into_parts(self) -> (Vec<(u64, u64, u16, u16)>, Option<Held>) {
+    fn into_parts(self) -> (Vec<(u64, u64, u16, u16)>, Option<Held<A>>) {
         (self.pages.into_inner(), self.held.map(|h| h.into_inner()))
     }
 }
 
 /// The module of some units: their functions in order (function `k` is unit `k`'s).
-fn module_of(all: &[Prepared], shared_memory: bool) -> Vec<u8> {
-    let bodies: Vec<&emit::Emitted> = all.iter().map(|p| &p.out).collect();
-    emit::module(&bodies, shared_memory)
+fn module_of<A: Arch>(all: &[Prepared<A>], shared_memory: bool) -> Vec<u8> {
+    let bodies: Vec<&A::Emitted> = all.iter().map(|p| &p.out).collect();
+    A::module(&bodies, shared_memory)
 }
 
 fn snap_read(
@@ -2779,7 +2901,7 @@ fn snap_read(
 }
 
 /// Form U1: one module of the job's units, made on the thread that translates.
-fn run_job(world: &Arc<World>, host: &mut dyn CodeHost, job: Job) -> DoneJob {
+fn run_job<A: Arch>(world: &Arc<World<A>>, host: &mut dyn CodeHost, job: Job<A>) -> DoneJob<A> {
     let mut known_new = Vec::new();
     let (mut all, mut codes, mut failed, mut more) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -2855,7 +2977,7 @@ fn run_job(world: &Arc<World>, host: &mut dyn CodeHost, job: Job) -> DoneJob {
             _held,
         } = p;
         d.guest_insns += insns as u64;
-        let size = out.body.len() as u64;
+        let size = A::size(&out) as u64;
         let m = more
             .iter()
             .find(|x| x.0 == slot)
@@ -2904,12 +3026,12 @@ fn run_job(world: &Arc<World>, host: &mut dyn CodeHost, job: Job) -> DoneJob {
 /// Form U1: `WarmVcpu::build` for the thread that translates: the same unit, from copies of the pages taken
 /// as they are read (the vCPU compares them with the RAM when it installs the unit, after it has marked the pages).
 /// Err: not translated (true: too large for the host), with the entries as learned.
-fn build_off(
-    world: &Arc<World>,
-    job: &Job,
+fn build_off<A: Arch>(
+    world: &Arc<World<A>>,
+    job: &Job<A>,
     it: &Item,
     known_new: &mut Vec<(u8, u64)>,
-) -> Result<(Prepared, Vec<Vec<u8>>, Vec<u64>), (bool, Vec<u64>)> {
+) -> Result<(Prepared<A>, Vec<Vec<u8>>, Vec<u64>), (bool, Vec<u64>)> {
     let (st, mem, delta, orig, key, slot) = (&job.st, &job.mem, it.delta, it.orig, it.key, it.slot);
     let more: Vec<u64> = it.more.clone();
     let snap = Snap::new(st, mem, delta, None);
@@ -2923,12 +3045,12 @@ fn build_off(
                 || t < orig
                 || t - orig > 0x1_0000)
     };
-    let found = x86::discover(&snap, orig, &more, &leaves);
+    let found = A::discover(&snap, orig, &more, &leaves);
     let Some(mut unit) = found else {
         return Err((false, more));
     };
     let cpl = key.cpl;
-    let (callees, calls) = x86::callees(&unit);
+    let (callees, calls) = A::callees(&unit);
     let mut callee_slots: HashMap<u64, (u32, u64)> = HashMap::new();
     for t in callees {
         let now = t.wrapping_add(delta);
@@ -2947,8 +3069,8 @@ fn build_off(
         }
     }
     let mut slot_for = |t: u64| callee_slots.get(&t).copied();
-    let mut op_index = |op: rt::Op| world.op_index(op);
-    let (out, table) = x86::lower(
+    let mut op_index = |op: A::Op| world.op_index(op);
+    let (out, table) = A::lower(
         &mut unit,
         &snap,
         cpl,
@@ -2958,12 +3080,12 @@ fn build_off(
         &mut slot_for,
         &mut op_index,
     );
-    if out.over || out.body.len() > 7_000_000 {
+    if A::over(&out) || A::size(&out) > 7_000_000 {
         return Err((true, more));
     }
     let mut callees: Vec<u32> = callee_slots.values().map(|c| c.0).collect();
     callees.sort_unstable();
-    let (entries, lo, hi, insns) = (unit.entries.clone(), unit.lo, unit.hi, unit.insns as u32);
+    let (entries, lo, hi, insns) = A::facts(&unit);
     // the bytes the unit was translated from, as read
     let code = snap.code_read();
     let (pages, _) = snap.into_parts();

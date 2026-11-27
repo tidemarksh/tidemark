@@ -8,7 +8,9 @@ use iced_x86::Instruction;
 use tm_engine_api::PhysMem;
 
 use super::rt::{self, ctx};
-use super::{Before, Flush, Key, Mapped, Snap, Use, WarmVcpu, blocks, emit, first, unit};
+use super::{
+    Arch, Before, Core, Flush, Key, Mapped, Snap, Use, WarmVcpu, blocks, emit, first, unit,
+};
 use crate::Platform as Machine;
 use crate::WalkMem;
 use crate::arch::{Activity, ArchState};
@@ -23,7 +25,7 @@ use tm_engine_api::Exit;
 
 /// What a vCPU keeps for x86: the first stage (the page it runs code from, the decoded blocks) and the effects of
 /// system instructions not applied yet.
-pub(super) struct Own {
+pub struct Own {
     pub(super) warm: first::Warm,
     pub(super) interp: blocks::Interp,
     pub(super) effects: Vec<SysEffect>,
@@ -48,7 +50,7 @@ impl Own {
 }
 
 /// The runtime of a vCPU: the dispatcher's part and the architectural state.
-pub(super) fn new_rt(core: rt::Core, st: ArchState) -> Box<rt::Runtime> {
+pub(super) fn new_rt(core: Core<X86>, st: ArchState) -> Box<rt::Runtime> {
     Box::new(rt::Runtime {
         core,
         st,
@@ -166,457 +168,448 @@ pub(super) fn translatable(st: &ArchState) -> bool {
     st.long_mode_code() && !st.interrupt_shadow
 }
 
-impl WarmVcpu {
-    /// Before the turn's code runs: a shutdown ends the run; interrupts are taken where they can be (form I: the
-    /// translated code is told whether one may be waiting that cannot be delivered now); a halted processor
-    /// returns.
-    pub(super) fn before(&mut self, machine: &mut dyn Machine, attn: u32) -> Before {
-        if self.rt.st.activity == Activity::Shutdown {
-            return Before::Exit(Exit::Shutdown);
-        }
-        // (form I: translated code is told when an interrupt may be waiting that could not be delivered: its next
-        // `sti` is then run by the reference, which keeps the one-instruction shadow)
-        if self.rt.st.rflags & rflags::IF != 0 && !self.rt.st.interrupt_shadow {
-            unsafe { *self.rt.ctx32(ctx::DEFER) = 0 };
-        } else if attn != 0 {
-            unsafe { *self.rt.ctx32(ctx::DEFER) = 1 };
-        }
-        if self.rt.st.rflags & rflags::IF != 0 && !self.rt.st.interrupt_shadow {
-            if let Some(v) = machine.pending_interrupt() {
-                machine.acknowledge_interrupt(v);
-                self.interrupts += 1;
-                let mem = self.mem();
-                let mut wm = WalkMem {
-                    mem,
-                    platform: machine,
-                };
-                let r = deliver_interrupt(&mut self.rt.st, &mut wm, v, &mut self.own.effects);
-                self.apply_effects();
-                // (the handler is the entry of a function)
-                self.at_call = true;
-                return match self.step_result(r) {
-                    Ok(()) => Before::Again,
-                    Err(e) => Before::Exit(e),
-                };
-            }
-        }
-        if self.rt.st.activity == Activity::Halted {
-            return Before::Exit(Exit::Halted);
-        }
-        Before::Run
-    }
+type V = WarmVcpu<X86>;
 
-    /// Translated code is about to run: the runtime functions reach the machine and this runtime.
-    pub(super) fn enter(&mut self, machine: &mut dyn Machine) {
-        self.rt.machine =
-            unsafe { std::mem::transmute::<&mut dyn Machine, *mut dyn Machine>(machine) };
-        rt::CURRENT.with(|c| c.set(&mut *self.rt));
+/// Before the turn's code runs: a shutdown ends the run; interrupts are taken where they can be (form I: the
+/// translated code is told whether one may be waiting that cannot be delivered now); a halted processor
+/// returns.
+fn before(v: &mut V, machine: &mut dyn Machine, attn: u32) -> Before {
+    if v.rt.st.activity == Activity::Shutdown {
+        return Before::Exit(Exit::Shutdown);
     }
-    /// Translated code has left.
-    pub(super) fn leave(&mut self) {
-        rt::CURRENT.with(|c| c.set(std::ptr::null_mut()));
-        self.rt.machine = std::ptr::null_mut::<NoMachine>() as *mut dyn Machine;
+    // (form I: translated code is told when an interrupt may be waiting that could not be delivered: its next
+    // `sti` is then run by the reference, which keeps the one-instruction shadow)
+    if v.rt.st.rflags & rflags::IF != 0 && !v.rt.st.interrupt_shadow {
+        unsafe { *v.rt.ctx32(ctx::DEFER) = 0 };
+    } else if attn != 0 {
+        unsafe { *v.rt.ctx32(ctx::DEFER) = 1 };
     }
+    if v.rt.st.rflags & rflags::IF != 0 && !v.rt.st.interrupt_shadow {
+        if let Some(vector) = machine.pending_interrupt() {
+            machine.acknowledge_interrupt(vector);
+            v.interrupts += 1;
+            let mem = v.mem();
+            let mut wm = WalkMem {
+                mem,
+                platform: machine,
+            };
+            let r = deliver_interrupt(&mut v.rt.st, &mut wm, vector, &mut v.own.effects);
+            apply_effects(v);
+            // (the handler is the entry of a function)
+            v.at_call = true;
+            return match step_result(v, r) {
+                Ok(()) => Before::Again,
+                Err(e) => Before::Exit(e),
+            };
+        }
+    }
+    if v.rt.st.activity == Activity::Halted {
+        return Before::Exit(Exit::Halted);
+    }
+    Before::Run
+}
 
-    /// An exception translated code raised (kept by the runtime) is delivered: `None` if there is none.
-    pub(super) fn deliver_pending(
-        &mut self,
-        machine: &mut dyn Machine,
-    ) -> Option<Result<(), Exit>> {
-        let e = self.rt.pending.take()?;
-        let mem = self.mem();
-        let mut wm = WalkMem {
-            mem,
-            platform: machine,
-        };
-        let r = deliver_exception(&mut self.rt.st, &mut wm, e, &mut self.own.effects);
-        self.apply_effects();
-        self.at_call = true;
-        Some(self.step_result(r))
-    }
+/// Translated code is about to run: the runtime functions reach the machine and this runtime.
+fn enter(v: &mut V, machine: &mut dyn Machine) {
+    v.rt.machine = unsafe { std::mem::transmute::<&mut dyn Machine, *mut dyn Machine>(machine) };
+    rt::CURRENT.with(|c| c.set(&mut *v.rt));
+}
+/// Translated code has left.
+fn leave(v: &mut V) {
+    rt::CURRENT.with(|c| c.set(std::ptr::null_mut()));
+    v.rt.machine = std::ptr::null_mut::<NoMachine>() as *mut dyn Machine;
+}
 
-    /// One instruction by the reference (what neither translated code nor the first stage runs).
-    pub(super) fn reference(&mut self, machine: &mut dyn Machine) -> Result<(), Exit> {
-        let mem = self.mem();
-        let mut wm = WalkMem {
-            mem,
-            platform: machine,
-        };
-        // (a call makes the next address the entry of a function)
-        let decoded = crate::step::decode(&self.rt.st, &mut wm).ok();
-        let is_call = decoded.is_some_and(|i| {
-            matches!(
-                i.flow_control(),
-                iced_x86::FlowControl::Call | iced_x86::FlowControl::IndirectCall
-            ) && !is_terminal(&i)
-        });
-        self.at_call = is_call;
-        let next_if_straight = decoded
-            .filter(|i| i.flow_control() == iced_x86::FlowControl::Next && !is_terminal(i))
-            .map(|i| i.next_ip());
-        let mem = self.mem();
-        let mut wm = WalkMem {
-            mem,
-            platform: machine,
-        };
-        let r = step(&mut self.rt.st, &mut wm, &mut self.own.effects);
-        self.stats.interpreted += 1;
-        self.apply_effects();
-        // (an exception delivered by the step, or a string instruction that is not finished, goes elsewhere)
-        self.straight = matches!(r, Step::Done) && next_if_straight == Some(self.rt.st.rip);
-        self.step_result(r)
-    }
+/// An exception translated code raised (kept by the runtime) is delivered: `None` if there is none.
+fn deliver_pending(v: &mut V, machine: &mut dyn Machine) -> Option<Result<(), Exit>> {
+    let e = v.rt.pending.take()?;
+    let mem = v.mem();
+    let mut wm = WalkMem {
+        mem,
+        platform: machine,
+    };
+    let r = deliver_exception(&mut v.rt.st, &mut wm, e, &mut v.own.effects);
+    apply_effects(v);
+    v.at_call = true;
+    Some(step_result(v, r))
+}
 
-    fn step_result(&self, r: Step) -> Result<(), Exit> {
-        match r {
-            Step::Done | Step::Halted => Ok(()),
-            Step::Shutdown => Err(Exit::Shutdown),
-            Step::Unsupported(what) => Err(Exit::Unsupported {
-                pc: self.rt.st.rip,
-                what,
-            }),
+/// One instruction by the reference (what neither translated code nor the first stage runs).
+fn reference(v: &mut V, machine: &mut dyn Machine) -> Result<(), Exit> {
+    let mem = v.mem();
+    let mut wm = WalkMem {
+        mem,
+        platform: machine,
+    };
+    // (a call makes the next address the entry of a function)
+    let decoded = crate::step::decode(&v.rt.st, &mut wm).ok();
+    let is_call = decoded.is_some_and(|i| {
+        matches!(
+            i.flow_control(),
+            iced_x86::FlowControl::Call | iced_x86::FlowControl::IndirectCall
+        ) && !is_terminal(&i)
+    });
+    v.at_call = is_call;
+    let next_if_straight = decoded
+        .filter(|i| i.flow_control() == iced_x86::FlowControl::Next && !is_terminal(i))
+        .map(|i| i.next_ip());
+    let mem = v.mem();
+    let mut wm = WalkMem {
+        mem,
+        platform: machine,
+    };
+    let r = step(&mut v.rt.st, &mut wm, &mut v.own.effects);
+    v.stats.interpreted += 1;
+    apply_effects(v);
+    // (an exception delivered by the step, or a string instruction that is not finished, goes elsewhere)
+    v.straight = matches!(r, Step::Done) && next_if_straight == Some(v.rt.st.rip);
+    step_result(v, r)
+}
+
+fn step_result(v: &V, r: Step) -> Result<(), Exit> {
+    match r {
+        Step::Done | Step::Halted => Ok(()),
+        Step::Shutdown => Err(Exit::Shutdown),
+        Step::Unsupported(what) => Err(Exit::Unsupported {
+            pc: v.rt.st.rip,
+            what,
+        }),
+    }
+}
+/// The effects the reference and the interrupt delivery reported: what became of the address translation.
+fn apply_effects(v: &mut V) {
+    if v.own.effects.is_empty() {
+        return;
+    }
+    forget_pages(v);
+    let mut effects = std::mem::take(&mut v.own.effects);
+    for e in effects.drain(..) {
+        match e {
+            SysEffect::TlbFlushPage(va) => v.flush(Flush::Page(va)),
+            SysEffect::TlbFlushNonGlobal => v.flush(Flush::NonGlobal),
+            SysEffect::TlbFlushAll => v.flush(Flush::All),
+            _ => {}
         }
     }
-    /// The effects the reference and the interrupt delivery reported: what became of the address translation.
-    pub(super) fn apply_effects(&mut self) {
-        if self.own.effects.is_empty() {
-            return;
-        }
-        self.forget_pages();
-        let mut effects = std::mem::take(&mut self.own.effects);
-        for e in effects.drain(..) {
-            match e {
-                SysEffect::TlbFlushPage(va) => self.flush(Flush::Page(va)),
-                SysEffect::TlbFlushNonGlobal => self.flush(Flush::NonGlobal),
-                SysEffect::TlbFlushAll => self.flush(Flush::All),
-                _ => {}
-            }
-        }
-        self.own.effects = effects;
-    }
-    /// The key of the code at `va` as the vCPU sees it now (its physical address and the privilege level).
-    pub(super) fn key_at(&self, va: u64) -> Option<Key> {
-        let st = &self.rt.st;
-        let cpl = level(st);
-        // (the page the first stage is running code from)
-        if self.own.warm.page.va == va & !0xfff && self.own.warm.page.cpl == cpl {
-            return Some(Key {
-                pa: self.own.warm.page.pa | (va & 0xfff),
-                cpl,
-            });
-        }
-        let l = walk(&mode(st), &self.rt.mem, va, Use::Fetch, user(cpl)).ok()?;
-        Some(Key {
-            pa: l.page | (va & 0xfff),
+    v.own.effects = effects;
+}
+/// The key of the code at `va` as the vCPU sees it now (its physical address and the privilege level).
+fn key_at(v: &V, va: u64) -> Option<Key> {
+    let st = &v.rt.st;
+    let cpl = level(st);
+    // (the page the first stage is running code from)
+    if v.own.warm.page.va == va & !0xfff && v.own.warm.page.cpl == cpl {
+        return Some(Key {
+            pa: v.own.warm.page.pa | (va & 0xfff),
             cpl,
-        })
+        });
     }
-    /// What the first stage remembers of code pages goes.
-    pub(super) fn forget_pages(&mut self) {
-        self.own.warm.page.va = u64::MAX;
-        self.own.interp.forget_pages();
-    }
-    /// The context block from the architectural state, before translated code runs.
-    pub(super) fn to_ctx(&mut self) {
-        let (rt, st) = (&*self.rt, &self.rt.st);
-        unsafe {
-            for r in 0..16 {
-                *rt.ctx64(ctx::GPR + 8 * r as u64) = st.gpr[r];
-            }
-            *rt.ctx64(ctx::RIP) = st.rip;
-            *rt.ctx32(ctx::FK) = 0; // the flags as they are
-            *rt.ctx32(ctx::FSZ) = 8;
-            *rt.ctx64(ctx::FR) = st.rflags & rflags::ARITH;
-            *rt.ctx64(ctx::RFLAGS_OTHER) = st.rflags & !rflags::ARITH;
-            *rt.ctx64(ctx::FS_BASE) = st.seg[seg::FS].base;
-            *rt.ctx64(ctx::GS_BASE) = st.seg[seg::GS].base;
-            *rt.ctx64(ctx::KGS_BASE) = st.sys.kernel_gs_base;
-            *rt.ctx32(ctx::EXC) = 0;
-            *rt.ctx32(ctx::STEP) = 0;
-            *rt.ctx32(ctx::DEPTH) = 0;
-            *rt.ctx32(ctx::CALLT) = 0;
-            *rt.ctx32(ctx::JSLOT) = 0;
-            *rt.ctx32(ctx::WHY) = 0;
-            for k in 0..6 {
-                *(rt.ctx64(ctx::SEL) as *mut u16).add(k) = st.seg[k].selector;
-            }
-            *rt.ctx64(ctx::CR2) = st.sys.cr2;
-            std::ptr::copy_nonoverlapping(
-                st.fpu.xmm.as_ptr() as *const u8,
-                rt.ctx64(ctx::XMM) as *mut u8,
-                256,
-            );
+    let l = walk(&mode(st), &v.rt.mem, va, Use::Fetch, user(cpl)).ok()?;
+    Some(Key {
+        pa: l.page | (va & 0xfff),
+        cpl,
+    })
+}
+/// What the first stage remembers of code pages goes.
+fn forget_pages(v: &mut V) {
+    v.own.warm.page.va = u64::MAX;
+    v.own.interp.forget_pages();
+}
+/// The context block from the architectural state, before translated code runs.
+fn to_ctx(v: &mut V) {
+    let (rt, st) = (&*v.rt, &v.rt.st);
+    unsafe {
+        for r in 0..16 {
+            *rt.ctx64(ctx::GPR + 8 * r as u64) = st.gpr[r];
         }
-    }
-    /// The architectural state from the context block, after translated code left.
-    pub(super) fn from_ctx(&mut self) {
-        let rt = &mut *self.rt;
-        unsafe {
-            for r in 0..16 {
-                rt.st.gpr[r] = *rt.ctx64(ctx::GPR + 8 * r as u64);
-            }
-            rt.st.rip = *rt.ctx64(ctx::RIP);
-            // (translated kernel code runs swapgs)
-            rt.st.seg[seg::GS].base = *rt.ctx64(ctx::GS_BASE);
-            rt.st.sys.kernel_gs_base = *rt.ctx64(ctx::KGS_BASE);
-            let arith = materialize(
-                *rt.ctx32(ctx::FK),
-                *rt.ctx32(ctx::FSZ),
-                *rt.ctx64(ctx::FA),
-                *rt.ctx64(ctx::FB),
-                *rt.ctx64(ctx::FR),
-                *rt.ctx64(ctx::FX),
-            );
-            rt.st.rflags =
-                (*rt.ctx64(ctx::RFLAGS_OTHER) & !rflags::ARITH) | (arith & rflags::ARITH);
-            std::ptr::copy_nonoverlapping(
-                rt.ctx64(ctx::XMM) as *const u8,
-                rt.st.fpu.xmm.as_mut_ptr() as *mut u8,
-                256,
-            );
+        *rt.ctx64(ctx::RIP) = st.rip;
+        *rt.ctx32(ctx::FK) = 0; // the flags as they are
+        *rt.ctx32(ctx::FSZ) = 8;
+        *rt.ctx64(ctx::FR) = st.rflags & rflags::ARITH;
+        *rt.ctx64(ctx::RFLAGS_OTHER) = st.rflags & !rflags::ARITH;
+        *rt.ctx64(ctx::FS_BASE) = st.seg[seg::FS].base;
+        *rt.ctx64(ctx::GS_BASE) = st.seg[seg::GS].base;
+        *rt.ctx64(ctx::KGS_BASE) = st.sys.kernel_gs_base;
+        *rt.ctx32(ctx::EXC) = 0;
+        *rt.ctx32(ctx::STEP) = 0;
+        *rt.ctx32(ctx::DEPTH) = 0;
+        *rt.ctx32(ctx::CALLT) = 0;
+        *rt.ctx32(ctx::JSLOT) = 0;
+        *rt.ctx32(ctx::WHY) = 0;
+        for k in 0..6 {
+            *(rt.ctx64(ctx::SEL) as *mut u16).add(k) = st.seg[k].selector;
         }
+        *rt.ctx64(ctx::CR2) = st.sys.cr2;
+        std::ptr::copy_nonoverlapping(
+            st.fpu.xmm.as_ptr() as *const u8,
+            rt.ctx64(ctx::XMM) as *mut u8,
+            256,
+        );
     }
-    pub(super) fn ref_step(&mut self, machine: &mut dyn Machine, i: &Instruction) -> Step {
-        let mut fills = std::mem::take(&mut self.own.warm.fills);
-        let r = {
-            let mut tm = first::TableMem {
-                base: self.rt.base,
-                tlb: self.rt.tlb,
-                walk: WalkMem {
-                    mem: self.mem(),
-                    platform: machine,
-                },
-                fills: &mut fills,
-            };
-            crate::step::step_known(&mut self.rt.st, &mut tm, i, false, &mut self.own.effects)
+}
+/// The architectural state from the context block, after translated code left.
+fn from_ctx(v: &mut V) {
+    let rt = &mut *v.rt;
+    unsafe {
+        for r in 0..16 {
+            rt.st.gpr[r] = *rt.ctx64(ctx::GPR + 8 * r as u64);
+        }
+        rt.st.rip = *rt.ctx64(ctx::RIP);
+        // (translated kernel code runs swapgs)
+        rt.st.seg[seg::GS].base = *rt.ctx64(ctx::GS_BASE);
+        rt.st.sys.kernel_gs_base = *rt.ctx64(ctx::KGS_BASE);
+        let arith = materialize(
+            *rt.ctx32(ctx::FK),
+            *rt.ctx32(ctx::FSZ),
+            *rt.ctx64(ctx::FA),
+            *rt.ctx64(ctx::FB),
+            *rt.ctx64(ctx::FR),
+            *rt.ctx64(ctx::FX),
+        );
+        rt.st.rflags = (*rt.ctx64(ctx::RFLAGS_OTHER) & !rflags::ARITH) | (arith & rflags::ARITH);
+        std::ptr::copy_nonoverlapping(
+            rt.ctx64(ctx::XMM) as *const u8,
+            rt.st.fpu.xmm.as_mut_ptr() as *mut u8,
+            256,
+        );
+    }
+}
+fn ref_step(v: &mut V, machine: &mut dyn Machine, i: &Instruction) -> Step {
+    let mut fills = std::mem::take(&mut v.own.warm.fills);
+    let r = {
+        let mut tm = first::TableMem {
+            base: v.rt.base,
+            tlb: v.rt.tlb,
+            walk: WalkMem {
+                mem: v.mem(),
+                platform: machine,
+            },
+            fills: &mut fills,
         };
-        for (va, len, write) in fills.drain(..) {
-            self.rt.tlb_fill(va, len, write);
+        crate::step::step_known(&mut v.rt.st, &mut tm, i, false, &mut v.own.effects)
+    };
+    for (va, len, write) in fills.drain(..) {
+        v.rt.tlb_fill(va, len, write);
+    }
+    v.own.warm.fills = fills;
+    r
+}
+/// The first stage (form C1, see `interp.rs`): run code that is not translated from RIP on, block by block.
+/// `fresh`: the dispatcher has just seen that RIP is not an entry of a translated unit. Returns how many
+/// instructions were run, whether the last was a call, whether RIP is inside a line (the stage stopped for
+/// another reason than a transfer of control), and what the last step said if not `Done`.
+fn warm_run(
+    v: &mut V,
+    machine: &mut dyn Machine,
+    fresh: bool,
+) -> (u32, bool, bool, Result<(), Exit>) {
+    let r = warm_blocks(v, machine, fresh);
+    v.own.interp.lazy.flush(&mut v.rt.st);
+    v.stats.interpreted += r.0 as u64;
+    let last = match r.3 {
+        None => Ok(()),
+        Some(s) => step_result(v, s),
+    };
+    (r.0, r.1, r.2, last)
+}
+fn warm_blocks(
+    v: &mut V,
+    machine: &mut dyn Machine,
+    mut fresh: bool,
+) -> (u32, bool, bool, Option<Step>) {
+    use blocks::{K, Out};
+    const MOST: u32 = 256;
+    let mut n = 0u32;
+    let mut call = false;
+    // the last instruction run transferred control: RIP is the target of something
+    let mut arrived = false;
+    loop {
+        let st = &v.rt.st;
+        if !st.long_mode_code() || st.interrupt_shadow {
+            return (n, call, false, None);
         }
-        self.own.warm.fills = fills;
-        r
-    }
-    /// The first stage (form C1, see `interp.rs`): run code that is not translated from RIP on, block by block.
-    /// `fresh`: the dispatcher has just seen that RIP is not an entry of a translated unit. Returns how many
-    /// instructions were run, whether the last was a call, whether RIP is inside a line (the stage stopped for
-    /// another reason than a transfer of control), and what the last step said if not `Done`.
-    pub(super) fn warm_run(
-        &mut self,
-        machine: &mut dyn Machine,
-        fresh: bool,
-    ) -> (u32, bool, bool, Result<(), Exit>) {
-        let r = self.warm_blocks(machine, fresh);
-        self.own.interp.lazy.flush(&mut self.rt.st);
-        self.stats.interpreted += r.0 as u64;
-        let last = match r.3 {
-            None => Ok(()),
-            Some(s) => self.step_result(s),
-        };
-        (r.0, r.1, r.2, last)
-    }
-    pub(super) fn warm_blocks(
-        &mut self,
-        machine: &mut dyn Machine,
-        mut fresh: bool,
-    ) -> (u32, bool, bool, Option<Step>) {
-        use blocks::{K, Out};
-        const MOST: u32 = 256;
-        let mut n = 0u32;
-        let mut call = false;
-        // the last instruction run transferred control: RIP is the target of something
-        let mut arrived = false;
-        loop {
-            let st = &self.rt.st;
-            if !st.long_mode_code() || st.interrupt_shadow {
-                return (n, call, false, None);
-            }
-            if n >= MOST || self.attention().load(Ordering::Relaxed) != 0 {
+        if n >= MOST || v.attention().load(Ordering::Relaxed) != 0 {
+            return (n, call, n > 0 && !arrived, None);
+        }
+        let rip = st.rip;
+        let cpl = st.cpl();
+        let pi = (rip >> 12) as usize & (blocks::PAGES - 1);
+        if v.own.interp.pages[pi].va != rip & !0xfff || v.own.interp.pages[pi].cpl != cpl {
+            let Ok(l) = paging::walk(
+                &PagingMode::of(st),
+                &v.rt.mem,
+                rip,
+                Access::Execute,
+                cpl == 3,
+            ) else {
                 return (n, call, n > 0 && !arrived, None);
-            }
-            let rip = st.rip;
-            let cpl = st.cpl();
-            let pi = (rip >> 12) as usize & (blocks::PAGES - 1);
-            if self.own.interp.pages[pi].va != rip & !0xfff || self.own.interp.pages[pi].cpl != cpl
+            };
+            let Some(off) = v.rt.mem.locate(l.page, 4096) else {
+                return (n, call, n > 0 && !arrived, None);
+            };
+            v.own.interp.pages[pi] = blocks::Page {
+                va: rip & !0xfff,
+                cpl,
+                pa: l.page,
+                store: off,
+            };
+        }
+        let pg = v.own.interp.pages[pi];
+        // (the dispatcher's `key_at` uses the page the first stage is running code from)
+        v.own.warm.page = first::CodePage {
+            va: pg.va,
+            cpl: pg.cpl,
+            pa: pg.pa,
+            store: pg.store,
+        };
+        let o = (rip & 0xfff) as usize;
+        if o > 4096 - 16 {
+            // (the bytes may run into the next page: the general way)
+            return (n, call, n > 0 && !arrived, None);
+        }
+        let pa = pg.pa | o as u64;
+        let slot = blocks::Interp::slot(pa, rip);
+        // (the page is RAM, and a block lies inside its page)
+        let at = pg.store + o as u64;
+        let b = v.own.interp.table[slot];
+        let valid = b.pa == pa
+            && b.rip == rip
+            && b.cpl == cpl
+            && v.rt.mem.store_matches(
+                at,
+                &v.own.interp.raw[b.raw as usize..b.raw as usize + b.bytes as usize],
+            );
+        if !valid {
+            if !v
+                .own
+                .interp
+                .build(slot, pa, rip, cpl, &v.rt.mem, at, is_sys_cached)
             {
-                let Ok(l) = paging::walk(
-                    &PagingMode::of(st),
-                    &self.rt.mem,
-                    rip,
-                    Access::Execute,
-                    cpl == 3,
-                ) else {
-                    return (n, call, n > 0 && !arrived, None);
-                };
-                let Some(off) = self.rt.mem.locate(l.page, 4096) else {
-                    return (n, call, n > 0 && !arrived, None);
-                };
-                self.own.interp.pages[pi] = blocks::Page {
-                    va: rip & !0xfff,
-                    cpl,
-                    pa: l.page,
-                    store: off,
-                };
-            }
-            let pg = self.own.interp.pages[pi];
-            // (the dispatcher's `key_at` uses the page the first stage is running code from)
-            self.own.warm.page = first::CodePage {
-                va: pg.va,
-                cpl: pg.cpl,
-                pa: pg.pa,
-                store: pg.store,
-            };
-            let o = (rip & 0xfff) as usize;
-            if o > 4096 - 16 {
-                // (the bytes may run into the next page: the general way)
                 return (n, call, n > 0 && !arrived, None);
             }
-            let pa = pg.pa | o as u64;
-            let slot = blocks::Interp::slot(pa, rip);
-            // (the page is RAM, and a block lies inside its page)
-            let at = pg.store + o as u64;
-            let b = self.own.interp.table[slot];
-            let valid = b.pa == pa
-                && b.rip == rip
-                && b.cpl == cpl
-                && self.rt.mem.store_matches(
-                    at,
-                    &self.own.interp.raw[b.raw as usize..b.raw as usize + b.bytes as usize],
-                );
-            if !valid {
-                if !self
-                    .own
-                    .interp
-                    .build(slot, pa, rip, cpl, &self.rt.mem, at, is_sys_cached)
-                {
-                    return (n, call, n > 0 && !arrived, None);
-                }
-            }
-            let b = &mut self.own.interp.table[slot];
-            if arrived {
-                // An arrival from inside the stage goes on without the dispatcher only at an address that is not
-                // an entry of a translated unit (looked up once per change of the entries); the first and every
-                // sixteenth are reported, so that the dispatcher's count of arrivals goes on.
-                if b.checked != self.xl_count {
-                    if self.entry_of.contains_key(&Key { pa, cpl }) {
-                        self.own.interp.left_unchecked += 1;
-                        return (n, call, false, None);
-                    }
-                    b.checked = self.xl_count;
-                }
-                // (the first arrival is reported too: the dispatcher learns the targets of calls from it)
-                let first = b.arrivals == 0;
-                b.arrivals = b.arrivals.wrapping_add(1);
-                if first || b.arrivals & 15 == 0 {
-                    self.heat_weight = if first { 1 } else { 16 };
-                    self.own.interp.reported += 1;
+        }
+        let b = &mut v.own.interp.table[slot];
+        if arrived {
+            // An arrival from inside the stage goes on without the dispatcher only at an address that is not
+            // an entry of a translated unit (looked up once per change of the entries); the first and every
+            // sixteenth are reported, so that the dispatcher's count of arrivals goes on.
+            if b.checked != v.xl_count {
+                if v.entry_of.contains_key(&Key { pa, cpl }) {
+                    v.own.interp.left_unchecked += 1;
                     return (n, call, false, None);
                 }
-                self.own.interp.chained += 1;
-            } else if fresh {
-                b.checked = self.xl_count;
+                b.checked = v.xl_count;
             }
-            fresh = false;
-            let (first, nops, rip0) = (b.first as usize, b.n as usize, b.rip);
-            let env = blocks::Env {
-                tlb: self
-                    .rt
-                    .base
-                    .wrapping_add(self.rt.tlb[(cpl == 3) as usize] as usize)
-                    as *const rt::TlbEntry,
-                mem: &self.rt.mem as *const PhysMem,
-                store_at: self.rt.mem.store_at(),
-                code: pg.store,
-            };
-            let mut k = 0usize;
-            loop {
-                let out = blocks::run_ops(
-                    &mut self.rt.st,
-                    &mut self.own.interp.lazy,
-                    &self.own.interp.ops[first..first + nops],
-                    k,
-                    usize::MAX,
-                    rip0,
-                    &env,
-                );
-                match out {
-                    Out::End => {
-                        n += (nops - k) as u32;
-                        self.own.interp.by_handler += (nops - k) as u64;
+            // (the first arrival is reported too: the dispatcher learns the targets of calls from it)
+            let first = b.arrivals == 0;
+            b.arrivals = b.arrivals.wrapping_add(1);
+            if first || b.arrivals & 15 == 0 {
+                v.heat_weight = if first { 1 } else { 16 };
+                v.own.interp.reported += 1;
+                return (n, call, false, None);
+            }
+            v.own.interp.chained += 1;
+        } else if fresh {
+            b.checked = v.xl_count;
+        }
+        fresh = false;
+        let (first, nops, rip0) = (b.first as usize, b.n as usize, b.rip);
+        let env = blocks::Env {
+            tlb: v
+                .rt
+                .base
+                .wrapping_add(v.rt.tlb[(cpl == 3) as usize] as usize)
+                as *const rt::TlbEntry,
+            mem: &v.rt.mem as *const PhysMem,
+            store_at: v.rt.mem.store_at(),
+            code: pg.store,
+        };
+        let mut k = 0usize;
+        loop {
+            let out = blocks::run_ops(
+                &mut v.rt.st,
+                &mut v.own.interp.lazy,
+                &v.own.interp.ops[first..first + nops],
+                k,
+                usize::MAX,
+                rip0,
+                &env,
+            );
+            match out {
+                Out::End => {
+                    n += (nops - k) as u32;
+                    v.own.interp.by_handler += (nops - k) as u64;
+                    call = false;
+                    arrived = false;
+                    break;
+                }
+                Out::Taken { k: j, call: c } => {
+                    n += (j - k + 1) as u32;
+                    v.own.interp.by_handler += (j - k + 1) as u64;
+                    call = c;
+                    arrived = true;
+                    v.own.warm.lines += 1;
+                    break;
+                }
+                Out::Cut(j) => {
+                    n += (j - k + 1) as u32;
+                    v.own.interp.by_handler += (j - k + 1) as u64;
+                    call = false;
+                    arrived = false;
+                    break;
+                }
+                Out::Paused(j) => {
+                    n += (j - k) as u32;
+                    v.own.interp.by_handler += (j - k) as u64;
+                    if j > k {
                         call = false;
                         arrived = false;
-                        break;
                     }
-                    Out::Taken { k: j, call: c } => {
-                        n += (j - k + 1) as u32;
-                        self.own.interp.by_handler += (j - k + 1) as u64;
-                        call = c;
-                        arrived = true;
-                        self.own.warm.lines += 1;
-                        break;
-                    }
-                    Out::Cut(j) => {
-                        n += (j - k + 1) as u32;
-                        self.own.interp.by_handler += (j - k + 1) as u64;
+                    k = j;
+                }
+                Out::Slow(j) => {
+                    n += (j - k) as u32;
+                    v.own.interp.by_handler += (j - k) as u64;
+                    if j > k {
                         call = false;
                         arrived = false;
+                    }
+                    return (n, call, n > 0 && !arrived, None);
+                }
+                Out::Ref(j) => {
+                    n += (j - k) as u32;
+                    v.own.interp.by_handler += (j - k) as u64;
+                    let i = v.own.interp.insns[first + j];
+                    if v.own.interp.ops[first + j].kind == K::Ref {
+                        v.own.interp.by_reference += 1;
+                        *v.own.interp.ref_hist.entry(i.mnemonic()).or_insert(0) += 1;
+                    } else {
+                        v.own.interp.missed += 1;
+                    }
+                    v.own.interp.lazy.flush(&mut v.rt.st);
+                    let r = ref_step(v, machine, &i);
+                    n += 1;
+                    call = matches!(
+                        i.flow_control(),
+                        iced_x86::FlowControl::Call | iced_x86::FlowControl::IndirectCall
+                    );
+                    arrived = false;
+                    let fx = !v.own.effects.is_empty();
+                    if fx {
+                        apply_effects(v);
+                    }
+                    if !matches!(r, Step::Done) {
+                        return (n, call, false, Some(r));
+                    }
+                    if v.rt.st.rip != i.next_ip() {
+                        v.own.warm.lines += 1;
+                        return (n, call, false, None);
+                    }
+                    if fx || j + 1 >= nops || v.rt.st.interrupt_shadow || !v.rt.st.long_mode_code()
+                    {
                         break;
                     }
-                    Out::Paused(j) => {
-                        n += (j - k) as u32;
-                        self.own.interp.by_handler += (j - k) as u64;
-                        if j > k {
-                            call = false;
-                            arrived = false;
-                        }
-                        k = j;
-                    }
-                    Out::Slow(j) => {
-                        n += (j - k) as u32;
-                        self.own.interp.by_handler += (j - k) as u64;
-                        if j > k {
-                            call = false;
-                            arrived = false;
-                        }
-                        return (n, call, n > 0 && !arrived, None);
-                    }
-                    Out::Ref(j) => {
-                        n += (j - k) as u32;
-                        self.own.interp.by_handler += (j - k) as u64;
-                        let i = self.own.interp.insns[first + j];
-                        if self.own.interp.ops[first + j].kind == K::Ref {
-                            self.own.interp.by_reference += 1;
-                            *self.own.interp.ref_hist.entry(i.mnemonic()).or_insert(0) += 1;
-                        } else {
-                            self.own.interp.missed += 1;
-                        }
-                        self.own.interp.lazy.flush(&mut self.rt.st);
-                        let r = self.ref_step(machine, &i);
-                        n += 1;
-                        call = matches!(
-                            i.flow_control(),
-                            iced_x86::FlowControl::Call | iced_x86::FlowControl::IndirectCall
-                        );
-                        arrived = false;
-                        let fx = !self.own.effects.is_empty();
-                        if fx {
-                            self.apply_effects();
-                        }
-                        if !matches!(r, Step::Done) {
-                            return (n, call, false, Some(r));
-                        }
-                        if self.rt.st.rip != i.next_ip() {
-                            self.own.warm.lines += 1;
-                            return (n, call, false, None);
-                        }
-                        if fx
-                            || j + 1 >= nops
-                            || self.rt.st.interrupt_shadow
-                            || !self.rt.st.long_mode_code()
-                        {
-                            break;
-                        }
-                        k = j + 1;
-                    }
+                    k = j + 1;
                 }
             }
         }
@@ -625,7 +618,7 @@ impl WarmVcpu {
 
 /// The unit of the function at `orig` (with the entries `more` besides), its code read through `snap`.
 pub(super) fn discover(
-    snap: &Snap,
+    snap: &Snap<X86>,
     orig: u64,
     more: &[u64],
     leaves: &dyn Fn(u64) -> bool,
@@ -677,7 +670,7 @@ pub(super) fn callees(u: &unit::Unit) -> (Vec<u64>, std::collections::HashSet<u6
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower(
     u: &mut unit::Unit,
-    snap: &Snap,
+    snap: &Snap<X86>,
     level: u8,
     slot: u32,
     tbase: u32,
@@ -750,4 +743,128 @@ pub(super) fn lower(
         cbase,
     );
     (out, table)
+}
+
+/// x86-64, for the dispatcher.
+pub struct X86;
+
+impl Arch for X86 {
+    type Isa = crate::X86_64;
+    type Rt = rt::Runtime;
+    type Own = Own;
+    type Op = rt::Op;
+    type Mode = Mode;
+    type Unit = unit::Unit;
+    type Emitted = emit::Emitted;
+    type Table = emit::EntryTable;
+    const PC: u64 = ctx::RIP;
+
+    fn new_rt(core: Core<X86>, st: ArchState) -> Box<rt::Runtime> {
+        new_rt(core, st)
+    }
+    fn state(rt: &rt::Runtime) -> &ArchState {
+        &rt.st
+    }
+    fn state_mut(rt: &mut rt::Runtime) -> &mut ArchState {
+        &mut rt.st
+    }
+    fn pc(st: &ArchState) -> u64 {
+        st.rip
+    }
+    fn new_own(cpus: usize) -> Own {
+        Own::new(cpus)
+    }
+    fn mode(st: &ArchState) -> Mode {
+        mode(st)
+    }
+    fn level(st: &ArchState) -> u8 {
+        level(st)
+    }
+    fn user(level: u8) -> bool {
+        user(level)
+    }
+    fn walk(mode: &Mode, mem: &PhysMem, va: u64, u: Use, user: bool) -> Result<Mapped, ()> {
+        walk(mode, mem, va, u, user)
+    }
+    fn walk_peek(mode: &Mode, mem: &PhysMem, va: u64, u: Use, user: bool) -> Result<Mapped, ()> {
+        walk_peek(mode, mem, va, u, user)
+    }
+    fn translatable(st: &ArchState) -> bool {
+        translatable(st)
+    }
+    fn to_ctx(v: &mut V) {
+        to_ctx(v)
+    }
+    fn from_ctx(v: &mut V) {
+        from_ctx(v)
+    }
+    fn key_at(v: &V, va: u64) -> Option<Key> {
+        key_at(v, va)
+    }
+    fn forget_pages(v: &mut V) {
+        forget_pages(v)
+    }
+    fn before(v: &mut V, machine: &mut (dyn Machine + '_), attn: u32) -> Before {
+        before(v, machine, attn)
+    }
+    fn enter(v: &mut V, machine: &mut (dyn Machine + '_)) {
+        enter(v, machine)
+    }
+    fn leave(v: &mut V) {
+        leave(v)
+    }
+    fn deliver_pending(v: &mut V, machine: &mut (dyn Machine + '_)) -> Option<Result<(), Exit>> {
+        deliver_pending(v, machine)
+    }
+    fn reference(v: &mut V, machine: &mut (dyn Machine + '_)) -> Result<(), Exit> {
+        reference(v, machine)
+    }
+    fn first_stage(
+        v: &mut V,
+        machine: &mut (dyn Machine + '_),
+        fresh: bool,
+    ) -> (u32, bool, bool, Result<(), Exit>) {
+        warm_run(v, machine, fresh)
+    }
+    fn discover(
+        snap: &Snap<X86>,
+        orig: u64,
+        more: &[u64],
+        leaves: &dyn Fn(u64) -> bool,
+    ) -> Option<unit::Unit> {
+        discover(snap, orig, more, leaves)
+    }
+    fn facts(u: &unit::Unit) -> (Vec<u64>, u64, u64, u32) {
+        (u.entries.clone(), u.lo, u.hi, u.insns as u32)
+    }
+    fn callees(u: &unit::Unit) -> (Vec<u64>, std::collections::HashSet<u64>) {
+        callees(u)
+    }
+    fn lower(
+        u: &mut unit::Unit,
+        snap: &Snap<X86>,
+        level: u8,
+        slot: u32,
+        tbase: u32,
+        cbase: u64,
+        slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
+        op_index: &mut dyn FnMut(rt::Op) -> u32,
+    ) -> (emit::Emitted, Option<(emit::EntryTable, Vec<(u32, u32)>)>) {
+        lower(u, snap, level, slot, tbase, cbase, slot_for, op_index)
+    }
+    fn size(e: &emit::Emitted) -> usize {
+        e.body.len()
+    }
+    fn over(e: &emit::Emitted) -> bool {
+        e.over
+    }
+    fn module(fns: &[&emit::Emitted], shared_memory: bool) -> Vec<u8> {
+        emit::module(fns, shared_memory)
+    }
+    fn glue_modules(shared_memory: bool) -> Vec<(u32, Vec<u8>)> {
+        emit::glue_modules(shared_memory)
+    }
+    fn runtime() -> Vec<tm_engine::host::RtFn> {
+        rt::runtime()
+    }
 }

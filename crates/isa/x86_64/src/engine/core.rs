@@ -8,10 +8,10 @@ use tm_engine_api::PhysMem;
 
 use super::rt::{EMPTY, NO_PAGE, TLB_SIZE, TlbEntry, ctx};
 
-pub struct Core {
+pub struct Core<A: super::Arch> {
     pub mem: PhysMem,
     /// what the vCPUs of the engine share, and which of them this is
-    pub world: std::sync::Arc<super::World>,
+    pub world: std::sync::Arc<super::World<A>>,
     pub me: usize,
     /// base of the linear memory in this process
     pub base: *mut u8,
@@ -60,7 +60,7 @@ pub struct Core {
     pub tlb_1g: [Vec<u64>; 2],
 }
 
-impl Core {
+impl<A: super::Arch> Core<A> {
     pub fn ctx32(&self, off: u64) -> *mut u32 {
         // SAFETY (of later uses): the context block lies inside the linear memory
         self.base.wrapping_add((self.ctx + off) as usize) as *mut u32
