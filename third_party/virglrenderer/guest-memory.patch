@@ -415,10 +415,18 @@ index 0e46df8..be0010e 100644
     {
        TRACE_SCOPE("ring extra done");
 diff --git i/src/venus/vkr_ring.h w/src/venus/vkr_ring.h
-index cd70c14..fae3bb6 100644
+index cd70c14..698b29e 100644
 --- i/src/venus/vkr_ring.h
 +++ w/src/venus/vkr_ring.h
-@@ -46,6 +46,11 @@ struct vkr_ring_control {
+@@ -7,6 +7,7 @@
+ #define VKR_RING_H
+ 
+ #include "vkr_common.h"
++#include "tm_guest.h"
+ 
+ #include "venus-protocol/vn_protocol_renderer_defines.h"
+ 
+@@ -46,6 +47,11 @@ struct vkr_ring_control {
     volatile atomic_uint *head;
     const volatile atomic_uint *tail;
     volatile atomic_uint *status;
@@ -430,7 +438,7 @@ index cd70c14..fae3bb6 100644
  };
  
  /* the buffer region of a ring */
-@@ -59,6 +64,8 @@ struct vkr_ring_buffer {
+@@ -59,6 +65,8 @@ struct vkr_ring_buffer {
     uint32_t cur;
  
     const uint8_t *data;
@@ -439,7 +447,7 @@ index cd70c14..fae3bb6 100644
  };
  
  /* the extra region of a ring */
-@@ -71,6 +78,8 @@ struct vkr_ring_extra {
+@@ -71,6 +79,8 @@ struct vkr_ring_extra {
     /* cache the latest offset->pointer result */
     size_t cached_offset;
     volatile atomic_uint *cached_data;
@@ -448,6 +456,27 @@ index cd70c14..fae3bb6 100644
  };
  
  struct vkr_ring {
+@@ -133,12 +143,20 @@ vkr_ring_wait_virtqueue_seqno(struct vkr_ring *ring, uint64_t seqno);
+ static inline uint32_t
+ vkr_ring_load_head(const struct vkr_ring *ring)
+ {
++   /* (Tidemark) the ring in the guest's memory */
++   if (ring->control.guest_head)
++      return tm_gpu_guest_load_u32(ring->control.guest_head);
+    return atomic_load_explicit(ring->control.head, memory_order_acquire);
+ }
+ 
+ static inline void
+ vkr_ring_set_status_bits(struct vkr_ring *ring, uint32_t mask)
+ {
++   /* (Tidemark) the ring in the guest's memory */
++   if (ring->control.guest_status) {
++      tm_gpu_guest_or_u32(ring->control.guest_status, mask);
++      return;
++   }
+    atomic_fetch_or_explicit(ring->control.status, mask, memory_order_seq_cst);
+ }
+ 
 diff --git i/src/vrend/iov.c w/src/vrend/iov.c
 index 0ee58b2..62758ba 100644
 --- i/src/vrend/iov.c

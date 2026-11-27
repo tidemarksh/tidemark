@@ -13,6 +13,7 @@ unsafe extern "C" {
     fn tm_gpu_guest_load32(at_lo: u32, at_hi: u32) -> u32;
     fn tm_gpu_guest_store32(at_lo: u32, at_hi: u32, v: u32);
     fn tm_gpu_guest_and32(at_lo: u32, at_hi: u32, mask: u32) -> u32;
+    fn tm_gpu_guest_or32(at_lo: u32, at_hi: u32, mask: u32) -> u32;
     fn tm_gpu_guest_zero(at_lo: u32, at_hi: u32, len_lo: u32, len_hi: u32);
 }
 
@@ -46,6 +47,11 @@ pub fn store32(at: u64, v: u32) {
 /// The 4 bytes at `at` (a multiple of 4) and-ed with `mask`, atomically: what they were.
 pub fn and32(at: u64, mask: u32) -> u32 {
     unsafe { tm_gpu_guest_and32(at as u32, (at >> 32) as u32, mask) }
+}
+
+/// The 4 bytes at `at` (a multiple of 4) or-ed with `mask`, atomically: what they were.
+pub fn or32(at: u64, mask: u32) -> u32 {
+    unsafe { tm_gpu_guest_or32(at as u32, (at >> 32) as u32, mask) }
 }
 
 /// (for C) `len` bytes from the guest's memory at `at` to `dst`.
@@ -82,4 +88,10 @@ pub extern "C" fn tm_gpu_guest_store_u32(at: u64, v: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_gpu_guest_and_u32(at: u64, mask: u32) -> u32 {
     and32(at, mask)
+}
+
+/// (for C) [`or32`].
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_gpu_guest_or_u32(at: u64, mask: u32) -> u32 {
+    or32(at, mask)
 }

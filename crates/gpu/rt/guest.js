@@ -37,4 +37,8 @@ addToLibrary({
   tm_gpu_guest_and32__sig: "iiii",
   tm_gpu_guest_and32: (lo, hi, mask) =>
     Atomics.and(new Int32Array(Module["guestMemory"].buffer), tmGuestAt(lo, hi) / 4, mask),
+  tm_gpu_guest_or32__deps: ["$tmGuestAt"],
+  tm_gpu_guest_or32__sig: "iiii",
+  tm_gpu_guest_or32: (lo, hi, mask) =>
+    Atomics.or(new Int32Array(Module["guestMemory"].buffer), tmGuestAt(lo, hi) / 4, mask),
 });

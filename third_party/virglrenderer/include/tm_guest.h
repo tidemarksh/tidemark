@@ -14,10 +14,11 @@
 /* `len` bytes from the guest's memory at `at` to `dst`; from `src` to the guest's memory at `at` */
 void tm_gpu_guest_copy_out(void *dst, uint64_t at, size_t len);
 void tm_gpu_guest_copy_in(uint64_t at, const void *src, size_t len);
-/* the 4 bytes at `at` (a multiple of 4), atomically: loaded; stored; and-ed (what they were) */
+/* the 4 bytes at `at` (a multiple of 4), atomically: loaded; stored; and-ed, or-ed (what they were) */
 uint32_t tm_gpu_guest_load_u32(uint64_t at);
 void tm_gpu_guest_store_u32(uint64_t at, uint32_t v);
 uint32_t tm_gpu_guest_and_u32(uint64_t at, uint32_t mask);
+uint32_t tm_gpu_guest_or_u32(uint64_t at, uint32_t mask);
 /* (the OpenGL renderer) whether an iovec's base is the record of a place in the guest's memory, and the place
  * (`place` may be null) */
 bool tm_gpu_guest_iov(const void *base, uint64_t *place);
