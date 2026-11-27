@@ -14,8 +14,9 @@
 //! location is the guest's business. The port therefore copies with raw pointers (or memory 1's functions) and
 //! never forms a Rust reference to guest bytes.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, fence};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex};
 
 #[cfg(target_family = "wasm")]
 pub mod guest;
@@ -215,11 +216,94 @@ impl Drop for Backing {
 unsafe impl Send for Backing {}
 unsafe impl Sync for Backing {}
 
+/// The most regions the map keeps where it is read without a lock ([`Table`]); with more, readers take the lock.
+const TABLE_SLOTS: usize = 4096;
+
+/// The map as [`PhysMem::locate`] reads it, without a lock: every processor looks there at every walk of its page
+/// tables and every fill of its TLB, and a lock's word they all write made each look wait for the word's cache line
+/// (Go at 16 processors in Chromium: 60% of a processor's time in the look). A change makes the sequence word odd,
+/// writes the regions, and makes it even again; a reader whose two looks at the word differ looks again.
+struct Table {
+    seq: AtomicU64,
+    len: AtomicUsize,
+    /// the map has more regions than the slots: readers take the lock
+    overflow: AtomicBool,
+    slots: Box<[[AtomicU64; 3]]>,
+}
+
+impl Table {
+    fn new(regions: &[Region]) -> Table {
+        let t = Table {
+            seq: AtomicU64::new(0),
+            len: AtomicUsize::new(0),
+            overflow: AtomicBool::new(false),
+            slots: (0..TABLE_SLOTS).map(|_| Default::default()).collect(),
+        };
+        t.publish(regions);
+        t
+    }
+
+    /// The regions now (called by the one who changed them, under the map's lock).
+    fn publish(&self, regions: &[Region]) {
+        let s = self.seq.load(Ordering::Relaxed);
+        self.seq.store(s + 1, Ordering::Relaxed);
+        fence(Ordering::Release);
+        if regions.len() > self.slots.len() {
+            self.overflow.store(true, Ordering::Relaxed);
+        } else {
+            for (slot, r) in self.slots.iter().zip(regions) {
+                slot[0].store(r.guest, Ordering::Relaxed);
+                slot[1].store(r.len, Ordering::Relaxed);
+                slot[2].store(r.offset, Ordering::Relaxed);
+            }
+            self.len.store(regions.len(), Ordering::Relaxed);
+            self.overflow.store(false, Ordering::Relaxed);
+        }
+        self.seq.store(s + 2, Ordering::Release);
+    }
+
+    /// The region that holds `addr` (its guest address, length, offset in the store), or none; `Err` if the map has
+    /// more regions than the slots.
+    fn find(&self, addr: u64) -> Result<Option<(u64, u64, u64)>, ()> {
+        loop {
+            let s = self.seq.load(Ordering::Acquire);
+            if s & 1 == 0 {
+                let overflow = self.overflow.load(Ordering::Relaxed);
+                let n = self.len.load(Ordering::Relaxed).min(self.slots.len());
+                let (mut lo, mut hi) = (0, n);
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    if self.slots[mid][0].load(Ordering::Relaxed) <= addr {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let found = (lo > 0).then(|| {
+                    let r = &self.slots[lo - 1];
+                    (
+                        r[0].load(Ordering::Relaxed),
+                        r[1].load(Ordering::Relaxed),
+                        r[2].load(Ordering::Relaxed),
+                    )
+                });
+                fence(Ordering::Acquire);
+                if self.seq.load(Ordering::Relaxed) == s {
+                    return if overflow { Err(()) } else { Ok(found) };
+                }
+            }
+            std::hint::spin_loop();
+        }
+    }
+}
+
 struct Inner {
     backing: Backing,
     /// The guest-physical map. Fixed RAM is placed when the port is made; device memory backed by the store (a
     /// display's frame buffer behind a PCI BAR) is placed, moved and removed while the machine runs ([`PhysMem::map`]).
-    regions: RwLock<Vec<Region>>,
+    /// Changed under the lock, and published to `table` by each change.
+    regions: Mutex<Vec<Region>>,
+    table: Table,
     /// counts changes of the map: an engine that kept translations of guest-physical addresses to the store drops
     /// them when it sees this change
     generation: AtomicU64,
@@ -354,7 +438,8 @@ impl PhysMem {
         PhysMem {
             inner: Arc::new(Inner {
                 backing,
-                regions: RwLock::new(regions),
+                table: Table::new(&regions),
+                regions: Mutex::new(regions),
                 generation: AtomicU64::new(0),
                 placements: AtomicU64::new(0),
                 observer,
@@ -363,14 +448,14 @@ impl PhysMem {
     }
 
     pub fn regions(&self) -> Vec<Region> {
-        self.inner.regions.read().unwrap().clone()
+        self.inner.regions.lock().unwrap().clone()
     }
 
     /// Total bytes of RAM (the regions placed now).
     pub fn ram_bytes(&self) -> u64 {
         self.inner
             .regions
-            .read()
+            .lock()
             .unwrap()
             .iter()
             .map(|r| r.len)
@@ -379,11 +464,16 @@ impl PhysMem {
 
     /// Offset in the backing store of `addr..addr + len`, if that range lies inside one RAM region.
     pub fn locate(&self, addr: u64, len: u64) -> Option<u64> {
-        let rs = self.inner.regions.read().unwrap();
-        let i = rs.partition_point(|r| r.guest <= addr).checked_sub(1)?;
-        let r = rs[i];
-        let rel = addr - r.guest;
-        (rel <= r.len && len <= r.len - rel).then_some(r.offset + rel)
+        let (guest, rlen, offset) = match self.inner.table.find(addr) {
+            Ok(found) => found?,
+            Err(()) => {
+                let rs = self.inner.regions.lock().unwrap();
+                let i = rs.partition_point(|r| r.guest <= addr).checked_sub(1)?;
+                (rs[i].guest, rs[i].len, rs[i].offset)
+            }
+        };
+        let rel = addr - guest;
+        (rel <= rlen && len <= rlen - rel).then_some(offset + rel)
     }
 
     /// How many times the map changed. An engine that keeps translations of guest-physical addresses to the store
@@ -415,7 +505,7 @@ impl PhysMem {
             return false;
         }
         let old = {
-            let mut rs = self.inner.regions.write().unwrap();
+            let mut rs = self.inner.regions.lock().unwrap();
             let old = rs
                 .iter()
                 .position(|r| r.offset == region.offset)
@@ -433,6 +523,7 @@ impl PhysMem {
             }
             let at = rs.partition_point(|r| r.guest < region.guest);
             rs.insert(at, region);
+            self.inner.table.publish(&rs);
             old
         };
         self.inner.generation.fetch_add(1, Ordering::AcqRel);
@@ -449,10 +540,13 @@ impl PhysMem {
     /// no longer RAM.
     pub fn unmap(&self, offset: u64) {
         let old = {
-            let mut rs = self.inner.regions.write().unwrap();
-            rs.iter()
+            let mut rs = self.inner.regions.lock().unwrap();
+            let old = rs
+                .iter()
                 .position(|r| r.offset == offset)
-                .map(|i| rs.remove(i))
+                .map(|i| rs.remove(i));
+            self.inner.table.publish(&rs);
+            old
         };
         if let Some(o) = old {
             self.inner.generation.fetch_add(1, Ordering::AcqRel);
@@ -477,7 +571,7 @@ impl PhysMem {
             return false;
         }
         {
-            let mut rs = self.inner.regions.write().unwrap();
+            let mut rs = self.inner.regions.lock().unwrap();
             let end = region.guest + region.len;
             if rs
                 .iter()
@@ -487,6 +581,7 @@ impl PhysMem {
             }
             let at = rs.partition_point(|r| r.guest < region.guest);
             rs.insert(at, region);
+            self.inner.table.publish(&rs);
         }
         // (an engine may remember that these addresses were not RAM)
         self.inner.placements.fetch_add(1, Ordering::AcqRel);
@@ -500,10 +595,13 @@ impl PhysMem {
     /// longer RAM. False: no region starts there.
     pub fn remove(&self, guest: u64) -> bool {
         let old = {
-            let mut rs = self.inner.regions.write().unwrap();
-            rs.iter()
+            let mut rs = self.inner.regions.lock().unwrap();
+            let old = rs
+                .iter()
                 .position(|r| r.guest == guest)
-                .map(|i| rs.remove(i))
+                .map(|i| rs.remove(i));
+            self.inner.table.publish(&rs);
+            old
         };
         let Some(o) = old else {
             return false;
@@ -876,6 +974,74 @@ mod tests {
     }
 
     /// A device's shared memory: the same store bytes placed at two guest addresses, each removed by its address.
+    #[test]
+    fn more_regions_than_the_lookup_table_holds() {
+        let mem = PhysMem::alloc(
+            1 << 20,
+            vec![Region {
+                guest: 0,
+                len: 4096,
+                offset: 0,
+            }],
+            None,
+        );
+        // (each placed page of the store at its own guest address, far above the RAM)
+        let n = super::TABLE_SLOTS as u64 + 10;
+        for k in 0..n {
+            assert!(mem.place(Region {
+                guest: 1 << 32 | k << 13,
+                len: 4096,
+                offset: 4096 * (1 + k % 200),
+            }));
+        }
+        assert_eq!(mem.locate(1 << 32 | 7 << 13, 8), Some(4096 * 8));
+        assert_eq!(mem.locate((1 << 32 | 7 << 13) + 4096, 8), None);
+        // (back under the table's size: read without the lock again)
+        for k in 0..20 {
+            assert!(mem.remove(1 << 32 | k << 13));
+        }
+        assert_eq!(mem.locate(1 << 32 | 30 << 13, 8), Some(4096 * 31));
+        assert_eq!(mem.locate(1 << 32 | 7 << 13, 8), None);
+        assert_eq!(mem.locate(16, 8), Some(16));
+    }
+
+    #[test]
+    fn lookups_while_the_map_changes() {
+        let mem = PhysMem::alloc(
+            1 << 20,
+            vec![Region {
+                guest: 0,
+                len: 1 << 16,
+                offset: 0,
+            }],
+            None,
+        );
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                // a frame buffer moved back and forth while the RAM is looked up: the RAM is always found whole
+                for k in 0..20_000u64 {
+                    let at = if k % 2 == 0 { 1 << 30 } else { 2 << 30 };
+                    assert!(mem.map(Region {
+                        guest: at,
+                        len: 1 << 16,
+                        offset: 1 << 16,
+                    }));
+                }
+                done.store(true, Ordering::SeqCst);
+            });
+            for _ in 0..2 {
+                s.spawn(|| {
+                    while !done.load(Ordering::SeqCst) {
+                        assert_eq!(mem.locate(0x1000, 8), Some(0x1000));
+                        let fb = mem.locate(1 << 30, 8).or(mem.locate(2 << 30, 8));
+                        assert!(fb.is_none_or(|o| o == 1 << 16));
+                    }
+                });
+            }
+        });
+    }
+
     #[test]
     fn the_same_bytes_placed_twice() {
         let notes = Arc::new(Notes(Mutex::new(Vec::new())));
