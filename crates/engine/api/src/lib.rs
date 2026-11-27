@@ -22,12 +22,15 @@
 
 use std::sync::Arc;
 
-pub use tm_memory::{PhysMem, Region, WriteObserver};
+pub use tm_memory::{MapChange, PhysMem, Region, WriteObserver};
+
+pub mod shared;
 
 /// An instruction set, as the boundary sees it.
 pub trait Isa: 'static {
-    /// The architectural state of one processor, precise at an instruction boundary.
-    type State: Clone + Send + 'static;
+    /// The architectural state of one processor, precise at an instruction boundary (it crosses between wasm modules
+    /// as bytes: [`shared::state_bytes`]).
+    type State: Clone + Send + serde::Serialize + serde::de::DeserializeOwned + 'static;
     /// What an engine needs from the machine while it runs a vCPU: the machine as that vCPU sees it (device memory,
     /// ports or system registers, time, interrupts). A handle may borrow the machine for the run (`'m`).
     type Machine<'m>: ?Sized;
@@ -53,10 +56,6 @@ pub trait Kick: Send + Sync {
     /// The request must take effect within a bounded amount of guest execution, whatever the guest is doing, and
     /// must not be lost if the vCPU is not running now.
     fn kick(&self, reason: KickReason);
-
-    /// For a kicker that shares only the linear memory with the engine and cannot call into it (a browser Worker):
-    /// a 32-bit word that lives as long as the vCPU; storing 1 into it has the effect of `kick(Stop)`.
-    fn stop_word(&self) -> *const std::sync::atomic::AtomicU32;
 }
 
 /// Why [`Vcpu::run`] returned.
@@ -72,6 +71,31 @@ pub enum Exit {
     /// The engine met something it does not implement. An honest stop, never a silent approximation.
     /// (`pc`: where, as the instruction set's program counter)
     Unsupported { pc: u64, what: String },
+}
+
+impl Exit {
+    /// The exit as a number, for a boundary between wasm modules (an engine that does not implement something says
+    /// where and what in the shared place: [`shared`]).
+    pub fn code(&self) -> u32 {
+        match self {
+            Exit::Halted => 0,
+            Exit::Stopped => 1,
+            Exit::Shutdown => 2,
+            Exit::Unsupported { .. } => 3,
+        }
+    }
+    /// The exit of `code` (`unsupported`: where and what, for code 3).
+    pub fn from_code(code: u32, unsupported: impl FnOnce() -> (u64, String)) -> Exit {
+        match code {
+            0 => Exit::Halted,
+            1 => Exit::Stopped,
+            2 => Exit::Shutdown,
+            _ => {
+                let (pc, what) = unsupported();
+                Exit::Unsupported { pc, what }
+            }
+        }
+    }
 }
 
 /// One virtual CPU as an engine runs it. It lives on one host thread.

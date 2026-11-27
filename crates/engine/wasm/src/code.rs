@@ -1,9 +1,10 @@
-//! Where translated code lives and runs in the browser, for either instruction set's engine: the module's own
-//! memory and function table, the JavaScript host compiling the units (`host_install`).
+//! Where translated code lives and runs in the browser: the engine's module's own memory and function table, the
+//! page compiling the units (`host_install`).
 
 use tm_engine::host::CodeHost;
 
-/// The room for the engine's own data, below the guest's RAM.
+/// The room for the engine's own data in the module's memory (taken first, at low addresses, which the compiler of
+/// translated code folds into its instructions: above 2 GiB it cannot).
 pub const ARENA: u64 = 512 << 20;
 
 #[link(wasm_import_module = "host")]

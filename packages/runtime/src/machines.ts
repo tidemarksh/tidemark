@@ -25,19 +25,20 @@ export interface MachineKind {
   kernelConsole: string;
   /** it gives the guest SMBIOS tables (OEM strings reach the guest) */
   smbios: boolean;
-  /** the prefix of the module's exports that translated code imports as its runtime functions */
-  runtime: string;
+  /** its instruction set: the engine's module it runs on */
+  isa: string;
 }
 
-/** The files of one machine kind: its module, the UEFI firmware's code and its empty variable store. */
+/** The files of one machine kind: its module, its engine's, the UEFI firmware's code and its empty variable store. */
 export interface KindFiles {
   wasm: string;
   firmwareCode: string;
   firmwareVars: string;
-  /** the VM's module for a machine of more than 4 GiB of guest memory (its guest memory is 64-bit) */
+  /** the machine's module for a machine of more than 4 GiB of guest memory (its guest memory is 64-bit) */
   wasm64: string;
-  /** the prefix of its runtime functions' exports */
-  runtime: string;
+  /** its instruction set's engine's module, for a 32-bit and a 64-bit guest memory */
+  engine: string;
+  engine64: string;
 }
 
 /** Where the kind's files are served, below `base` (the page's base URL). */
@@ -47,7 +48,8 @@ export function kindFiles(base: string, kind: MachineKind): KindFiles {
     wasm64: `${base}${kind.kind}/tidemark-64.wasm`,
     firmwareCode: `${base}${kind.kind}/firmware/code.fd`,
     firmwareVars: `${base}${kind.kind}/firmware/vars.fd`,
-    runtime: kind.runtime,
+    engine: `${base}engine/${kind.isa}/engine.wasm`,
+    engine64: `${base}engine/${kind.isa}/engine-64.wasm`,
   };
 }
 

@@ -36,10 +36,6 @@ use tm_devices::virtio::{InputKind, VirtioGpu, VirtioInput};
 
 /// This machine kind, for whoever runs it ([`tm_machine::Machine`], [`tm_machine::Build`]).
 pub type Machine = Virt;
-/// Its instruction set's interpreting engine.
-pub use tm_cpu_aarch64::engine::Interpreting;
-/// Its instruction set's translating engine.
-pub type TranslatingEngine = tm_engine::dispatch::TranslatingEngine<tm_cpu_aarch64::engine::Arm>;
 
 /// Guest memory for fw_cfg's DMA.
 struct Dma<'a>(&'a PhysMem);

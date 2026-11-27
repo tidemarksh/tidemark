@@ -270,9 +270,6 @@ impl Kick for Stop {
         // SAFETY: see `Stop`
         unsafe { &*self.0 }.fetch_or(bit, Ordering::SeqCst);
     }
-    fn stop_word(&self) -> *const AtomicU32 {
-        self.0
-    }
 }
 
 /// A word that one processor's thread writes at every entry into translated code and every return from it, and

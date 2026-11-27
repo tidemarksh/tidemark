@@ -155,9 +155,6 @@ impl Kick for Attention {
         };
         self.0.fetch_or(bit, Ordering::SeqCst);
     }
-    fn stop_word(&self) -> *const AtomicU32 {
-        Arc::as_ptr(&self.0)
-    }
 }
 
 pub struct InterpVcpu<I: Interpret> {

@@ -1,11 +1,13 @@
-//! The VM as one wasm module per machine kind: the crate built with that kind's feature (`x86_64-q35`,
+//! The machine as one wasm module per machine kind: the crate built with that kind's feature (`x86_64-q35`,
 //! `aarch64-virt`; `cargo xtask wasm` puts each in `packages/webui/public/<kind>/tidemark.wasm`). Every module exports
-//! the same `tm_*` functions ([`entry`]), so the host drives each the same way.
+//! the same `tm_*` functions ([`entry`]), so the host drives each the same way. It runs on its instruction set's
+//! engine, a module of its own on the same guest memory ([`engine`]).
 //!
 //! The host (`packages/runtime`) instantiates the module once per thread, all on one shared memory: a Worker per
 //! processor (`tm_run_cpu`), one that looks at the devices every millisecond (`tm_poll`), and one that serves the
-//! disk (`tm_run_disk`). The first instance builds the machine (`tm_boot`). Everything the VM needs from outside
-//! comes through the `host_*` imports, which every instance has.
+//! disk (`tm_run_disk`). The first instance builds the machine (`tm_boot`). Everything the machine needs from outside
+//! comes through the `host_*` imports, which every instance has, and the `engine` imports (the engine's instance on
+//! the same thread).
 //!
 //! The same module, on a memory of its own, also works on disk images outside a running machine ([`image`]).
 #![cfg(target_family = "wasm")]
@@ -13,7 +15,7 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
-mod code;
+mod engine;
 mod image;
 mod internet;
 mod net;
@@ -142,20 +144,6 @@ pub(crate) fn preferred_changed(width: u32, height: u32) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_display() -> *const AtomicU32 {
     DISPLAY.as_ptr()
-}
-
-/// Zeroed memory that is never freed, starting at a multiple of 64 KiB (a wasm page: guest memory's store, whose pages
-/// then start at multiples of 4 KiB in this memory as in the store).
-#[allow(dead_code)]
-pub(crate) fn leak(bytes: u64) -> u64 {
-    let layout =
-        std::alloc::Layout::from_size_align(bytes.max(1) as usize, 65536).expect("a layout");
-    // SAFETY: a layout of non-zero size
-    let p = unsafe { std::alloc::alloc_zeroed(layout) };
-    if p.is_null() {
-        std::alloc::handle_alloc_error(layout);
-    }
-    p as u64
 }
 
 /// Memory for the host to copy a file into, or to give a thread as its stack.

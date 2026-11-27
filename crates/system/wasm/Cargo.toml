@@ -1,6 +1,6 @@
 [package]
 name = "tm-wasm"
-description = "The VM as one wasm module for the browser: the engine, the machine and the scheduling loop behind a small C interface for the host."
+description = "The machine as one wasm module for the browser: the machine and the scheduling loop behind a small C interface for the host, on the engine's module."
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -11,12 +11,13 @@ crate-type = ["cdylib"]
 
 [features]
 # The machine kind the module runs (one per module): its crate brings its instruction set's engine.
-x86_64-q35 = ["dep:tm-platform-x86_64-q35"]
-aarch64-virt = ["dep:tm-platform-aarch64-virt"]
+x86_64-q35 = ["dep:tm-platform-x86_64-q35", "dep:tm-cpu-x86_64"]
+aarch64-virt = ["dep:tm-platform-aarch64-virt", "dep:tm-cpu-aarch64"]
 
 [dependencies]
 tm-engine-api = { path = "../../engine/api" }
-tm-engine = { path = "../../engine/core" }
+tm-cpu-x86_64 = { path = "../../engine/cpu/x86_64", optional = true }
+tm-cpu-aarch64 = { path = "../../engine/cpu/aarch64", optional = true }
 tm-platform-x86_64-q35 = { path = "../platform/x86_64-q35", optional = true }
 tm-devices = { path = "../../io/devices" }
 tm-memory = { path = "../../engine/memory" }

@@ -20,6 +20,6 @@ pub(crate) fn info() -> Info {
         cpu_features: &[],
         kernel_console: <crate::Virt as tm_machine::Build>::KERNEL_CONSOLE,
         smbios: false,
-        runtime: "rta_",
+        isa: "aarch64",
     }
 }

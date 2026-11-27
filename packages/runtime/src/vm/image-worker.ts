@@ -65,6 +65,8 @@ async function load(wasmUrl: string): Promise<void> {
       },
     },
     host: { ...host, ...missingImports(module, host, "to the image tools") },
+    // (the image tools run no machine: no engine)
+    engine: missingImports(module, {}, "to the image tools", "engine"),
   } as WebAssembly.Imports;
   const instance = await WebAssembly.instantiate(module, imports);
   exports = instance.exports as Record<string, any>;

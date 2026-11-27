@@ -70,10 +70,15 @@ export function storageImports(
 }
 
 /** Imports of the module that a thread does not provide: they fail loudly if they are ever called. */
-export function missingImports(module: WebAssembly.Module, provided: Record<string, unknown>, where: string) {
+export function missingImports(
+  module: WebAssembly.Module,
+  provided: Record<string, unknown>,
+  where: string,
+  of = "host",
+) {
   const missing: Record<string, () => never> = {};
   for (const { module: from, name, kind } of WebAssembly.Module.imports(module)) {
-    if (from === "host" && kind === "function" && !(name in provided)) {
+    if (from === of && kind === "function" && !(name in provided)) {
       missing[name] = () => {
         throw new Error(`${name} is not available ${where}`);
       };

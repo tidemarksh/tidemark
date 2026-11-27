@@ -15,7 +15,7 @@ export const FULL_KIND: MachineKind = {
   cpuFeatures: ["aes", "pclmulqdq", "sha"],
   kernelConsole: "console=ttyS0",
   smbios: true,
-  runtime: "rt_",
+  isa: "x86_64",
 };
 
 /** A kind with UEFI only, no standard VGA, one CPU model and no features, no SMBIOS. */
@@ -31,5 +31,5 @@ export const SMALL_KIND: MachineKind = {
   cpuFeatures: [],
   kernelConsole: "console=ttyAMA0",
   smbios: false,
-  runtime: "rta_",
+  isa: "aarch64",
 };

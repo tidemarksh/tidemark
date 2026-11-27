@@ -30,10 +30,11 @@ fn print_usage() {
     eprintln!(
         "usage: cargo xtask <command>\n\n\
          commands:\n  \
-         wasm       build the VM's wasm module for each machine kind (each feature of crates/system/wasm) into\n             \
-         packages/webui/public/<kind>/tidemark.wasm, with what the kind offers (machine.json) and the list of\n             \
-         kinds (machines.json); and the GPU renderers' modules (crates/io/gpu/*/module.toml, linking the\n             \
-         third_party libraries)\n  \
+         wasm       build the machine's wasm module for each machine kind (each feature of crates/system/wasm)\n             \
+         into packages/webui/public/<kind>/tidemark.wasm, with what the kind offers (machine.json) and the\n             \
+         list of kinds (machines.json); the engine's for each instruction set (each feature of\n             \
+         crates/engine/wasm) into packages/webui/public/engine/<isa>/engine.wasm; and the GPU renderers'\n             \
+         modules (crates/io/gpu/*/module.toml, linking the third_party libraries)\n  \
          firmware   build the UEFI firmware of each machine kind (third_party/edk2/<kind>.toml) into\n             \
          packages/webui/public/<kind>/firmware/; `firmware <kind>` builds one\n  \
          third-party  build the external projects the browser side uses (third_party/<project>/build.toml;\n             \
@@ -83,46 +84,15 @@ fn wasm() -> ExitCode {
     // one module per machine kind: the same crate with that kind's feature
     let kinds = machine_kinds(&root);
     for kind in &kinds {
-        let name = format!("{kind}/tidemark.wasm");
-        let mut cargo = Command::new("cargo");
-        cargo
-            .current_dir(&root)
-            .env_remove("RUSTFLAGS")
-            .env("CARGO_ENCODED_RUSTFLAGS", &rustflags)
-            .args([
-                "build",
-                "-Z",
-                "build-std=std,panic_abort",
-                "--target",
-                "wasm32-unknown-unknown",
-                "--release",
-                "-p",
-                "tm-wasm",
-                "--target-dir",
-                "target/wasm",
-            ]);
-        cargo.args(["--features", kind]);
-        let status = cargo.status().expect("run cargo");
-        if !status.success() {
-            eprintln!("the wasm build ({name}) failed");
+        if !build_module(
+            &root,
+            &rustflags,
+            "tm-wasm",
+            kind,
+            &out.join(kind),
+            "tidemark",
+        ) {
             return ExitCode::FAILURE;
-        }
-        let built = root.join("target/wasm/wasm32-unknown-unknown/release/tm_wasm.wasm");
-        std::fs::create_dir_all(out.join(kind)).expect("create the kind's directory");
-        // the guest's memory and the functions on it: a 32-bit one (a machine of at most 4 GiB of guest memory),
-        // and a 64-bit one (tidemark-64.wasm)
-        let module = std::fs::read(&built).expect("read the module");
-        for (file, guest64) in [
-            (name.clone(), false),
-            (format!("{kind}/tidemark-64.wasm"), true),
-        ] {
-            match guest::add_guest_memory(&module, guest64) {
-                Ok(m) => std::fs::write(out.join(&file), m).expect("write the module"),
-                Err(e) => {
-                    eprintln!("the guest's memory in {file}: {e}");
-                    return ExitCode::FAILURE;
-                }
-            }
         }
         // what the kind offers, as its crate says (through the native tool, which has every kind built in)
         let info = Command::new("cargo")
@@ -149,10 +119,6 @@ fn wasm() -> ExitCode {
         }
         std::fs::write(out.join(kind).join("machine.json"), &info.stdout)
             .expect("write machine.json");
-        println!(
-            "packages/webui/public/{name}: {} bytes",
-            std::fs::metadata(&built).unwrap().len()
-        );
     }
     // the machine kinds, for the web UI to find them
     let list = format!(
@@ -165,6 +131,19 @@ fn wasm() -> ExitCode {
     );
     std::fs::write(out.join("machines.json"), list).expect("write machines.json");
     println!("packages/webui/public/machines.json: {}", kinds.join(", "));
+    // one engine's module per instruction set: the same crate with that instruction set's feature
+    for isa in features(&root, "crates/engine/wasm/Cargo.toml") {
+        if !build_module(
+            &root,
+            &rustflags,
+            "tm-engine-wasm",
+            &isa,
+            &out.join("engine").join(&isa),
+            "engine",
+        ) {
+            return ExitCode::FAILURE;
+        }
+    }
     // the GPU renderers' modules
     if gpu::build(&root, &hidden) != ExitCode::SUCCESS {
         return ExitCode::FAILURE;
@@ -282,16 +261,80 @@ pub(crate) fn run(what: &str, cmd: &mut Command) -> bool {
     }
 }
 
+/// Build `package` for the browser with `feature`, and write it into `dir` as `<stem>.wasm` and `<stem>-64.wasm`: with
+/// the guest's memory and the functions on it, a 32-bit one (a machine of at most 4 GiB of guest memory) and a
+/// 64-bit one. False: it failed (said why).
+fn build_module(
+    root: &Path,
+    rustflags: &str,
+    package: &str,
+    feature: &str,
+    dir: &Path,
+    stem: &str,
+) -> bool {
+    let status = Command::new("cargo")
+        .current_dir(root)
+        .env_remove("RUSTFLAGS")
+        .env("CARGO_ENCODED_RUSTFLAGS", rustflags)
+        .args([
+            "build",
+            "-Z",
+            "build-std=std,panic_abort",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--release",
+            "-p",
+            package,
+            "--target-dir",
+            "target/wasm",
+            "--features",
+            feature,
+        ])
+        .status()
+        .expect("run cargo");
+    if !status.success() {
+        eprintln!("the wasm build of {package} ({feature}) failed");
+        return false;
+    }
+    let built = root
+        .join("target/wasm/wasm32-unknown-unknown/release")
+        .join(format!("{}.wasm", package.replace('-', "_")));
+    std::fs::create_dir_all(dir).expect("create the module's directory");
+    let module = std::fs::read(&built).expect("read the module");
+    for (file, guest64) in [
+        (format!("{stem}.wasm"), false),
+        (format!("{stem}-64.wasm"), true),
+    ] {
+        match guest::add_guest_memory(&module, guest64) {
+            Ok(m) => std::fs::write(dir.join(&file), m).expect("write the module"),
+            Err(e) => {
+                eprintln!("the guest's memory in {}: {e}", dir.join(&file).display());
+                return false;
+            }
+        }
+    }
+    println!(
+        "{}: {} bytes",
+        dir.join(format!("{stem}.wasm")).display(),
+        module.len()
+    );
+    true
+}
+
+/// The features of a crate (each its own build of it).
+fn features(root: &Path, manifest: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(root.join(manifest)).expect("read the manifest");
+    let m: toml::Table = toml::from_str(&text).expect("the manifest");
+    m.get("features")
+        .and_then(|f| f.as_table())
+        .map(|t| t.keys().filter(|k| *k != "default").cloned().collect())
+        .unwrap_or_default()
+}
+
 /// The machine kinds: the features of crates/system/wasm (each brings its machine crate).
 fn machine_kinds(root: &Path) -> Vec<String> {
     // (in the order the file lists them: the first is the web UI's usual one)
-    let text = std::fs::read_to_string(root.join("crates/system/wasm/Cargo.toml"))
-        .expect("read crates/system/wasm/Cargo.toml");
-    let m: toml::Table = toml::from_str(&text).expect("crates/system/wasm/Cargo.toml");
-    m.get("features")
-        .and_then(|f| f.as_table())
-        .map(|f| f.keys().filter(|k| *k != "default").cloned().collect())
-        .unwrap_or_default()
+    features(root, "crates/system/wasm/Cargo.toml")
 }
 
 /// How a machine kind's firmware is built (`third_party/edk2/<kind>.toml`).

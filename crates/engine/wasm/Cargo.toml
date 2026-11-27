@@ -1,0 +1,23 @@
+[package]
+name = "tm-engine-wasm"
+description = "The engine as one wasm module for the browser: an instruction set's translating engine behind numbered exports, driven by a product's module on the same guest memory."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# The instruction set the module runs (one per module).
+x86_64 = ["dep:tm-cpu-x86_64"]
+aarch64 = ["dep:tm-cpu-aarch64"]
+
+# (only the browser build has anything: natively the crate is empty, and its features reach no other crate)
+[target.'cfg(target_family = "wasm")'.dependencies]
+tm-engine-api = { path = "../api" }
+tm-engine = { path = "../core" }
+tm-memory = { path = "../memory" }
+tm-cpu-x86_64 = { path = "../cpu/x86_64", optional = true, features = ["runtime-exports"] }
+tm-cpu-aarch64 = { path = "../cpu/aarch64", optional = true, features = ["runtime-exports"] }

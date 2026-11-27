@@ -153,19 +153,20 @@ fn main() {
     {
         usage();
     }
-    // the machine kinds this tool runs: one line each
+    // the machine kinds this tool runs, each on its instruction set's translating and interpreting engines: one line
+    // each
     match kind.as_deref() {
         #[cfg(feature = "x86_64-q35")]
         Some("x86_64-q35") => machine::run::<
             tm_platform_x86_64_q35::Machine,
-            tm_platform_x86_64_q35::TranslatingEngine,
-            tm_platform_x86_64_q35::Interpreting,
+            tm_cpu_x86_64::engine::TranslatingEngine<tm_cpu_x86_64::engine::X86>,
+            tm_cpu_x86_64::engine::interpreting::Interpreting,
         >(a),
         #[cfg(feature = "aarch64-virt")]
         Some("aarch64-virt") => machine::run::<
             tm_platform_aarch64_virt::Machine,
-            tm_platform_aarch64_virt::TranslatingEngine,
-            tm_platform_aarch64_virt::Interpreting,
+            tm_engine::dispatch::TranslatingEngine<tm_cpu_aarch64::engine::Arm>,
+            tm_cpu_aarch64::engine::Interpreting,
         >(a),
         _ => usage(),
     }

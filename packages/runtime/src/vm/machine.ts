@@ -28,20 +28,17 @@ import {
   EVENT_MOUSE,
   EVENT_POINTER,
   EVENT_WHEEL,
-  COMPILE,
-  COMPILERS,
-  FREED_RING,
   GUEST32_MIB,
   type CompilerStart,
   type FirstStart,
   INPUT_BYTES,
   type NetworkStart,
-  STORE_PIECE,
   type ThreadStart,
   type VmMessage,
   type GpuMessage,
   type GpuStart,
 } from "./shared.ts";
+import { COMPILERS, engineShared } from "@tidemarksh/engine";
 
 /** Room for the modules the engine builds (3 GiB), in pieces. */
 const STORE_PIECES = 3;
@@ -193,13 +190,12 @@ export class VmMachine implements Machine {
         return new Uint8Array(await blob.arrayBuffer());
       };
       const none = Promise.resolve(new Uint8Array());
-      // (each machine kind has its own module and firmware)
+      // (each machine kind has its own module and firmware, and runs on its instruction set's engine)
       const files = this.kindFiles();
-      const [wasm, kernel, initrd, firmware, firmwareVars] = await Promise.all([
-        fetchBytes(
-          this.config.memoryMib <= GUEST32_MIB ? files.wasm : files.wasm64,
-          "VM's module (build it with `cargo xtask wasm`)",
-        ),
+      const guest32 = this.config.memoryMib <= GUEST32_MIB;
+      const [wasm, engineWasm, kernel, initrd, firmware, firmwareVars] = await Promise.all([
+        fetchBytes(guest32 ? files.wasm : files.wasm64, "machine's module (build it with `cargo xtask wasm`)"),
+        fetchBytes(guest32 ? files.engine : files.engine64, "engine's module (build it with `cargo xtask wasm`)"),
         boot === null ? none : bootFile(boot.kernel, "kernel"),
         boot?.initrd ? bootFile(boot.initrd, "initial RAM disk") : none,
         boot === null ? fetchBytes(files.firmwareCode, "UEFI firmware (build it with `cargo xtask firmware`)") : none,
@@ -215,10 +211,10 @@ export class VmMachine implements Machine {
       if (restore) this.log("Resuming from the saved state.");
       this.run({
         role: "first",
-        runtime: files.runtime,
         id: this.config.id,
         cpus: this.config.cpu.count,
         wasm,
+        engineWasm,
         firmware,
         firmwareVars,
         kernel,
@@ -227,7 +223,7 @@ export class VmMachine implements Machine {
         ramMib: this.config.memoryMib,
         fwCfg: this.config.fwCfg,
         smbiosStrings: this.config.smbiosStrings,
-        store: Array.from({ length: STORE_PIECES }, () => new SharedArrayBuffer(STORE_PIECE)),
+        engine: engineShared(STORE_PIECES),
         disks,
         cds: this.config.cdroms.map((id) => {
           if (id === null) return null;
@@ -245,8 +241,6 @@ export class VmMachine implements Machine {
         ctl: new SharedArrayBuffer(CTL.WORDS * 4),
         input: new SharedArrayBuffer(INPUT_BYTES),
         events: new SharedArrayBuffer(EVENTS_BYTES),
-        compile: new SharedArrayBuffer(COMPILE.WORDS * 4),
-        freed: new SharedArrayBuffer((1 + FREED_RING) * 4),
         // (the ports from the threads that compile ahead: made for each run)
         mods: [],
         suspend: {
@@ -340,8 +334,7 @@ export class VmMachine implements Machine {
     this.diskOpen = false;
     this.endWaiting = undefined;
     const common = {
-      runtime: first.runtime,
-      store: first.store,
+      engine: first.engine,
       disks: first.disks,
       cds: first.cds,
       seed: first.seed,
@@ -352,8 +345,6 @@ export class VmMachine implements Machine {
       ctl: first.ctl,
       input: first.input,
       events: first.events,
-      compile: first.compile,
-      freed: first.freed,
       suspend: first.suspend,
       vulkan: first.vulkan,
       describe: first.describe,
@@ -394,6 +385,9 @@ export class VmMachine implements Machine {
               module: message.module,
               memory: message.memory,
               guest: message.guest,
+              engineModule: message.engineModule,
+              engineMemory: message.engineMemory,
+              engineRoom: message.engineRooms[n],
               ...room,
               ...common,
             } satisfies ThreadStart,
@@ -407,11 +401,9 @@ export class VmMachine implements Machine {
             {
               role: "compiler",
               n,
-              memory: message.memory,
+              memory: message.engineMemory,
               guest: message.guest,
-              store: first.store,
-              compile: first.compile,
-              ctl: first.ctl,
+              shared: first.engine,
               mods,
             } satisfies CompilerStart,
             mods,

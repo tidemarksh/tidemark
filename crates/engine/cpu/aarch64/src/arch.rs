@@ -178,3 +178,28 @@ impl ArchState {
         self.sys.sctlr_el1 & 1 != 0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_state_crosses_as_bytes_that_fit_their_place() {
+        use tm_engine_api::shared;
+        let mut s = ArchState::default();
+        s.x[30] = 0x1122_3344_5566_7788;
+        s.pc = 0xffff_8000_1000_0000;
+        s.v[31] = u128::MAX - 1;
+        s.sys.ttbr1_el1 = 0x4000_1000;
+        s.pstate.el = 1;
+        s.activity = Activity::WaitForInterrupt;
+        s.exclusive = Some(Exclusive {
+            addr: 0x1000,
+            size: 8,
+            value: 42,
+        });
+        let bytes = shared::state_bytes(&s);
+        assert!(bytes.len() as u64 <= shared::STATE_MOST, "{} bytes", bytes.len());
+        assert_eq!(shared::state_from::<ArchState>(&bytes), Some(s));
+    }
+}

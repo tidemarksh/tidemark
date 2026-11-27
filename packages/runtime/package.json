@@ -9,5 +9,8 @@
   },
   "scripts": {
     "test": "vp test"
+  },
+  "dependencies": {
+    "@tidemarksh/engine": "workspace:*"
   }
 }

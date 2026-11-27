@@ -9,7 +9,6 @@ publish.workspace = true
 [dependencies]
 tm-machine = { path = "../../machine" }
 tm-engine-api = { path = "../../../engine/api" }
-tm-engine = { path = "../../../engine/core" }
 tm-cpu-aarch64 = { path = "../../../engine/cpu/aarch64" }
 tm-memory = { path = "../../../engine/memory" }
 tm-devices = { path = "../../../io/devices" }

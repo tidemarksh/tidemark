@@ -8,3 +8,5 @@ publish.workspace = true
 
 [dependencies]
 tm-memory = { path = "../memory" }
+serde = { version = "1", default-features = false, features = ["std"] }
+bincode = "1.3"

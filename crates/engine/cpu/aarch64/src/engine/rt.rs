@@ -275,7 +275,7 @@ fn priv_of(flags: u32) -> Priv {
 }
 
 /// Load `flags & 0xff` bytes, zero-extended.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_load"))]
 pub extern "C" fn rta_load(addr: u64, flags: u32) -> u64 {
     let r = rt();
     let size = (flags & 0xff) as usize;
@@ -287,7 +287,7 @@ pub extern "C" fn rta_load(addr: u64, flags: u32) -> u64 {
 }
 
 /// Store the low `flags & 0xff` bytes of `value`.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_store"))]
 pub extern "C" fn rta_store(addr: u64, flags: u32, value: u64) {
     let r = rt();
     let size = (flags & 0xff) as usize;
@@ -296,14 +296,14 @@ pub extern "C" fn rta_store(addr: u64, flags: u32, value: u64) {
 }
 
 /// The NZCV of a flags record.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_flags"))]
 pub extern "C" fn rta_flags(kind: u32, a: u64, b: u64, r: u64) -> u64 {
     materialize(kind, a, b, r) as u64
 }
 
 /// The slot of the unit of the function at `va` (the target of an indirect call), whose code is now at its
 /// original place plus the delta it writes to the context; or -1 if there is none now.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_slot"))]
 pub extern "C" fn rta_slot(va: u64) -> i32 {
     let r = rt();
     let el = r.st.pstate.el;
@@ -320,7 +320,7 @@ pub extern "C" fn rta_slot(va: u64) -> i32 {
 
 /// A load exclusive of `flags & 0xff` bytes (bit 8: a pair, the second register's half to the scratch word): sets
 /// the exclusive monitor. Returns the first register's value.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_ldx"))]
 pub extern "C" fn rta_ldx(addr: u64, flags: u32) -> u64 {
     let r = rt();
     let size = flags & 0xff;
@@ -351,7 +351,7 @@ pub extern "C" fn rta_ldx(addr: u64, flags: u32) -> u64 {
 }
 
 /// A store exclusive (as [`rta_ldx`]'s flags): 0 if it was done, 1 if not.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_stx"))]
 pub extern "C" fn rta_stx(addr: u64, flags: u32, lo: u64, hi: u64) -> u32 {
     let r = rt();
     let size = flags & 0xff;
@@ -399,13 +399,13 @@ pub extern "C" fn rta_stx(addr: u64, flags: u32, lo: u64, hi: u64) -> u32 {
 }
 
 /// CLREX.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_clrex"))]
 pub extern "C" fn rta_clrex() {
     rt().st.exclusive = None;
 }
 
 /// DC ZVA: the 64-byte block of `v` is zeroed (at EL1: translated code at EL0 leaves DC ZVA to the reference).
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_dczva"))]
 pub extern "C" fn rta_dczva(v: u64) {
     let r = rt();
     // (at EL0 with SCTLR_EL1.DZE only)
@@ -425,7 +425,7 @@ pub extern "C" fn rta_dczva(v: u64) {
 
 /// MRS: the system register the instruction `insn` reads, as the reference reads it (from the runtime's state,
 /// whose system registers are current while translated code runs; the general registers it does not read).
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_mrs"))]
 pub extern "C" fn rta_mrs(insn: u32) -> u64 {
     let r = rt();
     let machine = r.machine;
@@ -454,7 +454,7 @@ pub extern "C" fn rta_mrs(insn: u32) -> u64 {
 
 /// MSR at EL1 (the instruction `insn`, of a register `probe::sys_op` lets translated code write), the value `v`: the
 /// reference writes it; the words of the context block that copy registers translated code reads follow.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_msr"))]
 pub extern "C" fn rta_msr(insn: u32, v: u64) {
     let r = rt();
     let t = insn as usize & 31;
@@ -484,7 +484,7 @@ pub extern "C" fn rta_msr(insn: u32, v: u64) {
 
 /// A write to DAIF at EL1: `op` 0 sets the mask bits `v`, 1 clears them, 2 writes `v`. An interrupt now unmasked
 /// and pending makes translated code leave after the instruction (the dispatcher takes it).
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_daif"))]
 pub extern "C" fn rta_daif(op: u32, v: u64) {
     let r = rt();
     let old = r.st.pstate.daif;
@@ -506,7 +506,7 @@ pub extern "C" fn rta_daif(op: u32, v: u64) {
 /// A floating-point or SIMD instruction `insn` at `pc`, by the reference: the general registers, the stack pointer
 /// and the flags are taken from the context block and written back (the vector registers and FPCR/FPSR live in
 /// the runtime's state).
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_fp"))]
 pub extern "C" fn rta_fp(insn: u32, pc: u64) {
     let r = rt();
     unsafe {
@@ -552,7 +552,7 @@ pub extern "C" fn rta_fp(insn: u32, pc: u64) {
 }
 
 /// The high 64 bits of the 128-bit product (`signed`: of the operands as signed numbers).
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_mulh"))]
 pub extern "C" fn rta_mulh(a: u64, b: u64, signed: u32) -> u64 {
     if signed != 0 {
         ((a as i64 as i128 * b as i64 as i128) >> 64) as u64

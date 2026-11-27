@@ -1,21 +1,19 @@
 //! The VM behind the module's `tm_*` exports: the machine kind this module is built for (`crate::platform`), on its
-//! instruction set's translating engine.
+//! instruction set's engine (its own module: `crate::engine`).
 
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::{Mutex, OnceLock};
 
 use tm_devices::Signal;
 use tm_devices::qcow2::Qcow2;
-use tm_engine::translator::Translator;
-use tm_engine_api::{Engine, PhysMem, VcpuId};
+use tm_engine_api::{Engine as _, PhysMem, VcpuId, shared};
 use tm_machine::{Boot, BootKind, Build, Config, Front, Host, Machine as _, Nic, Screen, State};
 use tm_vmm::End;
 use tm_vmm::smp::Smp;
 
-use crate::platform::{Machine, TranslatingEngine};
-
-use crate::code::JsSpace;
-use crate::{leak, log, net, seed_volume, storage, unpack_list, unpack_named};
+use crate::engine::{Engine, STORE_AT};
+use crate::platform::Machine;
+use crate::{log, net, seed_volume, storage, unpack_list, unpack_named};
 
 struct WasmHost;
 
@@ -41,7 +39,7 @@ impl Host for WasmHost {
 }
 
 struct Vm {
-    engine: TranslatingEngine,
+    engine: Engine,
     mem: PhysMem,
     smp: Smp<Machine>,
     /// the state the first processor starts in (taken by its thread)
@@ -70,13 +68,9 @@ fn vm() -> &'static Vm {
     VM.get().expect("tm_boot has not run")
 }
 
-/// Where the store of guest memory starts in the guest's memory (memory 1): at its start, so that a machine of 4 GiB
-/// fits a 32-bit memory.
-const STORE_AT: u64 = 0;
-
-/// What the module holds of the guest's memory (RAM, the firmware's code, a frame buffer, the GPU's shared pool)
-/// together: the store, in the guest's memory, which holds 16 GiB (V8's limit for a 64-bit memory).
-const MAX_BACKING: u64 = (16 << 30) - STORE_AT;
+/// What the guest's memory holds (RAM, the firmware's code, a frame buffer, the GPU's shared pool, the engine's
+/// shared place) together: 16 GiB, V8's limit for a 64-bit memory.
+const MAX_GUEST: u64 = 16 << 30;
 
 /// Build the machine `id` (its SMBIOS UUID comes from it, where the machine kind has SMBIOS) with `cpus` processors, `ram_mib` MiB of guest memory (its RAM and what the machine keeps there: the
 /// firmware's code, a frame buffer, the GPU's shared pool; the RAM is what they leave) and the disks whose
@@ -217,10 +211,10 @@ pub unsafe extern "C" fn tm_boot(
             },
             signal: signal.clone(),
         };
-        // the RAM is what the firmware's code, a frame buffer and the GPU's shared pool leave of the size asked for
-        // (in whole MiB)
+        // the RAM is what the firmware's code, a frame buffer, the GPU's shared pool and the engine's shared place
+        // leave of the size asked for (in whole MiB)
         cfg.ram = 0;
-        let (others, _) = Machine::memory(&cfg);
+        let others = Machine::memory(&cfg).0 + shared::bytes(cpus);
         if others + (64 << 20) > ram {
             log(&format!(
                 "boot: {ram_mib} MiB of memory asked for; the firmware and the screen take {} MiB of it, too little                  is left for RAM",
@@ -230,50 +224,17 @@ pub unsafe extern "C" fn tm_boot(
         }
         cfg.ram = (ram - others) & !((1 << 20) - 1);
         let (backing, regions) = Machine::memory(&cfg);
-        if backing > MAX_BACKING {
+        if STORE_AT + backing + shared::bytes(cpus) > MAX_GUEST {
             log(&format!(
                 "boot: {ram_mib} MiB of memory asked for; with the firmware and the screen the machine needs {} MiB, \
-                 this engine holds at most {} MiB",
-                backing >> 20,
-                MAX_BACKING >> 20
+                 the guest's memory holds at most {} MiB",
+                (backing + shared::bytes(cpus)) >> 20,
+                MAX_GUEST >> 20
             ));
             return -1;
         }
-        let engine = TranslatingEngine::make(
-            Box::new(|ram| {
-                // the engine's own data in the module's memory, at low addresses, which the compiler of translated
-                // code folds into its instructions (above 2 GiB it cannot)
-                let arena = leak(crate::code::ARENA);
-                // the store in the guest's memory, grown to hold it (the page made it with one page; new pages are
-                // zero)
-                let want = (STORE_AT + ram).div_ceil(1 << 16);
-                let have = tm_memory::guest::tm_guest_pages();
-                if want > have {
-                    assert_ne!(
-                        tm_memory::guest::tm_guest_grow(want - have),
-                        u64::MAX,
-                        "the guest's memory cannot hold {ram} bytes"
-                    );
-                }
-                std::sync::Arc::new(JsSpace {
-                    ram_at: STORE_AT,
-                    arena: (arena, arena + crate::code::ARENA),
-                    guest64: tm_memory::guest::tm_guest_is64() != 0,
-                }) as std::sync::Arc<dyn tm_engine::host::Space>
-            }),
-            TranslatingEngine::HOT,
-        );
-        engine.set_cpus(cpus as usize);
+        let engine = Engine::new(cpus);
         let mem = engine.new_ram(backing, regions);
-        // The heap the VM will need while it runs is taken from the host now, in one piece, and given back to the
-        // allocator: the linear memory then does not grow while the guest runs. Each growth makes V8 update every
-        // instance that uses the memory, and there is one per translated unit and processor.
-        {
-            let have = (core::arch::wasm32::memory_size(0) as u64) << 16;
-            let room = ((4u64 << 30) - have).saturating_sub(96 << 20).min(1 << 30);
-            let mut v = Vec::<u8>::new();
-            let _ = v.try_reserve_exact(room as usize);
-        }
         let (machine, state) = match Machine::build(cfg, mem.clone(), Box::new(WasmHost)) {
             Ok((m, st, line)) => {
                 log(&line);
@@ -308,7 +269,7 @@ pub unsafe extern "C" fn tm_boot(
     }
 }
 
-type Vcpu = <TranslatingEngine as Engine>::Vcpu;
+type Vcpu = crate::engine::Vcpu;
 
 thread_local! {
     /// The vCPU of this thread's processor between two calls of `tm_run_cpu` (the page was given the thread).
@@ -349,7 +310,7 @@ pub extern "C" fn tm_run_cpu(k: u32) -> u32 {
             v.engine.new_vcpu(VcpuId(k as u32), v.mem.clone(), state)
         }
     };
-    if v.smp.run_some(k, &mut vcpu, &mut crate::code::inbox) {
+    if v.smp.run_some(k, &mut vcpu, &mut crate::engine::inbox) {
         0
     } else {
         CPU.with(|c| *c.borrow_mut() = Some(vcpu));
@@ -430,13 +391,6 @@ pub extern "C" fn tm_run_disk() -> i32 {
 /// the host wants the machine to stop; `power_button` != 0: the ACPI power button was pressed; `paused` != 0: the
 /// machine is to stand paused (its processors wait, its clock stands still), 0: to run; `save` != 0: the paused
 /// machine's state is wanted (Suspend); `cols` x `rows`: the page's terminal (the virtio console's size, 0: none). Returns 1 once the machine has stopped, 2 when its state was taken (the
-/// Translate for the processors on the calling thread (a thread of its own), for as long as the machine runs. Returns
-/// at once for an engine that translates on the processors' threads.
-#[unsafe(no_mangle)]
-pub extern "C" fn tm_translate() {
-    vm().engine.serve();
-}
-
 /// machine is frozen; `tm_saved` gives the state), 3 when it cannot be (a VirGL GPU's renderer holds the guest's 3D,
 /// which the state does not have), 0 otherwise. A save that is given up (`save` back to 0) unfreezes
 /// the machine.

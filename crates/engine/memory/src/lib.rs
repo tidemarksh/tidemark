@@ -38,9 +38,22 @@ pub struct NotRam {
     pub len: u64,
 }
 
-/// Told about every write made through the port.
+/// Told about every write made through the port, and every change of its map.
 pub trait WriteObserver: Send + Sync {
     fn written(&self, addr: u64, len: u64);
+    /// The map changed. An engine that shares the port sees the change there; one that keeps a port of its own on
+    /// the same memory (in another wasm module) makes the same change to it ([`PhysMem::change`]).
+    fn map_changed(&self, _change: MapChange) {}
+}
+
+/// A change of the guest-physical map (see [`PhysMem::map`], [`PhysMem::unmap`], [`PhysMem::place`],
+/// [`PhysMem::remove`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapChange {
+    Map(Region),
+    Unmap(u64),
+    Place(Region),
+    Remove(u64),
 }
 
 struct Backing {
@@ -555,6 +568,7 @@ impl PhysMem {
         };
         self.inner.generation.fetch_add(1, Ordering::AcqRel);
         if let Some(obs) = &self.inner.observer {
+            obs.map_changed(MapChange::Map(region));
             if let Some(o) = old {
                 obs.written(o.guest, o.len);
             }
@@ -578,6 +592,7 @@ impl PhysMem {
         if let Some(o) = old {
             self.inner.generation.fetch_add(1, Ordering::AcqRel);
             if let Some(obs) = &self.inner.observer {
+                obs.map_changed(MapChange::Unmap(offset));
                 obs.written(o.guest, o.len);
             }
         }
@@ -613,6 +628,7 @@ impl PhysMem {
         // (an engine may remember that these addresses were not RAM)
         self.inner.placements.fetch_add(1, Ordering::AcqRel);
         if let Some(obs) = &self.inner.observer {
+            obs.map_changed(MapChange::Place(region));
             obs.written(region.guest, region.len);
         }
         true
@@ -635,9 +651,32 @@ impl PhysMem {
         };
         self.inner.placements.fetch_add(1, Ordering::AcqRel);
         if let Some(obs) = &self.inner.observer {
+            obs.map_changed(MapChange::Remove(guest));
             obs.written(o.guest, o.len);
         }
         true
+    }
+
+    /// Make a change another port on the same memory made (see [`WriteObserver::map_changed`]). False: it does not
+    /// apply here (the ports' maps differ).
+    pub fn change(&self, change: MapChange) -> bool {
+        match change {
+            MapChange::Map(r) => self.map(r),
+            MapChange::Unmap(offset) => {
+                self.unmap(offset);
+                true
+            }
+            MapChange::Place(r) => self.place(r),
+            MapChange::Remove(guest) => self.remove(guest),
+        }
+    }
+
+    /// Someone wrote `addr..addr + len` other than through this port (through another port on the same memory):
+    /// told as a write through it is.
+    pub fn written_elsewhere(&self, addr: u64, len: u64) {
+        if let Some(obs) = &self.inner.observer {
+            obs.written(addr, len);
+        }
     }
 
     /// Where the store's first byte is in the guest's memory: translated code reads and writes the byte at offset

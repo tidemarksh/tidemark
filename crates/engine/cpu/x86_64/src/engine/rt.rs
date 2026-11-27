@@ -302,7 +302,7 @@ impl Runtime {
 
 /// Load `size & 0xff` bytes (zero-extended). Bit 8 of `size`: the load of a read-modify-write instruction, checked
 /// as a write.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_load"))]
 pub extern "C" fn rt_load(addr: u64, size: u32) -> u64 {
     let r = rt();
     let n = (size & 0xff) as usize;
@@ -326,7 +326,7 @@ pub extern "C" fn rt_load(addr: u64, size: u32) -> u64 {
     }
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_store"))]
 pub extern "C" fn rt_store(addr: u64, size: u32, value: u64) {
     let r = rt();
     let n = size as usize;
@@ -337,7 +337,7 @@ pub extern "C" fn rt_store(addr: u64, size: u32, value: u64) {
 }
 
 /// 16 bytes between guest memory and the context's scratch area.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_load128"))]
 pub extern "C" fn rt_load128(addr: u64) {
     let r = rt();
     let mut b = [0u8; 16];
@@ -352,7 +352,7 @@ pub extern "C" fn rt_load128(addr: u64) {
     }
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_store128"))]
 pub extern "C" fn rt_store128(addr: u64) {
     let r = rt();
     let mut b = [0u8; 16];
@@ -366,13 +366,13 @@ pub extern "C" fn rt_store128(addr: u64) {
 }
 
 /// The arithmetic flags of a recorded operation.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_flags"))]
 pub extern "C" fn rt_flags(kind: u32, size: u32, a: u64, b: u64, r: u64, x: u64) -> u64 {
     materialize(kind, size, a, b, r, x)
 }
 
 /// Division (`h`: 0 DivU, 1 DivRemU, 2 DivS, 3 DivRemS), as the semantics define it. A divide error is raised.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_div"))]
 pub extern "C" fn rt_div(h: u32, hi: u64, lo: u64, d: u64, size: u32) -> u64 {
     let helper = [Helper::DivU, Helper::DivRemU, Helper::DivS, Helper::DivRemS][h as usize & 3];
     match crate::exec::divide(helper, hi, lo, d, size) {
@@ -385,7 +385,7 @@ pub extern "C" fn rt_div(h: u32, hi: u64, lo: u64, d: u64, size: u32) -> u64 {
 }
 
 /// The high 64 bits of the 128-bit product.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_mulhi"))]
 pub extern "C" fn rt_mulhi(a: u64, b: u64, signed: u32) -> u64 {
     if signed != 0 {
         (((a as i64 as i128) * (b as i64 as i128)) >> 64) as u64
@@ -396,7 +396,7 @@ pub extern "C" fn rt_mulhi(a: u64, b: u64, signed: u32) -> u64 {
 
 /// The table slot of the unit for the function at `va`, or -1. A slot found is also put into the table translated
 /// code looks at first, and the context is told where the unit's code is now.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_slot"))]
 pub extern "C" fn rt_slot(va: u64) -> i32 {
     let r = rt();
     let cpl = r.st.cpl();
@@ -413,7 +413,7 @@ pub extern "C" fn rt_slot(va: u64) -> i32 {
 }
 
 /// A vector operation on the two 16-byte operands in the scratch area; the result replaces the first.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_vop"))]
 pub extern "C" fn rt_vop(index: u32) {
     let r = rt();
     let p = r.ctx64(ctx::SCRATCH);
@@ -433,7 +433,7 @@ pub extern "C" fn rt_vop(index: u32) {
 }
 
 /// A scalar floating-point operation on bit patterns.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_fop"))]
 pub extern "C" fn rt_fop(index: u32, a: u64, b: u64) -> u64 {
     // (the time-stamp counter and its auxiliary word, for rdtsc and rdtscp in translated code)
     if index >= u32::MAX - 1 {
@@ -453,7 +453,7 @@ pub extern "C" fn rt_fop(index: u32, a: u64, b: u64) -> u64 {
 
 /// The store of a locked instruction: the `size` bytes at `addr` become `new` if they are `old`. 0: another
 /// processor changed them in between (the instruction is executed again); 1: done, or an exception was raised.
-#[unsafe(no_mangle)]
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_cas"))]
 pub extern "C" fn rt_cas(addr: u64, size: u32, old: u64, new: u64) -> u32 {
     let r = rt();
     let ps = match r.pieces(addr, size as u64, Access::Write) {

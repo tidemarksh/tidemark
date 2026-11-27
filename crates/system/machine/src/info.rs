@@ -28,6 +28,7 @@ pub struct Info {
     pub kernel_console: &'static str,
     /// it gives the guest SMBIOS tables (OEM strings reach the guest)
     pub smbios: bool,
-    /// the prefix of the module's exports that translated code imports as its runtime functions (`<prefix><name>`)
-    pub runtime: &'static str,
+    /// its instruction set, as Rust and QEMU name it: the engine's module it runs on
+    /// (`packages/webui/public/engine/<isa>/`)
+    pub isa: &'static str,
 }

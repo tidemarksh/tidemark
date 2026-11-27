@@ -68,7 +68,7 @@ const F_FP: u32 = 11;
 const F_MSR: u32 = 12;
 
 /// Names, parameters and results of the runtime functions a unit imports (module "rt"), in order (`rt.rs`'s
-/// `rta_*`).
+/// `rta_*`, exported by the engine's module as `rt_*`).
 pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 13] = {
     use ValType::{I32, I64};
     [

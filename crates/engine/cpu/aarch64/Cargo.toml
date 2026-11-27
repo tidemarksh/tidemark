@@ -6,6 +6,10 @@ license.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+# The runtime functions translated code calls are exports of the module (the engine's wasm module: rt_<name>).
+runtime-exports = []
+
 [dependencies]
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 tm-memory = { path = "../../memory" }

@@ -20,6 +20,6 @@ pub(crate) fn info() -> Info {
         cpu_features: &["aes", "pclmulqdq", "sha"],
         kernel_console: <crate::Q35 as tm_machine::Build>::KERNEL_CONSOLE,
         smbios: true,
-        runtime: "rt_",
+        isa: "x86_64",
     }
 }

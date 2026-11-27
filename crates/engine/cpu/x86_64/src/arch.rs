@@ -368,4 +368,21 @@ mod tests {
         s.set_cpl(0);
         assert_eq!((s.cpl(), s.seg[seg::SS].attr), (0, 0x0093));
     }
+
+    #[test]
+    fn the_state_crosses_as_bytes_that_fit_their_place() {
+        use tm_engine_api::shared;
+        let mut s = ArchState::default();
+        s.gpr[gpr::RAX] = 0x1122_3344_5566_7788;
+        s.rip = 0xffff_ffff_8100_0000;
+        s.seg[seg::FS].base = 0x7f00_1234_0000;
+        s.sys.efer = 0xd01;
+        s.fpu.xmm[15] = [1, u64::MAX];
+        s.activity = Activity::Halted;
+        s.interrupt_shadow = true;
+        let bytes = shared::state_bytes(&s);
+        assert!(bytes.len() as u64 <= shared::STATE_MOST, "{} bytes", bytes.len());
+        assert_eq!(shared::state_from::<ArchState>(&bytes), Some(s));
+        assert_eq!(shared::state_from::<ArchState>(&bytes[..bytes.len() - 1]), None);
+    }
 }

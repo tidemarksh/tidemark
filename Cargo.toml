@@ -8,6 +8,7 @@ members = [
   "crates/engine/cpu/aarch64",
   "crates/engine/cpu/x86_64",
   "crates/engine/memory",
+  "crates/engine/wasm",
   "crates/io/devices",
   "crates/io/download",
   "crates/io/download-wasm",

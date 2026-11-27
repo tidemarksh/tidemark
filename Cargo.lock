@@ -106,6 +106,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "bincode"
+version = "1.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f45e9417d87227c7a56d22e471c6206462cba514c7590c09aff4cf6d1ddcad"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1878,6 +1887,19 @@ dependencies = [
 name = "tm-engine-api"
 version = "0.1.0"
 dependencies = [
+ "bincode",
+ "serde",
+ "tm-memory",
+]
+
+[[package]]
+name = "tm-engine-wasm"
+version = "0.1.0"
+dependencies = [
+ "tm-cpu-aarch64",
+ "tm-cpu-x86_64",
+ "tm-engine",
+ "tm-engine-api",
  "tm-memory",
 ]
 
@@ -1964,7 +1986,6 @@ dependencies = [
  "serde",
  "tm-cpu-aarch64",
  "tm-devices",
- "tm-engine",
  "tm-engine-api",
  "tm-machine",
  "tm-memory",
@@ -2005,6 +2026,8 @@ name = "tm-run"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "tm-cpu-aarch64",
+ "tm-cpu-x86_64",
  "tm-devices",
  "tm-engine",
  "tm-engine-api",
@@ -2056,8 +2079,9 @@ name = "tm-wasm"
 version = "0.1.0"
 dependencies = [
  "sha-crypt",
+ "tm-cpu-aarch64",
+ "tm-cpu-x86_64",
  "tm-devices",
- "tm-engine",
  "tm-engine-api",
  "tm-machine",
  "tm-memory",

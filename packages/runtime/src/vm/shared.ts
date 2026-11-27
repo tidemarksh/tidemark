@@ -1,5 +1,6 @@
 // What the threads of one running machine share, and the messages between them and the page.
 
+import type { CompilerStart as EngineCompilerStart, EngineShared, ThreadRoom } from "@tidemarksh/engine";
 import type { ScreenDevice } from "../config.ts";
 import type { RelayLink } from "../machine.ts";
 
@@ -26,11 +27,7 @@ export const CTL = {
   ROWS: 11,
   /** when the guest's console last wrote something (seconds of the page's clock, as `Date.now() / 1000`) */
   CONSOLE_AT: 12,
-  /** how many modules the threads that compile ahead have sent the processors' threads */
-  MODS: 13,
-  /** per thread that compiles ahead (`COMPILERS` words): how many of its modules the processors' threads took */
-  ACKS: 14,
-  WORDS: 14 + 4,
+  WORDS: 13,
 } as const;
 
 /** Input from the page for the device thread (keys, the pointer): a ring of events of 4 words each, after a read
@@ -46,57 +43,9 @@ export const EVENTS_BYTES = (EVENTS.FIRST + EVENTS.SIZE * EVENTS.COUNT) * 4;
 
 export const INPUT_BYTES = 4096;
 
-/** The size of one piece of the store of built modules. */
-export const STORE_PIECE = 2 ** 30;
-
 /** A machine of at most this much guest memory (RAM and what the machine keeps there) has a 32-bit guest memory and
  *  the VM's 32-bit module; a larger one the 64-bit ones. */
 export const GUEST32_MIB = 4096;
-
-/** The ring of requests to the threads that compile translated code ahead of the processors (an Int32Array on a
- *  SharedArrayBuffer, `Common.compile`): the number of requests written, the number taken, a word the compiling
- *  threads sleep on; then the entries, 8 words each: a stamp (the request's number + 1, once it is written), the piece
- *  of the store and the offset in it, the module's length, how many functions it has, the offset in the VM's memory
- *  of the word to set when they are compiled, the offset of the block to give the module
- *  (`tm_engine::host::CodeHost::precompile`). */
-export const COMPILE = { WRITTEN: 0, TAKEN: 1, WAKE: 2, FIRST: 8, ENTRIES: 1024, WORDS: 8 + 1024 * 8 } as const;
-
-/** How many threads compile translated code ahead of the processors. */
-export const COMPILERS = 4;
-
-/** The ring of places in the store that became free (`Common.freed`, an Int32Array: the count written, then the
- *  places / 256): a processor's thread lets go of the modules it was sent for them. */
-export const FREED_RING = 1 << 16;
-
-/** A module a thread that compiles ahead made, sent to a processor's thread before its code is made: the compiling
- *  thread (`from`), the module's place and length in the store, and the fingerprint of its bytes. */
-export interface ModMessage {
-  from: number;
-  at: number;
-  len: number;
-  a: number;
-  b: number;
-  mod: WebAssembly.Module;
-}
-
-/** Two 32-bit hashes of `len` bytes at `off` (a multiple of 4) of `buf`: whether a module was made of the bytes that
- *  are there now. */
-export function fingerprint(buf: ArrayBufferLike, off: number, len: number): [number, number] {
-  const w = new Uint32Array(buf, off, len >>> 2);
-  let a = 0x811c9dc5 | 0;
-  let b = 0x9e3779b9 | 0;
-  for (let i = 0; i < w.length; i++) {
-    const x = w[i];
-    a = Math.imul(a ^ x, 0x01000193);
-    b = (Math.imul(b, 31) + x + (b >>> 27)) | 0;
-  }
-  const tail = new Uint8Array(buf, off + (len & ~3), len & 3);
-  for (let i = 0; i < tail.length; i++) {
-    a = Math.imul(a ^ tail[i], 0x01000193);
-    b = (Math.imul(b, 31) + tail[i]) | 0;
-  }
-  return [a, b];
-}
 
 /** A disk: its image's file in the browser's storage (a path under the storage's root), and its size. */
 export interface DiskStart {
@@ -125,10 +74,8 @@ export interface NetworkStart {
 
 /** What every thread of the machine needs. */
 export interface Common {
-  /** the prefix of the module's exports that translated code imports as its runtime functions (the machine kind's) */
-  runtime: string;
-  /** the store of built modules: outside the VM's memory, shared by all threads */
-  store: SharedArrayBuffer[];
+  /** the engine's shared part (the store of built modules, its rings and words) */
+  engine: EngineShared;
   /** the disks, in the order the guest sees them */
   disks: DiskStart[];
   /** the CD/DVD drives (on the SATA controller's ports 0, 1, ...): their ISO images, or none (an empty drive) */
@@ -145,10 +92,7 @@ export interface Common {
   ctl: SharedArrayBuffer;
   input: SharedArrayBuffer;
   events: SharedArrayBuffer;
-  /** the ring of modules for the threads that compile ahead (`COMPILE`) */
-  compile: SharedArrayBuffer;
-  /** the ring of places in the store that became free (`FREED_RING`) */
-  freed: SharedArrayBuffer;
+
   /** where a suspended machine's saved state is kept: its guest memory and the machine's state */
   suspend: { memory: string[]; state: string[] };
   /** the guest's Vulkan is offered (a 3D screen, when the browser has WebGPU and the machine tab asked for it): the
@@ -167,7 +111,9 @@ export interface FirstStart extends Common {
   cpus: number;
   /** processor 0's thread: a port from each thread that compiles ahead (`ThreadStart.mods`) */
   mods: MessagePort[];
+  /** the machine's module, and its instruction set's engine's */
   wasm: Uint8Array;
+  engineWasm: Uint8Array;
   /** the firmware's code and its variable store as it is now (both empty: a kernel is started directly) */
   firmware: Uint8Array;
   firmwareVars: Uint8Array;
@@ -186,14 +132,9 @@ export interface FirstStart extends Common {
   restore: boolean;
 }
 
-/** A stack and a thread-local block in the VM's memory, for one more thread. */
-export interface ThreadRoom {
-  stackTop: number;
-  tls: number;
-}
-
 /** To every other thread: a processor, the one that looks at the devices every millisecond, the one that serves
- *  the disks, or the one that carries the network cards' frames (it never blocks, so it can hear the networks). */
+ *  the disks, or the one that carries the network cards' frames (it never blocks, so it can hear the networks). Its
+ *  room in the machine's module's memory, and `engineRoom` in the engine's. */
 export interface ThreadStart extends Common, ThreadRoom {
   /** "translate": the thread the engine translates on (`tm_translate`) */
   role: "cpu" | "devices" | "disk" | "net" | "translate";
@@ -202,24 +143,31 @@ export interface ThreadStart extends Common, ThreadRoom {
   /** a processor's thread: a port from each thread that compiles ahead, which sends it the modules it makes */
   mods: MessagePort[];
   module: WebAssembly.Module;
-  /** the VM's memory (32-bit) */
+  /** the machine's module's memory (32-bit) */
   memory: WebAssembly.Memory;
-  /** the guest's memory (64-bit: the store of guest RAM) */
+  /** the guest's memory (the store of guest RAM) */
   guest: WebAssembly.Memory;
+  /** the engine's module, its memory, and this thread's room there */
+  engineModule: WebAssembly.Module;
+  engineMemory: WebAssembly.Memory;
+  engineRoom: ThreadRoom;
 }
 
 export type VmMessage =
   | { type: "console"; bytes: Uint8Array }
   | { type: "log"; text: string }
-  /** from the first thread, once the machine is built: start the other threads, one room each (the other
-   *  processors', then the device thread's, then the files thread's if there is a disk, firmware or a cloud-init
-   *  seed, then the network thread's if there are network cards) */
+  /** from the first thread, once the machine is built: start the other threads, one room each in each module (the
+   *  other processors', then the device thread's, then the files thread's if there is a disk, firmware or a
+   *  cloud-init seed, then the network thread's if there are network cards, then the translating thread's) */
   | {
       type: "threads";
       module: WebAssembly.Module;
       memory: WebAssembly.Memory;
       guest: WebAssembly.Memory;
       rooms: ThreadRoom[];
+      engineModule: WebAssembly.Module;
+      engineMemory: WebAssembly.Memory;
+      engineRooms: ThreadRoom[];
     }
   | { type: "ended"; code: number }
   /** from the first thread: where the screen's words are in the module's memory (`tm_display`) */
@@ -250,18 +198,9 @@ export const END = [
   "stopped: its disk image could not be used",
 ] as const;
 
-/** To a thread that compiles translated code ahead of the processors: it does not run the VM's module. */
-export interface CompilerStart {
+/** To a thread that compiles translated code ahead of the processors (the engine's: `compileAhead`). */
+export interface CompilerStart extends EngineCompilerStart {
   role: "compiler";
-  /** which of the threads that compile ahead it is */
-  n: number;
-  memory: WebAssembly.Memory;
-  guest: WebAssembly.Memory;
-  store: SharedArrayBuffer[];
-  compile: SharedArrayBuffer;
-  ctl: SharedArrayBuffer;
-  /** a port to each processor's thread, to send it the modules made here */
-  mods: MessagePort[];
 }
 
 /** What the page gives a 3D GPU's worker (gpu-worker.ts). */
