@@ -83,6 +83,10 @@ pub struct WasmtimeSpace {
     guest: SharedMemory,
     guest64: bool,
     modules: Arc<Mutex<HashMap<u64, Arc<Vec<u8>>>>>,
+    /// the modules compiled, by their place in the store: each once, for every vCPU (the browser's engine keeps
+    /// what it compiled for a module's bytes for every thread, and compiles a function when it is first called;
+    /// here a module is compiled whole)
+    compiled: Arc<Mutex<HashMap<u64, Module>>>,
     imports: Imports,
 }
 
@@ -130,6 +134,7 @@ impl WasmtimeSpace {
             guest,
             guest64,
             modules: Default::default(),
+            compiled: Default::default(),
             imports,
         }
     }
@@ -187,6 +192,8 @@ impl Space for WasmtimeSpace {
             .lock()
             .unwrap()
             .insert(at, Arc::new(wasm.to_vec()));
+        // (the room holds other bytes now)
+        self.compiled.lock().unwrap().remove(&at);
     }
     fn code_host(&self) -> Box<dyn CodeHost> {
         // one instance per unit: far more than the default limit
@@ -229,6 +236,7 @@ impl Space for WasmtimeSpace {
             imports,
             stub,
             modules: self.modules.clone(),
+            compiled: self.compiled.clone(),
             funcs: Vec::new(),
         })
     }
@@ -241,8 +249,24 @@ struct WasmtimeHost {
     imports: Vec<Extern>,
     stub: Func,
     modules: Arc<Mutex<HashMap<u64, Arc<Vec<u8>>>>>,
+    /// the modules compiled, by their place in the store: each once, for every vCPU (the browser's engine keeps
+    /// what it compiled for a module's bytes for every thread, and compiles a function when it is first called;
+    /// here a module is compiled whole)
+    compiled: Arc<Mutex<HashMap<u64, Module>>>,
     /// by slot: the unit's function, typed once (looking its type up at each call is slow)
     funcs: Vec<Option<TypedFunc<(), i32>>>,
+}
+
+impl WasmtimeHost {
+    /// The module of the bytes at `at` in the store, compiled once.
+    fn compile(&self, at: u64, wasm: &[u8]) -> Result<Module, String> {
+        if let Some(m) = self.compiled.lock().unwrap().get(&at) {
+            return Ok(m.clone());
+        }
+        let m = Module::new(&self.engine, wasm).map_err(|e| format!("{e:#}"))?;
+        self.compiled.lock().unwrap().insert(at, m.clone());
+        Ok(m)
+    }
 }
 
 impl CodeHost for WasmtimeHost {
@@ -264,7 +288,7 @@ impl CodeHost for WasmtimeHost {
             .cloned()
             .ok_or("nothing in the store there")?;
         assert_eq!(wasm.len() as u64, len);
-        let module = Module::new(&self.engine, &wasm[..]).map_err(|e| format!("{e:#}"))?;
+        let module = self.compile(at, &wasm)?;
         // (the imports a module declares are a prefix of the full list: the memories, the table, the block's global,
         // then the runtime functions; a helper function's module stops before the runtime functions)
         let inst = Instance::new(
@@ -295,7 +319,7 @@ impl CodeHost for WasmtimeHost {
             .cloned()
             .ok_or("nothing in the store there")?;
         assert_eq!(wasm.len() as u64, len);
-        let module = Module::new(&self.engine, &wasm[..]).map_err(|e| format!("{e:#}"))?;
+        let module = self.compile(at, &wasm)?;
         // (the imports a module declares are a prefix of the full list: the memories, the table, the block's global,
         // then the runtime functions; a helper function's module stops before the runtime functions)
         let inst = Instance::new(
