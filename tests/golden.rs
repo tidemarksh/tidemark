@@ -117,17 +117,17 @@ mod aarch64 {
 
     /// (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED: &[(&str, usize, u64)] = &[
-        ("addv", 3380, 0x0e5b5251a331bd34),
-        ("bits", 1563, 0x5837b4119626e4bc),
-        ("calls", 856, 0x093139692c85aabc),
-        ("classify", 950, 0x52d58c548d096e1c),
-        ("copy", 3796, 0x41f136a220717ecf),
-        ("dispatch", 1353, 0x0624d40479369a38),
-        ("divide", 760, 0x161aece4843c21e0),
-        ("helper", 751, 0x949a333cf243076c),
-        ("poly", 1612, 0x58d5a74fdd7948da),
-        ("strlen_", 893, 0xf67be05637ef1a6c),
-        ("sum", 3194, 0x5a920f010ca35226),
+        ("addv", 3380, 0x65532e8fba5d6573),
+        ("bits", 1563, 0x2bdcc63fe4f7c0f1),
+        ("calls", 856, 0xb179471368bfe88f),
+        ("classify", 950, 0x89c38e6b86f3595f),
+        ("copy", 3796, 0xb439fb2794937f70),
+        ("dispatch", 1353, 0x6828767deb39f059),
+        ("divide", 760, 0x7b3134e8783e606f),
+        ("helper", 751, 0x82752bc6be3669c1),
+        ("poly", 1612, 0xa3c3bf9a7e0218f5),
+        ("strlen_", 893, 0x37b9f8b092dcb625),
+        ("sum", 3194, 0x93a4ec1e7e30468d),
     ];
 
     fn translate(image: &Image, entry: u64, size: u64) -> Vec<u8> {

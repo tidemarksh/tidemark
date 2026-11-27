@@ -82,18 +82,21 @@ pub struct HeadLocals {
 }
 
 /// The head of a unit's function: the vCPU's block from the instance; the unit runs only if it was verified in this
-/// mapping epoch with its code where the caller says it is now, nothing asks for attention, and the nesting is not
+/// mapping epoch (user code's, or kernel code's: `user`) with its code where the caller says it is now, nothing asks for attention, and the nesting is not
 /// too deep (otherwise it leaves at once, the context untouched: the PC in it is where to continue). Then the depth
 /// grows, the entry index and the delta are taken, and the PC (at `pc_off` in the context) is what the unit leaves
 /// if the entry asked for is not one of its own.
-pub fn head(s: &mut impl Sink, l: HeadLocals, slot: u32, pc_off: u64) {
+pub fn head(s: &mut impl Sink, l: HeadLocals, slot: u32, user: bool, pc_off: u64) {
     let cell = CELLS_OFF + slot as u64 * CELL_BYTES;
     s.e(W::GlobalGet(0));
     s.e(W::LocalSet(l.ctx));
     s.e(W::LocalGet(l.ctx));
     s.e(W::I32Load(ma(cell, 2)));
     s.e(W::LocalGet(l.ctx));
-    s.e(W::I32Load(ma(ctx::EPOCH, 2)));
+    s.e(W::I32Load(ma(
+        if user { ctx::EPOCH } else { ctx::EPOCH_K },
+        2,
+    )));
     s.e(W::I32Ne);
     // ... with its code where the caller says it is now
     s.e(W::LocalGet(l.ctx));

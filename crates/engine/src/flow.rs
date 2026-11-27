@@ -904,7 +904,7 @@ pub fn assemble<E: Lowering>(
         pc: l.pc,
         status: l.status,
     };
-    crate::wasm::head(&mut em, head_locals, p.slot, E::PC);
+    crate::wasm::head(&mut em, head_locals, p.slot, p.user, E::PC);
     em.open(W::Block(BlockType::Empty), Frame::Exit);
     let mut b = Body {
         em,
