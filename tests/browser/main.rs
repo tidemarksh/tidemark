@@ -846,6 +846,7 @@ async fn four_workloads() {
             .unwrap_or_else(|| panic!("{}: no result: {ran:?}", w.name))
             .clone();
         let checked = m.run(3, w.check, Duration::from_secs(600)).await;
+        std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
         println!(
             "{}: {} processors; imported in {imported} s, login prompt after {booted} s; {result}; {checked:?}",
             w.name, w.cpus
