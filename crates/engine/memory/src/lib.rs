@@ -262,9 +262,9 @@ impl Table {
         self.seq.store(s + 2, Ordering::Release);
     }
 
-    /// The region that holds `addr` (its guest address, length, offset in the store), or none; `Err` if the map has
-    /// more regions than the slots.
-    fn find(&self, addr: u64) -> Result<Option<(u64, u64, u64)>, ()> {
+    /// The region that holds `addr` (its guest address, length, offset in the store), or none, and the sequence word
+    /// it was read at; `Err` if the map has more regions than the slots.
+    fn find(&self, addr: u64) -> Result<(Option<(u64, u64, u64)>, u64), ()> {
         loop {
             let s = self.seq.load(Ordering::Acquire);
             if s & 1 == 0 {
@@ -289,7 +289,7 @@ impl Table {
                 });
                 fence(Ordering::Acquire);
                 if self.seq.load(Ordering::Relaxed) == s {
-                    return if overflow { Err(()) } else { Ok(found) };
+                    return if overflow { Err(()) } else { Ok((found, s)) };
                 }
             }
             std::hint::spin_loop();
@@ -297,8 +297,20 @@ impl Table {
     }
 }
 
+/// Numbers the ports made, for [`LAST`].
+static PORTS: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// The region this thread last found ([`PhysMem::locate`]): the port's number, the map's sequence word it was read
+    /// at, and the region (guest address, length, offset in the store). While the word stays, the region holds: most
+    /// looks are in the same region, and are answered with one load of the word.
+    static LAST: std::cell::Cell<(u64, u64, u64, u64, u64)> = const { std::cell::Cell::new((0, 1, 0, 0, 0)) };
+}
+
 struct Inner {
     backing: Backing,
+    /// this port's number (`PORTS`)
+    id: u64,
     /// The guest-physical map. Fixed RAM is placed when the port is made; device memory backed by the store (a
     /// display's frame buffer behind a PCI BAR) is placed, moved and removed while the machine runs ([`PhysMem::map`]).
     /// Changed under the lock, and published to `table` by each change.
@@ -438,6 +450,7 @@ impl PhysMem {
         PhysMem {
             inner: Arc::new(Inner {
                 backing,
+                id: PORTS.fetch_add(1, Ordering::Relaxed),
                 table: Table::new(&regions),
                 regions: Mutex::new(regions),
                 generation: AtomicU64::new(0),
@@ -464,8 +477,22 @@ impl PhysMem {
 
     /// Offset in the backing store of `addr..addr + len`, if that range lies inside one RAM region.
     pub fn locate(&self, addr: u64, len: u64) -> Option<u64> {
-        let (guest, rlen, offset) = match self.inner.table.find(addr) {
-            Ok(found) => found?,
+        let inner = &*self.inner;
+        let (id, seq, guest, rlen, offset) = LAST.get();
+        if id == inner.id
+            && seq == inner.table.seq.load(Ordering::Acquire)
+            && addr >= guest
+            && addr - guest < rlen
+        {
+            let rel = addr - guest;
+            return (len <= rlen - rel).then_some(offset + rel);
+        }
+        let (guest, rlen, offset) = match inner.table.find(addr) {
+            Ok((found, seq)) => {
+                let (guest, rlen, offset) = found?;
+                LAST.set((inner.id, seq, guest, rlen, offset));
+                (guest, rlen, offset)
+            }
             Err(()) => {
                 let rs = self.inner.regions.lock().unwrap();
                 let i = rs.partition_point(|r| r.guest <= addr).checked_sub(1)?;
