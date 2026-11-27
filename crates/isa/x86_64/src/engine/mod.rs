@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::Platform as Machine;
+use crate::WalkMem;
 use crate::arch::ArchState;
 use crate::arch::{Activity, rflags, seg};
 use crate::effect::{Access, SysEffect};
@@ -30,7 +31,6 @@ use crate::flags::materialize;
 use crate::paging::{self, PagingMode};
 use crate::step::{Step, deliver_exception, deliver_interrupt, step};
 use crate::sys::insn::is_sys_cached;
-use crate::{LinearMem, WalkMem};
 use host::{CodeHost, EXITED};
 use iced_x86::Instruction;
 use rt::{ATTN_CHECK, ATTN_STOP, Runtime, ctx};
@@ -40,93 +40,12 @@ use tm_engine_api::{Engine, Exit, Kick, KickReason, PhysMem, Region, Vcpu, VcpuI
 /// By default a unit is translated when its entry has been reached this many times. (Measured on the first Python
 /// run, two runs each: 3 -> 40.2 / 40.4 s, 8 -> 41.4 / 40.6 s, 24 -> 42.7 / 42.4 s.)
 pub const HOT: u32 = 64;
-/// DIAGNOSTIC (2026-11-23): every so many turns of the dispatcher at which user code is about to run, each remembered
-/// translation that is not of a global page is compared with the paging structures (0: never).
-const AUDIT_EVERY: u64 = 0;
-/// DIAGNOSTIC (2026-11-23): every so many turns of the dispatcher that run a unit, the unit's code in memory is
-/// compared with what it was translated from (0: never). (With 8, 60 starts of Node at 4 processors had no crash
-/// and no difference in 52 M units looked at; without, 4 to 6 of 60 starts crash.)
-const CODE_AUDIT_EVERY: u64 = 0;
-/// DIAGNOSTIC (2026-11-24): when user code is about to take a fault it does not take when all is well (a
-/// general-protection fault, or a page fault in the first 64 KiB), what the guest's memory holds is written to the
-/// engine's report: the objects the registers point at, the frames, the stack, the code of the callers and the
-/// units that have code there. (How the cause of the crashes of the guest's node at 4 processors was found.)
-const CRASH_DUMP: bool = false;
-/// DIAGNOSTIC (2026-11-24): every block of translated code sets a byte when it runs, and the report says what share
-/// of the translated guest instructions is in blocks that ever ran (how much of what the host compiles is never
-/// used).
-const COVER: bool = false;
-/// TRIAL (2026-11-26): the heat (8 for an arrival by a call, 1 otherwise) from which another vCPU's recipe is taken
+/// (2026-11-26) The heat (8 for an arrival by a call, 1 otherwise) from which another vCPU's recipe is taken
 /// at an address this vCPU has no unit for (1: at the first arrival, as since 2026-11-23).
 const TAKE_HEAT: u64 = 1;
 
-/// TRIAL S1: a unit is warm at this fraction of the arrivals that make it translated.
+/// Form S1: a unit is warm at this fraction of the arrivals that make it translated.
 const WARM_DIV: u32 = 2;
-
-/// COUNT (2026-11-24): the parts of the dispatcher, for the samples of its time.
-pub const PHASES: [&str; 10] = [
-    "after an instruction of the reference, until the next turn",
-    "the top of a turn: attention, writes others told of, translations that are ready",
-    "interrupts: asking the machine, delivering",
-    "going into translated code: taking note of code pages, writing the context block",
-    "coming out of translated code: the state from the context block, an exception",
-    "the reference: decoding the instruction",
-    "the reference: running the instruction",
-    "the effects of the instruction (flushes, epochs)",
-    "finding what to run at the address: the entry, the count of arrivals, asking for a translation",
-    "after the first stage",
-];
-/// TRIAL (2026-11-24): a translation leaves out the blocks that the first stage has never run (on any vCPU): the
-/// unit leaves there for the reference and the first stage. (Counted: of the guest instructions translated, 45%
-/// (Rust) to 71% (Node) are in blocks that never run; the host compiles them all.)
-/// (2026-11-25: set at boot, so that both forms can be compared in one build; `set_cold_out`)
-static COLD_OUT_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static SPLIT_MOST_N: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(SPLIT_MOST);
-#[allow(non_snake_case)]
-fn COLD_OUT() -> bool {
-    COLD_OUT_ON.load(std::sync::atomic::Ordering::Relaxed)
-}
-/// Before the engine is made: the TRIAL `COLD_OUT` on, and units of up to `split_most` guest instructions split.
-pub fn set_cold_out(on: bool, split_most: usize) {
-    COLD_OUT_ON.store(on, std::sync::atomic::Ordering::Relaxed);
-    SPLIT_MOST_N.store(split_most, std::sync::atomic::Ordering::Relaxed);
-}
-/// TRIAL (`COLD_OUT`): a unit is translated again after this many reports of entries into its second function (one
-/// for every `emit::COLD_EVERY` entries), or one for every 2 KiB of its wasm if that is more; then after four times
-/// as many, and so on.
-const COLD_NEED: u32 = 16;
-/// TRIAL (`COLD_OUT`): units of more guest instructions than this are not split.
-const SPLIT_MOST: usize = 2000;
-
-/// DIAGNOSTIC (2026-11-24): with one vCPU too, translated code reaches the context block through a variable, as it
-/// does with several vCPUs (form A1 off): what the form for several vCPUs costs.
-const DIAG_NO_CBASE: bool = false;
-
-/// COUNT (2026-11-24): the visits to the first stage and the instructions it runs, by why the code at the address
-/// of the visit has no translation to run (`why_first`). Off unless that is being looked at (a walk and some
-/// lookups at each visit).
-const COUNT_FIRST: bool = false;
-pub const FIRST_WHY: [&str; 12] = [
-    "the page is not mapped for execution",
-    "inside a translated unit that is closed (too large to be translated again), at a place that is no entry",
-    "inside a translated unit, at a place that is no entry (learned; the unit is translated again when enough have been)",
-    "a unit begins here: its translation is under way",
-    "a unit begins here: too large for the host",
-    "a unit begins here with a recipe that cannot be taken here: a page of it is not mapped",
-    "the same: for another reason (an entry is missing, a page is elsewhere, made for one block)",
-    "the same: it can be taken (not taken yet)",
-    "a unit begins here: no recipe yet (arrivals being counted)",
-    "nothing begins here and no translated unit contains it (arrivals being counted)",
-    "straight on after an instruction of the reference",
-    "an entry of a unit of this vCPU that is not verified for the present mapping",
-];
-/// COUNT (2026-11-24): the targets of calls without a unit are counted and classified (a hash map and a walk at
-/// each: off unless that is being looked at).
-const COUNT_NO_UNIT: bool = false;
-
-/// TRIAL C3 (count): places learned inside closed units.
-pub static C3_CLOSED: AtomicU64 = AtomicU64::new(0);
 
 /// How many arrivals at places that are not yet entries of a translated function are waited for before it is
 /// translated again for the first time.
@@ -187,10 +106,6 @@ struct UnitInfo {
     /// such arrivals since the unit was last translated, and how many make it worth translating again
     misses: u32,
     retranslate_at: u32,
-    /// TRIAL (`COLD_OUT`): arrivals at blocks left out of the unit's translation since it was installed, and how
-    /// many make it translated again (four times as many each time)
-    cold_hits: u32,
-    cold_need: u32,
     /// jump targets learned since the unit was last translated
     fresh_targets: u32,
     /// the keys under which the unit's entries are registered
@@ -198,10 +113,6 @@ struct UnitInfo {
     /// guest instructions and bytes of wasm of the current translation
     insns: u32,
     wasm: u32,
-    /// the hash of the installed module's bytes
-    hash: u64,
-    /// DIAGNOSTIC: a hash of the code bytes the installed translation was made from (`code_hash_of`)
-    code_hash: u64,
     /// the recipe the translation was made from
     version: u32,
     /// this vCPU's table of entries by address: (offset, cells it has room for)
@@ -212,9 +123,6 @@ struct UnitInfo {
 #[derive(Default)]
 struct Written(Mutex<Vec<(u64, u64)>>, std::sync::atomic::AtomicBool);
 
-/// The longest a list of noted writes has been (for the report).
-static LONGEST_NOTED: AtomicU64 = AtomicU64::new(0);
-
 impl Written {
     /// Note a write. A processor that is halted does not look at its list; so that the list stays small however
     /// long that lasts, a list that has grown long is rewritten as the pages written, each once.
@@ -223,7 +131,6 @@ impl Written {
         list.push((addr, len));
         let n = list.len();
         if n >= 4096 && n.is_power_of_two() {
-            LONGEST_NOTED.fetch_max(n as u64, Ordering::Relaxed);
             let mut pages: Vec<(u64, u64)> = Vec::with_capacity(n);
             for &(a, l) in list.iter() {
                 let mut p = a & !0xfff;
@@ -288,38 +195,11 @@ pub struct Stats {
     pub entries: u64,
     pub units: u64,
     pub wasm_bytes: u64,
-    /// TRIAL S1: modules built, their bytes, and units taken along by another's translation
+    /// Form S1: modules built, their bytes, and units taken along by another's translation
     pub modules: u64,
-    pub module_bytes: u64,
-    pub followers: u64,
-    /// TRIAL form U1: jobs asked of the thread that translates, units in them, units it could not translate,
-    /// modules it could not hand to the threads that compile ahead
-    pub offthread: [u64; 4],
-    /// TRIAL S2: modules handed to the compiling thread; units found translated another way when their module was
-    /// reported; units whose code had changed by then; first-stage instructions run while a module was pending
-    pub deferred: u64,
-    pub late: u64,
-    pub stale: u64,
-    pub wait_insns: u64,
-    pub wait_turns: u64,
-    pub longest_queue: u64,
-    pub untranslatable: u64,
-    pub invalidated: u64,
-    pub reverified: u64,
-    /// guest instructions translated (counting again what was translated again)
-    pub guest_insns: u64,
     pub retranslated: u64,
     /// translations made the way another vCPU had made them (the same bytes: compiled once by the host)
     pub adopted: u64,
-    /// translations made again only because another vCPU had made a newer recipe
-    pub followed: u64,
-    /// translations made while the function's code was mapped elsewhere than when its unit was made: how many,
-    /// their guest instructions, their bytes of wasm
-    pub moved: [u64; 3],
-    /// bytes of translated function bodies by what they are for (`emit::CATS`)
-    pub cat_bytes: [u64; emit::CATS.len()],
-    /// translations of more than 256 KiB of wasm: (entries into translated code so far, function, KiB)
-    pub big: Vec<(u64, u64, u32)>,
     /// why translated code came back to the dispatcher (indexed by `rt::why`)
     pub back: [u64; rt::why::COUNT],
     /// of the entries, how many were made on the dispatcher's short path (the next entry found without leaving the
@@ -327,11 +207,6 @@ pub struct Stats {
     pub chained: u64,
     /// turns of the dispatcher's loop, and times the remembered translations were all forgotten
     pub turns: u64,
-    pub flushes: u64,
-    /// the instructions the reference ran for translated code, by mnemonic
-    pub stepped: HashMap<iced_x86::Mnemonic, u64>,
-    /// COUNT (2026-11-24): the same by form and privilege level, with the text of one of them
-    pub stepped_forms: HashMap<(iced_x86::Code, u8), (u64, String)>,
 }
 
 /// A pointer to a vCPU's attention word (in the linear memory, which outlives every vCPU; only accessed atomically).
@@ -347,24 +222,15 @@ struct Peer {
     /// While the vCPU is inside translated code: the generation of code pages it has taken note of (it holds no
     /// remembered translation that lets it write a page marked before that generation). `u64::MAX` otherwise.
     seen: Arc<Apart>,
-    /// what the vCPU's thread is doing (for the report of a wait that does not end): 0 the dispatcher, 1 translated
-    /// code, 2 a memory access in the runtime, 3 translating, 4 the first stage
-    state: Arc<Apart>,
-    /// COUNT (2026-11-24): while the state is 0, the part of the dispatcher the thread is in (see `PHASES`)
-    phase: Arc<Apart>,
-    /// where in the first stage the thread is (for the same report): 0 not inside a step; top byte 1 the reference
-    /// runs an instruction (then: the mnemonic's number, the low 40 bits of RIP), 2 decoded records are run, 3 a
-    /// block is decoded, 4 the page of RIP is looked up
-    at: Arc<Apart>,
 }
 
 /// What the vCPUs of one engine share.
 pub struct World {
     space: Arc<dyn host::Space>,
-    /// TRIAL S2: the block the thread that compiles ahead gives the units it calls: its attention word is set, so
+    /// Form S2: the block the thread that compiles ahead gives the units it calls: its attention word is set, so
     /// every unit returns at once
     compile_ctx: std::sync::OnceLock<u64>,
-    /// TRIAL E2: the glue's modules in the store: (slot, where, bytes)
+    /// Form E2: the glue's modules in the store: (slot, where, bytes)
     glue: Mutex<Vec<(u32, u64, u64)>>,
     /// the next free offset of the arena
     next: Mutex<u64>,
@@ -372,12 +238,8 @@ pub struct World {
     store: Mutex<(u64, HashMap<u64, Vec<u64>>)>,
     /// bytes of the arena given to the vCPUs' blocks and to tables of entries
     arena_used: [AtomicU64; 2],
-    /// DIAGNOSTIC (`COVER`): the translations with marks: where the marks are, user code, guest instructions per block
-    cover: Mutex<Vec<(u64, bool, Vec<u16>)>>,
     /// per physical page: some vCPU has translated code from it, or is translating code from it
     code: Vec<AtomicU32>,
-    /// TRIAL (`COLD_OUT`): a bit per 16 bytes of guest RAM: the first stage has run code there
-    ran: Vec<AtomicU64>,
     /// per physical page: how many hold it marked (a unit installed on a vCPU; a translation being made), under
     /// the lock: the mark goes when the last holder lets go, so that writes to a page that held code once are
     /// ordinary writes again. (Measured, Go at 16 processors, when marks were never taken back: 36 M writes per
@@ -403,37 +265,12 @@ pub struct World {
     /// (Measured, Rust at 8 processors: 10% of the processors' time was in the first stage.) An entry here may be
     /// of a recipe that is gone: it is only where to look.
     entry_slots: std::sync::RwLock<HashMap<Key, u32>>,
-    /// COUNT (2026-11-23): by a hash of the code bytes of each unit's first recipe, how many units had those bytes;
-    /// and of the first recipes whose bytes another unit had before (the same code at another physical place, or
-    /// written again): (recipes, guest instructions, bytes of wasm).
-    same_code: Mutex<(HashMap<u64, u32>, [u64; 3])>,
-    /// COUNT: items of jobs not translated because the unit had got a recipe while the job waited
-    jobs_skipped: AtomicU64,
     /// by slot: what names the unit, and the linear address its code was first seen at
     slot_info: Mutex<Vec<(Key, u64)>>,
-    /// the state samples summed over the processors, every so many looks: (looks so far, counts by state)
-    series: Mutex<(u64, Vec<[u64; 6]>)>,
     /// by slot: how many recipes the unit has had. A vCPU whose translation is of an older recipe translates the
     /// unit again when it next comes to it, so that all vCPUs come to hold the same code.
     versions: Vec<AtomicU32>,
-    /// COUNT (2026-11-23): why each recipe was made, as (recipes, guest instructions, bytes of wasm): the unit's
-    /// first; one more because the maker had learned entries the last recipe lacks; one more with the same
-    /// entries; one after the unit's recipe had been taken away. And the bytes by which recipe of its unit it is
-    /// (1st, 2nd, 3rd-4th, 5th-8th, 9th-16th, later).
-    made_why: Mutex<([[u64; 3]; 4], [u64; 6])>,
-    /// What each processor's thread was doing when the thread that looks at the devices looked (about once a
-    /// millisecond), as counts by `Peer::state`: 0 the dispatcher (and the reference, and installing modules),
-    /// 1 translated code (with what it calls), 2 unused, 3 translating, 4 the first stage, 5 halted or stopped
-    /// (and the scheduler). Costs the processors nothing: they write the word anyway.
-    samples: Mutex<Vec<[u64; 6]>>,
-    /// COUNT (2026-11-24): the samples taken in the dispatcher (state 0), by its part
-    phases: Mutex<Vec<[u64; PHASES.len()]>>,
-    /// what the vCPUs have handed the host to compile: hashes of the modules' bytes, and (modules, bytes) in all
-    /// and counting equal bytes once
-    handed: Mutex<(std::collections::HashSet<u64>, [u64; 4])>,
-    /// the modules installed now, by the hash of their bytes: (how many vCPUs have it, bytes)
-    alive: Mutex<HashMap<u64, (u32, u32)>>,
-    /// TRIAL form U1: translations asked of the thread that translates, and what it made (for the vCPU that asked);
+    /// Form U1: translations asked of the thread that translates, and what it made (for the vCPU that asked);
     /// whether that thread runs; the functions known to be functions (as `WarmVcpu::known_fn`, for that thread)
     jobs: Mutex<std::collections::VecDeque<Job>>,
     jobs_cv: std::sync::Condvar,
@@ -443,19 +280,16 @@ pub struct World {
     known: Mutex<std::collections::BTreeSet<(u8, u64)>>,
 }
 
-/// TRIAL form U1: a unit to translate: its slot, key, original entry, where its code is now, the entries learned.
+/// Form U1: a unit to translate: its slot, key, original entry, where its code is now, the entries learned.
 struct Item {
     slot: u32,
     key: Key,
     orig: u64,
     delta: u64,
     more: Vec<u64>,
-    /// TRIAL (`COLD_OUT`): translate although the unit has a recipe with these entries (blocks left out of it have
-    /// been arrived at often enough)
-    again: bool,
 }
 
-/// TRIAL form U1: units to translate into one module, with what the translation reads: the vCPU's state as it was
+/// Form U1: units to translate into one module, with what the translation reads: the vCPU's state as it was
 /// when asked (its paging mode), the RAM, the block written into the code, the table's base.
 struct Job {
     me: usize,
@@ -466,7 +300,7 @@ struct Job {
     tbase: u32,
 }
 
-/// TRIAL form U1: what the thread that translates made of a job: the module (handed to the threads that compile
+/// Form U1: what the thread that translates made of a job: the module (handed to the threads that compile
 /// ahead, or not: its word is then set already), its units, each unit's entries as learned, the units that could not
 /// be translated (true: too large), the functions found, counts.
 struct DoneJob {
@@ -480,11 +314,10 @@ struct DoneJob {
     failed: Vec<(u32, bool)>,
     known: Vec<(u8, u64)>,
     guest_insns: u64,
-    cat_bytes: [u64; emit::CATS.len()],
     slots: Vec<u32>,
 }
 
-/// TRIAL S1: a built module in the store (the functions of one or more units), held by the recipes of its units.
+/// Form S1: a built module in the store (the functions of one or more units), held by the recipes of its units.
 struct Stored {
     world: std::sync::Weak<World>,
     at: u64,
@@ -510,11 +343,10 @@ impl Drop for Held {
     }
 }
 
-/// TRIAL S1: a unit translated but not yet in a module.
+/// Form S1: a unit translated but not yet in a module.
 struct Prepared {
     slot: u32,
     delta: u64,
-    orig: u64,
     out: emit::Emitted,
     entries: Vec<u64>,
     table: Option<(emit::EntryTable, Vec<(u32, u32)>)>,
@@ -525,23 +357,19 @@ struct Prepared {
     callees: Vec<u32>,
     /// form A1: the block written into the code as a constant (0: none)
     cbase: u64,
-    /// TRIAL (`COLD_OUT`): the unit's second function (the blocks left out of the first) and its table slot
-    cold: Option<(u32, emit::Emitted)>,
     /// the bytes of the code (and jump tables) on each of `pages`, as the translation read them (a translation made
     /// by the vCPU itself; the thread that translates hands its copy over separately)
     code: Vec<Vec<u8>>,
     _held: Held,
 }
 
-/// TRIAL S2: a module handed to the thread that compiles ahead, not installed yet: the word that thread sets,
+/// Form S2: a module handed to the thread that compiles ahead, not installed yet: the word that thread sets,
 /// where the module is, the count of first-stage instructions when it was handed over, and its units (slot, recipe,
 /// where the code was mapped).
 struct PendingModule {
     flag: u64,
     at: u64,
     len: u64,
-    handed: u64,
-    handed_turn: u64,
     units: Vec<(u32, Arc<Recipe>, u64)>,
 }
 
@@ -564,11 +392,9 @@ struct Recipe {
     /// What was built from it, for the vCPUs that follow: the module (where it is in the store, its length), the
     /// extent of the code, the pages it is on (page as translated, physical page, first byte of code on it, one
     /// past the last), the slots it calls.
-    /// (TRIAL S1: the module holds the functions of several units; this unit's is `f<index>`, of `size` bytes)
+    /// (form S1: the module holds the functions of several units; this unit's is `f<index>`, of `size` bytes)
     module: Arc<Stored>,
     index: u32,
-    /// TRIAL (`COLD_OUT`): the table slot and the function index of the unit's second function, if it has one
-    cold: Option<(u32, u32)>,
     size: u64,
     lo: u64,
     hi: u64,
@@ -593,29 +419,6 @@ impl World {
         })
     }
 
-    /// Zeroed bytes in the linear memory: their offset.
-    /// COUNT: a unit's first recipe was made from these code bytes.
-    fn count_same(&self, version: u32, code: &[Vec<u8>], insns: u64, size: u64) {
-        if version != 1 {
-            return;
-        }
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-        for part in code {
-            h = (h ^ part.len() as u64).wrapping_mul(0x0000_0100_0000_01b3);
-            for b in part {
-                h = (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3);
-            }
-        }
-        let mut same = self.same_code.lock().unwrap();
-        let n = same.0.entry(h).or_insert(0);
-        *n += 1;
-        if *n > 1 {
-            same.1[0] += 1;
-            same.1[1] += insns;
-            same.1[2] += size;
-        }
-    }
-
     /// The entries of a recipe just made for the unit of `slot` (code at privilege level `cpl`).
     fn note_entries(&self, slot: u32, cpl: u8, entries: &[u64], pages: &[(u64, u64, u16, u16)]) {
         let mut map = self.entry_slots.write().unwrap();
@@ -630,30 +433,6 @@ impl World {
                 );
             }
         }
-    }
-
-    /// COUNT: a recipe of `version` for a unit was made (`last`: the entries of the recipe it replaces, if the unit
-    /// has one now).
-    fn count_made(&self, version: u32, last: Option<&[u64]>, more: &[u64], insns: u64, size: u64) {
-        let why = match last {
-            None if version == 1 => 0,
-            None => 3,
-            Some(l) if more.iter().any(|a| !l.contains(a)) => 1,
-            Some(_) => 2,
-        };
-        let rank = match version {
-            1 => 0,
-            2 => 1,
-            3..=4 => 2,
-            5..=8 => 3,
-            9..=16 => 4,
-            _ => 5,
-        };
-        let mut m = self.made_why.lock().unwrap();
-        m.0[why][0] += 1;
-        m.0[why][1] += insns;
-        m.0[why][2] += size;
-        m.1[rank] += size;
     }
 
     fn alloc(&self, bytes: u64, align: u64) -> u64 {
@@ -739,17 +518,6 @@ impl World {
         }
     }
 
-    /// TRIAL (`COLD_OUT`): the first stage has decoded, to run it, the code in `len` bytes from physical `pa`.
-    fn mark_ran(&self, pa: u64, len: u64) {
-        for cell in (pa >> 4)..=((pa + len.max(1) - 1) >> 4) {
-            if let Some(w) = self.ran.get((cell >> 6) as usize) {
-                let bit = 1u64 << (cell & 63);
-                if w.load(Ordering::Relaxed) & bit == 0 {
-                    w.fetch_or(bit, Ordering::Relaxed);
-                }
-            }
-        }
-    }
     pub fn is_code(&self, page: u64) -> bool {
         self.code
             .get((page >> 12) as usize)
@@ -815,21 +583,8 @@ impl World {
                 // its map of generated code for perf, eight processors, a processor in the first stage was held, or blocked:
                 // which is not known yet. 2^33, and where each processor is in the first stage.)
                 if turns == 1 << 33 {
-                    let all: Vec<(u64, u64, String)> = self
-                        .peers
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .map(|p| {
-                            (
-                                p.state.load(Ordering::SeqCst),
-                                p.seen.load(Ordering::SeqCst),
-                                format!("{:#x}", p.at.load(Ordering::SeqCst)),
-                            )
-                        })
-                        .collect();
                     panic!(
-                        "processor {me} has waited for processor {k} to take note of generation {g} without end; (state, seen, where in the first stage) of every processor: {all:?}"
+                        "processor {me} has waited for processor {k} to take note of generation {g} without end"
                     );
                 }
             }
@@ -915,159 +670,14 @@ pub struct WarmEngine {
 }
 
 impl WarmEngine {
-    /// Note what every processor's thread is doing now (to be called regularly by another thread).
-    pub fn sample(&self) {
-        let Some(w) = self.world.get() else { return };
-        let Ok(peers) = w.peers.try_lock() else {
-            return;
-        };
-        let mut samples = w.samples.lock().unwrap();
-        if samples.len() < peers.len() {
-            samples.resize(peers.len(), [0; 6]);
-        }
-        let mut phases = w.phases.lock().unwrap();
-        if phases.len() < peers.len() {
-            phases.resize(peers.len(), [0; PHASES.len()]);
-        }
-        for (k, p) in peers.iter().enumerate() {
-            let state = (p.state.load(Ordering::Relaxed) as usize).min(5);
-            samples[k][state] += 1;
-            if state == 0 {
-                phases[k][(p.phase.load(Ordering::Relaxed) as usize).min(PHASES.len() - 1)] += 1;
-            }
-        }
-        drop(phases);
-        // (every 5000 looks, about 5 s: the sums so far)
-        let mut series = w.series.lock().unwrap();
-        series.0 += 1;
-        if series.0 % 5000 == 0 {
-            let mut sum = [0u64; 6];
-            for row in samples.iter() {
-                for (a, b) in sum.iter_mut().zip(row) {
-                    *a += b;
-                }
-            }
-            series.1.push(sum);
-        }
-    }
-
-    /// The state samples over time (see `World::series`), and how many looks there were, with the clock time `ns`
-    /// of the caller: one line of text.
-    pub fn series(&self, ns: f64) -> String {
-        let Some(w) = self.world.get() else {
-            return String::new();
-        };
-        let s = w.series.lock().unwrap();
-        format!(
-            "SERIES of the state samples: {} looks in {:.1} s, the sums over the processors every 5000 looks, by state [dispatcher, translated, runtime, translating, first stage, halted]: {}",
-            s.0,
-            ns / 1e9,
-            s.1.iter()
-                .map(|r| format!("{} {} {} {} {} {}", r[0], r[1], r[2], r[3], r[4], r[5]))
-                .collect::<Vec<_>>()
-                .join(" | ")
-        )
-    }
-
     /// Tell the engine how many processors the machine has (before the first is made).
     pub fn set_cpus(&self, cpus: usize) {
         self.cpus.store(cpus, Ordering::Relaxed);
     }
 
-    /// What the engine's shared structures hold now (for the report).
-    /// What the engine's shared structures hold now.
-    pub fn holdings(&self) -> String {
-        self.world
-            .get()
-            .map_or(String::new(), |w| Self::holdings_of(w))
-    }
-    fn holdings_of(w: &World) -> String {
-        let recipes = w.recipes.lock().unwrap();
-        let (mut entries, mut cells, mut pages, mut more, mut callees) =
-            (0usize, 0usize, 0usize, 0usize, 0usize);
-        for r in recipes.values() {
-            entries += r.entries.capacity();
-            cells += r.table.as_ref().map_or(0, |t| t.1.capacity());
-            pages += r.pages.capacity();
-            more += r.more.capacity();
-            callees += r.callees.capacity();
-        }
-        let noted: Vec<usize> = w
-            .peers
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|p| p.written.0.lock().unwrap().capacity())
-            .collect();
-        let store = w.store.lock().unwrap();
-        let made = *w.made_why.lock().unwrap();
-        // COUNT: the recipes' share of the heap
-        let recipe_bytes: usize = recipes
-            .values()
-            .map(|r| {
-                r.entries.capacity() * 8
-                    + r.table.as_ref().map_or(0, |t| t.1.capacity() * 8)
-                    + r.pages.capacity() * 24
-                    + r.more.capacity() * 8
-                    + r.callees.capacity() * 16
-                    + r.code.iter().map(|c| c.capacity() + 24).sum::<usize>()
-                    + 200
-            })
-            .sum();
-        // (one lock at a time: two guards of the same lock in one expression wait for each other for ever)
-        let known_n = w.known.lock().unwrap().len();
-        let same_code = {
-            let s = w.same_code.lock().unwrap();
-            (s.0.len(), s.1)
-        };
-        let mut hist = [0u64; 6];
-        for v in &w.versions {
-            match v.load(Ordering::Relaxed) {
-                0 => {}
-                1 => hist[0] += 1,
-                2 => hist[1] += 1,
-                3..=4 => hist[2] += 1,
-                5..=8 => hist[3] += 1,
-                9..=16 => hist[4] += 1,
-                _ => hist[5] += 1,
-            }
-        }
-        format!(
-            "COUNT items of jobs skipped because the unit had got a recipe meanwhile: {}; COUNT first recipes of units whose code bytes another unit had before (recipes, guest instructions, bytes) {:?}, of {} different codes; HEAP shared, MB: recipes {:.1}, known functions ({}) {:.1}, versions {:.1}; COUNT recipes made (recipes, guest instructions, bytes): the unit's first {:?}, more entries {:?}, same entries {:?}, after removal {:?}; bytes by the recipe's number for its unit (1, 2, 3-4, 5-8, 9-16, more) {:?}; units by their number of recipes (same classes) {:?}; slots {}, recipes {} (entries {}, table cells {}, pages {}, learned {}, callees {}), code pages logged {}, noted writes per processor {:?} (longest {}), store: next {} MB, freed sizes {} with {} places, handed {}, alive {}, arena next {} MB",
-            w.jobs_skipped.load(Ordering::Relaxed),
-            same_code.1,
-            same_code.0,
-            recipe_bytes as f64 / 1048576.0,
-            known_n,
-            known_n as f64 * 24.0 / 1048576.0,
-            w.versions.len() as f64 * 4.0 / 1048576.0,
-            made.0[0],
-            made.0[1],
-            made.0[2],
-            made.0[3],
-            made.1,
-            hist,
-            w.slots.lock().unwrap().len(),
-            recipes.len(),
-            entries,
-            cells,
-            pages,
-            more,
-            callees,
-            w.code_log.lock().unwrap().len(),
-            noted,
-            LONGEST_NOTED.load(Ordering::Relaxed),
-            store.0 >> 20,
-            store.1.len(),
-            store.1.values().map(|v| v.len()).sum::<usize>(),
-            w.handed.lock().unwrap().0.len(),
-            w.alive.lock().unwrap().len(),
-            *w.next.lock().unwrap() >> 20
-        )
-    }
     /// `make_space(ram_bytes)` creates the linear memory (with room for the RAM and the engine's data). A unit is
     /// translated when its entry has been reached `hot` times.
-    /// TRIAL form U1: translate what the vCPUs ask, on the calling thread, for ever (a thread of its own).
+    /// Form U1: translate what the vCPUs ask, on the calling thread, for ever (a thread of its own).
     pub fn serve(&self) {
         let Some(world) = self.world.get().cloned() else {
             return;
@@ -1146,11 +756,7 @@ impl Engine for WarmEngine {
             next: Mutex::new(space.arena().0),
             store: Mutex::new((0, HashMap::new())),
             arena_used: Default::default(),
-            cover: Default::default(),
             code: (0..top.div_ceil(4096)).map(|_| AtomicU32::new(0)).collect(),
-            ran: (0..if COLD_OUT() { top.div_ceil(16 * 64) } else { 0 })
-                .map(|_| AtomicU64::new(0))
-                .collect(),
             generation: AtomicU64::new(0),
             code_log: Mutex::new(Vec::new()),
             peers: Mutex::new(Vec::new()),
@@ -1158,16 +764,8 @@ impl Engine for WarmEngine {
             ops: Default::default(),
             recipes: Mutex::new(HashMap::new()),
             entry_slots: Default::default(),
-            same_code: Default::default(),
-            jobs_skipped: AtomicU64::new(0),
             slot_info: Default::default(),
-            series: Default::default(),
             versions: (0..rt::MAX_SLOTS).map(|_| AtomicU32::new(0)).collect(),
-            made_why: Default::default(),
-            samples: Default::default(),
-            phases: Default::default(),
-            handed: Default::default(),
-            alive: Default::default(),
             holders: Default::default(),
             glue: Default::default(),
             compile_ctx: Default::default(),
@@ -1208,7 +806,7 @@ impl Engine for WarmEngine {
         let ctx_at = world.alloc(rt::BLOCK_BYTES, 4096);
         world.arena_used[0].fetch_add(rt::BLOCK_BYTES, Ordering::SeqCst);
         host.set_base(ctx_at as u32);
-        // TRIAL E2: the glue goes into every vCPU's table
+        // Form E2: the glue goes into every vCPU's table
         {
             let mut glue = world.glue.lock().unwrap();
             if glue.is_empty() {
@@ -1228,18 +826,12 @@ impl Engine for WarmEngine {
         let base = world.space.base();
         let written: Arc<Written> = Arc::default();
         let seen = Arc::new(Apart(AtomicU64::new(u64::MAX)));
-        let doing = Arc::new(Apart(AtomicU64::new(0)));
-        let phase = Arc::new(Apart(AtomicU64::new(0)));
-        let at = Arc::new(Apart(AtomicU64::new(0)));
         let me = {
             let mut peers = world.peers.lock().unwrap();
             peers.push(Peer {
                 written: written.clone(),
                 attn: Attn(base.wrapping_add((ctx_at + ctx::ATTN) as usize) as *const AtomicU32),
                 seen: seen.clone(),
-                state: doing.clone(),
-                phase: phase.clone(),
-                at: at.clone(),
             });
             peers.len() - 1
         };
@@ -1255,34 +847,23 @@ impl Engine for WarmEngine {
             code_pages: HashMap::new(),
             by_pa: HashMap::new(),
             dirty_units: Vec::new(),
-            slow_accesses: 0,
             op_counts: Vec::new(),
             miss_cross: 0,
-            miss_code: 0,
-            miss_device: 0,
-            miss_fill: 0,
             miss_conflict: 0,
             miss_upgrade: 0,
             tlb: [tlb_at, tlb_at + rt::TLB_BYTES],
             calls: [calls_at, calls_at + rt::CALLS_BYTES],
             tbase: host.table_base(),
             tlb_mode: None,
-            device_accesses: [0; 2],
             tlb_used: [Vec::new(), Vec::new()],
             tlb_used_global: [Vec::new(), Vec::new()],
             tlb_wrote: [
                 vec![0u64; world.code.len().div_ceil(64)],
                 vec![0u64; world.code.len().div_ceil(64)],
             ],
-            fill_moved: 0,
-            gc_written: Vec::new(),
-            flag_calls: [0; 12],
             last_leaf: None,
-            fill_reused: 0,
             tlb_2m: [false; 2],
             tlb_1g: [Vec::new(), Vec::new()],
-            ended_large: [0; 2],
-            state: doing.clone(),
         });
         unsafe {
             *rt.ctx32(ctx::EPOCH) = 1;
@@ -1301,13 +882,6 @@ impl Engine for WarmEngine {
         WarmVcpu {
             map_seen,
             placements_seen,
-            foreign: Default::default(),
-            foreign_va: Default::default(),
-            foreign_hit: false,
-            foreign_skip: u64::MAX,
-            gc_hot: 0,
-            gc_wants: Vec::new(),
-            gc_poll: false,
             id,
             hot,
             host,
@@ -1315,9 +889,6 @@ impl Engine for WarmEngine {
             me,
             written,
             seen,
-            state: doing.clone(),
-            phase,
-            at,
             taken_note: 0,
             rt,
             units: Vec::new(),
@@ -1344,32 +915,11 @@ impl Engine for WarmEngine {
                     (128 << 20) / 72 / n
                 }
             }),
-            why_built: [0; 5],
-            epoch_moved: [0; 4],
             interrupts: 0,
-            audit_counts: [0; 4],
-            crash_dump: Vec::new(),
-            short_end: [0; 6],
-            short_looked: 0,
-            first_why: [[0; 2]; FIRST_WHY.len()],
-            cold_counts: [0; 3],
-            no_unit: HashMap::new(),
-            no_unit_why: [0; 10],
-            no_unit_pages: [0; 4],
-            audit_log: Vec::new(),
-            audit_open: HashMap::new(),
-            audit_hist: [[0; 4]; 3],
-            code_audit_counts: [0; 3],
-            code_audit_log: Vec::new(),
             code_at: [vec![0; 1024], vec![0; 1024]],
             code_at_2m: [vec![0; 1024], vec![0; 1024]],
             code_on_1g: [false; 2],
             kernel_nonglobal: Vec::new(),
-            kernel_nonglobal_n: 0,
-            taken_early: [0; 2],
-            verified_again: [0; 2],
-            verified_short: 0,
-            built_slots: HashMap::new(),
             xl_count: 1,
             heat_weight: 1,
             too_big: Default::default(),
@@ -1422,19 +972,6 @@ pub struct WarmVcpu {
     /// the guest-physical map's generation and the count of placements last seen (`PhysMem`)
     map_seen: u64,
     placements_seen: u64,
-    /// (2026-11-25, for engine-gc, which runs on this vCPU) entries (physical address, privilege level) of code that
-    /// the other engine runs: the first stage and the dispatcher stop there and `run` returns with `foreign_hit`
-    pub foreign: std::collections::HashSet<(u64, u8), std::hash::BuildHasherDefault<Mix>>,
-    /// (engine-gc) the linear addresses of those entries, as translated (a cheap first look before the walk)
-    pub foreign_va: std::collections::HashSet<(u64, u8), std::hash::BuildHasherDefault<Mix>>,
-    pub foreign_hit: bool,
-    /// (engine-gc) an address whose foreign entry is passed once (the other engine's unit made no progress there)
-    pub foreign_skip: u64,
-    /// (engine-gc) arrivals at an address after which the other engine wants to translate it (0: never), the
-    /// addresses (physical, privilege level, linear) that got there, and whether `run` should return to hand them over
-    pub gc_hot: u32,
-    pub gc_wants: Vec<(u64, u8, u64)>,
-    pub gc_poll: bool,
     id: VcpuId,
     hot: u32,
     /// compiles and calls this vCPU's translated code (it belongs to the vCPU's thread)
@@ -1444,9 +981,6 @@ pub struct WarmVcpu {
     /// writes to guest RAM by others, until the dispatcher looks
     written: Arc<Written>,
     seen: Arc<Apart>,
-    at: Arc<Apart>,
-    state: Arc<Apart>,
-    phase: Arc<Apart>,
     /// the generation of code pages at which the remembered translations were last forgotten
     taken_note: u64,
     rt: Box<Runtime>,
@@ -1478,52 +1012,10 @@ pub struct WarmVcpu {
     recent: Vec<(u64, u8, u32, u32, u64, u32, u64)>,
     /// the first stage's memory of decodings
     warm: first::Warm,
-    /// TRIAL C1: the first stage as an interpreter of decoded instructions
+    /// Form C1: the first stage as an interpreter of decoded instructions
     interp: blocks::Interp,
-    /// COUNT (2026-11-23): why `build` made a translation of its own: no recipe; the recipe is for another vCPU's
-    /// block; the recipe lacks entries this vCPU learned; a page of the recipe's code is not mapped here; a page
-    /// is mapped to other memory. And, by slot, how often, with the last such page.
-    why_built: [u64; 5],
-    /// COUNT (2026-11-23): times the mapping epoch was moved on, by cause: a write of CR3, a flush of everything, a
-    /// flush of one page (of those: of a kernel address); and verifications again of kernel units, of user units.
-    epoch_moved: [u64; 4],
     /// interrupts delivered
     interrupts: u64,
-    /// DIAGNOSTIC (`AUDIT_EVERY`): the audit's counts [audits, entries looked at, found different from the paging
-    /// structures, of those still so after 2 interrupts or 50 ms]; the reports
-    audit_counts: [u64; 4],
-    audit_log: Vec<String>,
-    /// DIAGNOSTIC (`CRASH_DUMP`): what the guest's memory held when user code was about to take a fault it does not
-    /// take when all is well
-    crash_dump: Vec<String>,
-    /// COUNT (2026-11-24): entries the short path looked up itself
-    short_looked: u64,
-    /// TRIAL (`COLD_OUT`): arrivals at left-out blocks, units asked to be translated again for them, newer recipes
-    /// taken instead
-    cold_counts: [u64; 3],
-    /// COUNT (`COUNT_FIRST`): per reason, visits to the first stage and instructions it ran
-    first_why: [[u64; 2]; FIRST_WHY.len()],
-    /// COUNT (2026-11-24): the targets of calls that had no unit, with how often
-    no_unit: HashMap<u64, u64>,
-    /// COUNT (2026-11-24): the same arrivals by what stands in the way of a unit there (`why_no_unit`), and for the
-    /// recipes that lack a mapped page: [arrivals, pages of the recipes, of those not mapped, arrivals at which the
-    /// page of the target itself was among them]
-    no_unit_why: [u64; 10],
-    no_unit_pages: [u64; 4],
-    /// COUNT (2026-11-24): why the short path ended: [the reason for coming back is not one it takes, attention or an
-    /// exception or a step is asked for, the place in the table of recent entries is empty, it holds another
-    /// address, the unit there was translated again, the unit is not verified here]
-    short_end: [u64; 6],
-    /// DIAGNOSTIC (second form): the entries found different and not yet gone ((table, index) -> (page, delta,
-    /// interrupts then, turns then, clock then, reported)); and how those that are gone ended, by the interrupts
-    /// delivered meanwhile (0, 1, 2 or more) and the time they lasted (under 1 ms, 10 ms, 100 ms, longer)
-    audit_open: HashMap<(u8, u32), (u64, u64, u64, u64, u64, bool)>,
-    audit_hist: [[u64; 4]; 3],
-    /// DIAGNOSTIC (`CODE_AUDIT_EVERY`): units about to run whose code was compared with what they were translated
-    /// from: [looked at, the bytes differ and a write is waiting to be looked at, the bytes differ and none is]; the
-    /// first of those that differ
-    code_audit_counts: [u64; 3],
-    code_audit_log: Vec<String>,
     /// By kind of unit (user, kernel): the linear pages the units valid in the current epoch depend on, as a set of
     /// 65,536 bits by a hash of the page's number (a page may be taken to be in the set when it is not).
     code_at: [Vec<u64>; 2],
@@ -1536,27 +1028,19 @@ pub struct WarmVcpu {
     /// be verified again, one by one. (2026-11-23, first cut: one flag for all kernel units, set for good. It was
     /// set in every run: the page tables the kernel boots with are not global.)
     kernel_nonglobal: Vec<u32>,
-    /// how many kernel units were ever found on a page that is not global
-    kernel_nonglobal_n: u64,
-    /// COUNT: recipes taken at the first arrival at one of their entries: [taken but not run at once, run at once]
-    taken_early: [u64; 2],
-    verified_again: [u64; 2],
-    /// COUNT: of those, in the short path (without a turn of the dispatcher)
-    verified_short: u64,
-    built_slots: HashMap<u32, (u32, String)>,
     /// how often the entries of translated units have changed
     xl_count: u32,
     /// what the next arrival counted by the dispatcher stands for (arrivals the first stage did not report)
     heat_weight: u32,
     /// units whose translation was too large for the host to compile
     too_big: std::collections::HashSet<u32>,
-    /// TRIAL S1: units that have become warm (key, where seen), newest last
+    /// Form S1: units that have become warm (key, where seen), newest last
     warm_q: Vec<(Key, u64)>,
-    /// TRIAL S2: modules handed to the thread that compiles ahead
+    /// Form S2: modules handed to the thread that compiles ahead
     pending: Vec<PendingModule>,
-    /// TRIAL form U1: slots asked of the thread that translates, not reported yet
+    /// Form U1: slots asked of the thread that translates, not reported yet
     inflight: std::collections::HashSet<u32>,
-    /// TRIAL form U2: slots translated again on that thread, whose present translation runs until the new one is
+    /// Form U2: slots translated again on that thread, whose present translation runs until the new one is
     /// installed
     replacing: std::collections::HashSet<u32>,
     pub stats: Stats,
@@ -1651,38 +1135,10 @@ impl WarmVcpu {
                     && self.kernel_nonglobal.last() != Some(&slot)
                 {
                     self.kernel_nonglobal.push(slot);
-                    self.kernel_nonglobal_n += 1;
                 }
                 self.note_large(kernel, at, l.map_or(u64::MAX, |l| l.size));
             }
         }
-    }
-    /// COUNT (`emit::REGION_COUNT`): this vCPU's guest instructions run in translated code, per unit (its entry's
-    /// linear address when translated, privilege level, count), the 400 largest, and the total.
-    fn region_report(&self) -> String {
-        if !emit::REGION_COUNT {
-            return String::new();
-        }
-        let mut v: Vec<(u64, u64, u8)> = self
-            .units
-            .iter()
-            .flatten()
-            .filter(|u| u.cell != 0)
-            .map(|u| (unsafe { *self.cell64(u.cell + 24) }, u.orig, u.key.cpl))
-            .filter(|e| e.0 > 0)
-            .collect();
-        let total: u64 = v.iter().map(|e| e.0).sum();
-        v.sort_by_key(|e| std::cmp::Reverse(e.0));
-        let top: Vec<String> = v
-            .iter()
-            .take(400)
-            .map(|(n, a, c)| format!("{a:x}:{c}:{n}"))
-            .collect();
-        format!(
-            "COUNT REGION guest instructions in translated code: total {total}, units {}, by unit (entry:cpl:count) [{}]; ",
-            v.len(),
-            top.join(" ")
-        )
     }
 
     fn cell64(&self, at: u64) -> *mut u64 {
@@ -1717,175 +1173,6 @@ impl WarmVcpu {
         })
     }
 
-    /// COUNT (2026-11-24): a call arrived at `rip`, where this vCPU has no unit. What stands in the way: 0 the page
-    /// is not mapped for execution; 1 no vCPU has a unit that begins there; 2 the unit is too large for the host;
-    /// 3 its translation is under way; 4 it has no recipe yet (its arrivals are being counted); and with a recipe
-    /// some vCPU made: 5 made for one vCPU's block; 6 it lacks an entry this vCPU has learned; 7 a page of it is
-    /// not mapped here; 8 a page of it is mapped to something else here; 9 nothing (it can be taken).
-    fn why_no_unit(&mut self, rip: u64) -> usize {
-        let Some(key) = self.key_at(rip) else {
-            return 0;
-        };
-        let Some((slot, orig)) = self.world.slots.lock().unwrap().get(&key).copied() else {
-            return 1;
-        };
-        let Some(r) = self.world.recipes.lock().unwrap().get(&slot).cloned() else {
-            return if self.too_big.contains(&slot) {
-                2
-            } else if self.inflight.contains(&slot)
-                || self
-                    .pending
-                    .iter()
-                    .any(|p| p.units.iter().any(|x| x.0 == slot))
-            {
-                3
-            } else {
-                4
-            };
-        };
-        if !(r.cbase == 0 || r.cbase == self.rt.ctx) {
-            return 5;
-        }
-        if self
-            .units
-            .get(slot as usize)
-            .and_then(|u| u.as_ref())
-            .is_some_and(|u| !u.jump_targets.iter().all(|a| r.more.contains(a)))
-        {
-            return 6;
-        }
-        let delta = rip.wrapping_sub(orig);
-        let (mode, user) = (PagingMode::of(&self.rt.st), self.rt.st.cpl() == 3);
-        let (mut unmapped, mut elsewhere, mut own) = (0u64, 0u64, false);
-        for &(va, pa, _, _) in &r.pages {
-            if self.page_is_at(va, pa, delta) {
-                continue;
-            }
-            match paging::walk_peek(
-                &mode,
-                &self.rt.mem,
-                va.wrapping_add(delta),
-                Access::Read,
-                user,
-            ) {
-                Ok(_) => elsewhere += 1,
-                Err(_) => {
-                    unmapped += 1;
-                    own |= va == orig & !0xfff;
-                }
-            }
-        }
-        if elsewhere > 0 {
-            8
-        } else if unmapped > 0 {
-            self.no_unit_pages[0] += 1;
-            self.no_unit_pages[1] += r.pages.len() as u64;
-            self.no_unit_pages[2] += unmapped;
-            self.no_unit_pages[3] += own as u64;
-            7
-        } else {
-            9
-        }
-    }
-
-    /// COUNT (`COUNT_FIRST`): the first stage is about to run the code at `rip`: why is there no translation to run
-    /// (an index into `FIRST_WHY`)?
-    fn why_first(&mut self, rip: u64, straight: bool) -> usize {
-        if straight {
-            return 10;
-        }
-        let Some(key) = self.key_at(rip) else {
-            return 0;
-        };
-        if self.entry_of.contains_key(&key) {
-            return 11;
-        }
-        if let Some((slot, orig)) = self.world.slots.lock().unwrap().get(&key).copied() {
-            if self.too_big.contains(&slot) {
-                return 4;
-            }
-            if self.inflight.contains(&slot)
-                || self
-                    .pending
-                    .iter()
-                    .any(|p| p.units.iter().any(|x| x.0 == slot))
-            {
-                return 3;
-            }
-            let Some(r) = self.world.recipes.lock().unwrap().get(&slot).cloned() else {
-                return 8;
-            };
-            let own_ok = self
-                .units
-                .get(slot as usize)
-                .and_then(|u| u.as_ref())
-                .is_none_or(|u| u.jump_targets.iter().all(|a| r.more.contains(a)));
-            if !(r.cbase == 0 || r.cbase == self.rt.ctx) || !own_ok {
-                return 6;
-            }
-            let delta = rip.wrapping_sub(orig);
-            let (mode, user) = (PagingMode::of(&self.rt.st), self.rt.st.cpl() == 3);
-            let (mut unmapped, mut elsewhere) = (false, false);
-            for &(va, pa, _, _) in &r.pages {
-                if self.page_is_at(va, pa, delta) {
-                    continue;
-                }
-                match paging::walk_peek(
-                    &mode,
-                    &self.rt.mem,
-                    va.wrapping_add(delta),
-                    Access::Read,
-                    user,
-                ) {
-                    Ok(_) => elsewhere = true,
-                    Err(_) => unmapped = true,
-                }
-            }
-            return if elsewhere {
-                6
-            } else if unmapped {
-                5
-            } else {
-                7
-            };
-        }
-        // inside a translated unit of this vCPU (the nearest function known below, as the dispatcher looks)?
-        let cpl = key.cpl;
-        if let Some((_, f)) = self
-            .known_fn
-            .range((cpl, rip.saturating_sub(0x1_0000))..=(cpl, rip))
-            .next_back()
-            .copied()
-        {
-            if let Some(fslot) = self.key_at(f).and_then(|k| self.by_key.get(&k).copied()) {
-                let u = self.units[fslot as usize].as_ref().unwrap();
-                let inside = rip.wrapping_sub(f.wrapping_sub(u.orig));
-                if u.translated && (u.lo..u.hi).contains(&inside) {
-                    return if u.wasm > 256 << 10 { 1 } else { 2 };
-                }
-            }
-        }
-        9
-    }
-
-    /// (for a report) The key of the code at `va` under the present mapping, and the slot this vCPU has for it.
-    fn by_va_now(&self, va: u64) -> Option<(Key, Option<u32>)> {
-        let st = &self.rt.st;
-        let l = paging::walk_peek(
-            &PagingMode::of(st),
-            &self.rt.mem,
-            va,
-            Access::Read,
-            st.cpl() == 3,
-        )
-        .ok()?;
-        let key = Key {
-            pa: l.page | (va & 0xfff),
-            cpl: st.cpl(),
-        };
-        Some((key, self.by_key.get(&key).copied()))
-    }
-
     /// The slot of the unit with this key (allocated if new; empty until the unit is translated).
     /// The slot of the unit with this key (`va`: where its code is now; if this makes the slot, the unit is
     /// translated as if its code were there for good).
@@ -1900,9 +1187,6 @@ impl WarmVcpu {
         let cell = self.rt.ctx + rt::CELLS_OFF + slot as u64 * rt::CELL_BYTES;
         self.host.reserve(slot);
         self.units[slot as usize] = Some(Box::new(UnitInfo {
-            cold_hits: 0,
-            cold_need: COLD_NEED,
-            code_hash: 0,
             key,
             orig,
             cell,
@@ -1918,7 +1202,6 @@ impl WarmVcpu {
             entry_keys: Vec::new(),
             insns: 0,
             wasm: 0,
-            hash: 0,
             version: 0,
             table: (0, 0),
         }));
@@ -1927,93 +1210,6 @@ impl WarmVcpu {
     }
 
     /// The context block from the architectural state, before translated code runs.
-    /// (engine-gc) the architectural state into the context block, and back; where the block is; the key at an
-    /// address; this vCPU's code host
-    pub fn gc_to_ctx(&mut self) {
-        self.to_ctx()
-    }
-    pub fn gc_from_ctx(&mut self) {
-        self.from_ctx()
-    }
-    pub fn gc_ctx(&self) -> u64 {
-        self.rt.ctx
-    }
-    /// (engine-gc) whether something asks for this vCPU's attention (an interrupt, a stop, a write told)
-    pub fn gc_attention(&self) -> bool {
-        self.attention().load(Ordering::Relaxed) != 0 || self.written.1.load(Ordering::Relaxed)
-    }
-    pub fn gc_key(&self, va: u64) -> Option<(u64, u8)> {
-        self.key_at(va).map(|k| (k.pa, k.cpl))
-    }
-    pub fn gc_host(&mut self) -> &mut dyn CodeHost {
-        &mut *self.host
-    }
-    pub fn gc_state(&mut self) -> &mut ArchState {
-        &mut self.rt.st
-    }
-    /// (engine-gc) a table slot for its unit at (physical address, privilege level), apart from engine-warm's own
-    pub fn gc_slot(&self, pa: u64, cpl: u8, va: u64) -> u32 {
-        self.world
-            .slot_of(
-                Key {
-                    pa,
-                    cpl: cpl | 0x80,
-                },
-                va,
-            )
-            .0
-    }
-    /// (engine-gc) mark a physical page as holding translated code (writes to it are seen), and its generation
-    pub fn gc_protect(&self, page: u64) -> u32 {
-        self.world.protect(self.me, page);
-        self.gc_code_gen(page)
-    }
-    /// (engine-gc) the generation of a page's mark (it changes when the page is written; 0: not marked)
-    pub fn gc_code_gen(&self, page: u64) -> u32 {
-        self.world
-            .code
-            .get((page >> 12) as usize)
-            .map_or(0, |c| c.load(Ordering::SeqCst))
-    }
-    /// (engine-gc) the pages holding code that were written since the last call (by this vCPU or told by others)
-    pub fn gc_take_written(&mut self) -> Vec<u64> {
-        self.drop_written();
-        std::mem::take(&mut self.rt.gc_written)
-    }
-    /// (engine-gc) the mapping epoch for a privilege level (it moves when the mapping may have changed)
-    pub fn gc_epoch(&self, cpl: u8) -> u32 {
-        self.epoch_of(cpl)
-    }
-    /// (engine-gc) put a module's bytes where the code host compiles modules from
-    pub fn gc_store(&self, wasm: &[u8]) -> (u64, u64) {
-        let at = self.world.store_alloc(wasm.len() as u64);
-        self.world.space.store_put(at, wasm);
-        (at, wasm.len() as u64)
-    }
-    /// (engine-gc) read guest memory at a linear address as the vCPU sees it now (for decoding), if mapped RAM
-    pub fn gc_read(&self, va: u64, out: &mut [u8]) -> bool {
-        let st = &self.rt.st;
-        let mode = PagingMode::of(st);
-        let user = st.cpl() == 3;
-        let mut k = 0;
-        while k < out.len() {
-            let a = va.wrapping_add(k as u64);
-            let Ok(l) = paging::walk_peek(&mode, &self.rt.mem, a, Access::Execute, user) else {
-                return false;
-            };
-            let n = (4096 - (a & 0xfff) as usize).min(out.len() - k);
-            if self
-                .rt
-                .mem
-                .read(l.page | (a & 0xfff), &mut out[k..k + n])
-                .is_err()
-            {
-                return false;
-            }
-            k += n;
-        }
-        true
-    }
     fn to_ctx(&mut self) {
         let (rt, st) = (&*self.rt, &self.rt.st);
         unsafe {
@@ -2034,7 +1230,6 @@ impl WarmVcpu {
             *rt.ctx32(ctx::CALLT) = 0;
             *rt.ctx32(ctx::JSLOT) = 0;
             *rt.ctx32(ctx::WHY) = 0;
-            *rt.ctx32(ctx::COLD_SLOT) = 0;
             for k in 0..6 {
                 *(rt.ctx64(ctx::SEL) as *mut u16).add(k) = st.seg[k].selector;
             }
@@ -2085,15 +1280,6 @@ impl WarmVcpu {
             return;
         }
         u.translated = false;
-        {
-            let mut alive = self.world.alive.lock().unwrap();
-            if let Some(e) = alive.get_mut(&u.hash) {
-                e.0 -= 1;
-                if e.0 == 0 {
-                    alive.remove(&u.hash);
-                }
-            }
-        }
         unsafe { *(self.rt.base.wrapping_add(u.cell as usize) as *mut u32) = 0 };
         for (_, pa, _, _) in std::mem::take(&mut u.pages) {
             self.world.release(self.me, pa);
@@ -2124,13 +1310,6 @@ impl WarmVcpu {
         let mut written = std::mem::take(&mut self.written_spare);
         written.clear();
         std::mem::swap(&mut written, &mut *self.written.0.lock().unwrap());
-        if !self.foreign.is_empty() {
-            for &(addr, len) in &written {
-                for page in (addr >> 12)..=((addr + len.max(1) - 1) >> 12) {
-                    self.rt.gc_written.push(page << 12);
-                }
-            }
-        }
         for &(addr, len) in &written {
             if self.rt.code_pages.is_empty() {
                 break;
@@ -2148,7 +1327,6 @@ impl WarmVcpu {
                 .as_ref()
                 .is_some_and(|u| u.translated)
             {
-                self.stats.invalidated += 1;
                 self.kill(slot);
                 // what was built from the old bytes is nobody's any more
                 {
@@ -2203,15 +1381,12 @@ impl WarmVcpu {
             }
             if ucpl != 3 && !all_global {
                 self.kernel_nonglobal.push(slot);
-                self.kernel_nonglobal_n += 1;
             }
             unsafe {
                 *self.cell(cell) = self.epoch_of(ucpl);
                 *self.cell64(cell + 8) = delta;
             }
             self.note_valid(slot, delta, false);
-            self.stats.reverified += 1;
-            self.verified_again[user as usize] += 1;
         }
         ok
     }
@@ -2250,69 +1425,6 @@ impl WarmVcpu {
         })
     }
 
-    /// COUNT (2026-11-23): what this vCPU holds on the VM's heap, in MB by structure (capacities times sizes; a hash
-    /// map as its capacity times key, value and a byte).
-    fn heap_account(&self) -> String {
-        use std::mem::size_of;
-        let mb = |b: usize| format!("{:.1}", b as f64 / 1048576.0);
-        let map = |cap: usize, kv: usize| cap * (kv + 1);
-        let units =
-            self.units.capacity() * 8 + self.units.iter().flatten().count() * size_of::<UnitInfo>();
-        let mut inner = 0usize;
-        for u in self.units.iter().flatten() {
-            inner += u.pages.capacity() * size_of::<(u64, u64, u16, u16)>()
-                + u.entries.capacity() * 8
-                + u.jump_targets.capacity() * 8
-                + u.entry_keys.capacity() * size_of::<Key>();
-        }
-        let interp = self.interp.table.capacity() * size_of::<blocks::Block>()
-            + self.interp.ops.capacity() * size_of::<blocks::Op>()
-            + self.interp.insns.capacity() * size_of::<Instruction>()
-            + self.interp.raw.capacity();
-        let tlb: usize = self
-            .rt
-            .tlb_used
-            .iter()
-            .chain(self.rt.tlb_used_global.iter())
-            .map(|v| v.capacity() * 4)
-            .sum();
-        let code_pages = map(
-            self.rt.code_pages.capacity(),
-            8 + size_of::<Vec<(u32, u16, u16)>>(),
-        ) + self
-            .rt
-            .code_pages
-            .values()
-            .map(|v| v.capacity() * 8)
-            .sum::<usize>();
-        let built = map(self.built_slots.capacity(), 4 + size_of::<(u32, String)>())
-            + self
-                .built_slots
-                .values()
-                .map(|v| v.1.capacity())
-                .sum::<usize>();
-        format!(
-            "HEAP of this processor, MB: units (the list by slot, {} slots of {} bytes) {}, the lists inside the units {}, entry_of {}, by_key {}, heat ({} addresses) {}, known_fn ({}) {}, first stage {}, lists of used table entries {}, code_pages {}, by_pa {}, recent {}, remembered lines {}, counts of builds {}; ",
-            self.units.capacity(),
-            size_of::<UnitInfo>(),
-            mb(units),
-            mb(inner),
-            mb(map(self.entry_of.capacity(), size_of::<Key>() + 8)),
-            mb(map(self.by_key.capacity(), size_of::<Key>() + 4)),
-            self.heat.len(),
-            mb(map(self.heat.capacity(), size_of::<Key>() + 4)),
-            self.known_fn.len(),
-            mb(self.known_fn.len() * 24),
-            mb(interp),
-            mb(tlb),
-            mb(code_pages),
-            mb(map(self.rt.by_pa.capacity(), 16 + 16)),
-            mb(self.recent.capacity() * size_of::<(u64, u8, u32, u32, u64, u32, u64)>()),
-            mb(self.warm.table.capacity() * 64),
-            mb(built)
-        )
-    }
-
     /// Is the address the vCPU has arrived at (`key`, linear `rip`) an entry of a recipe some vCPU has made? Then:
     /// the unit's slot, and where the unit's code is now relative to where it was translated.
     fn known_elsewhere(&mut self, key: Key, rip: u64) -> Option<(u32, u64)> {
@@ -2332,164 +1444,6 @@ impl WarmVcpu {
         (s == slot).then(|| (s, rip.wrapping_sub(e)))
     }
 
-    /// DIAGNOSTIC: the unit of `slot` is about to run (the writes others told of have been looked at in this turn):
-    /// are the bytes of its code in memory the ones it was translated from? If not, a write to its code was not
-    /// heard of.
-    fn code_audit(&mut self, slot: u32) {
-        self.code_audit_counts[0] += 1;
-        let (version, want, pages) = {
-            let u = self.units[slot as usize].as_ref().unwrap();
-            (u.version, u.code_hash, u.pages.clone())
-        };
-        let now: Vec<Vec<u8>> = pages
-            .iter()
-            .map(|&(_, pa, first, last)| {
-                let mut b = vec![0u8; (last - first) as usize];
-                let _ = self.rt.mem.read(pa + first as u64, &mut b);
-                b
-            })
-            .collect();
-        if code_hash_of(now.iter().map(|c| c.as_slice())) == want {
-            return;
-        }
-        // (a write told of since this turn looked: the unit goes at the next look; counted apart)
-        let pending = self.written.1.load(Ordering::SeqCst) || !self.rt.dirty_units.is_empty();
-        self.code_audit_counts[if pending { 1 } else { 2 }] += 1;
-        if !pending && self.code_audit_log.len() < 8 {
-            let newest = self.world.versions[slot as usize].load(Ordering::SeqCst);
-            self.code_audit_log.push(format!(
-                "slot {slot} version {version} (newest {newest}), pages {:x?}; rip {:#x}, privilege level {}, turn {}",
-                pages.iter().map(|p| (p.1, p.2, p.3)).collect::<Vec<_>>(), self.rt.st.rip, self.rt.st.cpl(), self.stats.turns
-            ));
-        }
-    }
-
-    /// DIAGNOSTIC: user code is about to run. Every remembered translation that is not of a global page should be
-    /// what the paging structures say now, or become so within a few interrupts (a change another processor made
-    /// reaches this one as an interrupt that has it forget the page). One that stays different was not forgotten
-    /// when it had to be.
-    fn tlb_audit(&mut self, now: u64) {
-        let mode = PagingMode::of(&self.rt.st);
-        self.audit_counts[0] += 1;
-        for n in 0..2usize {
-            let p = self.rt.base.wrapping_add(self.rt.tlb[n] as usize) as *const rt::TlbEntry;
-            let mut ks: Vec<u32> = self.rt.tlb_used[n].clone();
-            ks.sort_unstable();
-            ks.dedup();
-            for k in ks {
-                // SAFETY: the tables are in the linear memory
-                let e = unsafe { &*p.add(k as usize) };
-                if e.read == rt::NO_PAGE || e._pad & 1 != 0 {
-                    continue;
-                }
-                self.audit_counts[1] += 1;
-                if self.entry_differs(&mode, n, e).is_none() {
-                    continue;
-                }
-                self.audit_counts[2] += 1;
-                let key = (n as u8, k);
-                if !self
-                    .audit_open
-                    .get(&key)
-                    .is_some_and(|o| o.0 == e.read && o.1 == e.delta)
-                {
-                    self.audit_open.insert(
-                        key,
-                        (
-                            e.read,
-                            e.delta,
-                            self.interrupts,
-                            self.stats.turns,
-                            now,
-                            false,
-                        ),
-                    );
-                }
-            }
-        }
-    }
-
-    /// DIAGNOSTIC: does the entry (of table `n`) say something else than the paging structures do now? Then: what
-    /// the structures say.
-    fn entry_differs(&self, mode: &PagingMode, n: usize, e: &rt::TlbEntry) -> Option<String> {
-        // (a page's place in the guest's memory, as the entries say it)
-        let host0 = self.rt.mem.store_at();
-        let now = paging::walk_peek(mode, &self.rt.mem, e.read, Access::Read, n == 1)
-            .ok()
-            .and_then(|l| {
-                self.rt
-                    .mem
-                    .locate(l.page, 4096)
-                    .map(|off| (l.page, host0 + off, l.size, l.writable, l.dirty))
-            });
-        let same = now.is_some_and(|x| x.1 == e.read.wrapping_add(e.delta));
-        // (an entry that lets the page be written: the page is writable and dirty now)
-        let wok = e.write == rt::NO_PAGE || now.is_some_and(|x| x.3 && x.4);
-        if same && wok {
-            return None;
-        }
-        Some(match now {
-            Some(x) => format!(
-                "have it at {:#x} (the entry maps {} bytes, writable {}, dirty {})",
-                x.0, x.2, x.3, x.4
-            ),
-            None => "do not map it for this access".to_string(),
-        })
-    }
-
-    /// DIAGNOSTIC: user code is about to run: the entries found different earlier are looked at again. One that is
-    /// gone (or says what the structures say) is counted by how long it lasted; one that has lasted through two
-    /// interrupts or 50 ms is reported.
-    fn audit_follow(&mut self, now: u64) {
-        let mode = PagingMode::of(&self.rt.st);
-        // (a page's place in the guest's memory, as the entries say it)
-        let host0 = self.rt.mem.store_at();
-        let keys: Vec<(u8, u32)> = self.audit_open.keys().copied().collect();
-        for key in keys {
-            let o = self.audit_open[&key];
-            let p = self
-                .rt
-                .base
-                .wrapping_add(self.rt.tlb[key.0 as usize] as usize)
-                as *const rt::TlbEntry;
-            // SAFETY: the tables are in the linear memory
-            let e = unsafe { &*p.add(key.1 as usize) };
-            let irq = self.interrupts - o.2;
-            let ms = now.wrapping_sub(o.4) / 2_000_000;
-            let says = if e.read == o.0 && e.delta == o.1 {
-                self.entry_differs(&mode, key.0 as usize, e)
-            } else {
-                None
-            };
-            match says {
-                None => {
-                    self.audit_hist[(irq as usize).min(2)][if ms < 1 {
-                        0
-                    } else if ms < 10 {
-                        1
-                    } else if ms < 100 {
-                        2
-                    } else {
-                        3
-                    }] += 1;
-                    self.audit_open.remove(&key);
-                }
-                Some(says) => {
-                    if !o.5 && (irq >= 2 || ms >= 50) {
-                        self.audit_counts[3] += 1;
-                        self.audit_open.get_mut(&key).unwrap().5 = true;
-                        if self.audit_log.len() < 12 {
-                            self.audit_log.push(format!(
-                                "table {} page {:#x}: the entry has it at RAM offset {:#x} (lets write: {}, piece of a large page: {}), the paging structures {says}, cr3 {:#x}, rip {:#x}, so for {irq} interrupts, {ms} ms and {} turns",
-                                key.0, o.0, o.0.wrapping_add(o.1).wrapping_sub(host0), e.write != rt::NO_PAGE, e._pad >> 1, mode.cr3, self.rt.st.rip, self.stats.turns - o.3
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     /// The unit is verified for the current mapping with this delta.
     fn verified(&self, slot: u32, delta: u64) -> bool {
         let u = self.units[slot as usize].as_ref().unwrap();
@@ -2507,14 +1461,14 @@ impl WarmVcpu {
         inside: Option<u64>,
         delta: u64,
     ) -> bool {
-        // (TRIAL S2: a unit that has a translation keeps running it until the new one is installed, which only an
+        // (form S2: a unit that has a translation keeps running it until the new one is installed, which only an
         // installation at once gives: its module is not handed to the compiling thread)
         let was = self.units[slot as usize]
             .as_ref()
             .is_some_and(|u| u.translated);
-        // TRIAL form U1: a first translation is asked of the thread that translates; the first stage runs the code
+        // Form U1: a first translation is asked of the thread that translates; the first stage runs the code
         // until the module is installed
-        // (TRIAL form U2: a translation again too; the unit's present translation runs until the new one is installed)
+        // (form U2: a translation again too; the unit's present translation runs until the new one is installed)
         if inside.is_none() && self.world.offthread.load(Ordering::Relaxed) {
             if self.inflight.contains(&slot)
                 || self
@@ -2581,78 +1535,10 @@ impl WarmVcpu {
             orig: u.orig,
             delta,
             more,
-            again: false,
         }
     }
 
-    /// TRIAL (`COLD_OUT`): the unit of `slot` has entered its second function `emit::COLD_EVERY` times more (the
-    /// blocks the first stage had not run when it was translated). After enough such reports the unit is translated
-    /// again: the blocks that have run since (in the first stage, or in the second function, which marks them) go
-    /// into the first function.
-    fn cold_hit(&mut self, slot: u32, delta: u64, machine: &mut dyn Machine) {
-        self.cold_counts[0] += 1;
-        if let Some(key) = self.key_at(self.rt.st.rip) {
-            self.world.mark_ran(key.pa, 1);
-        }
-        let Some(u) = self.units.get_mut(slot as usize).and_then(|u| u.as_mut()) else {
-            return;
-        };
-        if !u.translated {
-            return;
-        }
-        u.cold_hits += 1;
-        if u.cold_hits < u.cold_need.max(u.wasm / 2048) {
-            return;
-        }
-        // (another vCPU has had it translated again meanwhile: that recipe is taken)
-        if u.version != self.world.versions[slot as usize].load(Ordering::SeqCst) {
-            u.cold_hits = 0;
-            if self.can_take(slot, delta, true) {
-                self.translate(slot, machine, None, delta);
-                self.cold_counts[2] += 1;
-            }
-            return;
-        }
-        if self.inflight.contains(&slot)
-            || self
-                .pending
-                .iter()
-                .any(|p| p.units.iter().any(|x| x.0 == slot))
-            || !self.world.offthread.load(Ordering::Relaxed)
-        {
-            return;
-        }
-        let u = self.units[slot as usize].as_mut().unwrap();
-        u.cold_hits = 0;
-        u.cold_need = (u.cold_need * 4).min(1 << 20);
-        self.cold_counts[1] += 1;
-        self.replacing.insert(slot);
-        let mut item = self.item(slot, delta);
-        item.again = true;
-        self.inflight.insert(slot);
-        self.stats.offthread[0] += 1;
-        self.stats.offthread[1] += 1;
-        let cbase = if !DIAG_NO_CBASE
-            && self.world.peers.lock().unwrap().len() == 1
-            && self.rt.ctx + rt::BLOCK_BYTES < 1 << 31
-        {
-            self.rt.ctx
-        } else {
-            0
-        };
-        let job = Job {
-            me: self.me,
-            items: vec![item],
-            st: self.rt.st.clone(),
-            mem: self.rt.mem.clone(),
-            cbase,
-            tbase: self.host.table_base(),
-        };
-        self.world.jobs.lock().unwrap().push_back(job);
-        self.world.jobs_cv.notify_one();
-    }
-
-    /// TRIAL form U1: ask the thread that translates for the unit of `slot`, with the warm units that would be taken
+    /// Form U1: ask the thread that translates for the unit of `slot`, with the warm units that would be taken
     /// along (as `followers` chooses them).
     fn ask(&mut self, slot: u32, delta: u64) {
         let mut items = vec![self.item(slot, delta)];
@@ -2687,7 +1573,6 @@ impl WarmVcpu {
             let delta = va.wrapping_sub(u.orig);
             self.heat.remove(&key);
             items.push(self.item(s, delta));
-            self.stats.followers += 1;
         }
         if self.warm_q.len() > 8192 {
             self.warm_q.drain(..4096);
@@ -2695,10 +1580,7 @@ impl WarmVcpu {
         for it in &items {
             self.inflight.insert(it.slot);
         }
-        self.stats.offthread[0] += 1;
-        self.stats.offthread[1] += items.len() as u64;
-        let cbase = if !DIAG_NO_CBASE
-            && self.world.peers.lock().unwrap().len() == 1
+        let cbase = if self.world.peers.lock().unwrap().len() == 1
             && self.rt.ctx + rt::BLOCK_BYTES < 1 << 31
         {
             self.rt.ctx
@@ -2717,7 +1599,7 @@ impl WarmVcpu {
         self.world.jobs_cv.notify_one();
     }
 
-    /// TRIAL form U1: take what the thread that translates made for this vCPU: the modules wait for the threads that
+    /// Form U1: take what the thread that translates made for this vCPU: the modules wait for the threads that
     /// compile ahead as S2's do.
     fn take_done(&mut self) {
         let mine: Vec<DoneJob> = {
@@ -2734,7 +1616,7 @@ impl WarmVcpu {
                 self.inflight.remove(s);
             }
             for (slot, more) in d.more {
-                // (TRIAL form U2: a unit translated again keeps its present translation until the new one is installed)
+                // (form U2: a unit translated again keeps its present translation until the new one is installed)
                 if !self.replacing.contains(&slot) {
                     self.kill(slot);
                 }
@@ -2746,37 +1628,24 @@ impl WarmVcpu {
                 self.known_fn.insert(k);
             }
             for (slot, big) in d.failed {
-                self.stats.untranslatable += 1;
-                self.stats.offthread[2] += 1;
                 if big {
                     self.too_big.insert(slot);
                 }
-            }
-            self.stats.guest_insns += d.guest_insns;
-            for (a, b) in self.stats.cat_bytes.iter_mut().zip(d.cat_bytes) {
-                *a += b;
             }
             if d.units.is_empty() {
                 continue;
             }
             self.stats.modules += 1;
-            self.stats.module_bytes += d.len;
-            if d.handed {
-                self.stats.deferred += 1;
-            }
             self.pending.push(PendingModule {
                 flag: d.flag,
                 at: d.at,
                 len: d.len,
-                handed: self.stats.interpreted,
-                handed_turn: self.stats.turns,
                 units: d.units,
             });
-            self.stats.longest_queue = self.stats.longest_queue.max(self.pending.len() as u64);
         }
     }
 
-    /// TRIAL S1 (土台: flycast-wasm, ps2web, pico-risc-v, unkernel put several blocks into one module). A module costs
+    /// Form S1 (土台: flycast-wasm, ps2web, pico-risc-v, unkernel put several blocks into one module). A module costs
     /// the host a fixed time whatever is in it, so a translation takes along the units that are warm (called half
     /// as often as makes a unit translated) and mapped here now: they go into the same module.
     fn followers(&mut self, all: &mut Vec<Prepared>, machine: &mut dyn Machine) {
@@ -2812,7 +1681,6 @@ impl WarmVcpu {
             if let Built::Fn(p) = self.build(slot, machine, None, delta) {
                 bytes += p.out.body.len();
                 all.push(*p);
-                self.stats.followers += 1;
             }
         }
         if self.warm_q.len() > 8192 {
@@ -2820,11 +1688,11 @@ impl WarmVcpu {
         }
     }
 
-    /// TRIAL S1: one module of the units' functions; each unit's recipe and its installation.
-    /// TRIAL S2 (`defer`): the module is handed to the thread that compiles ahead, if the host has one; the units
+    /// Form S1: one module of the units' functions; each unit's recipe and its installation.
+    /// Form S2 (`defer`): the module is handed to the thread that compiles ahead, if the host has one; the units
     /// are installed when it reports (`install_compiled`), and run by the first stage until then.
     fn finish(&mut self, all: Vec<Prepared>, defer: bool) {
-        let (wasm, seconds) = module_of(&all, self.world.space.shared_memory());
+        let wasm = module_of(&all, self.world.space.shared_memory());
         let (at, len) = (self.world.store_alloc(wasm.len() as u64), wasm.len() as u64);
         self.world.space.store_put(at, &wasm);
         let module = Arc::new(Stored {
@@ -2833,7 +1701,6 @@ impl WarmVcpu {
             len,
         });
         self.stats.modules += 1;
-        self.stats.module_bytes += len;
         let mut made: Vec<(u32, Arc<Recipe>, u64)> = Vec::with_capacity(all.len());
         // (the marks on the pages are held until the units are installed here, or the module is handed over)
         let mut helds = Vec::with_capacity(all.len());
@@ -2841,7 +1708,6 @@ impl WarmVcpu {
             let Prepared {
                 slot,
                 delta,
-                orig,
                 out,
                 entries,
                 table,
@@ -2851,21 +1717,11 @@ impl WarmVcpu {
                 pages,
                 callees,
                 cbase,
-                cold: _,
                 code,
                 _held,
             } = p;
             helds.push(_held);
-            self.stats.guest_insns += insns as u64;
-            for (a, b) in self.stats.cat_bytes.iter_mut().zip(out.cat_bytes) {
-                *a += b;
-            }
             let size = out.body.len() as u64;
-            if size > 256 << 10 {
-                self.stats
-                    .big
-                    .push((self.stats.entries, orig, (size >> 10) as u32));
-            }
             // the recipe, with what was built from it, for all vCPUs
             let recipe = {
                 let mut recipes = self.world.recipes.lock().unwrap();
@@ -2889,7 +1745,6 @@ impl WarmVcpu {
                     table,
                     module: module.clone(),
                     index: k as u32,
-                    cold: seconds[k],
                     size,
                     lo,
                     hi,
@@ -2899,21 +1754,12 @@ impl WarmVcpu {
                     callees,
                     cbase,
                 });
-                self.world.count_made(
-                    version,
-                    recipes.get(&slot).map(|l| l.more.as_slice()),
-                    &recipe.more,
-                    insns as u64,
-                    size,
-                );
                 self.world.note_entries(
                     slot,
                     self.units[slot as usize].as_ref().unwrap().key.cpl,
                     &recipe.entries,
                     &recipe.pages,
                 );
-                self.world
-                    .count_same(version, &recipe.code, insns as u64, size);
                 recipes.insert(slot, recipe.clone());
                 recipe
             };
@@ -2927,16 +1773,12 @@ impl WarmVcpu {
                 .precompile(at, len, made.len() as u32, flag as u32, block as u32)
             {
                 // (no page is kept marked for a recipe alone: the bytes are compared when the units are installed)
-                self.stats.deferred += 1;
                 self.pending.push(PendingModule {
                     flag,
                     at,
                     len,
-                    handed: self.stats.interpreted,
-                    handed_turn: self.stats.turns,
                     units: made,
                 });
-                self.stats.longest_queue = self.stats.longest_queue.max(self.pending.len() as u64);
                 return;
             }
         }
@@ -2944,7 +1786,6 @@ impl WarmVcpu {
         for (slot, recipe, delta) in &made {
             self.install_books(*slot, recipe, *delta);
             fns.push((*slot, recipe.index));
-            fns.extend(recipe.cold);
         }
         if let Err(e) = self.host.install_fns(&fns, at, len) {
             panic!("the module of {} units was rejected: {e}", fns.len());
@@ -2965,13 +1806,12 @@ impl WarmVcpu {
                 if recipes.get(slot).is_some_and(|x| x.version == r.version) {
                     recipes.remove(slot);
                 }
-                self.stats.stale += 1;
             }
         }
         drop(helds);
     }
 
-    /// TRIAL S2: install the units of the modules the compiling thread has reported.
+    /// Form S2: install the units of the modules the compiling thread has reported.
     fn install_compiled(&mut self) {
         let mut k = 0;
         while k < self.pending.len() {
@@ -2986,24 +1826,20 @@ impl WarmVcpu {
                 continue;
             }
             let p = self.pending.swap_remove(k);
-            self.stats.wait_insns += self.stats.interpreted - p.handed;
-            self.stats.wait_turns += self.stats.turns - p.handed_turn;
             let mut fns = Vec::with_capacity(p.units.len());
             let mut installed = Vec::with_capacity(p.units.len());
             for (slot, r, delta) in &p.units {
                 // (the unit got a translation another way meanwhile, or a newer recipe)
                 let u = self.units[*slot as usize].as_ref().unwrap();
-                // (TRIAL form U2: the translation it replaces goes now)
+                // (form U2: the translation it replaces goes now)
                 let replace = self.replacing.remove(slot);
                 if (u.translated && !replace)
                     || self.world.versions[*slot as usize].load(Ordering::SeqCst) != r.version
                 {
-                    self.stats.late += 1;
                     continue;
                 }
                 if replace {
                     self.kill(*slot);
-                    self.stats.offthread[3] += 1;
                 }
                 self.install_books(*slot, r, *delta);
                 // where the code is mapped now: if not where it was translated (another address space is current),
@@ -3013,7 +1849,6 @@ impl WarmVcpu {
                     unsafe { *self.cell(cell) = 0 };
                 }
                 fns.push((*slot, r.index));
-                fns.extend(r.cold);
                 installed.push((*slot, r.clone()));
             }
             if fns.is_empty() {
@@ -3039,7 +1874,6 @@ impl WarmVcpu {
                     if recipes.get(&slot).is_some_and(|x| x.version == r.version) {
                         recipes.remove(&slot);
                     }
-                    self.stats.stale += 1;
                 }
             }
         }
@@ -3052,7 +1886,6 @@ impl WarmVcpu {
         inside: Option<u64>,
         delta: u64,
     ) -> Built {
-        self.state.store(3, Ordering::Relaxed);
         if self.too_big.contains(&slot) {
             return Built::Done(false);
         }
@@ -3104,76 +1937,31 @@ impl WarmVcpu {
                 return Built::Done(true);
             }
         }
+        // (2026-11-23) A recipe that lacks nothing but a page mapped here (its other pages are where it says, or
+        // mapped elsewhere): the unit is not translated again. The first stage runs the code, which reads the page as
+        // the guest does (and so has it mapped); the recipe is taken once the page is there.
+        if let Some(r) = &recipe
+            && (r.cbase == 0 || r.cbase == self.rt.ctx)
+            && own.iter().chain(inside.iter()).all(|a| r.more.contains(a))
         {
-            // COUNT: why this vCPU translates the unit itself
             let (mode, user) = (PagingMode::of(&self.rt.st), self.rt.st.cpl() == 3);
-            let (why, note) = match &recipe {
-                None => (0, String::new()),
-                Some(r) if !(r.cbase == 0 || r.cbase == self.rt.ctx) => (1, String::new()),
-                Some(r) if !own.iter().chain(inside.iter()).all(|a| r.more.contains(a)) => (
-                    2,
-                    format!(
-                        "{} learned here, {} in the recipe, inside {:x?}",
-                        own.len(),
-                        r.more.len(),
-                        inside
-                    ),
-                ),
-                Some(r) => {
-                    let mut x = (4, String::from("?"));
-                    for &(va, pa, first, last) in &r.pages {
-                        if self.page_is_at(va, pa, delta) {
-                            continue;
-                        }
-                        match paging::walk(
-                            &mode,
-                            &self.rt.mem,
-                            va.wrapping_add(delta),
-                            Access::Read,
-                            user,
-                        ) {
-                            Ok(l) => {
-                                x = (
-                                    4,
-                                    format!(
-                                        "page {:#x} of {} (bytes {first}..{last}): recipe {pa:#x}, here {:#x}",
-                                        va.wrapping_add(delta),
-                                        r.pages.len(),
-                                        l.page
-                                    ),
-                                );
-                            }
-                            Err(_) => {
-                                x = (
-                                    3,
-                                    format!(
-                                        "page {:#x} of {} (bytes {first}..{last}) is not mapped",
-                                        va.wrapping_add(delta),
-                                        r.pages.len()
-                                    ),
-                                );
-                            }
-                        }
-                        break;
-                    }
-                    x
-                }
-            };
-            // (2026-11-23) A recipe that lacks nothing but a page mapped here: the unit is not translated again.
-            // The first stage runs the code, which reads the page as the guest does (and so has it mapped); the
-            // recipe is taken once the page is there.
-            if why == 3 {
-                self.why_built[why] += 1;
+            let unmapped = r
+                .pages
+                .iter()
+                .find(|&&(va, pa, _, _)| !self.page_is_at(va, pa, delta))
+                .is_some_and(|&(va, _, _, _)| {
+                    paging::walk(
+                        &mode,
+                        &self.rt.mem,
+                        va.wrapping_add(delta),
+                        Access::Read,
+                        user,
+                    )
+                    .is_err()
+                });
+            if unmapped {
                 return Built::Done(false);
             }
-            self.why_built[why] += 1;
-            let e = self.built_slots.entry(slot).or_insert((0, String::new()));
-            e.0 += 1;
-            e.1 = format!(
-                "why {why} {note}, version {} of {}",
-                self.units[slot as usize].as_ref().unwrap().version,
-                self.world.versions[slot as usize].load(Ordering::SeqCst)
-            );
         }
         let mut more: Vec<u64> = match &recipe {
             Some(r) => r
@@ -3305,7 +2093,6 @@ impl WarmVcpu {
         self.kill(slot);
         self.units[slot as usize].as_mut().unwrap().jump_targets = more;
         let Some(mut unit) = found else {
-            self.stats.untranslatable += 1;
             return Built::Done(false);
         };
         let cpl = key.cpl;
@@ -3359,7 +2146,7 @@ impl WarmVcpu {
         let mut table = unit
             .has_indirect_jump
             .then(|| emit::EntryTable::plan(&unit.entries, unit.lo));
-        // TRIAL form T: for each table of the guest that the function jumps through (`jmp [T + index*8]`), 256 more
+        // Form T: for each table of the guest that the function jumps through (`jmp [T + index*8]`), 256 more
         // cells: the entry of the unit that cell of the guest's table leads to, as read now (none: !0)
         let mut gotos: Vec<u64> = Vec::new();
         if let Some((_, cells)) = table.as_mut() {
@@ -3444,25 +2231,15 @@ impl WarmVcpu {
         // form A1: while the engine has one vCPU, its block is written into the code as a constant, if all of it lies
         // below 2 GiB (V-19: a larger displacement costs two instructions an access). With several vCPUs the code is
         // the same for all of them and reaches the block through the global, as before
-        let cbase = if !DIAG_NO_CBASE
-            && self.world.peers.lock().unwrap().len() == 1
+        let cbase = if self.world.peers.lock().unwrap().len() == 1
             && self.rt.ctx + rt::BLOCK_BYTES < 1 << 31
         {
             self.rt.ctx
         } else {
             0
         };
-        let cover = if COVER {
-            self.world.alloc(unit.blocks.len() as u64, 1)
-        } else {
-            0
-        };
-        let (out, cold) = emit_split(
-            &self.world,
+        let out = emit::emit(
             &mut unit,
-            &pages,
-            key,
-            orig,
             &is_terminal,
             cpl == 3,
             slot,
@@ -3472,24 +2249,9 @@ impl WarmVcpu {
             &mut slot_for,
             &mut op_index,
             cbase,
-            cover,
-            false,
         );
-        if COVER && !out.over {
-            self.world.cover.lock().unwrap().push((
-                cover,
-                cpl == 3,
-                unit.blocks.iter().map(|b| b.insns.len() as u16).collect(),
-            ));
-        }
         // (V8 compiles no function of more than 7,654,321 bytes: such a function stays with the first stage)
-        if out.over
-            || out.body.len() > 7_000_000
-            || cold
-                .as_ref()
-                .is_some_and(|c| c.1.over || c.1.body.len() > 7_000_000)
-        {
-            self.stats.untranslatable += 1;
+        if out.over || out.body.len() > 7_000_000 {
             self.too_big.insert(slot);
             return Built::Done(false);
         }
@@ -3514,7 +2276,6 @@ impl WarmVcpu {
         Built::Fn(Box::new(Prepared {
             slot,
             delta,
-            orig,
             out,
             entries,
             table,
@@ -3524,7 +2285,6 @@ impl WarmVcpu {
             pages,
             callees,
             cbase,
-            cold,
             code,
             _held: held.into_inner(),
         }))
@@ -3533,8 +2293,7 @@ impl WarmVcpu {
     /// Make the unit of `slot` what `r` built (the module is compiled by the host, here alone).
     fn install(&mut self, slot: u32, r: &Recipe, delta: u64) {
         self.install_books(slot, r, delta);
-        let mut fns = vec![(slot, r.index)];
-        fns.extend(r.cold);
+        let fns = vec![(slot, r.index)];
         if let Err(e) = self.host.install_fns(&fns, r.module.at, r.module.len) {
             panic!("the module of the unit in slot {slot} was rejected: {e}");
         }
@@ -3551,9 +2310,6 @@ impl WarmVcpu {
         for &c in &r.callees {
             self.host.reserve_once(c);
         }
-        if let Some((second, _)) = r.cold {
-            self.host.reserve_once(second);
-        }
         if let Some((_, cells)) = &r.table {
             // this vCPU's table of entries by address
             let u = self.units[slot as usize].as_mut().unwrap();
@@ -3569,26 +2325,6 @@ impl WarmVcpu {
                 unsafe { *p.add(k) = *c };
             }
             unsafe { *self.cell(cell + 16) = at as u32 };
-        }
-        let installed_hash;
-        {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            (slot, r.version).hash(&mut h);
-            let mut handed = self.world.handed.lock().unwrap();
-            installed_hash = h.finish();
-            self.world
-                .alive
-                .lock()
-                .unwrap()
-                .entry(installed_hash)
-                .or_insert((0, r.size as u32))
-                .0 += 1;
-            let new = handed.0.insert(installed_hash);
-            handed.1[0] += 1;
-            handed.1[1] += r.size;
-            handed.1[2] += new as u64;
-            handed.1[3] += if new { r.size } else { 0 };
         }
         for &(_, pa, first, last) in &r.pages {
             // (the page is known to all as holding code since the unit was first built)
@@ -3624,12 +2360,8 @@ impl WarmVcpu {
             self.stats.retranslated += 1;
         }
         u.pages = r.pages.clone();
-        if CODE_AUDIT_EVERY != 0 || CRASH_DUMP {
-            u.code_hash = code_hash_of(r.code.iter().map(|c| c.as_slice()));
-        }
         u.entry_keys = entry_keys;
         u.insns = r.insns;
-        u.hash = installed_hash;
         u.version = r.version;
         u.wasm = r.size as u32;
         u.translated = true;
@@ -3646,11 +2378,7 @@ impl WarmVcpu {
         self.note_valid(slot, delta, true);
         self.stats.units += 1;
         self.stats.wasm_bytes += r.size;
-        if delta != 0 {
-            self.stats.moved[0] += 1;
-            self.stats.moved[1] += r.insns as u64;
-            self.stats.moved[2] += r.size;
-        }
+        if delta != 0 {}
     }
 
     /// A unit jumped indirectly to a place inside itself that is not one of its entries. Remember it, and translate
@@ -3679,16 +2407,15 @@ impl WarmVcpu {
         // each time, four times as many arrivals are waited for. Measured: waiting for 32 arrivals before the first
         // time and eight times as many after made the first Python run 3 to 5 s slower: 37 M instructions went to
         // the reference instead of 23 M.)
-        // TRIAL C2: a large unit waits longer before it is translated again: about as many arrivals as make up for
+        // Form C2: a large unit waits longer before it is translated again: about as many arrivals as make up for
         // translating and compiling its bytes once more (measured: about 0.04 s per MB of wasm on the vCPU's thread;
         // an arrival that leaves the unit for the first stage, about 1.5 microseconds). (The form of unkernel's
         // regions: grown only along an edge taken often, a threshold per KiB of the module.)
         let need = u.retranslate_at.max(u.wasm / 32);
-        // TRIAL C3: a unit above this size is closed: it is not translated again for places learned later (the
+        // Form C3: a unit above this size is closed: it is not translated again for places learned later (the
         // first stage runs from them). (unkernel's regions: one that is full is not grown.)
         const CLOSED_ABOVE: u32 = 256 << 10;
         if u.wasm > CLOSED_ABOVE {
-            C3_CLOSED.fetch_add(new as u64, Ordering::Relaxed);
             return true;
         }
         if u.fresh_targets > 0 && u.misses >= need {
@@ -3723,7 +2450,6 @@ impl WarmVcpu {
                 match e {
                     // one page: only if a unit valid now has code or a jump table on it
                     SysEffect::TlbFlushPage(va) => {
-                        self.epoch_moved[2] += 1;
                         let (w, bit) = Self::code_at_bit(va >> 12);
                         let (w2, bit2) = Self::code_at_bit(va >> 21);
                         let hit = |me: &Self, k: usize| {
@@ -3738,13 +2464,11 @@ impl WarmVcpu {
                         if kernel {
                             self.move_epoch(true);
                         }
-                        self.epoch_moved[3] += (user || kernel) as u64;
                         self.rt.tlb_flush_page(va)
                     }
                     // (form X: a write of CR3: the translations of global pages stay; so do the kernel's units,
                     // while all of them are on global pages)
                     SysEffect::TlbFlushNonGlobal => {
-                        self.epoch_moved[0] += 1;
                         self.move_epoch(false);
                         // (the kernel units on pages that are not global: their verification words are cleared)
                         for slot in std::mem::take(&mut self.kernel_nonglobal) {
@@ -3753,14 +2477,11 @@ impl WarmVcpu {
                             }
                         }
                         self.rt.tlb_flush_nonglobal();
-                        self.stats.flushes += 1;
                     }
                     _ => {
-                        self.epoch_moved[1] += 1;
                         self.move_epoch(false);
                         self.move_epoch(true);
                         self.rt.tlb_flush();
-                        self.stats.flushes += 1;
                     }
                 }
             }
@@ -3768,318 +2489,7 @@ impl WarmVcpu {
         self.effects = effects;
     }
 
-    /// One instruction by the reference meaning, memory through the table of remembered translations.
-    /// DIAGNOSTIC (2026-11-24, for the crash of the guest's node at 4 processors): user code is about to take a
-    /// fault that it does not take when all is well (a general-protection fault, or a page fault in the first
-    /// 64 KiB): what the objects the registers point at hold is written down: each object, what its first word
-    /// (its map, or where V8's GC moved it) points at, and the first words of the 256 KiB chunks they are in (V8's
-    /// page flags).
-    fn crash_dump_now(&mut self, why: String, rip: u64) {
-        if !CRASH_DUMP || self.rt.st.cpl() != 3 || self.crash_dump.len() >= 2 {
-            return;
-        }
-        let g = self.rt.st.gpr;
-        let bad = |a: u64| !crate::paging::canonical(a) || a < 0x1_0000;
-        let mode = PagingMode::of(&self.rt.st);
-        let mem = self.rt.mem.clone();
-        let read = |va: u64| {
-            paging::walk_peek(&mode, &mem, va, Access::Read, true)
-                .ok()
-                .and_then(|l| mem.read_u64(l.page | (va & 0xfff)).ok())
-        };
-        let words = |va: u64, n: u64| -> String {
-            let out: Vec<String> = (0..n)
-                .map(|k| read(va.wrapping_add(8 * k)).map_or("-".to_string(), |v| format!("{v:x}")))
-                .collect();
-            let pa = paging::walk_peek(&mode, &mem, va, Access::Read, true)
-                .ok()
-                .map(|l| l.page | (va & 0xfff));
-            format!(
-                "at {va:#x} (physical {}): [{}]",
-                pa.map_or("none".to_string(), |p| format!("{p:#x}")),
-                out.join(" ")
-            )
-        };
-        let names = [
-            "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11",
-            "r12", "r13", "r14", "r15",
-        ];
-        let mut objects: Vec<(String, u64)> = (0..16)
-            .filter(|k| !matches!(k, 4 | 5 | 13))
-            .filter(|&k| g[k] & 3 == 1 && !bad(g[k]))
-            .map(|k| (names[k].to_string(), g[k]))
-            .collect();
-        // (V8's current context, as the isolate has it: rdi or rbx may be the isolate)
-        for k in [7usize, 3] {
-            if g[k] & 0xfff == 0 && !bad(g[k]) {
-                if let Some(c) = read(g[k].wrapping_add(0x158)).filter(|c| c & 3 == 1 && !bad(*c)) {
-                    objects.push((format!("[{}+0x158]", names[k]), c));
-                }
-            }
-        }
-        let mut text = format!(
-            "{why} at {rip:#x}, cr3 {:#x}, turn {}, interrupts {}, registers {:x?}",
-            mode.cr3, self.stats.turns, self.interrupts, g
-        );
-        let mut seen: Vec<u64> = Vec::new();
-        for (name, t) in objects {
-            if seen.contains(&t) {
-                continue;
-            }
-            seen.push(t);
-            let a = t.wrapping_sub(1);
-            text += &format!(" || {name} {t:#x}: {}", words(a, 6));
-            text += &format!(" | its chunk: {}", words(a & !0x3_ffff, 2));
-            if let Some(first) = read(a) {
-                let m = first & !1;
-                text += &format!(
-                    " | its first word {first:#x}{} points {}",
-                    if first & 1 == 0 { " (NOT TAGGED)" } else { "" },
-                    words(m, 6)
-                );
-                text += &format!(" | the chunk of that: {}", words(m & !0x3_ffff, 2));
-            }
-        }
-        // The frames (the chain of saved frame pointers): where each returns to, and the two words V8 keeps below the
-        // frame pointer (the context or a marker, the function). A word that points at an object whose first word
-        // is not tagged (an object V8's GC has moved) is marked MOVED.
-        let moved = |v: u64| {
-            v & 3 == 1
-                && !bad(v)
-                && read(v - 1)
-                    .is_some_and(|w| w & 1 == 0 && w > 0x1_0000 && crate::paging::canonical(w))
-        };
-        let show = |v: u64| {
-            if moved(v) {
-                format!("{v:x} MOVED(to {:x})", read(v - 1).unwrap_or(0))
-            } else {
-                format!("{v:x}")
-            }
-        };
-        let mut fp = g[5];
-        let mut frames = Vec::new();
-        let mut rets: Vec<u64> = Vec::new();
-        for _ in 0..24 {
-            let (Some(next), Some(ret)) = (read(fp), read(fp.wrapping_add(8))) else {
-                break;
-            };
-            rets.push(ret);
-            frames.push(format!(
-                "fp {fp:x} returns to {ret:x}, [fp-8] {}, [fp-16] {}, [fp-24] {}",
-                show(read(fp.wrapping_sub(8)).unwrap_or(0)),
-                show(read(fp.wrapping_sub(16)).unwrap_or(0)),
-                show(read(fp.wrapping_sub(24)).unwrap_or(0))
-            ));
-            if next <= fp || next - fp > 0x10_0000 {
-                break;
-            }
-            fp = next;
-        }
-        text += &format!(" || FRAMES: {}", frames.join(" / "));
-        // The code that made the last calls (before the return addresses of the two innermost frames): its bytes in
-        // memory now, and every translated unit of this vCPU that has code there: is what it was translated from
-        // what memory holds now?
-        for &ret in rets.iter().take(2) {
-            let at = ret.wrapping_sub(1);
-            let Some(l) = paging::walk_peek(&mode, &mem, at, Access::Read, true).ok() else {
-                continue;
-            };
-            let pa = l.page | (at & 0xfff);
-            let mut bytes = Vec::new();
-            for k in 0..64u64 {
-                let a = ret.wrapping_sub(56).wrapping_add(k);
-                let b = paging::walk_peek(&mode, &mem, a, Access::Read, true)
-                    .ok()
-                    .and_then(|l| {
-                        let mut x = [0u8; 1];
-                        mem.read(l.page | (a & 0xfff), &mut x).ok().map(|_| x[0])
-                    });
-                bytes.push(b.map_or("--".to_string(), |b| format!("{b:02x}")));
-            }
-            text += &format!(
-                " || CALLER before {ret:x} (physical {pa:#x}, page marked as code: {}), bytes from {:x}: {}",
-                self.world.is_code(pa & !0xfff),
-                ret.wrapping_sub(56),
-                bytes.join(" ")
-            );
-            let covering: Vec<(u32, u16, u16)> = self
-                .rt
-                .code_pages
-                .get(&(pa & !0xfff))
-                .map(|v| {
-                    v.iter()
-                        .filter(|u| (u.1 as u64) <= pa & 0xfff && pa & 0xfff < u.2 as u64)
-                        .copied()
-                        .collect()
-                })
-                .unwrap_or_default();
-            text += &format!(" | units of this vCPU with code there: {}", covering.len());
-            for (slot, first, end) in covering.into_iter().take(6) {
-                let Some(u) = self.units[slot as usize].as_ref() else {
-                    continue;
-                };
-                let now: Vec<Vec<u8>> = u
-                    .pages
-                    .iter()
-                    .map(|&(_, pa, first, last)| {
-                        let mut b = vec![0u8; (last - first) as usize];
-                        let _ = mem.read(pa + first as u64, &mut b);
-                        b
-                    })
-                    .collect();
-                let same = code_hash_of(now.iter().map(|c| c.as_slice())) == u.code_hash;
-                let newest = self.world.versions[slot as usize].load(Ordering::SeqCst);
-                let mut diff = String::new();
-                if let Some(r) = self.world.recipes.lock().unwrap().get(&slot).cloned() {
-                    diff = format!("the world's recipe is version {}", r.version);
-                    for (k, (was, is)) in r.code.iter().zip(&now).enumerate() {
-                        if let Some(d) = was.iter().zip(is.iter()).position(|(a, b)| a != b) {
-                            let (lo, hi) = (d.saturating_sub(4), (d + 12).min(was.len()));
-                            diff += &format!(
-                                ", page {k} differs from byte {} of its code: recipe {:02x?}, memory {:02x?}",
-                                d,
-                                &was[lo..hi],
-                                &is[lo..hi.min(is.len())]
-                            );
-                            break;
-                        }
-                    }
-                }
-                text += &format!(
-                    " | slot {slot} (bytes {first}..{end} of the page): translated {}, version {} (newest {newest}), entries {}, its code is what memory holds now: {same}; {diff}",
-                    u.translated,
-                    u.version,
-                    u.entries.len()
-                );
-            }
-        }
-        // every word of the stack (16 KiB up from the stack pointer) that points at a moved object
-        let mut found = Vec::new();
-        let mut n_moved = 0;
-        for k in 0..2048u64 {
-            let a = g[4].wrapping_add(8 * k);
-            let Some(v) = read(a) else { break };
-            if moved(v) {
-                n_moved += 1;
-                if found.len() < 40 {
-                    found.push(format!("[{a:x}] = {}", show(v)));
-                }
-            }
-        }
-        text += &format!(
-            " || STACK (rsp {:x}, rbp {:x}): {n_moved} words point at moved objects: {}",
-            g[4],
-            g[5],
-            found.join(", ")
-        );
-        self.crash_dump.push(text);
-    }
-
-    /// DIAGNOSTIC (`COVER`): of the translations made (every recipe of every unit, by all processors): how many
-    /// blocks and guest instructions, and how many of them in blocks that ran; the same by the size of the
-    /// translation (guest instructions: up to 50, 200, 1000, more) and for user and kernel code; translations of
-    /// which no block ran.
-    fn cover_report(&self) -> String {
-        if !COVER {
-            return String::new();
-        }
-        let list = self.world.cover.lock().unwrap();
-        // [translations, blocks, blocks that ran, instructions, instructions in blocks that ran, translations of which nothing ran, their instructions]
-        let mut all = [0u64; 7];
-        let mut by_size = [[0u64; 7]; 4];
-        let mut by_cpl = [[0u64; 7]; 2];
-        // translations by the share of their instructions that ran (tenths)
-        let mut hist = [[0u64; 2]; 11];
-        for (at, user, blocks) in list.iter() {
-            let mut one = [1u64, 0, 0, 0, 0, 0, 0];
-            for (k, n) in blocks.iter().enumerate() {
-                // SAFETY: a byte of the arena, in the linear memory
-                let ran =
-                    unsafe { *(self.rt.base.wrapping_add((*at + k as u64) as usize) as *const u8) }
-                        != 0;
-                one[1] += 1;
-                one[3] += *n as u64;
-                if ran {
-                    one[2] += 1;
-                    one[4] += *n as u64;
-                }
-            }
-            if one[2] == 0 {
-                one[5] = 1;
-                one[6] = one[3];
-            }
-            let class = match one[3] {
-                0..=50 => 0,
-                51..=200 => 1,
-                201..=1000 => 2,
-                _ => 3,
-            };
-            let tenth = (10 * one[4] / one[3].max(1)) as usize;
-            hist[tenth][0] += 1;
-            hist[tenth][1] += one[3];
-            for k in 0..7 {
-                all[k] += one[k];
-                by_size[class][k] += one[k];
-                by_cpl[*user as usize][k] += one[k];
-            }
-        }
-        format!(
-            "COVER [translations, blocks, blocks that ran, guest instructions, instructions in blocks that ran, translations of which nothing ran, their instructions]: all {:?}; by size (up to 50, 200, 1000 instructions, more) {:?}; kernel and user {:?}; translations and their instructions by the tenth of their instructions that ran (0-9%, .., 100%) {:?}; ",
-            all, by_size, by_cpl, hist
-        )
-    }
-
-    /// DIAGNOSTIC: the dispatcher is about to deliver exception `e` raised in translated user code.
-    fn crash_fault(&mut self, rip: u64, e: &crate::effect::Exception) {
-        if CRASH_DUMP
-            && self.rt.st.cpl() == 3
-            && (e.vector == 13 || (e.vector == 14 && e.cr2.is_some_and(|a| a < 0x1_0000)))
-        {
-            self.crash_dump_now(
-                format!("exception {} (address {:x?})", e.vector, e.cr2),
-                rip,
-            );
-        }
-    }
-
-    /// DIAGNOSTIC: the reference is about to run user instruction `i`: does it use memory at what is not an address?
-    fn crash_before(&mut self, i: &Instruction) {
-        if !CRASH_DUMP || self.rt.st.cpl() != 3 || self.crash_dump.len() >= 3 {
-            return;
-        }
-        use iced_x86::{OpKind, Register};
-        if i.segment_prefix() != Register::None
-            || !(0..i.op_count()).any(|k| i.op_kind(k) == OpKind::Memory)
-            || i.mnemonic() == iced_x86::Mnemonic::Lea
-            || i.mnemonic() == iced_x86::Mnemonic::Nop
-        {
-            return;
-        }
-        let g = self.rt.st.gpr;
-        let next = i.next_ip();
-        let ea = (0..i.op_count())
-            .find(|&k| i.op_kind(k) == OpKind::Memory)
-            .and_then(|k| {
-                i.virtual_address(k, 0, |r, _, _| match r {
-                    Register::RIP => Some(next),
-                    r if r.is_gpr64() => Some(g[r.number()]),
-                    r if r.is_gpr32() => Some(g[r.number()] & 0xffff_ffff),
-                    Register::None => Some(0),
-                    _ => None,
-                })
-            });
-        if let Some(a) = ea {
-            if !crate::paging::canonical(a) || a < 0x1_0000 {
-                self.crash_dump_now(
-                    format!("the reference runs {i} with memory at {a:#x}"),
-                    i.ip(),
-                );
-            }
-        }
-    }
-
     fn ref_step(&mut self, machine: &mut dyn Machine, i: &Instruction) -> Step {
-        self.crash_before(i);
         let mut fills = std::mem::take(&mut self.warm.fills);
         let r = {
             let mut tm = first::TableMem {
@@ -4100,7 +2510,7 @@ impl WarmVcpu {
         r
     }
 
-    /// The first stage (TRIAL C1, see `interp.rs`): run code that is not translated from RIP on, block by block.
+    /// The first stage (form C1, see `interp.rs`): run code that is not translated from RIP on, block by block.
     /// `fresh`: the dispatcher has just seen that RIP is not an entry of a translated unit. Returns how many
     /// instructions were run, whether the last was a call, whether RIP is inside a line (the stage stopped for
     /// another reason than a transfer of control), and what the last step said if not `Done`.
@@ -4138,7 +2548,6 @@ impl WarmVcpu {
             let cpl = st.cpl();
             let pi = (rip >> 12) as usize & (blocks::PAGES - 1);
             if self.interp.pages[pi].va != rip & !0xfff || self.interp.pages[pi].cpl != cpl {
-                self.at.store(4 << 56, Ordering::Relaxed);
                 let Ok(l) = paging::walk(
                     &PagingMode::of(st),
                     &self.rt.mem,
@@ -4151,7 +2560,6 @@ impl WarmVcpu {
                 let Some(off) = self.rt.mem.locate(l.page, 4096) else {
                     return (n, call, n > 0 && !arrived, None);
                 };
-                self.at.store(0, Ordering::Relaxed);
                 self.interp.pages[pi] = blocks::Page {
                     va: rip & !0xfff,
                     cpl,
@@ -4184,18 +2592,12 @@ impl WarmVcpu {
                     at,
                     &self.interp.raw[b.raw as usize..b.raw as usize + b.bytes as usize],
                 );
-            self.at
-                .store(3 << 56 | (rip & 0xff_ffff_ffff), Ordering::Relaxed);
             if !valid {
                 if !self
                     .interp
                     .build(slot, pa, rip, cpl, &self.rt.mem, at, is_sys_cached)
                 {
                     return (n, call, n > 0 && !arrived, None);
-                }
-                if COLD_OUT() {
-                    self.world
-                        .mark_ran(pa, self.interp.table[slot].bytes as u64);
                 }
             }
             let b = &mut self.interp.table[slot];
@@ -4204,9 +2606,7 @@ impl WarmVcpu {
                 // an entry of a translated unit (looked up once per change of the entries); the first and every
                 // sixteenth are reported, so that the dispatcher's count of arrivals goes on.
                 if b.checked != self.xl_count {
-                    if self.entry_of.contains_key(&Key { pa, cpl })
-                        || (!self.foreign.is_empty() && self.foreign.contains(&(pa, cpl)))
-                    {
+                    if self.entry_of.contains_key(&Key { pa, cpl }) {
                         self.interp.left_unchecked += 1;
                         return (n, call, false, None);
                     }
@@ -4238,29 +2638,15 @@ impl WarmVcpu {
             };
             let mut k = 0usize;
             loop {
-                let limit = if blocks::CHECK { 1 } else { usize::MAX };
-                let before = if blocks::CHECK {
-                    self.check_before(machine, first + k, rip0)
-                } else {
-                    None
-                };
-                self.at
-                    .store(2 << 56 | (rip0 & 0xff_ffff_ffff), Ordering::Relaxed);
                 let out = blocks::run_ops(
                     &mut self.rt.st,
                     &mut self.interp.lazy,
                     &self.interp.ops[first..first + nops],
                     k,
-                    limit,
+                    usize::MAX,
                     rip0,
                     &env,
                 );
-                self.at.store(0, Ordering::Relaxed);
-                if let Some(c) = before {
-                    if !matches!(out, Out::Ref(_) | Out::Slow(_)) {
-                        self.check_after(c, first + k, machine);
-                    }
-                }
                 match out {
                     Out::End => {
                         n += (nops - k) as u32;
@@ -4313,12 +2699,7 @@ impl WarmVcpu {
                             self.interp.missed += 1;
                         }
                         self.interp.lazy.flush(&mut self.rt.st);
-                        self.at.store(
-                            1 << 56 | (i.mnemonic() as u64) << 40 | (i.ip() & 0xff_ffff_ffff),
-                            Ordering::Relaxed,
-                        );
                         let r = self.ref_step(machine, &i);
-                        self.at.store(0, Ordering::Relaxed);
                         n += 1;
                         call = matches!(
                             i.flow_control(),
@@ -4346,102 +2727,6 @@ impl WarmVcpu {
                         k = j + 1;
                     }
                 }
-            }
-        }
-    }
-
-    /// TRIAL (the comparing build): the reference meaning of the record at `at`, on a copy of the state.
-    fn check_before(
-        &mut self,
-        machine: &mut dyn Machine,
-        at: usize,
-        rip0: u64,
-    ) -> Option<(ArchState, Vec<(u64, Vec<u8>)>, bool)> {
-        let op = self.interp.ops[at];
-        if matches!(op.kind, blocks::K::Ref | blocks::K::Slow) {
-            return None;
-        }
-        let i = self.interp.insns[at];
-        let mut c = self.rt.st.clone();
-        c.rflags = (c.rflags & !rflags::ARITH) | self.interp.lazy.arith(&self.rt.st);
-        c.rip = rip0.wrapping_add(op.off as u64);
-        let mut fills = Vec::new();
-        let mut fx = Vec::new();
-        let (r, writes) = {
-            let mut tm = first::TableMem {
-                base: self.rt.base,
-                tlb: self.rt.tlb,
-                walk: WalkMem {
-                    mem: self.mem(),
-                    platform: machine,
-                },
-                fills: &mut fills,
-            };
-            let mut cap = blocks::Capture {
-                inner: &mut tm,
-                writes: Vec::new(),
-            };
-            let r = crate::step::step_known(&mut c, &mut cap, &i, false, &mut fx);
-            (r, cap.writes)
-        };
-        Some((c, writes, matches!(r, Step::Done) && fx.is_empty()))
-    }
-
-    fn check_after(
-        &mut self,
-        (c, writes, ok): (ArchState, Vec<(u64, Vec<u8>)>, bool),
-        at: usize,
-        machine: &mut dyn Machine,
-    ) {
-        self.interp.checked_ops += 1;
-        let i = self.interp.insns[at];
-        let flags = (self.rt.st.rflags & !rflags::ARITH) | self.interp.lazy.arith(&self.rt.st);
-        let mut what = Vec::new();
-        if !ok {
-            what.push("the reference did not simply complete".to_string());
-        }
-        for r in 0..16 {
-            if c.gpr[r] != self.rt.st.gpr[r] {
-                what.push(format!(
-                    "r{r} {:#x}, the reference {:#x}",
-                    self.rt.st.gpr[r], c.gpr[r]
-                ));
-            }
-        }
-        if c.rip != self.rt.st.rip {
-            what.push(format!(
-                "rip {:#x}, the reference {:#x}",
-                self.rt.st.rip, c.rip
-            ));
-        }
-        if c.rflags != flags {
-            what.push(format!(
-                "rflags {:#x}, the reference {:#x}",
-                flags, c.rflags
-            ));
-        }
-        let mut fills = Vec::new();
-        for (va, bytes) in &writes {
-            let mut got = vec![0u8; bytes.len()];
-            let mut tm = first::TableMem {
-                base: self.rt.base,
-                tlb: self.rt.tlb,
-                walk: WalkMem {
-                    mem: self.mem(),
-                    platform: machine,
-                },
-                fills: &mut fills,
-            };
-            if tm.read(&self.rt.st, *va, &mut got, false).is_err() || &got != bytes {
-                what.push(format!("at {va:#x} {got:x?}, the reference {bytes:x?}"));
-            }
-        }
-        if !what.is_empty() {
-            self.interp.mismatch_count += 1;
-            if self.interp.mismatches.len() < 24 {
-                self.interp
-                    .mismatches
-                    .push(format!("{:#x} {}: {}", i.ip(), i, what.join("; ")));
             }
         }
     }
@@ -4488,24 +2773,6 @@ impl Vcpu for WarmVcpu {
     fn run(&mut self, machine: &mut (dyn Machine + '_)) -> Exit {
         loop {
             self.stats.turns += 1;
-            if std::mem::take(&mut self.gc_poll) {
-                self.foreign_hit = true;
-                return Exit::Stopped;
-            }
-            if AUDIT_EVERY != 0
-                && self.rt.st.cpl() == 3
-                && (!self.audit_open.is_empty() || self.stats.turns % AUDIT_EVERY == 0)
-            {
-                let now = machine.tsc();
-                if !self.audit_open.is_empty() {
-                    self.audit_follow(now);
-                }
-                if self.stats.turns % AUDIT_EVERY == 0 {
-                    self.tlb_audit(now);
-                }
-            }
-            self.state.store(0, Ordering::Relaxed);
-            self.phase.store(1, Ordering::Relaxed);
             // (an exchange is a locked instruction: mostly there is nothing to take)
             let attn = if self.attention().load(Ordering::SeqCst) != 0 {
                 self.attention().swap(0, Ordering::SeqCst)
@@ -4513,7 +2780,6 @@ impl Vcpu for WarmVcpu {
                 0
             };
             if attn & ATTN_STOP != 0 {
-                self.state.store(5, Ordering::Relaxed);
                 return Exit::Stopped;
             }
             // the guest-physical map changed (a frame buffer moved with its BAR), or a device's shared memory was
@@ -4530,7 +2796,7 @@ impl Vcpu for WarmVcpu {
                 self.rt.tlb_flush();
             }
             self.drop_written();
-            // TRIAL form U1
+            // Form U1
             if self.world.done_n.load(Ordering::Relaxed) != 0 {
                 self.take_done();
             }
@@ -4546,7 +2812,7 @@ impl Vcpu for WarmVcpu {
             {
                 return Exit::Stopped;
             }
-            // TRIAL S2
+            // Form S2
             if !self.pending.is_empty() {
                 self.install_compiled();
             }
@@ -4560,7 +2826,6 @@ impl Vcpu for WarmVcpu {
             } else if attn != 0 {
                 unsafe { *self.rt.ctx32(ctx::DEFER) = 1 };
             }
-            self.phase.store(2, Ordering::Relaxed);
             if self.rt.st.rflags & rflags::IF != 0 && !self.rt.st.interrupt_shadow {
                 if let Some(v) = machine.pending_interrupt() {
                     machine.acknowledge_interrupt(v);
@@ -4587,27 +2852,7 @@ impl Vcpu for WarmVcpu {
                 }
             }
             if self.rt.st.activity == Activity::Halted {
-                self.state.store(5, Ordering::Relaxed);
                 return Exit::Halted;
-            }
-
-            self.phase.store(8, Ordering::Relaxed);
-            // (engine-gc: code the other engine runs)
-            let skip = std::mem::replace(&mut self.foreign_skip, u64::MAX);
-            if !self.foreign.is_empty()
-                && self.rt.st.rip != skip
-                && self
-                    .foreign_va
-                    .contains(&(self.rt.st.rip, self.rt.st.cpl()))
-                && self.rt.st.long_mode_code()
-                && !self.rt.st.interrupt_shadow
-            {
-                if let Some(key) = self.key_at(self.rt.st.rip) {
-                    if self.foreign.contains(&(key.pa, key.cpl)) {
-                        self.foreign_hit = true;
-                        return Exit::Stopped;
-                    }
-                }
             }
             // translated code, if RIP is an entry of a unit that can run now
             let rip = self.rt.st.rip;
@@ -4615,7 +2860,7 @@ impl Vcpu for WarmVcpu {
             let by_jump = std::mem::take(&mut self.by_jump);
             let straight = std::mem::take(&mut self.straight);
             let mut run = None;
-            // TRIAL C1: arrivals the first stage did not report are counted with this one; whether RIP was seen
+            // Form C1: arrivals the first stage did not report are counted with this one; whether RIP was seen
             // not to be an entry of a translated unit
             let weight = std::mem::replace(&mut self.heat_weight, 1);
             let xl0 = self.xl_count;
@@ -4646,7 +2891,6 @@ impl Vcpu for WarmVcpu {
                         if self.units[slot as usize].as_ref().unwrap().version != newest {
                             if self.can_take(slot, delta, true) {
                                 self.translate(slot, machine, None, delta);
-                                self.stats.followed += 1;
                             } else {
                                 self.units[slot as usize].as_mut().unwrap().version = newest;
                             }
@@ -4674,7 +2918,7 @@ impl Vcpu for WarmVcpu {
                             // the entries of units another vCPU had a recipe for that could be taken here.
                             let inc = (if at_call { 8 } else { 1 }) * weight;
                             let before0 = self.heat.get(&key).copied().unwrap_or(0);
-                            // TRIAL (2026-11-26, `TAKE_HEAT`): only from that heat on. In Chromium an installation costs
+                            // (2026-11-26, `TAKE_HEAT`): only from that heat on. In Chromium an installation costs
                             // about 3.8 ms (Node: 0.45 ms): `new WebAssembly.Module` validates every byte again.
                             if (before0 == 0 || (before0 + inc).ilog2() > before0.ilog2())
                                 && (before0 + inc) as u64 >= TAKE_HEAT
@@ -4686,22 +2930,13 @@ impl Vcpu for WarmVcpu {
                                     {
                                         run = at_entry(self)
                                             .filter(|&(slot, _, delta)| self.verified(slot, delta));
-                                        self.taken_early[run.is_some() as usize] += 1;
                                     }
                                 }
                             }
                             let h = self.heat.entry(key).or_insert(0);
                             let before = *h;
                             *h += (if at_call { 8 } else { 1 }) * weight;
-                            if self.gc_hot != 0
-                                && at_call
-                                && before < self.gc_hot
-                                && *h >= self.gc_hot
-                            {
-                                self.gc_wants.push((key.pa, key.cpl, rip));
-                                self.gc_poll = true;
-                            }
-                            // TRIAL S1: a function that has become warm may be taken along by a translation
+                            // Form S1: a function that has become warm may be taken along by a translation
                             let warm = self.hot * 8 / WARM_DIV;
                             if at_call
                                 && !by_jump
@@ -4745,7 +2980,7 @@ impl Vcpu for WarmVcpu {
                                             .iter()
                                             .any(|p| p.units.iter().any(|x| x.0 == fslot))
                                     {
-                                        // (TRIAL S2: the function's module is being compiled: the address is
+                                        // (form S2: the function's module is being compiled: the address is
                                         // looked at again when it has become hot once more)
                                         done = true;
                                     } else if !u.translated {
@@ -4767,9 +3002,6 @@ impl Vcpu for WarmVcpu {
                 }
             }
             if let Some((mut slot, mut idx, mut delta)) = run {
-                if CODE_AUDIT_EVERY != 0 && self.stats.turns % CODE_AUDIT_EVERY == 0 {
-                    self.code_audit(slot);
-                }
                 {
                     let cell = self.units[slot as usize].as_ref().unwrap().cell;
                     let generation = unsafe { *self.cell(cell + 4) };
@@ -4778,9 +3010,7 @@ impl Vcpu for WarmVcpu {
                 }
                 // Pages that got code since this vCPU last looked: what it remembers of them might let it write
                 // them directly. While it is inside translated code, the others can see that it has taken note.
-                self.phase.store(3, Ordering::Relaxed);
                 self.take_note();
-                self.state.store(1, Ordering::Relaxed);
                 self.to_ctx();
                 self.rt.machine =
                     unsafe { std::mem::transmute::<&mut dyn Machine, *mut dyn Machine>(machine) };
@@ -4791,7 +3021,7 @@ impl Vcpu for WarmVcpu {
                         *self.rt.ctx32(ctx::ENTRY) = idx;
                         *self.rt.ctx64(ctx::DELTA) = delta;
                     }
-                    // TRIAL E2: through the function that catches what the glue throws
+                    // Form E2: through the function that catches what the glue throws
                     unsafe { *self.rt.ctx32(ctx::ENTER) = self.rt.tbase + slot };
                     let status = self.host.call(rt::GLUE_BASE as u32);
                     self.stats.entries += 1;
@@ -4801,12 +3031,6 @@ impl Vcpu for WarmVcpu {
                         rt::why::RETURNED
                     };
                     self.stats.back[reason as usize] += 1;
-                    if COUNT_NO_UNIT && reason == rt::why::NO_UNIT {
-                        let target = unsafe { *self.rt.ctx64(ctx::RIP) };
-                        *self.no_unit.entry(target).or_insert(0) += 1;
-                        let why = self.why_no_unit(target);
-                        self.no_unit_why[why] += 1;
-                    }
                     // The short path: the guest function returned (or went to another known entry), nothing asks
                     // for attention, and where it continues is an entry found recently that is still verified.
                     // The context block stays the truth; the architectural state is not rebuilt.
@@ -4824,7 +3048,6 @@ impl Vcpu for WarmVcpu {
                                 | *self.rt.ctx32(ctx::STEP)
                         } != 0
                     {
-                        self.short_end[if !simple { 0 } else { 1 }] += 1;
                         break;
                     }
                     let next = unsafe { *self.rt.ctx64(ctx::RIP) };
@@ -4855,13 +3078,6 @@ impl Vcpu for WarmVcpu {
                                 })
                             });
                         let Some((slot, idx, cell, delta)) = found else {
-                            self.short_end[if r.0 == 0 {
-                                2
-                            } else if r.0 != next || r.1 != cpl {
-                                3
-                            } else {
-                                4
-                            }] += 1;
                             break;
                         };
                         r = (
@@ -4874,7 +3090,6 @@ impl Vcpu for WarmVcpu {
                             delta,
                         );
                         self.recent[(next >> 1) as usize & (RECENT - 1)] = r;
-                        self.short_looked += 1;
                     }
                     // (2026-11-23) The unit is the one found for this address (the same translation: its count is
                     // unchanged), but it was last verified in an earlier epoch, or with its code elsewhere: it is
@@ -4886,10 +3101,8 @@ impl Vcpu for WarmVcpu {
                         || unsafe { *self.cell64(r.4 + 8) } != r.6
                     {
                         if !self.verify(r.2, r.6) {
-                            self.short_end[5] += 1;
                             break;
                         }
-                        self.verified_short += 1;
                     }
                     unsafe {
                         *self.rt.ctx32(ctx::CALLT) = 0;
@@ -4900,8 +3113,6 @@ impl Vcpu for WarmVcpu {
                 }
                 rt::CURRENT.with(|c| c.set(std::ptr::null_mut()));
                 self.seen.store(u64::MAX, Ordering::SeqCst);
-                self.phase.store(4, Ordering::Relaxed);
-                self.state.store(0, Ordering::Relaxed);
                 self.rt.machine = std::ptr::null_mut::<NoMachine>() as *mut dyn Machine;
                 self.from_ctx();
                 self.no_heat = false;
@@ -4915,7 +3126,6 @@ impl Vcpu for WarmVcpu {
                     }
                 }
                 if let Some(e) = self.rt.pending.take() {
-                    self.crash_fault(self.rt.st.rip, &e);
                     let mem = self.mem();
                     let mut wm = WalkMem {
                         mem,
@@ -4938,14 +3148,6 @@ impl Vcpu for WarmVcpu {
                 }
                 self.at_call = unsafe { *self.rt.ctx32(ctx::CALLT) } != 0;
                 self.by_jump = unsafe { *self.rt.ctx32(ctx::CALLT) } == 2;
-                if COLD_OUT() {
-                    let s = unsafe { *self.rt.ctx32(ctx::COLD_SLOT) };
-                    if s != 0 {
-                        unsafe { *self.rt.ctx32(ctx::COLD_SLOT) = 0 };
-                        let d = unsafe { *self.rt.ctx64(ctx::COLD_DELTA) };
-                        self.cold_hit(s - 1, d, machine);
-                    }
-                }
                 if unsafe { *self.rt.ctx32(ctx::STEP) } == 0 {
                     continue;
                 }
@@ -4953,23 +3155,11 @@ impl Vcpu for WarmVcpu {
             }
 
             if run.is_none() {
-                let why = if COUNT_FIRST {
-                    self.why_first(rip, straight)
-                } else {
-                    0
-                };
                 // (the first stage writes through the remembered translations, as translated code does)
                 self.take_note();
-                self.state.store(4, Ordering::Relaxed);
                 let (n, call, straight, last) =
                     self.warm_run(machine, not_entry && self.xl_count == xl0);
-                if COUNT_FIRST {
-                    self.first_why[why][0] += 1;
-                    self.first_why[why][1] += n as u64;
-                }
                 self.seen.store(u64::MAX, Ordering::SeqCst);
-                self.phase.store(9, Ordering::Relaxed);
-                self.state.store(0, Ordering::Relaxed);
                 if n > 0 {
                     self.at_call = call;
                     self.straight = straight;
@@ -4991,23 +3181,9 @@ impl Vcpu for WarmVcpu {
                 mem,
                 platform: machine,
             };
-            self.phase.store(5, Ordering::Relaxed);
             // (a call makes the next address the entry of a function)
             let decoded = crate::step::decode(&self.rt.st, &mut wm).ok();
-            if run.is_some() {
-                if let Some(i) = &decoded {
-                    *self.stats.stepped.entry(i.mnemonic()).or_insert(0) += 1;
-                    let e = self
-                        .stats
-                        .stepped_forms
-                        .entry((i.code(), self.rt.st.cpl()))
-                        .or_insert((0, String::new()));
-                    e.0 += 1;
-                    if e.1.is_empty() {
-                        e.1 = format!("{i}");
-                    }
-                }
-            }
+            if run.is_some() {}
             let is_call = decoded.is_some_and(|i| {
                 matches!(
                     i.flow_control(),
@@ -5018,20 +3194,14 @@ impl Vcpu for WarmVcpu {
             let next_if_straight = decoded
                 .filter(|i| i.flow_control() == iced_x86::FlowControl::Next && !is_terminal(i))
                 .map(|i| i.next_ip());
-            if let Some(i) = &decoded {
-                self.crash_before(i);
-            }
             let mem = self.mem();
             let mut wm = WalkMem {
                 mem,
                 platform: machine,
             };
-            self.phase.store(6, Ordering::Relaxed);
             let r = step(&mut self.rt.st, &mut wm, &mut self.effects);
             self.stats.interpreted += 1;
-            self.phase.store(7, Ordering::Relaxed);
             self.apply_effects();
-            self.phase.store(0, Ordering::Relaxed);
             // (an exception delivered by the step, or a string instruction that is not finished, goes elsewhere)
             self.straight = matches!(r, Step::Done) && next_if_straight == Some(self.rt.st.rip);
             match r {
@@ -5067,333 +3237,32 @@ impl Vcpu for WarmVcpu {
 impl WarmVcpu {
     /// What the vCPU did, for the log (counts and the largest units).
     pub fn report(&self) -> String {
-        let mut stepped: Vec<_> = self.stats.stepped.iter().collect();
-        stepped.sort_by_key(|e| std::cmp::Reverse(*e.1));
-        let top: Vec<String> = stepped.iter().take(12).map(|(m, n)| format!("TRIAL big units: {}; ", emit::PLAN_BIG.lock().unwrap().join(" || ")) + &format!("TRIAL plan why {:?}; ", emit::PLAN_WHY.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect::<Vec<_>>()) + &format!("TRIAL base: direct {} validations {}; ", unsafe { *self.rt.ctx64(704) }, unsafe { *self.rt.ctx64(712) }) + &format!("TRIAL stack: direct {} planned-but-not-ok {} | activations ok {} not-ok {} unplanned-user {} | table checks emitted-path {} | the unchecked mode ended: on an edge off the plan {} after a call {} at an indirect jump inside the unit {}; ", unsafe { *self.rt.ctx64(656) }, unsafe { *self.rt.ctx64(664) }, unsafe { *self.rt.ctx64(672) }, unsafe { *self.rt.ctx64(680) }, unsafe { *self.rt.ctx64(688) }, unsafe { *self.rt.ctx64(696) }, unsafe { *self.rt.ctx64(720) }, unsafe { *self.rt.ctx64(728) }, unsafe { *self.rt.ctx64(736) }) + &format!("{m:?} {n}")).collect();
-        let mut s = self.stats.clone();
-        s.stepped.clear();
-        let forms = {
-            let mut v: Vec<_> = s.stepped_forms.drain().collect();
-            v.sort_by_key(|e| std::cmp::Reverse(e.1.0));
-            v.iter()
-                .take(24)
-                .map(|((_, cpl), (n, text))| format!("{text} (privilege level {cpl}) {n}"))
-                .collect::<Vec<_>>()
-                .join(" | ")
-        };
-        let big = std::mem::take(&mut s.big);
-        let total: u64 = s.cat_bytes.iter().sum();
-        let cats: Vec<String> = emit::CATS
-            .iter()
-            .zip(s.cat_bytes)
-            .map(|(n, b)| format!("{n} {:.1}%", 100.0 * b as f64 / total.max(1) as f64))
-            .collect();
-        let big: Vec<String> = big
-            .iter()
-            .map(|(at, f, kb)| format!("{f:#x} {kb} KB at entry {at}"))
-            .collect();
+        let s = &self.stats;
         let back: Vec<String> = rt::why::NAMES
             .iter()
             .zip(s.back)
+            .filter(|(_, k)| *k != 0)
             .map(|(n, k)| format!("{n} {k}"))
             .collect();
-        let handed = self.world.handed.lock().unwrap().1;
-        let alive = self
-            .world
-            .alive
-            .lock()
-            .unwrap()
-            .values()
-            .fold((0u64, 0u64, 0u64), |a, e| {
-                (a.0 + 1, a.1 + e.1 as u64, a.2 + e.0 as u64 * e.1 as u64)
-            });
-        let mut live: Vec<&UnitInfo> = self
-            .units
-            .iter()
-            .flatten()
-            .map(|u| &**u)
-            .filter(|u| u.translated)
-            .collect();
-        live.sort_by_key(|u| std::cmp::Reverse(u.wasm));
-        let largest: Vec<String> = live
-            .iter()
-            .take(10)
-            .map(|u| {
-                format!(
-                    "entry {:#x} cpl {} code {:#x}..{:#x} {} insns {} entries {} KB of wasm",
-                    u.orig,
-                    u.key.cpl,
-                    u.lo,
-                    u.hi,
-                    u.insns,
-                    u.entries.len(),
-                    u.wasm / 1024
-                )
-            })
-            .collect();
-        let (n, insns, wasm) = live.iter().fold((0u64, 0u64, 0u64), |a, u| {
-            (a.0 + 1, a.1 + u.insns as u64, a.2 + u.wasm as u64)
-        });
-        // TRIAL form A1: where the block is (written into the code as a constant when below 2 GiB)
         format!(
-            "FORM U1/U2: jobs {}, units asked {}, not translated {}, units translated again there {}; ",
-            self.stats.offthread[0],
-            self.stats.offthread[1],
-            self.stats.offthread[2],
-            self.stats.offthread[3]
-        ) + &self.heap_account()
-            + &format!(
-                "CRASH SITES {}: {}; ",
-                self.crash_dump.len(),
-                self.crash_dump.join(" ### ")
-            )
-            + &{
-                // the most frequent targets without a unit: how often, and what this vCPU knows of the place now
-                let mut v: Vec<(u64, u64)> = self.no_unit.iter().map(|(a, n)| (*a, *n)).collect();
-                v.sort_by_key(|x| std::cmp::Reverse(x.1));
-                let total: u64 = v.iter().map(|x| x.1).sum();
-                let top: Vec<String> = v
-                    .iter()
-                    .take(16)
-                    .map(|&(a, n)| {
-                        let what = match self.by_va_now(a) {
-                            None => "its page is not mapped for the processor's present mode".to_string(),
-                            Some((key, slot)) => match slot {
-                                None => format!("no slot (heat {})", self.heat.get(&key).copied().unwrap_or(0)),
-                                Some(slot) => {
-                                    let u = self.units[slot as usize].as_ref().unwrap();
-                                    format!("slot {slot}: translated {}, {} instructions, too big {}, an entry now {}, heat {}", u.translated, u.insns, self.too_big.contains(&slot), self.entry_of.contains_key(&key), self.heat.get(&key).copied().unwrap_or(0))
-                                }
-                            },
-                        };
-                        format!("{a:#x} {n} times ({what})")
-                    })
-                    .collect();
-                format!(
-                    "COUNT calls whose target had no unit: {total} to {} places; the most frequent: {}; COUNT the same by what stood in the way [page not mapped for execution, nobody has a unit that begins there, too large, under way, no recipe yet, recipe for one block, recipe lacks an entry, a page of the recipe is not mapped here, a page is mapped to something else, nothing] {:?}, and for the recipes that lacked a mapped page [arrivals, pages of the recipes, of those not mapped, arrivals at which the target's own page was among them] {:?}; ",
-                    v.len(),
-                    top.join(" | "),
-                    self.no_unit_why,
-                    self.no_unit_pages
-                )
-            }
-            + &format!(
-                "COUNT the short path ended because [the reason is not one it takes, attention or exception or step, no recent entry at the place, another address at the place, the unit was translated again, not verified here] {:?}, verified again in the short path {}, entries the short path looked up itself {}; COUNT accesses to devices from translated code and the first stage {}, of those that left an interrupt pending for this processor {}; ",
-                self.short_end,
-                self.verified_short,
-                self.short_looked,
-                self.rt.device_accesses[0],
-                self.rt.device_accesses[1]
-            )
-            + &self.cover_report()
-            + &format!(
-                "AUDIT of code about to run [units looked at, bytes differ and a write is waiting to be looked at, bytes differ and none is] {:?}: {}; ",
-                self.code_audit_counts,
-                self.code_audit_log.join(" || ")
-            )
-            + &format!(
-                "AUDIT of the remembered translations [audits, entries looked at, different from the paging structures, of those still so after 2 interrupts or 50 ms] {:?}, ended by interrupts meanwhile (0, 1, 2 or more) and time (under 1 ms, 10 ms, 100 ms, longer) {:?}, still open {}: {}; ",
-                self.audit_counts,
-                self.audit_hist,
-                self.audit_open.len(),
-                self.audit_log.join(" || ")
-            )
-            + &format!(
-                "COUNT [writes of CR3, flushes of everything, flushes of one page, of those that moved an epoch] {:?}, kernel units found on pages that are not global: {}; entries replaced because the page was at another place than they said: {}; entries ended by INVLPG beyond the one page [pieces of 2 MiB mappings, of 1 GiB mappings] {:?}; units verified again [kernel, user] {:?}, of those in the short path {}; recipes taken at the first arrival [not run at once, run at once] {:?}; ",
-                self.epoch_moved,
-                self.kernel_nonglobal_n,
-                self.rt.fill_moved,
-                self.rt.ended_large,
-                self.verified_again,
-                self.verified_short,
-                self.taken_early
-            )
-            + &format!(
-                "COUNT the instructions the reference ran for translated code, by form: {forms}; "
-            )
-            + &format!(
-                "COUNT M1 memory accesses of translated code {:?}: {:?}; ",
-                emit::M1_NAMES,
-                (0..8)
-                    .map(|k| unsafe { *self.rt.ctx64(emit::M1_OFF + 8 * k) })
-                    .collect::<Vec<_>>()
-            )
-            + &self.region_report()
-            + &format!(
-                "COUNT emitter [656 direct stack, 664 direct fallback, 696 table checks, 704 direct base, 712 base validations]: {:?}; ",
-                [656u64, 664, 696, 704, 712]
-                    .iter()
-                    .map(|&o| unsafe { *self.rt.ctx64(o) })
-                    .collect::<Vec<_>>()
-            )
-            + &format!(
-                "COUNT the runtime computed the flags for translated code, by kind of record [explicit, add, adc, sub, sbb, logic, inc, dec, shl, shr, sar, mul]: {:?}; COUNT translations remembered after a slow access with the walk of that access: {}; COUNT (all) merge blocks emitted with the kind of the flags record known: {}; ",
-                self.rt.flag_calls,
-                self.rt.fill_reused,
-                emit::MERGE_KNOWN.load(Ordering::Relaxed)
-            )
-            + &format!(
-                "COUNT the first stage by why the code had no translation to run {:?}, [visits, instructions] each: {:?}; ",
-                FIRST_WHY, self.first_why
-            )
-            + &format!(
-                "SAMPLES in the dispatcher by its part {:?}: {:?}; ",
-                PHASES,
-                self.world
-                    .phases
-                    .lock()
-                    .unwrap()
-                    .get(self.me)
-                    .copied()
-                    .unwrap_or_default()
-            )
-            + &format!(
-                "SAMPLES of what this processor's thread was doing, about one a millisecond [dispatcher, translated code, -, translating, first stage, halted or stopped]: {:?}; ",
-                self.world
-                    .samples
-                    .lock()
-                    .unwrap()
-                    .get(self.me)
-                    .copied()
-                    .unwrap_or_default()
-            )
-            + &{
-                let mut top: Vec<(&u32, &(u32, String))> = self.built_slots.iter().collect();
-                top.sort_by_key(|x| std::cmp::Reverse(x.1.0));
-                format!(
-                    "COUNT built here because [no recipe, other block, entries missing, page not mapped, page elsewhere] {:?}; most often: {}; ",
-                    self.why_built,
-                    top.iter()
-                        .take(4)
-                        .map(|(s, (n, why))| format!(
-                            "{:#x} ({} insns) {n} times, last: {why}",
-                            self.units[**s as usize].as_ref().map_or(0, |u| u.orig),
-                            self.units[**s as usize].as_ref().map_or(0, |u| u.insns)
-                        ))
-                        .collect::<Vec<_>>()
-                        .join(" | ")
-                )
-            }
-            + &format!(
-                "TRIAL form A1: the vCPU's block at {:#x}, {}; ",
-                self.rt.ctx,
-                if self.rt.ctx + rt::BLOCK_BYTES < 1 << 31 {
-                    "a constant in the code"
-                } else {
-                    "through the local (above 2 GiB)"
-                }
-            )
-            + &format!(
-                "the engine holds: {}; ",
-                WarmEngine::holdings_of(&self.world)
-            )
-            + &format!(
-                "{:?}; translated code came back because: {}; memory accesses that walked the paging structures: {}; run by the reference for translated code: {}; live units: {n}, {insns} guest instructions, {wasm} bytes of wasm; arena: blocks {} MB, tables of entries {} MB; entries of the live units {}; by guest instructions per unit {}; all vCPUs together handed the host {} modules ({} MB), {} of them different ({} MB); installed now, counting equal bytes once: {} modules, {} MB, and counting them per vCPU: {} MB; largest: {}; bytes of translated code: {}; misses: crossing a page {}, write to a page with code {}, device {}, other {} (of which the entry held another page {}, the page was remembered but not for writing {}); operations done by the runtime: {}; large translations ({}): {}",
-                s,
-                back.join(", "),
-                self.rt.slow_accesses,
-                top.join(", "),
-                self.world.arena_used[0].load(Ordering::SeqCst) >> 20,
-                self.world.arena_used[1].load(Ordering::SeqCst) >> 20,
-                live.iter().map(|u| u.entries.len() as u64).sum::<u64>(),
-                {
-                    let mut out = String::new();
-                    let mut below = 0;
-                    for limit in [50u32, 200, 1000, 5000, u32::MAX] {
-                        let (n, i, w) = live
-                            .iter()
-                            .filter(|u| u.insns >= below && u.insns < limit)
-                            .fold((0u64, 0u64, 0u64), |a, u| {
-                                (a.0 + 1, a.1 + u.insns as u64, a.2 + u.wasm as u64)
-                            });
-                        out += &format!(
-                            "[{below}..{}): {n} units {i} insns {} MB; ",
-                            if limit == u32::MAX {
-                                "".to_string()
-                            } else {
-                                limit.to_string()
-                            },
-                            w >> 20
-                        );
-                        below = limit;
-                    }
-                    out
-                },
-                handed[0],
-                handed[1] >> 20,
-                handed[2],
-                handed[3] >> 20,
-                alive.0,
-                alive.1 >> 20,
-                alive.2 >> 20,
-                largest.join(" | "),
-                cats.join(", "),
-                self.rt.miss_cross,
-                self.rt.miss_code,
-                self.rt.miss_device,
-                self.rt.miss_fill,
-                self.rt.miss_conflict,
-                self.rt.miss_upgrade,
-                {
-                    let ops = self.world.ops.read().unwrap();
-                    let mut v: Vec<(u64, &rt::Op)> =
-                        self.rt.op_counts.iter().copied().zip(ops.iter()).collect();
-                    v.sort_by_key(|e| std::cmp::Reverse(e.0));
-                    v.iter()
-                        .take(14)
-                        .map(|(n, op)| format!("{op:?} {n}"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                },
-                big.len(),
-                big.join(" | ")
-            )
-            + &{
-                // TRIAL C1
-                let it = &self.interp;
-                let mut h: Vec<_> = it.ref_hist.iter().collect();
-                h.sort_by_key(|e| std::cmp::Reverse(*e.1));
-                format!(
-                    "; S2: modules handed to the compiling thread {}, units translated another way meanwhile {}, units whose code had changed {}, first-stage instructions while a module was pending {}, dispatcher turns {}, most modules pending at once {}; S1: modules built {} ({} bytes), units taken along {}; C3: places learned inside closed units {}; L1: locals declared {} over {} translations (94 each before); E2: misses emitted through the glue {}, with their own check {}, exceptions thrown {}; C1 first stage: {} instructions by the handlers, {} by the reference because the form has no handler, {} by the reference because the table did not cover the access; blocks decoded {} (of which {} over another block, {} because the bytes had changed), cache emptied {}; arrivals inside the stage: {} went on, {} reported to the dispatcher, {} left because the address is an entry of a translated unit; no handler, most frequent: {}; compared with the reference {}, differed {}: {}",
-                    self.stats.deferred,
-                    self.stats.late,
-                    self.stats.stale,
-                    self.stats.wait_insns,
-                    self.stats.wait_turns,
-                    self.stats.longest_queue,
-                    self.stats.modules,
-                    self.stats.module_bytes,
-                    self.stats.followers,
-                    C3_CLOSED.load(Ordering::Relaxed),
-                    emit::L1_LOCALS[0].load(Ordering::Relaxed),
-                    emit::L1_LOCALS[1].load(Ordering::Relaxed),
-                    emit::E2_SITES[0].load(Ordering::Relaxed),
-                    emit::E2_SITES[1].load(Ordering::Relaxed),
-                    unsafe { *self.rt.ctx64(ctx::THROWN) },
-                    it.by_handler,
-                    it.by_reference,
-                    it.missed,
-                    it.built,
-                    it.built_over,
-                    it.built_changed,
-                    it.resets,
-                    it.chained,
-                    it.reported,
-                    it.left_unchecked,
-                    h.iter()
-                        .take(28)
-                        .map(|(m, n)| format!("{m:?} {n}"))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    it.checked_ops,
-                    it.mismatch_count,
-                    it.mismatches.join(" || ")
-                )
-            }
+            "the reference ran {} instructions; {} entries into translated code ({} on the short path); {} units \
+             ({} KiB of wasm, {} translated again, {} taken from another processor's recipe) in {} modules; {} turns \
+             of the dispatcher; back from translated code: {}",
+            s.interpreted,
+            s.entries,
+            s.chained,
+            s.units,
+            s.wasm_bytes >> 10,
+            s.retranslated,
+            s.adopted,
+            s.modules,
+            s.turns,
+            back.join(", ")
+        )
     }
 }
 
-/// TRIAL form U1: read `out.len()` bytes at offset `off` of the physical page `pa` as first read in this translation
+/// Form U1: read `out.len()` bytes at offset `off` of the physical page `pa` as first read in this translation
 /// (a copy of each page is taken when it is first read: the translation and the bytes kept with it agree).
 /// The bytes of the page at physical `pa` as a translation made by a vCPU first reads them: the page is marked
 /// (`World::protect`: from then on a write to it is heard of, and the mark is held until the translation ends), then
@@ -5419,70 +3288,10 @@ fn snap_marked(
     true
 }
 
-/// TRIAL (`COLD_OUT`): the module of some units: the first function of each, in order (function `k` is unit `k`'s),
-/// then the second functions of those that have one. Returns, per unit, the table slot and the function index of
-/// its second function.
-fn module_of(all: &[Prepared], shared_memory: bool) -> (Vec<u8>, Vec<Option<(u32, u32)>>) {
-    let mut bodies: Vec<&emit::Emitted> = all.iter().map(|p| &p.out).collect();
-    let mut seconds = Vec::with_capacity(all.len());
-    for p in all {
-        seconds.push(p.cold.as_ref().map(|(slot, e)| {
-            bodies.push(e);
-            (*slot, bodies.len() as u32 - 1)
-        }));
-    }
-    (emit::module(&bodies, shared_memory), seconds)
-}
-
-/// Translate `unit` into one function. (The PoC's form that put the blocks the first stage had not run into a second
-/// function was off in the engine that was measured; what is left of it goes with step 2 of design/engine-warm-ja.md.)
-#[allow(clippy::too_many_arguments)]
-fn emit_split(
-    _world: &World,
-    unit: &mut unit::Unit,
-    _pages: &[(u64, u64, u16, u16)],
-    _key: Key,
-    _orig: u64,
-    is_terminal: &dyn Fn(&Instruction) -> bool,
-    user: bool,
-    slot: u32,
-    tbase: u32,
-    table: Option<emit::EntryTable>,
-    gotos: &[u64],
-    slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
-    op_index: &mut dyn FnMut(rt::Op) -> u32,
-    cbase: u64,
-    cover: u64,
-    _whole: bool,
-) -> (emit::Emitted, Option<(u32, emit::Emitted)>) {
-    (
-        emit::emit(
-            unit,
-            is_terminal,
-            user,
-            slot,
-            tbase,
-            table,
-            gotos,
-            slot_for,
-            op_index,
-            cbase,
-            cover,
-        ),
-        None,
-    )
-}
-
-/// DIAGNOSTIC: a hash of the code bytes of a unit, page by page.
-fn code_hash_of<'a>(parts: impl Iterator<Item = &'a [u8]>) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for part in parts {
-        h = (h ^ part.len() as u64).wrapping_mul(0x0000_0100_0000_01b3);
-        for b in part {
-            h = (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    }
-    h
+/// The module of some units: their functions in order (function `k` is unit `k`'s).
+fn module_of(all: &[Prepared], shared_memory: bool) -> Vec<u8> {
+    let bodies: Vec<&emit::Emitted> = all.iter().map(|p| &p.out).collect();
+    emit::module(&bodies, shared_memory)
 }
 
 fn snap_read(
@@ -5501,7 +3310,7 @@ fn snap_read(
     out.copy_from_slice(&page[off..off + out.len()]);
 }
 
-/// TRIAL form U1: one module of the job's units, made on the thread that translates.
+/// Form U1: one module of the job's units, made on the thread that translates.
 fn run_job(world: &Arc<World>, host: &mut dyn CodeHost, job: Job) -> DoneJob {
     let mut known_new = Vec::new();
     let (mut all, mut codes, mut failed, mut more) =
@@ -5513,18 +3322,15 @@ fn run_job(world: &Arc<World>, host: &mut dyn CodeHost, job: Job) -> DoneJob {
         // processors: 4 to 5 thousand of 42 thousand recipes, a tenth to a sixth of the instructions translated,
         // were made for a unit that had a recipe with the same entries. The vCPU that asked takes that recipe when
         // it next arrives at the unit.
-        if !it.again
-            && world
-                .recipes
-                .lock()
-                .unwrap()
-                .get(&it.slot)
-                .is_some_and(|r| {
-                    (r.cbase == 0 || r.cbase == job.cbase)
-                        && it.more.iter().all(|a| r.more.contains(a))
-                })
+        if world
+            .recipes
+            .lock()
+            .unwrap()
+            .get(&it.slot)
+            .is_some_and(|r| {
+                (r.cbase == 0 || r.cbase == job.cbase) && it.more.iter().all(|a| r.more.contains(a))
+            })
         {
-            world.jobs_skipped.fetch_add(1, Ordering::Relaxed);
             continue;
         }
         match build_off(world, &job, it, &mut known_new) {
@@ -5550,14 +3356,13 @@ fn run_job(world: &Arc<World>, host: &mut dyn CodeHost, job: Job) -> DoneJob {
         failed,
         known: known_new,
         guest_insns: 0,
-        cat_bytes: [0; emit::CATS.len()],
         slots,
     };
     if all.is_empty() {
         d.more = more;
         return d;
     }
-    let (wasm, seconds) = module_of(&all, world.space.shared_memory());
+    let wasm = module_of(&all, world.space.shared_memory());
     let (at, len) = (world.store_alloc(wasm.len() as u64), wasm.len() as u64);
     world.space.store_put(at, &wasm);
     let module = Arc::new(Stored {
@@ -5569,7 +3374,6 @@ fn run_job(world: &Arc<World>, host: &mut dyn CodeHost, job: Job) -> DoneJob {
         let Prepared {
             slot,
             delta,
-            orig: _,
             out,
             entries,
             table,
@@ -5579,14 +3383,10 @@ fn run_job(world: &Arc<World>, host: &mut dyn CodeHost, job: Job) -> DoneJob {
             pages,
             callees,
             cbase,
-            cold: _,
             code: _,
             _held,
         } = p;
         d.guest_insns += insns as u64;
-        for (a, b) in d.cat_bytes.iter_mut().zip(out.cat_bytes) {
-            *a += b;
-        }
         let size = out.body.len() as u64;
         let m = more
             .iter()
@@ -5603,7 +3403,6 @@ fn run_job(world: &Arc<World>, host: &mut dyn CodeHost, job: Job) -> DoneJob {
                 table,
                 module: module.clone(),
                 index: k as u32,
-                cold: seconds[k],
                 size,
                 lo,
                 hi,
@@ -5613,17 +3412,9 @@ fn run_job(world: &Arc<World>, host: &mut dyn CodeHost, job: Job) -> DoneJob {
                 callees,
                 cbase,
             });
-            world.count_made(
-                version,
-                recipes.get(&slot).map(|l| l.more.as_slice()),
-                &r.more,
-                insns as u64,
-                size,
-            );
             if let Some(it) = job.items.iter().find(|i| i.slot == slot) {
                 world.note_entries(slot, it.key.cpl, &r.entries, &r.pages);
             }
-            world.count_same(version, &r.code, insns as u64, size);
             recipes.insert(slot, r.clone());
             r
         };
@@ -5642,7 +3433,7 @@ fn run_job(world: &Arc<World>, host: &mut dyn CodeHost, job: Job) -> DoneJob {
     d
 }
 
-/// TRIAL form U1: `WarmVcpu::build` for the thread that translates: the same unit, from copies of the pages taken
+/// Form U1: `WarmVcpu::build` for the thread that translates: the same unit, from copies of the pages taken
 /// as they are read (the vCPU compares them with the RAM when it installs the unit, after it has marked the pages).
 /// Err: not translated (true: too large for the host), with the entries as learned.
 fn build_off(
@@ -5858,19 +3649,8 @@ fn build_off(
             }
         }
     }
-    let cover = if COVER {
-        world.alloc(unit.blocks.len() as u64, 1)
-    } else {
-        0
-    };
-    // (a translation asked for because the unit kept entering its second function is one function: the unit has
-    // shown that what was cold when it was first translated is not; splitting it again would ask for more of these)
-    let (out, cold) = emit_split(
-        world,
+    let out = emit::emit(
         &mut unit,
-        &pages,
-        key,
-        orig,
         &is_terminal,
         cpl == 3,
         slot,
@@ -5880,22 +3660,8 @@ fn build_off(
         &mut slot_for,
         &mut op_index,
         job.cbase,
-        cover,
-        it.again,
     );
-    if COVER && !out.over {
-        world.cover.lock().unwrap().push((
-            cover,
-            cpl == 3,
-            unit.blocks.iter().map(|b| b.insns.len() as u16).collect(),
-        ));
-    }
-    if out.over
-        || out.body.len() > 7_000_000
-        || cold
-            .as_ref()
-            .is_some_and(|c| c.1.over || c.1.body.len() > 7_000_000)
-    {
+    if out.over || out.body.len() > 7_000_000 {
         return Err((true, more));
     }
     let mut callees: Vec<u32> = callee_slots.values().map(|c| c.0).collect();
@@ -5914,7 +3680,6 @@ fn build_off(
         Prepared {
             slot,
             delta,
-            orig,
             out,
             entries,
             table,
@@ -5924,7 +3689,6 @@ fn build_off(
             pages,
             callees,
             cbase: job.cbase,
-            cold,
             code: Vec::new(),
             _held: Held(world.clone(), Vec::new(), job.me),
         },

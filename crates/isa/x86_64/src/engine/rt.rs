@@ -105,22 +105,15 @@ pub mod ctx {
     pub const DEFER: u64 = 280;
     /// why the unit left (see `why`)
     pub const WHY: u64 = 260;
-    /// TRIAL E2: the table index of the unit that the catching function calls
+    /// Form E2: the table index of the unit that the catching function calls
     pub const ENTER: u64 = 284;
-    /// TRIAL E2: set by the glue around a store: a write that would change translated code of this vCPU is not
+    /// Form E2: set by the glue around a store: a write that would change translated code of this vCPU is not
     /// made; EXC becomes 3 (the instruction is to be run by the reference, which writes and has the units dropped)
     pub const NOWRITE: u64 = 288;
-    /// TRIAL (`COLD_OUT`): set by a unit's first function when it has entered its second function a number of times:
-    /// that unit's slot + 1, and where its code is now relative to where it was translated (the dispatcher counts
-    /// one such report towards translating the unit again)
-    pub const COLD_SLOT: u64 = 304;
-    pub const COLD_DELTA: u64 = 312;
     /// the six segment selectors (u16 each, in the order of `seg`) and CR2, as the dispatcher last set them: translated
     /// code reads them (2026-11-24)
     pub const SEL: u64 = 576;
     pub const CR2: u64 = 592;
-    /// TRIAL E2 (count): exceptions thrown by the glue
-    pub const THROWN: u64 = 744;
     pub const XMM: u64 = 320;
     pub const SIZE: u64 = 576;
 }
@@ -149,9 +142,6 @@ pub mod why {
         "instruction for the reference",
     ];
 }
-
-/// COUNT (2026-11-24): the runtime counts its flag computations by kind of record (per processor).
-pub const COUNT_FLAGS: bool = false;
 
 pub const ATTN_STOP: u32 = 1;
 pub const ATTN_CHECK: u32 = 2;
@@ -200,7 +190,7 @@ pub const CELL_BYTES: u64 = 32;
 /// The most units there can be (a slot each).
 pub const MAX_SLOTS: u64 = 1 << 18;
 pub const BLOCK_BYTES: u64 = CELLS_OFF + MAX_SLOTS * CELL_BYTES;
-/// TRIAL E2: the last slots hold the glue, not units: at `GLUE_BASE` the function that calls a unit and catches
+/// Form E2: the last slots hold the glue, not units: at `GLUE_BASE` the function that calls a unit and catches
 /// what is thrown out of it; after it, the functions translated code calls when the inline check of a load or a
 /// store misses (one for each number of values passed along).
 pub const GLUE_BASE: u64 = MAX_SLOTS - 64;
@@ -242,16 +232,11 @@ pub struct Runtime {
     pub by_pa: HashMap<(u64, u8), (u32, u64)>,
     /// units whose code was written since the dispatcher last looked
     pub dirty_units: Vec<u32>,
-    /// guest RAM accesses made for translated code by the runtime (not inline)
-    pub slow_accesses: u64,
     /// how often each of the operations translated code refers to by index (`World::ops`) was asked for
     pub op_counts: Vec<u64>,
     /// accesses that reached the runtime: crossing a page boundary; a write to a page that holds translated code;
     /// to a device; the rest (the translation was not remembered, or not for writing)
     pub miss_cross: u64,
-    pub miss_code: u64,
-    pub miss_device: u64,
-    pub miss_fill: u64,
     /// of those: the entry held another page; the entry had the page, but not for writing
     pub miss_conflict: u64,
     pub miss_upgrade: u64,
@@ -264,11 +249,6 @@ pub struct Runtime {
     pub tbase: u32,
     /// the paging mode the remembered translations were made in
     pub tlb_mode: Option<PagingMode>,
-    /// the entries of each table that may hold a translation (so that forgetting all of them is not a pass over
-    /// the whole table)
-    /// COUNT (2026-11-24): accesses to devices from translated code and the first stage, and those after which an
-    /// interrupt was pending for this processor
-    pub device_accesses: [u64; 2],
     pub tlb_used: [Vec<u32>; 2],
     /// The same for the entries of global pages, which a write of CR3 leaves alone. (2026-11-23: they were in the
     /// one list, and every write of CR3 went through all of them: the kernel's table fills up with global pages.
@@ -284,16 +264,9 @@ pub struct Runtime {
     /// direct mapping). Measured, Go at 16 processors, second run: 3.8% of the processors' time. With the bit, a
     /// vCPU that never wrote the page looks at nothing.
     pub tlb_wrote: [Vec<u64>; 2],
-    /// COUNT: entries replaced because they had their page at another place than the walk just made
-    pub fill_moved: u64,
-    /// (engine-gc) pages holding code that were written since engine-gc last looked
-    pub gc_written: Vec<u64>,
-    /// COUNT (2026-11-24, `COUNT_FLAGS`): calls of `rw_flags` by the kind of the record
-    pub flag_calls: [u64; 12],
     /// (2026-11-24) the walk of the last access that went the slow way (its page, privilege, paging mode, whether it
     /// was for a write, the result): `tlb_fill` after that access uses it instead of walking again; and how often
     pub last_leaf: Option<(u64, bool, PagingMode, bool, paging::Leaf)>,
-    pub fill_reused: u64,
     /// (2026-11-23) By table: some entry in use was filled from a 2 MiB mapping; the 1 GiB regions (address >> 30)
     /// some entry was filled from a 1 GiB mapping of. An entry holds one 4 KiB piece of such a mapping (`_pad` bit
     /// 1: of 2 MiB, bit 2: of 1 GiB). INVLPG of any address of the mapping ends them all (Intel SDM 4.10.4.1: "if
@@ -305,10 +278,6 @@ pub struct Runtime {
     /// new place, for ever.
     pub tlb_2m: [bool; 2],
     pub tlb_1g: [Vec<u64>; 2],
-    /// COUNT: entries ended by INVLPG beyond the one of the address: [pieces of 2 MiB mappings, of 1 GiB mappings]
-    pub ended_large: [u64; 2],
-    /// what the vCPU's thread is doing (see `Peer`)
-    pub state: std::sync::Arc<super::Apart>,
 }
 
 thread_local! {
@@ -382,15 +351,13 @@ impl Runtime {
     /// (the timer, the end of an interrupt, an interrupt sent to another processor) leave nothing pending here.
     /// Whoever raises an interrupt for another processor asks for that processor's attention itself.)
     fn after_device(&mut self) {
-        self.device_accesses[0] += 1;
         if self.machine().pending_interrupt().is_some() {
-            self.device_accesses[1] += 1;
             unsafe { *self.ctx32(ctx::ATTN) |= ATTN_CHECK };
         }
     }
 
     fn write_phys(&mut self, pa: u64, data: &[u8]) {
-        // TRIAL E2: asked not to write translated code (the glue's store)
+        // Form E2: asked not to write translated code (the glue's store)
         if unsafe { *self.ctx32(ctx::NOWRITE) } != 0
             && self.world.is_code(pa & !0xfff)
             && self.overlaps_code(pa, data.len() as u64)
@@ -435,8 +402,6 @@ impl Runtime {
         if !self.world.is_code(pa & !0xfff) {
             return;
         }
-        // (engine-gc: its units' pages are marked as code too)
-        self.gc_written.push(pa & !0xfff);
         if self.code_written(pa, len) && unsafe { *self.ctx32(ctx::EXC) } == 0 {
             unsafe { *self.ctx32(ctx::EXC) = 2 };
         }
@@ -598,7 +563,6 @@ impl Runtime {
                     let e = unsafe { &mut *p.add((first + i) as usize & (TLB_SIZE - 1)) };
                     if e.read != NO_PAGE && e._pad & 2 != 0 && e.read >> 21 == va >> 21 {
                         *e = EMPTY;
-                        self.ended_large[0] += 1;
                     }
                 }
             }
@@ -610,7 +574,6 @@ impl Runtime {
                     let e = unsafe { &mut *p.add(k as usize) };
                     if e.read != NO_PAGE && e._pad & 4 != 0 && e.read >> 30 == va >> 30 {
                         *e = EMPTY;
-                        self.ended_large[1] += 1;
                     }
                 }
             }
@@ -641,7 +604,6 @@ impl Runtime {
             Some((p, u, m, w, l))
                 if p == va & !0xfff && u == user && m == mode && (w || !write) =>
             {
-                self.fill_reused += 1;
                 l
             }
             _ => match paging::walk(
@@ -656,7 +618,6 @@ impl Runtime {
             },
         };
         let Some(off) = self.mem.locate(l.page, 4096) else {
-            self.miss_device += 1;
             return;
         };
         let page = va & !0xfff;
@@ -675,9 +636,7 @@ impl Runtime {
         // through Node at 4 processors: V8's objects moved by its GC were still pointed at (a lost write to its
         // sets of remembered slots), about once in 10 starts.
         let moved = e.read == page && e.delta != in_memory.wrapping_sub(page);
-        if moved {
-            self.fill_moved += 1;
-        }
+        if moved {}
         if e.read != page || moved {
             let k = (va >> 12) as u32 & (TLB_SIZE as u32 - 1);
             if e.read != NO_PAGE {
@@ -754,21 +713,11 @@ impl Runtime {
             }
         }
         if write && code {
-            self.miss_code += 1;
         } else {
-            self.miss_fill += 1;
         }
     }
 
     pub fn read(&mut self, va: u64, out: &mut [u8], access: Access) -> Result<(), Exception> {
-        let before = self.state.swap(2, std::sync::atomic::Ordering::Relaxed);
-        let r = self.read_(va, out, access);
-        self.state
-            .store(before, std::sync::atomic::Ordering::Relaxed);
-        r
-    }
-    fn read_(&mut self, va: u64, out: &mut [u8], access: Access) -> Result<(), Exception> {
-        self.slow_accesses += 1;
         let ps = self.pieces(va, out.len() as u64, access)?;
         let n0 = ps[0].1 as usize;
         self.read_phys(ps[0].0, &mut out[..n0]);
@@ -779,14 +728,6 @@ impl Runtime {
     }
 
     pub fn write(&mut self, va: u64, data: &[u8]) -> Result<(), Exception> {
-        let before = self.state.swap(2, std::sync::atomic::Ordering::Relaxed);
-        let r = self.write_(va, data);
-        self.state
-            .store(before, std::sync::atomic::Ordering::Relaxed);
-        r
-    }
-    fn write_(&mut self, va: u64, data: &[u8]) -> Result<(), Exception> {
-        self.slow_accesses += 1;
         let ps = self.pieces(va, data.len() as u64, Access::Write)?;
         let n0 = ps[0].1 as usize;
         self.write_phys(ps[0].0, &data[..n0]);
@@ -865,11 +806,6 @@ pub extern "C" fn rt_store128(addr: u64) {
 /// The arithmetic flags of a recorded operation.
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_flags(kind: u32, size: u32, a: u64, b: u64, r: u64, x: u64) -> u64 {
-    if COUNT_FLAGS {
-        if let Some(c) = rt().flag_calls.get_mut(kind as usize) {
-            *c += 1;
-        }
-    }
     materialize(kind, size, a, b, r, x)
 }
 
@@ -973,7 +909,6 @@ pub extern "C" fn rt_fop(index: u32, a: u64, b: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_cas(addr: u64, size: u32, old: u64, new: u64) -> u32 {
     let r = rt();
-    r.slow_accesses += 1;
     let ps = match r.pieces(addr, size as u64, Access::Write) {
         Ok(ps) => ps,
         Err(e) => {

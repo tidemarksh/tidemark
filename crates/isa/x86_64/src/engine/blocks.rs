@@ -1,4 +1,4 @@
-//! TRIAL C1 (2026-11-16): the first stage as an interpreter of decoded instructions.
+//! Form C1 (2026-11-16): the first stage as an interpreter of decoded instructions.
 //!
 //! Code that is not translated (yet) is decoded once into blocks: a straight line of instructions inside one
 //! page, each a record of a fixed size. A block is found by the physical address of its first instruction and
@@ -8,18 +8,11 @@
 //! reference meaning. (The form of the interpreter of pithings/unkernel's kwemu: decoded ops, one dispatch, a
 //! table of blocks.)
 
-use crate::LinearMem;
 use crate::arch::{ArchState, rflags, seg};
-use crate::effect::{Access, Exception};
 use crate::flags::{FlagKind, mask, materialize};
-use crate::platform::Platform;
 use iced_x86::{Code, ConditionCode, FlowControl, Instruction, Mnemonic, OpKind, Register};
 
 use super::rt::{TLB_SIZE, TlbEntry};
-
-/// TRIAL: every instruction a handler runs is also run by the reference meaning on a copy of the state, and the
-/// two are compared (registers, RIP, flags, the bytes written).
-pub const CHECK: bool = false;
 
 pub const NONE: u8 = 16;
 
@@ -1148,72 +1141,5 @@ impl Interp {
 impl Default for Interp {
     fn default() -> Self {
         Self::new(MAX_OPS)
-    }
-}
-
-/// TRIAL (the comparing build): linear memory for the reference meaning run on a copy of the state: it reads the
-/// guest's memory and keeps what it would have written.
-pub struct Capture<'a, M: LinearMem> {
-    pub inner: &'a mut M,
-    pub writes: Vec<(u64, Vec<u8>)>,
-}
-
-impl<'a, M: LinearMem> Capture<'a, M> {
-    fn overlay(&self, va: u64, out: &mut [u8]) {
-        for (w, bytes) in &self.writes {
-            for (j, b) in bytes.iter().enumerate() {
-                let d = w.wrapping_add(j as u64).wrapping_sub(va);
-                if d < out.len() as u64 {
-                    out[d as usize] = *b;
-                }
-            }
-        }
-    }
-}
-
-impl<'a, M: LinearMem> LinearMem for Capture<'a, M> {
-    fn read(
-        &mut self,
-        st: &ArchState,
-        va: u64,
-        out: &mut [u8],
-        supervisor: bool,
-    ) -> Result<(), Exception> {
-        self.inner.read(st, va, out, supervisor)?;
-        self.overlay(va, out);
-        Ok(())
-    }
-    fn write(
-        &mut self,
-        st: &ArchState,
-        va: u64,
-        data: &[u8],
-        supervisor: bool,
-    ) -> Result<(), Exception> {
-        self.inner
-            .probe(st, va, data.len() as u64, Access::Write, supervisor)?;
-        self.writes.push((va, data.to_vec()));
-        Ok(())
-    }
-    fn read_for_write(&mut self, st: &ArchState, va: u64, out: &mut [u8]) -> Result<(), Exception> {
-        self.inner.read_for_write(st, va, out)?;
-        self.overlay(va, out);
-        Ok(())
-    }
-    fn probe(
-        &mut self,
-        st: &ArchState,
-        va: u64,
-        len: u64,
-        access: Access,
-        supervisor: bool,
-    ) -> Result<(), Exception> {
-        self.inner.probe(st, va, len, access, supervisor)
-    }
-    fn fetch(&mut self, st: &ArchState, va: u64, out: &mut [u8; 15]) -> Result<usize, Exception> {
-        self.inner.fetch(st, va, out)
-    }
-    fn platform(&mut self) -> &mut dyn Platform {
-        self.inner.platform()
     }
 }

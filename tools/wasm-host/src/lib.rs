@@ -261,13 +261,14 @@ impl CodeHost for WasmtimeHost {
         let inst =
             Instance::new(&mut self.store, &module, &self.imports).map_err(|e| format!("{e:#}"))?;
         let f = inst.get_func(&mut self.store, "f").ok_or("no export f")?;
-        let typed = f
-            .typed::<(), i32>(&self.store)
-            .map_err(|e| format!("{e:#}"))?;
-        if self.funcs.len() <= slot as usize {
-            self.funcs.resize(slot as usize + 1, None);
+        // (a unit is `() -> i32` and can be called from here; an engine's helper functions, which units call
+        // through the table with arguments, are only put into the table)
+        if let Ok(typed) = f.typed::<(), i32>(&self.store) {
+            if self.funcs.len() <= slot as usize {
+                self.funcs.resize(slot as usize + 1, None);
+            }
+            self.funcs[slot as usize] = Some(typed);
         }
-        self.funcs[slot as usize] = Some(typed);
         self.table
             .set(&mut self.store, slot as u64, Ref::Func(Some(f)))
             .map_err(|e| format!("{e:#}"))
