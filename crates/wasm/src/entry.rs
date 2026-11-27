@@ -70,15 +70,16 @@ fn vm() -> &'static Vm {
     VM.get().expect("tm_boot has not run")
 }
 
-/// Where the store of guest memory starts in the guest's memory (memory 1): its first 64 KiB are left unused, so that
-/// offset 0 is never a valid place of anything.
-const STORE_AT: u64 = 1 << 16;
+/// Where the store of guest memory starts in the guest's memory (memory 1): at its start, so that a machine of 4 GiB
+/// fits a 32-bit memory.
+const STORE_AT: u64 = 0;
 
 /// What the module holds of the guest's memory (RAM, the firmware's code, a frame buffer, the GPU's shared pool)
 /// together: the store, in the guest's memory, which holds 16 GiB (V8's limit for a 64-bit memory).
 const MAX_BACKING: u64 = (16 << 30) - STORE_AT;
 
-/// Build the machine `id` (its SMBIOS UUID comes from it, where the machine kind has SMBIOS) with `cpus` processors, `ram_mib` MiB of RAM and the disks whose
+/// Build the machine `id` (its SMBIOS UUID comes from it, where the machine kind has SMBIOS) with `cpus` processors, `ram_mib` MiB of guest memory (its RAM and what the machine keeps there: the
+/// firmware's code, a frame buffer, the GPU's shared pool; the RAM is what they leave) and the disks whose
 /// sizes are the `disks_len` numbers at `disks` (served by `tm_run_disk`), and, if `seed_len` > 0, a cloud-init seed
 /// disk with the files packed at `seed` (each: its name's length and its name, its length and its bytes; lengths are
 /// 32-bit little-endian), and `nics_len` network cards whose MAC addresses (6 bytes each) are at `nics` (their frames
@@ -174,7 +175,7 @@ pub unsafe extern "C" fn tm_boot(
         let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(net::wake);
         let signal = std::sync::Arc::new(Signal::default());
         let firmware = !code.is_empty();
-        let cfg = Config {
+        let mut cfg = Config {
             cpus,
             ram,
             disks: images.clone(),
@@ -216,6 +217,18 @@ pub unsafe extern "C" fn tm_boot(
             },
             signal: signal.clone(),
         };
+        // the RAM is what the firmware's code, a frame buffer and the GPU's shared pool leave of the size asked for
+        // (in whole MiB)
+        cfg.ram = 0;
+        let (others, _) = Machine::memory(&cfg);
+        if others + (64 << 20) > ram {
+            log(&format!(
+                "boot: {ram_mib} MiB of memory asked for; the firmware and the screen take {} MiB of it, too little                  is left for RAM",
+                others.div_ceil(1 << 20)
+            ));
+            return -1;
+        }
+        cfg.ram = (ram - others) & !((1 << 20) - 1);
         let (backing, regions) = Machine::memory(&cfg);
         if backing > MAX_BACKING {
             log(&format!(
@@ -245,6 +258,7 @@ pub unsafe extern "C" fn tm_boot(
                 std::sync::Arc::new(JsSpace {
                     ram_at: STORE_AT,
                     arena: (arena, arena + crate::code::ARENA),
+                    guest64: tm_memory::guest::tm_guest_is64() != 0,
                 }) as std::sync::Arc<dyn tm_engine::host::Space>
             }),
             TranslatingEngine::HOT,

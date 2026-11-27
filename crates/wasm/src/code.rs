@@ -47,6 +47,8 @@ pub extern "C" fn tm_stub() -> u32 {
 pub struct JsSpace {
     pub ram_at: u64,
     pub arena: (u64, u64),
+    /// the guest's memory is 64-bit (the machine has more than 4 GiB of guest memory)
+    pub guest64: bool,
 }
 
 impl tm_engine::host::Space for JsSpace {
@@ -66,6 +68,9 @@ impl tm_engine::host::Space for JsSpace {
     }
     fn shared_memory(&self) -> bool {
         true
+    }
+    fn guest64(&self) -> bool {
+        self.guest64
     }
     fn code_host(&self) -> Box<dyn CodeHost> {
         Box::new(JsHost {

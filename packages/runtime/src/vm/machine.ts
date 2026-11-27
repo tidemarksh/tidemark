@@ -30,6 +30,7 @@ import {
   EVENT_WHEEL,
   COMPILE,
   COMPILERS,
+  GUEST32_MIB,
   type CompilerStart,
   type FirstStart,
   INPUT_BYTES,
@@ -191,7 +192,10 @@ export class VmMachine implements Machine {
       // (each machine kind has its own module and firmware)
       const files = this.kindFiles();
       const [wasm, kernel, initrd, firmware, firmwareVars] = await Promise.all([
-        fetchBytes(files.wasm, "VM's module (build it with `cargo xtask wasm`)"),
+        fetchBytes(
+          this.config.memoryMib <= GUEST32_MIB ? files.wasm : files.wasm64,
+          "VM's module (build it with `cargo xtask wasm`)",
+        ),
         boot === null ? none : bootFile(boot.kernel, "kernel"),
         boot?.initrd ? bootFile(boot.initrd, "initial RAM disk") : none,
         boot === null ? fetchBytes(files.firmwareCode, "UEFI firmware (build it with `cargo xtask firmware`)") : none,

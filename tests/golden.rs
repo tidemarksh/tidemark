@@ -24,8 +24,22 @@ mod x86_64 {
     use iced_x86::{Decoder, DecoderOptions, Instruction};
     use tm_isa_x86_64::engine::{emit, is_terminal, rt, unit};
 
-    /// (name, wasm length, FNV-1a 64 of the wasm)
-    const EXPECTED: &[(&str, usize, u64)] = &[
+    /// With a 32-bit guest memory: (name, wasm length, FNV-1a 64 of the wasm)
+    const EXPECTED32: &[(&str, usize, u64)] = &[
+        ("addv", 6617, 0x3d5518a6c2b7fe33),
+        ("bits", 3084, 0x2880d2d851ddb8a6),
+        ("calls", 1624, 0xb64206efb441ef47),
+        ("classify", 1210, 0x224e680151582e56),
+        ("copy", 8266, 0xd706bfc802ee8e0c),
+        ("dispatch", 6463, 0x8b045c440165d9b9),
+        ("divide", 3068, 0x26be814b43696ca7),
+        ("helper", 1124, 0xd30055789605ed2f),
+        ("poly", 3571, 0x51ba5581129b34ec),
+        ("strlen_", 1178, 0x4f005d0aa38f9936),
+        ("sum", 3183, 0x4dfc9f843e31faf1),
+    ];
+    /// With a 64-bit guest memory
+    const EXPECTED64: &[(&str, usize, u64)] = &[
         ("addv", 6601, 0x1b981b1726e20e02),
         ("bits", 3083, 0xf7677ca4d73625cf),
         ("calls", 1623, 0xd17362cccfcf0a10),
@@ -39,7 +53,7 @@ mod x86_64 {
         ("sum", 3178, 0xe3d647b3f63fa75d),
     ];
 
-    fn translate(image: &Image, entry: u64, size: u64) -> Vec<u8> {
+    fn translate(image: &Image, entry: u64, size: u64, guest64: bool) -> Vec<u8> {
         let mut decode = |va: u64| -> Option<Instruction> {
             let b = image.at(va)?;
             let i = Decoder::with_ip(64, &b[..b.len().min(15)], va, DecoderOptions::NONE).decode();
@@ -88,8 +102,15 @@ mod x86_64 {
             &mut slot_for,
             &mut op_index,
             0,
+            guest64,
         );
-        emit::module(&[&f], true)
+        emit::module(
+            &[&f],
+            tm_engine::wasm::Memories {
+                shared: true,
+                guest64,
+            },
+        )
     }
 
     #[test]
@@ -98,16 +119,21 @@ mod x86_64 {
             include_bytes!("fixtures/x86_64/fns.bin"),
             include_str!("fixtures/x86_64/fns.syms"),
         );
-        let got: Vec<(String, usize, u64)> = image
-            .functions
-            .iter()
-            .map(|(name, a, size)| {
-                let w = translate(&image, *a, *size);
-                validate(name, &w);
-                (name.clone(), w.len(), fnv(&w))
-            })
-            .collect();
-        check("x86_64", &got, EXPECTED);
+        for (guest64, expected, what) in [
+            (false, EXPECTED32, "x86_64, 32-bit guest memory"),
+            (true, EXPECTED64, "x86_64, 64-bit guest memory"),
+        ] {
+            let got: Vec<(String, usize, u64)> = image
+                .functions
+                .iter()
+                .map(|(name, a, size)| {
+                    let w = translate(&image, *a, *size, guest64);
+                    validate(name, &w);
+                    (name.clone(), w.len(), fnv(&w))
+                })
+                .collect();
+            check(what, &got, expected);
+        }
     }
 }
 
@@ -115,8 +141,22 @@ mod aarch64 {
     use super::*;
     use tm_isa_aarch64::engine::{self as unit, lower as emit};
 
-    /// (name, wasm length, FNV-1a 64 of the wasm)
-    const EXPECTED: &[(&str, usize, u64)] = &[
+    /// With a 32-bit guest memory: (name, wasm length, FNV-1a 64 of the wasm)
+    const EXPECTED32: &[(&str, usize, u64)] = &[
+        ("addv", 3380, 0x3d3dd47c1b12b243),
+        ("bits", 1563, 0x1f9475dc366fd5c1),
+        ("calls", 856, 0x4862dac3a289d0df),
+        ("classify", 951, 0xe3b7a68e8d5aa171),
+        ("copy", 3798, 0xd1a01c2a9cd44e92),
+        ("dispatch", 1354, 0x48f8a0bfef61138f),
+        ("divide", 760, 0xeb66c94f69f3617f),
+        ("helper", 751, 0xb421964696b8bb91),
+        ("poly", 1612, 0x8cd666e94b634d05),
+        ("strlen_", 894, 0x333ac168d8767937),
+        ("sum", 3195, 0x727ef5c3de1e33a7),
+    ];
+    /// With a 64-bit guest memory
+    const EXPECTED64: &[(&str, usize, u64)] = &[
         ("addv", 3380, 0x65532e8fba5d6573),
         ("bits", 1563, 0x2bdcc63fe4f7c0f1),
         ("calls", 856, 0xb179471368bfe88f),
@@ -130,7 +170,7 @@ mod aarch64 {
         ("sum", 3194, 0x93a4ec1e7e30468d),
     ];
 
-    fn translate(image: &Image, entry: u64, size: u64) -> Vec<u8> {
+    fn translate(image: &Image, entry: u64, size: u64, guest64: bool) -> Vec<u8> {
         let mut decode = |va: u64| -> Option<u32> {
             image
                 .at(va)?
@@ -155,8 +195,15 @@ mod aarch64 {
             0,
             table.as_ref().map(|t| t.0),
             &mut slot_for,
+            guest64,
         );
-        emit::module(&[&f], true)
+        emit::module(
+            &[&f],
+            tm_engine::wasm::Memories {
+                shared: true,
+                guest64,
+            },
+        )
     }
 
     #[test]
@@ -165,15 +212,20 @@ mod aarch64 {
             include_bytes!("fixtures/aarch64/fns.bin"),
             include_str!("fixtures/aarch64/fns.syms"),
         );
-        let got: Vec<(String, usize, u64)> = image
-            .functions
-            .iter()
-            .map(|(name, a, size)| {
-                let w = translate(&image, *a, *size);
-                validate(name, &w);
-                (name.clone(), w.len(), fnv(&w))
-            })
-            .collect();
-        check("aarch64", &got, EXPECTED);
+        for (guest64, expected, what) in [
+            (false, EXPECTED32, "aarch64, 32-bit guest memory"),
+            (true, EXPECTED64, "aarch64, 64-bit guest memory"),
+        ] {
+            let got: Vec<(String, usize, u64)> = image
+                .functions
+                .iter()
+                .map(|(name, a, size)| {
+                    let w = translate(&image, *a, *size, guest64);
+                    validate(name, &w);
+                    (name.clone(), w.len(), fnv(&w))
+                })
+                .collect();
+            check(what, &got, expected);
+        }
     }
 }

@@ -59,7 +59,7 @@ async function load(wasmUrl: string): Promise<void> {
     // (the module also has the guest's memory, which the image tools do not use: a page of it)
     env: {
       memory,
-      guest: new WebAssembly.Memory({ address: "i64", initial: 1n, maximum: 1n, shared: true } as never),
+      guest: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
       tm_guest_unreplaced: () => {
         throw new Error("a guest-memory function of the module has no body (it was not built by cargo xtask wasm)");
       },

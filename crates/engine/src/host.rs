@@ -41,6 +41,8 @@ pub trait Space: Send + Sync {
     fn arena(&self) -> (u64, u64);
     /// The memory is shared (a wasm module importing it must say so).
     fn shared_memory(&self) -> bool;
+    /// The guest's memory is 64-bit (a machine of more than 4 GiB of guest memory) rather than 32-bit.
+    fn guest64(&self) -> bool;
     /// What compiles and calls translated code on the calling thread.
     fn code_host(&self) -> Box<dyn CodeHost>;
     /// Bytes of room, outside the linear memory, in which built modules are kept for all threads: in pieces of

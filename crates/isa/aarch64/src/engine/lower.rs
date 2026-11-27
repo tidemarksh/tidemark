@@ -1259,7 +1259,7 @@ pub struct Emitted {
 }
 
 /// The module of some units' functions (function `k` exported as `f<k>`).
-pub fn module(fns: &[&Emitted], shared_memory: bool) -> Vec<u8> {
+pub fn module(fns: &[&Emitted], m: tm_engine::wasm::Memories) -> Vec<u8> {
     let fns: Vec<tm_engine::wasm::UnitFn> = fns
         .iter()
         .map(|e| tm_engine::wasm::UnitFn {
@@ -1267,7 +1267,7 @@ pub fn module(fns: &[&Emitted], shared_memory: bool) -> Vec<u8> {
             name: &e.name,
         })
         .collect();
-    tm_engine::wasm::units_module(&fns, &RT_IMPORTS, &LOCALS, shared_memory)
+    tm_engine::wasm::units_module(&fns, &RT_IMPORTS, &LOCALS, m)
 }
 
 /// A unit's function. `el0`: the unit runs at EL0. `table`: its table of entries by address, if it has indirect
@@ -1281,16 +1281,20 @@ pub fn emit(
     tbase: u32,
     table: Option<EntryTable>,
     slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
+    guest64: bool,
 ) -> Emitted {
     let em = Emitter {
-        base: Base::new(Places {
-            t64: T64,
-            n64: N64,
-            t32: T32,
-            n32: N32,
-            ctx: L_CTX,
-            delta: L_DELTA,
-        }),
+        base: Base::new(
+            Places {
+                t64: T64,
+                n64: N64,
+                t32: T32,
+                n32: N32,
+                ctx: L_CTX,
+                delta: L_DELTA,
+            },
+            guest64,
+        ),
         tlb: TLB_OFF + el0 as u64 * TLB_BYTES,
         tlb_el0: TLB_OFF + TLB_BYTES,
         known: None,

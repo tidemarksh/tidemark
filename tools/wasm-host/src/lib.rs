@@ -18,9 +18,9 @@ use wasmtime::{
     TypedFunc, Val, ValType,
 };
 
-/// Each memory's first 64 KiB is left unused (offset 0 is never a valid address of anything): the guest RAM's store
-/// starts there in the guest's memory, the engine's own data in the engine's memory.
-const RAM_AT: u64 = 0x1_0000;
+/// The guest RAM's store starts at the start of the guest's memory (as in the browser); the engine's own data after
+/// the first 64 KiB of the engine's memory (offset 0 there is never a valid address of anything).
+const RAM_AT: u64 = 0;
 const ARENA_AT: u64 = 0x1_0000;
 /// Room for the engine's own data (each vCPU's block, the tables of entries).
 const ARENA: u64 = 256 << 20;
@@ -79,8 +79,9 @@ pub struct WasmtimeSpace {
     engine: Engine,
     /// the engine's memory (memory 0)
     memory: SharedMemory,
-    /// the guest's memory (memory 1)
+    /// the guest's memory (memory 1), and whether it is 64-bit
     guest: SharedMemory,
+    guest64: bool,
     modules: Arc<Mutex<HashMap<u64, Arc<Vec<u8>>>>>,
     imports: Imports,
 }
@@ -110,10 +111,12 @@ impl WasmtimeSpace {
             guest_pages <= tm_engine::wasm::GUEST_MAX_PAGES,
             "more than 16 GiB of guest memory"
         );
+        // (a 32-bit memory for a machine of at most 4 GiB of guest memory, as in the browser)
+        let guest64 = guest_pages > 65536;
         let guest = SharedMemory::new(
             &engine,
             MemoryType::builder()
-                .memory64(true)
+                .memory64(guest64)
                 .shared(true)
                 .min(guest_pages)
                 .max(Some(guest_pages))
@@ -125,6 +128,7 @@ impl WasmtimeSpace {
             engine,
             memory,
             guest,
+            guest64,
             modules: Default::default(),
             imports,
         }
@@ -171,6 +175,9 @@ impl Space for WasmtimeSpace {
     }
     fn shared_memory(&self) -> bool {
         true
+    }
+    fn guest64(&self) -> bool {
+        self.guest64
     }
     fn store_bytes(&self) -> u64 {
         4 * STORE_PIECE

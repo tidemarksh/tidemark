@@ -5,6 +5,7 @@
 
 import {
   COMPILE,
+  GUEST32_MIB,
   type CompilerStart,
   CTL,
   EVENTS,
@@ -140,7 +141,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
         })
       : start.memory;
   // the guest's memory: the store of guest RAM (the module grows it to the machine's size when it builds it)
-  const guest = start.role === "first" ? guestMemory() : start.guest;
+  const guest = start.role === "first" ? guestMemory(start.ramMib) : start.guest;
   const module = start.role === "first" ? new WebAssembly.Module(start.wasm as BufferSource) : start.module;
   // The buffer object changes when the memory grows: it is taken at every use. (A wasm i32 arrives signed: addresses
   // above 2 GiB are negative until made unsigned.)
@@ -511,8 +512,10 @@ function packList(pieces: Uint8Array[]): Uint8Array {
   return out;
 }
 
-/** The guest's memory: 64-bit, shared, up to 16 GiB (V8's limit), one page to begin with. */
-function guestMemory(): WebAssembly.Memory {
+/** The guest's memory, shared, one page to begin with: 32-bit (up to 4 GiB) for a machine of at most 4,096 MiB of
+ *  guest memory, as the 32-bit VM module takes it; else 64-bit, up to 16 GiB (V8's limit). */
+function guestMemory(mib: number): WebAssembly.Memory {
+  if (mib <= GUEST32_MIB) return new WebAssembly.Memory({ initial: 1, maximum: 65536, shared: true });
   // (the address type is not in the DOM's types yet)
   return new WebAssembly.Memory({ address: "i64", initial: 1n, maximum: 262144n, shared: true } as never);
 }

@@ -109,13 +109,19 @@ fn wasm() -> ExitCode {
         }
         let built = root.join("target/wasm/wasm32-unknown-unknown/release/tm_wasm.wasm");
         std::fs::create_dir_all(out.join(kind)).expect("create the kind's directory");
-        // the guest's memory and the functions on it
+        // the guest's memory and the functions on it: a 32-bit one (a machine of at most 4 GiB of guest memory),
+        // and a 64-bit one (tidemark-64.wasm)
         let module = std::fs::read(&built).expect("read the module");
-        match guest::add_guest_memory(&module) {
-            Ok(m) => std::fs::write(out.join(&name), m).expect("write the module"),
-            Err(e) => {
-                eprintln!("the guest's memory in {name}: {e}");
-                return ExitCode::FAILURE;
+        for (file, guest64) in [
+            (name.clone(), false),
+            (format!("{kind}/tidemark-64.wasm"), true),
+        ] {
+            match guest::add_guest_memory(&module, guest64) {
+                Ok(m) => std::fs::write(out.join(&file), m).expect("write the module"),
+                Err(e) => {
+                    eprintln!("the guest's memory in {file}: {e}");
+                    return ExitCode::FAILURE;
+                }
             }
         }
         // what the kind offers, as its crate says (through the native tool, which has every kind built in)

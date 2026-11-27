@@ -190,12 +190,46 @@ pub fn tlb_slot(s: &mut impl Sink, ctx_local: u32, e: u32, table: u64, write: bo
     s.e(W::I64Eq);
 }
 
-/// After the address is pushed: its offset in the guest's memory (an i64, for an access with `ga`), for the entry in
-/// local `e`.
-pub fn tlb_address(s: &mut impl Sink, e: u32, table: u64) {
+/// After the address is pushed: its offset in the guest's memory (for an access with `ga`), for the entry in local
+/// `e`.
+pub fn tlb_address(s: &mut impl Sink, e: u32, table: u64, guest64: bool) {
     s.e(W::LocalGet(e));
     s.e(W::I64Load(ma(table + 16, 3)));
     s.e(W::I64Add);
+    guest_address(s, guest64);
+}
+
+/// The memories a module of translated code imports: whether they are shared, and whether the guest's memory is
+/// 64-bit (a machine of more than 4 GiB of guest memory) or 32-bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Memories {
+    pub shared: bool,
+    pub guest64: bool,
+}
+
+impl Memories {
+    /// The guest's memory (memory 1), as a module imports it.
+    pub fn guest(self) -> MemoryType {
+        MemoryType {
+            minimum: 1,
+            maximum: match (self.shared, self.guest64) {
+                (false, _) => None,
+                (true, true) => Some(GUEST_MAX_PAGES),
+                (true, false) => Some(65536),
+            },
+            memory64: self.guest64,
+            shared: self.shared,
+            page_size_log2: None,
+        }
+    }
+}
+
+/// After an address in the guest's memory is pushed (an i64): its form for a load or a store there (an i32 when the
+/// guest's memory is 32-bit).
+pub fn guest_address(s: &mut impl Sink, guest64: bool) {
+    if !guest64 {
+        s.e(W::I32WrapI64);
+    }
 }
 
 /// One unit's function in a module: its body (after the locals) and branch hints, and its name (V8 passes it on to
@@ -205,34 +239,20 @@ pub struct UnitFn<'a> {
     pub name: &'a str,
 }
 
-fn memories_and_table(imports: &mut ImportSection, shared_memory: bool) {
+fn memories_and_table(imports: &mut ImportSection, m: Memories) {
     imports.import(
         "env",
         "memory",
         EntityType::Memory(MemoryType {
             minimum: 1,
-            maximum: if shared_memory { Some(65536) } else { None },
+            maximum: if m.shared { Some(65536) } else { None },
             memory64: false,
-            shared: shared_memory,
+            shared: m.shared,
             page_size_log2: None,
         }),
     );
-    // the guest's memory (memory 1): the store of guest RAM, 64-bit
-    imports.import(
-        "env",
-        "guest",
-        EntityType::Memory(MemoryType {
-            minimum: 1,
-            maximum: if shared_memory {
-                Some(GUEST_MAX_PAGES)
-            } else {
-                None
-            },
-            memory64: true,
-            shared: shared_memory,
-            page_size_log2: None,
-        }),
-    );
+    // the guest's memory (memory 1): the store of guest RAM
+    imports.import("env", "guest", EntityType::Memory(m.guest()));
     imports.import(
         "env",
         "table",
@@ -263,7 +283,7 @@ pub fn units_module(
     fns: &[UnitFn],
     imports: &[(&str, &[ValType], &[ValType])],
     locals: &[(u32, ValType)],
-    shared_memory: bool,
+    m: Memories,
 ) -> Vec<u8> {
     let mut types = TypeSection::new();
     types.ty().function([], [ValType::I32]);
@@ -271,7 +291,7 @@ pub fn units_module(
         types.ty().function(p.iter().copied(), r.iter().copied());
     }
     let mut section = ImportSection::new();
-    memories_and_table(&mut section, shared_memory);
+    memories_and_table(&mut section, m);
     for (k, (name, _, _)) in imports.iter().enumerate() {
         section.import("rt", name, EntityType::Function(1 + k as u32));
     }
@@ -318,11 +338,11 @@ pub fn units_module(
 /// The module of the function the dispatcher enters translated code through (`f: () -> i32`, put at
 /// `layout::GLUE_BASE`): it calls the unit whose table index is in the context block's `ENTER` word and returns its
 /// status. (For an instruction set whose translated code throws nothing.)
-pub fn enter_module(shared_memory: bool) -> Vec<u8> {
+pub fn enter_module(m: Memories) -> Vec<u8> {
     let mut types = TypeSection::new();
     types.ty().function([], [ValType::I32]);
     let mut section = ImportSection::new();
-    memories_and_table(&mut section, shared_memory);
+    memories_and_table(&mut section, m);
     let mut functions = FunctionSection::new();
     functions.function(0);
     let mut exports = ExportSection::new();

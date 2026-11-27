@@ -45,6 +45,10 @@ export const INPUT_BYTES = 4096;
 /** The size of one piece of the store of built modules. */
 export const STORE_PIECE = 2 ** 30;
 
+/** A machine of at most this much guest memory (RAM and what the machine keeps there) has a 32-bit guest memory and
+ *  the VM's 32-bit module; a larger one the 64-bit ones. */
+export const GUEST32_MIB = 4096;
+
 /** The ring of requests to the threads that compile translated code ahead of the processors (an Int32Array on a
  *  SharedArrayBuffer, `Common.compile`): the number of requests written, the number taken, a word the compiling
  *  threads sleep on; then the entries, 8 words each: a stamp (the request's number + 1, once it is written), the piece

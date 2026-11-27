@@ -59,4 +59,6 @@ guest_fns! {
     18 fn tm_guest_pages() -> u64;
     /// Grow memory 1 by `pages`: its size before, in pages (`u64::MAX`: it cannot grow).
     19 fn tm_guest_grow(pages: u64) -> u64;
+    /// 1 if memory 1 is 64-bit (a machine of more than 4 GiB of guest memory), 0 if 32-bit.
+    20 fn tm_guest_is64() -> u64;
 }

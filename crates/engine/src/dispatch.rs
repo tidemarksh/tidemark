@@ -143,14 +143,15 @@ pub trait Arch: Sized + Send + Sync + 'static {
         cbase: u64,
         slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
         op_index: &mut dyn FnMut(Self::Op) -> u32,
+        guest64: bool,
     ) -> (Self::Emitted, Option<(Self::Table, Vec<(u32, u32)>)>);
     /// a function's bytes, and whether the host would refuse it
     fn size(e: &Self::Emitted) -> usize;
     fn over(e: &Self::Emitted) -> bool;
     /// the module of some units' functions (function `k` exported as `f<k>`)
-    fn module(fns: &[&Self::Emitted], shared_memory: bool) -> Vec<u8>;
+    fn module(fns: &[&Self::Emitted], m: crate::wasm::Memories) -> Vec<u8>;
     /// the helper functions' modules, with the table slots they go into
-    fn glue_modules(shared_memory: bool) -> Vec<(u32, Vec<u8>)>;
+    fn glue_modules(m: crate::wasm::Memories) -> Vec<(u32, Vec<u8>)>;
     /// the runtime functions translated code imports
     fn runtime() -> Vec<host::RtFn>;
 }
@@ -756,6 +757,14 @@ impl<A: Arch> World<A> {
     }
 
     /// Guest RAM was written (by vCPU `from`, or by a device): the vCPUs other than `from` look at their units.
+    /// The memories the modules of translated code import.
+    fn memories(&self) -> crate::wasm::Memories {
+        crate::wasm::Memories {
+            shared: self.space.shared_memory(),
+            guest64: self.space.guest64(),
+        }
+    }
+
     pub fn tell(&self, from: Option<usize>, addr: u64, len: u64) {
         // A write to pages that hold no code of any vCPU concerns nobody: a page is marked as holding code before
         // its bytes are read for translation, so what is written before the mark is what gets translated.
@@ -958,7 +967,7 @@ impl<A: Arch> Engine for TranslatingEngine<A> {
         {
             let mut glue = world.glue.lock().unwrap();
             if glue.is_empty() {
-                for (slot, wasm) in A::glue_modules(world.space.shared_memory()) {
+                for (slot, wasm) in A::glue_modules(world.memories()) {
                     let at = world.store_alloc(wasm.len() as u64);
                     world.space.store_put(at, &wasm);
                     glue.push((slot, at, wasm.len() as u64));
@@ -1690,7 +1699,7 @@ impl<A: Arch> TranslatingVcpu<A> {
     /// The module is handed to the thread that compiles ahead, if the host has one; the units
     /// are installed when it reports (`install_compiled`), and run by the block interpreter until then.
     fn finish(&mut self, all: Vec<Prepared<A>>, defer: bool) {
-        let wasm = module_of(&all, self.world.space.shared_memory());
+        let wasm = module_of(&all, self.world.memories());
         let (at, len) = (self.world.store_alloc(wasm.len() as u64), wasm.len() as u64);
         self.world.space.store_put(at, &wasm);
         let module = Arc::new(Stored {
@@ -2027,6 +2036,7 @@ impl<A: Arch> TranslatingVcpu<A> {
         } else {
             0
         };
+        let guest64 = self.world.space.guest64();
         let (out, table) = A::lower(
             &mut unit,
             &snap,
@@ -2036,6 +2046,7 @@ impl<A: Arch> TranslatingVcpu<A> {
             cbase,
             &mut slot_for,
             &mut op_index,
+            guest64,
         );
         // (V8 compiles no function of more than 7,654,321 bytes: such a function stays with the block interpreter)
         if A::over(&out) || A::size(&out) > 7_000_000 {
@@ -2957,9 +2968,9 @@ impl<'a, A: Arch> Snap<'a, A> {
 }
 
 /// The module of some units: their functions in order (function `k` is unit `k`'s).
-fn module_of<A: Arch>(all: &[Prepared<A>], shared_memory: bool) -> Vec<u8> {
+fn module_of<A: Arch>(all: &[Prepared<A>], m: crate::wasm::Memories) -> Vec<u8> {
     let bodies: Vec<&A::Emitted> = all.iter().map(|p| &p.out).collect();
-    A::module(&bodies, shared_memory)
+    A::module(&bodies, m)
 }
 
 fn snap_read(
@@ -3030,7 +3041,7 @@ fn run_job<A: Arch>(world: &Arc<World<A>>, host: &mut dyn CodeHost, job: Job<A>)
         d.more = more;
         return d;
     }
-    let wasm = module_of(&all, world.space.shared_memory());
+    let wasm = module_of(&all, world.memories());
     let (at, len) = (world.store_alloc(wasm.len() as u64), wasm.len() as u64);
     world.space.store_put(at, &wasm);
     let module = Arc::new(Stored {
@@ -3149,6 +3160,7 @@ fn build_off<A: Arch>(
     }
     let mut slot_for = |t: u64| callee_slots.get(&t).copied();
     let mut op_index = |op: A::Op| world.op_index(op);
+    let guest64 = world.space.guest64();
     let (out, table) = A::lower(
         &mut unit,
         &snap,
@@ -3158,6 +3170,7 @@ fn build_off<A: Arch>(
         job.cbase,
         &mut slot_for,
         &mut op_index,
+        guest64,
     );
     if A::over(&out) || A::size(&out) > 7_000_000 {
         return Err((true, more));

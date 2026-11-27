@@ -8,6 +8,7 @@ use tm_engine::dispatch::{Arch, Before, Core, Flush, Key, Mapped, Snap, Translat
 use tm_engine::layout::{ATTN_CHECK, GLUE_BASE};
 use tm_engine::shape::EntryTable;
 use tm_engine::unit::{Flow, Insns};
+use tm_engine::wasm::Memories;
 use tm_engine_api::{Exit, PhysMem};
 
 use super::rt::{self, NoMachine, Runtime, ctx};
@@ -362,6 +363,7 @@ impl Arch for Arm {
         _cbase: u64,
         slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
         _op_index: &mut dyn FnMut(()) -> u32,
+        guest64: bool,
     ) -> (lower::Emitted, Option<(EntryTable, Vec<(u32, u32)>)>) {
         lower::settle_entries(u, level == 0);
         let table = u
@@ -374,6 +376,7 @@ impl Arch for Arm {
             tbase,
             table.as_ref().map(|t| t.0),
             slot_for,
+            guest64,
         );
         (out, table)
     }
@@ -383,14 +386,11 @@ impl Arch for Arm {
     fn over(_e: &lower::Emitted) -> bool {
         false
     }
-    fn module(fns: &[&lower::Emitted], shared_memory: bool) -> Vec<u8> {
-        lower::module(fns, shared_memory)
+    fn module(fns: &[&lower::Emitted], m: Memories) -> Vec<u8> {
+        lower::module(fns, m)
     }
-    fn glue_modules(shared_memory: bool) -> Vec<(u32, Vec<u8>)> {
-        vec![(
-            GLUE_BASE as u32,
-            tm_engine::wasm::enter_module(shared_memory),
-        )]
+    fn glue_modules(m: Memories) -> Vec<(u32, Vec<u8>)> {
+        vec![(GLUE_BASE as u32, tm_engine::wasm::enter_module(m))]
     }
     fn runtime() -> Vec<tm_engine::host::RtFn> {
         rt::runtime()

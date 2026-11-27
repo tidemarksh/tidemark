@@ -38,6 +38,8 @@ pub struct Base {
     /// the instruction being translated may store
     pub has_store: bool,
     pub places: Places,
+    /// the guest's memory is 64-bit (otherwise its addresses are i32)
+    pub guest64: bool,
 }
 
 impl Sink for Base {
@@ -53,7 +55,7 @@ impl Sink for Base {
 }
 
 impl Base {
-    pub fn new(places: Places) -> Base {
+    pub fn new(places: Places, guest64: bool) -> Base {
         Base {
             code: Vec::new(),
             hints: Vec::new(),
@@ -64,6 +66,7 @@ impl Base {
             cur_ip: 0,
             has_store: false,
             places,
+            guest64,
         }
     }
 
@@ -161,6 +164,7 @@ impl Base {
     /// The offset in linear memory of `addr`, for the entry in local `e`.
     pub fn tlb_address(&mut self, addr: TV, e: u32, table: u64) {
         self.push(addr);
-        crate::wasm::tlb_address(self, e, table);
+        let guest64 = self.guest64;
+        crate::wasm::tlb_address(self, e, table, guest64);
     }
 }

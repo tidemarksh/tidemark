@@ -2026,6 +2026,7 @@ dependencies = [
  "iced-x86",
  "serde_json",
  "tm-devices",
+ "tm-engine",
  "tm-isa-aarch64",
  "tm-isa-x86_64",
  "tokio",

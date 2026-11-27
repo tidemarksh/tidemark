@@ -20,6 +20,7 @@ use crate::step::Step;
 use crate::step::{deliver_exception, deliver_interrupt, step};
 use crate::sys::insn::is_sys_cached;
 use tm_engine::dispatch::{Arch, Before, Core, Flush, Key, Mapped, Snap, TranslatingVcpu, Use};
+use tm_engine::wasm::Memories;
 use tm_engine_api::Exit;
 
 /// What a vCPU keeps for x86: the block interpreter (the page it runs code from, the decoded blocks) and the effects of
@@ -683,6 +684,7 @@ pub(super) fn lower(
     cbase: u64,
     slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
     op_index: &mut dyn FnMut(rt::Op) -> u32,
+    guest64: bool,
 ) -> (emit::Emitted, Option<(emit::EntryTable, Vec<(u32, u32)>)>) {
     emit::settle_entries(u, &is_terminal);
     let mut table = u
@@ -747,6 +749,7 @@ pub(super) fn lower(
         slot_for,
         op_index,
         cbase,
+        guest64,
     );
     (out, table)
 }
@@ -856,8 +859,11 @@ impl Arch for X86 {
         cbase: u64,
         slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
         op_index: &mut dyn FnMut(rt::Op) -> u32,
+        guest64: bool,
     ) -> (emit::Emitted, Option<(emit::EntryTable, Vec<(u32, u32)>)>) {
-        lower(u, snap, level, slot, tbase, cbase, slot_for, op_index)
+        lower(
+            u, snap, level, slot, tbase, cbase, slot_for, op_index, guest64,
+        )
     }
     fn size(e: &emit::Emitted) -> usize {
         e.body.len()
@@ -865,11 +871,11 @@ impl Arch for X86 {
     fn over(e: &emit::Emitted) -> bool {
         e.over
     }
-    fn module(fns: &[&emit::Emitted], shared_memory: bool) -> Vec<u8> {
-        emit::module(fns, shared_memory)
+    fn module(fns: &[&emit::Emitted], m: Memories) -> Vec<u8> {
+        emit::module(fns, m)
     }
-    fn glue_modules(shared_memory: bool) -> Vec<(u32, Vec<u8>)> {
-        emit::glue_modules(shared_memory)
+    fn glue_modules(m: Memories) -> Vec<(u32, Vec<u8>)> {
+        emit::glue_modules(m)
     }
     fn runtime() -> Vec<tm_engine::host::RtFn> {
         rt::runtime()

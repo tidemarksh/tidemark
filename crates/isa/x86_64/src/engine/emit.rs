@@ -19,7 +19,7 @@ use crate::flags::FlagKind;
 use crate::ops::{Bin, Cmp, Cond, FOp, Flow, Helper, Ops, RepCond, Un, VImm, VOp};
 use crate::sem;
 use tm_engine::host::{EXITED, RETURNED};
-use tm_engine::wasm::{GUEST_MAX_PAGES, ga};
+use tm_engine::wasm::{Memories, ga};
 
 /// Deepest nesting of unit calls: beyond it a call goes through the dispatcher (which starts again at depth 0).
 pub const MAX_DEPTH: i32 = 200;
@@ -190,6 +190,8 @@ pub struct Emitter<'a> {
     slot_for: &'a mut dyn FnMut(u64) -> Option<(u32, u64)>,
     /// the index of an operation in the runtime's list
     op_index: &'a mut dyn FnMut(Op) -> u32,
+    /// the guest's memory is 64-bit (otherwise its addresses are i32)
+    guest64: bool,
     pub calls: u32,
     pub interp_exits: u32,
 }
@@ -711,13 +713,17 @@ impl<'a> Emitter<'a> {
         self.e(W::I64Eq);
         e
     }
-    /// Where `addr` is in the guest's memory (memory 1, 64-bit), for the entry in local
-    /// `e`: the address plus the page's difference.
+    /// Where `addr` is in the guest's memory (memory 1), for the entry in local `e`: the address plus the page's
+    /// difference.
     fn tlb_address(&mut self, addr: TV, e: u32) {
         self.push(addr);
         self.e(W::LocalGet(e));
         self.e(W::I64Load(ma(self.cb() + self.tlb + 16, 3)));
         self.e(W::I64Add);
+        // (a 32-bit guest memory takes an i32 address)
+        if !self.guest64 {
+            self.e(W::I32WrapI64);
+        }
     }
     /// The entry index in local `l` was read from the unit's table for a jump inside the unit; its
     /// top bit says that the entry was planned at another depth of the stack than the one the unit's indirect jumps
@@ -752,6 +758,10 @@ impl<'a> Emitter<'a> {
         self.push(addr);
         self.e(W::LocalGet(L_SDELTA));
         self.e(W::I64Add);
+        // (a 32-bit guest memory takes an i32 address)
+        if !self.guest64 {
+            self.e(W::I32WrapI64);
+        }
     }
     fn load_inline(&mut self, addr: TV, size: u32, for_write: bool) -> TV {
         let r = self.load_inline_inner(addr, size, for_write);
@@ -3199,6 +3209,7 @@ pub fn emit(
     slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
     op_index: &mut dyn FnMut(Op) -> u32,
     cbase: u64,
+    guest64: bool,
 ) -> Emitted {
     use wasm_encoder::Function;
     // the flow graph, with the head as one more node that leads to every entry; an edge that structured control
@@ -3282,6 +3293,7 @@ pub fn emit(
         has_store: false,
         slot_for,
         op_index,
+        guest64,
         calls: 0,
         interp_exits: 0,
     };
@@ -3500,7 +3512,8 @@ pub fn emit(
 /// The module of some units: their functions `f0`, `f1`, ...: each `() -> i32` (the status), importing the
 /// memory, the table of units and the runtime functions. (One module costs the host a fixed time to make, whatever
 /// is in it: measured 2026-11-17, about 124 microseconds a module besides 3.8 microseconds per KiB.)
-pub fn module(fns: &[&Emitted], shared_memory: bool) -> Vec<u8> {
+pub fn module(fns: &[&Emitted], m: Memories) -> Vec<u8> {
+    let shared_memory = m.shared;
     use ValType::{I32, I64};
     use wasm_encoder::{
         CodeSection, EntityType, ExportKind, ExportSection, FunctionSection, ImportSection,
@@ -3541,18 +3554,8 @@ pub fn module(fns: &[&Emitted], shared_memory: bool) -> Vec<u8> {
             page_size_log2: None,
         }),
     );
-    // the guest's memory (memory 1, 64-bit)
-    imports.import(
-        "env",
-        "guest",
-        EntityType::Memory(MemoryType {
-            minimum: 1,
-            maximum: Some(GUEST_MAX_PAGES),
-            memory64: true,
-            shared: shared_memory,
-            page_size_log2: None,
-        }),
-    );
+    // the guest's memory (memory 1)
+    imports.import("env", "guest", EntityType::Memory(m.guest()));
     imports.import(
         "env",
         "table",
@@ -3646,7 +3649,8 @@ fn glue_type(kind: u32) -> (Vec<ValType>, Vec<ValType>) {
 ///   context block (what the unit had not written yet), with the address of the instruction and the reason, and
 ///   throws. The frames of the units between it and the catching function are dropped: every unit below the one
 ///   that faulted wrote its state before it called.
-pub fn glue_modules(shared_memory: bool) -> Vec<(u32, Vec<u8>)> {
+pub fn glue_modules(m: Memories) -> Vec<(u32, Vec<u8>)> {
+    let shared_memory = m.shared;
     use ValType::{I32, I64};
     use wasm_encoder::{
         Catch, CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection,
@@ -3685,18 +3689,8 @@ pub fn glue_modules(shared_memory: bool) -> Vec<(u32, Vec<u8>)> {
                 page_size_log2: None,
             }),
         );
-        // the guest's memory (memory 1, 64-bit)
-        imports.import(
-            "env",
-            "guest",
-            EntityType::Memory(MemoryType {
-                minimum: 1,
-                maximum: Some(GUEST_MAX_PAGES),
-                memory64: true,
-                shared: shared_memory,
-                page_size_log2: None,
-            }),
-        );
+        // the guest's memory (memory 1)
+        imports.import("env", "guest", EntityType::Memory(m.guest()));
         imports.import(
             "env",
             "table",

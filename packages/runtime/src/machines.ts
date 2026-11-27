@@ -34,6 +34,8 @@ export interface KindFiles {
   wasm: string;
   firmwareCode: string;
   firmwareVars: string;
+  /** the VM's module for a machine of more than 4 GiB of guest memory (its guest memory is 64-bit) */
+  wasm64: string;
   /** the prefix of its runtime functions' exports */
   runtime: string;
 }
@@ -42,6 +44,7 @@ export interface KindFiles {
 export function kindFiles(base: string, kind: MachineKind): KindFiles {
   return {
     wasm: `${base}${kind.kind}/tidemark.wasm`,
+    wasm64: `${base}${kind.kind}/tidemark-64.wasm`,
     firmwareCode: `${base}${kind.kind}/firmware/code.fd`,
     firmwareVars: `${base}${kind.kind}/firmware/vars.fd`,
     runtime: kind.runtime,
