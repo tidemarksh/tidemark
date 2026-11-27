@@ -18,11 +18,12 @@ use super::contexts;
 use crate::shared;
 
 unsafe extern "C" {
-    /// (library.js) the bound `target`'s level 0 from `width`×`height` pixels of `format` and `ty` at `addr`, `bytes`
-    /// long, rows as GL_UNPACK_ROW_LENGTH says
+    /// (library.js) the bound `target`'s level 0 from `width`×`height` pixels of `format` and `ty` at `addr` (low and
+    /// high halves) in the guest's memory, `bytes` long, rows as GL_UNPACK_ROW_LENGTH says
     fn tm_gpu_virgl_upload_shared(
         target: GLenum,
-        addr: *const u8,
+        addr_lo: u32,
+        addr_hi: u32,
         width: i32,
         height: i32,
         bytes: u32,
@@ -103,7 +104,8 @@ pub fn bound(target: GLenum, texture: GLuint) {
         glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
         tm_gpu_virgl_upload_shared(
             target,
-            addr as usize as *const u8,
+            addr as u32,
+            (addr >> 32) as u32,
             width,
             height,
             bytes,

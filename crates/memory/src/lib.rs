@@ -2,15 +2,23 @@
 //!
 //! Devices (DMA), the page-table walker and the boot code read and write guest RAM only through [`PhysMem`].
 //! Every write made through the port is reported to the [`WriteObserver`], which is how an engine learns that guest
-//! code it has translated may have changed. An engine's own fast paths access the bytes directly
-//! ([`PhysMem::host_ptr`]) and do their own bookkeeping.
+//! code it has translated may have changed. An engine's own paths reach the bytes by their offset in the store
+//! ([`PhysMem::read_store`], [`PhysMem::write_store`]) and do their own bookkeeping; its translated code reads and
+//! writes them in the guest's memory at [`PhysMem::store_at`].
+//!
+//! Where the bytes are: in the browser, in the guest's memory (memory 1 of the VM module, 64-bit), which Rust cannot
+//! point into, so the port reaches them through a few functions on memory 1 (`guest.rs`); natively, in this
+//! process's memory, through a pointer (design/memory-ja.md 0.2).
 //!
 //! The bytes are shared between vCPU threads without locks, as real RAM is: two guest processors racing on a
-//! location is the guest's business. The port therefore copies with raw pointers and never forms a Rust reference
-//! to guest bytes.
+//! location is the guest's business. The port therefore copies with raw pointers (or memory 1's functions) and
+//! never forms a Rust reference to guest bytes.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+
+#[cfg(target_family = "wasm")]
+pub mod guest;
 
 /// A run of guest-physical addresses backed by RAM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,12 +43,160 @@ pub trait WriteObserver: Send + Sync {
 }
 
 struct Backing {
+    /// where the store's first byte is in this process (natively)
+    #[cfg(not(target_family = "wasm"))]
     ptr: *mut u8,
+    /// the offset of the store's first byte in the guest's memory, where translated code reads and writes it
+    at: u64,
     len: u64,
     /// The bytes were allocated by `PhysMem::alloc` and are freed with the last clone.
+    #[cfg(not(target_family = "wasm"))]
     owned: bool,
 }
 
+/// The store's bytes by their offset in it, `off..off + len` always inside (the callers check). Natively through the
+/// pointer; in the browser through memory 1's functions.
+impl Backing {
+    #[cfg(not(target_family = "wasm"))]
+    fn p(&self, off: u64) -> *mut u8 {
+        // SAFETY (of the callers): `off` is inside the store
+        unsafe { self.ptr.add(off as usize) }
+    }
+    /// Whether the byte at `off` is at a multiple of `n` where translated code sees it (and where atomics apply).
+    fn aligned(&self, off: u64, n: u64) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            (self.p(off) as u64).is_multiple_of(n)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            (self.at + off).is_multiple_of(n)
+        }
+    }
+    fn copy_out(&self, off: u64, out: &mut [u8]) {
+        #[cfg(not(target_family = "wasm"))]
+        // SAFETY: inside the store; `out` is a distinct host buffer
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.p(off), out.as_mut_ptr(), out.len())
+        };
+        #[cfg(target_family = "wasm")]
+        {
+            let at = self.at + off;
+            match out.len() {
+                1 => out[0] = guest::tm_guest_get8(at) as u8,
+                2 => out.copy_from_slice(&(guest::tm_guest_get16(at) as u16).to_le_bytes()),
+                4 => out.copy_from_slice(&(guest::tm_guest_get32(at) as u32).to_le_bytes()),
+                8 => out.copy_from_slice(&guest::tm_guest_get64(at).to_le_bytes()),
+                n => guest::tm_guest_copy_out(out.as_mut_ptr(), at, n),
+            }
+        }
+    }
+    fn copy_in(&self, off: u64, data: &[u8]) {
+        #[cfg(not(target_family = "wasm"))]
+        // SAFETY: as in `copy_out`
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), self.p(off), data.len())
+        };
+        #[cfg(target_family = "wasm")]
+        {
+            let at = self.at + off;
+            let word = |n: usize| {
+                let mut b = [0u8; 8];
+                b[..n].copy_from_slice(&data[..n]);
+                u64::from_le_bytes(b)
+            };
+            match data.len() {
+                1 => guest::tm_guest_put8(at, data[0] as u64),
+                2 => guest::tm_guest_put16(at, word(2)),
+                4 => guest::tm_guest_put32(at, word(4)),
+                8 => guest::tm_guest_put64(at, word(8)),
+                n => guest::tm_guest_copy_in(at, data.as_ptr(), n),
+            }
+        }
+    }
+    fn fill(&self, off: u64, byte: u8, len: u64) {
+        #[cfg(not(target_family = "wasm"))]
+        // SAFETY: as in `copy_out`
+        unsafe {
+            std::ptr::write_bytes(self.p(off), byte, len as usize)
+        };
+        #[cfg(target_family = "wasm")]
+        guest::tm_guest_fill(self.at + off, byte as u32, len);
+    }
+    /// Atomic compare-and-exchange of the `size` (1, 2, 4, 8) bytes at `off`, which are aligned: whether they were
+    /// `old` (little endian) and became `new`.
+    fn cmpxchg(&self, off: u64, size: u32, old: u64, new: u64) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, Ordering::SeqCst};
+            let p = self.p(off);
+            // SAFETY: aligned and inside the store; guest RAM is only reached through raw pointers and atomics
+            unsafe {
+                match size {
+                    1 => (*(p as *const AtomicU8))
+                        .compare_exchange(old as u8, new as u8, SeqCst, SeqCst)
+                        .is_ok(),
+                    2 => (*(p as *const AtomicU16))
+                        .compare_exchange(
+                            (old as u16).to_le(),
+                            (new as u16).to_le(),
+                            SeqCst,
+                            SeqCst,
+                        )
+                        .is_ok(),
+                    4 => (*(p as *const AtomicU32))
+                        .compare_exchange(
+                            (old as u32).to_le(),
+                            (new as u32).to_le(),
+                            SeqCst,
+                            SeqCst,
+                        )
+                        .is_ok(),
+                    _ => (*(p as *const AtomicU64))
+                        .compare_exchange(old.to_le(), new.to_le(), SeqCst, SeqCst)
+                        .is_ok(),
+                }
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let at = self.at + off;
+            let mask = if size == 8 {
+                u64::MAX
+            } else {
+                (1u64 << (8 * size)) - 1
+            };
+            let found = match size {
+                1 => guest::tm_guest_cmpxchg8(at, old & mask, new & mask),
+                2 => guest::tm_guest_cmpxchg16(at, old & mask, new & mask),
+                4 => guest::tm_guest_cmpxchg32(at, old & mask, new & mask),
+                _ => guest::tm_guest_cmpxchg64(at, old, new),
+            };
+            found == old & mask
+        }
+    }
+    /// Atomic load and store of the 8 aligned bytes at `off` (little endian).
+    fn atomic_get64(&self, off: u64) -> u64 {
+        #[cfg(not(target_family = "wasm"))]
+        // SAFETY: as in `cmpxchg`
+        unsafe {
+            u64::from_le((*(self.p(off) as *const AtomicU64)).load(Ordering::SeqCst))
+        }
+        #[cfg(target_family = "wasm")]
+        guest::tm_guest_atomic_get64(self.at + off)
+    }
+    fn atomic_put64(&self, off: u64, v: u64) {
+        #[cfg(not(target_family = "wasm"))]
+        // SAFETY: as in `cmpxchg`
+        unsafe {
+            (*(self.p(off) as *const AtomicU64)).store(v.to_le(), Ordering::SeqCst)
+        };
+        #[cfg(target_family = "wasm")]
+        guest::tm_guest_atomic_put64(self.at + off, v);
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 impl Drop for Backing {
     fn drop(&mut self) {
         if self.owned {
@@ -81,10 +237,11 @@ pub struct PhysMem {
 }
 
 impl PhysMem {
-    /// RAM in freshly allocated, zeroed host memory.
+    /// RAM in freshly allocated, zeroed host memory (natively: tests and tools without translated code).
     ///
     /// `regions` must be sorted by guest address, must not overlap in guest addresses, and must fit the backing
     /// store of `backing_len` bytes.
+    #[cfg(not(target_family = "wasm"))]
     pub fn alloc(
         backing_len: u64,
         regions: Vec<Region>,
@@ -94,6 +251,7 @@ impl PhysMem {
         Self::build(
             Backing {
                 ptr,
+                at: 0,
                 len: backing_len,
                 owned: true,
             },
@@ -102,13 +260,16 @@ impl PhysMem {
         )
     }
 
-    /// RAM in memory the caller provides (the shared linear memory of the wasm build).
+    /// RAM in memory the caller provides (natively: the guest's memory of the host of translated code), at `at` in
+    /// the guest's memory as translated code sees it.
     ///
     /// # Safety
     /// `ptr..ptr + backing_len` must stay valid and must not be accessed through Rust references for as long as any
     /// clone of the returned port exists.
+    #[cfg(not(target_family = "wasm"))]
     pub unsafe fn from_raw(
         ptr: *mut u8,
+        at: u64,
         backing_len: u64,
         regions: Vec<Region>,
         observer: Option<Arc<dyn WriteObserver>>,
@@ -116,8 +277,44 @@ impl PhysMem {
         Self::build(
             Backing {
                 ptr,
+                at,
                 len: backing_len,
                 owned: false,
+            },
+            regions,
+            observer,
+        )
+    }
+
+    /// RAM in new, zeroed pages of the guest's memory (the browser: memory 1 grows by them).
+    #[cfg(target_family = "wasm")]
+    pub fn alloc(
+        backing_len: u64,
+        regions: Vec<Region>,
+        observer: Option<Arc<dyn WriteObserver>>,
+    ) -> PhysMem {
+        let pages = guest::tm_guest_grow(backing_len.div_ceil(1 << 16));
+        assert_ne!(
+            pages,
+            u64::MAX,
+            "the guest's memory cannot hold {backing_len} more bytes"
+        );
+        Self::in_guest_memory(pages << 16, backing_len, regions, observer)
+    }
+
+    /// RAM at `at` in the guest's memory (the browser: memory 1 of the VM module, which must hold
+    /// `at..at + backing_len`, zeroed).
+    #[cfg(target_family = "wasm")]
+    pub fn in_guest_memory(
+        at: u64,
+        backing_len: u64,
+        regions: Vec<Region>,
+        observer: Option<Arc<dyn WriteObserver>>,
+    ) -> PhysMem {
+        Self::build(
+            Backing {
+                at,
+                len: backing_len,
             },
             regions,
             observer,
@@ -318,37 +515,50 @@ impl PhysMem {
         true
     }
 
-    /// The backing store, for an engine's own fast paths. The engine is responsible for everything the port would
-    /// have done (range checks, noticing writes to code).
-    pub fn host_ptr(&self) -> *mut u8 {
-        self.inner.backing.ptr
+    /// Where the store's first byte is in the guest's memory: translated code reads and writes the byte at offset
+    /// `off` of the store at `store_at() + off` there.
+    pub fn store_at(&self) -> u64 {
+        self.inner.backing.at
+    }
+
+    /// The store's length in bytes.
+    pub fn store_len(&self) -> u64 {
+        self.inner.backing.len
+    }
+
+    /// Bytes of the store by their offset in it, for an engine's own paths (which looked the page up already). The
+    /// engine is responsible for everything the port would have done (range checks, noticing writes to code).
+    /// `off..off + out.len()` must be inside the store (it panics otherwise).
+    pub fn read_store(&self, off: u64, out: &mut [u8]) {
+        self.check_store(off, out.len() as u64);
+        self.inner.backing.copy_out(off, out);
+    }
+
+    /// As [`PhysMem::read_store`], writing; the observer is not told.
+    pub fn write_store(&self, off: u64, data: &[u8]) {
+        self.check_store(off, data.len() as u64);
+        self.inner.backing.copy_in(off, data);
+    }
+
+    fn check_store(&self, off: u64, len: u64) {
+        assert!(
+            off.checked_add(len)
+                .is_some_and(|e| e <= self.inner.backing.len),
+            "outside the store"
+        );
     }
 
     pub fn read(&self, addr: u64, out: &mut [u8]) -> Result<(), NotRam> {
         let len = out.len() as u64;
         let off = self.locate(addr, len).ok_or(NotRam { addr, len })?;
-        // SAFETY: `locate` proved off..off+len inside the backing store; `out` is a distinct host buffer.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                self.inner.backing.ptr.add(off as usize),
-                out.as_mut_ptr(),
-                out.len(),
-            )
-        };
+        self.inner.backing.copy_out(off, out);
         Ok(())
     }
 
     pub fn write(&self, addr: u64, data: &[u8]) -> Result<(), NotRam> {
         let len = data.len() as u64;
         let off = self.locate(addr, len).ok_or(NotRam { addr, len })?;
-        // SAFETY: as in `read`.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                data.as_ptr(),
-                self.inner.backing.ptr.add(off as usize),
-                data.len(),
-            )
-        };
+        self.inner.backing.copy_in(off, data);
         if let Some(o) = &self.inner.observer {
             o.written(addr, len);
         }
@@ -357,10 +567,7 @@ impl PhysMem {
 
     pub fn fill(&self, addr: u64, byte: u8, len: u64) -> Result<(), NotRam> {
         let off = self.locate(addr, len).ok_or(NotRam { addr, len })?;
-        // SAFETY: as in `read`.
-        unsafe {
-            std::ptr::write_bytes(self.inner.backing.ptr.add(off as usize), byte, len as usize)
-        };
+        self.inner.backing.fill(off, byte, len);
         if let Some(o) = &self.inner.observer {
             o.written(addr, len);
         }
@@ -393,17 +600,14 @@ impl PhysMem {
     /// under a lock chosen by the address (from a small table shared by every processor's thread).
     pub fn compare_exchange_16(&self, addr: u64, old: u128, new: u128) -> Result<bool, NotRam> {
         use std::sync::atomic::{
-            AtomicBool, AtomicU64,
-            Ordering::{Acquire, Relaxed, Release, SeqCst},
+            AtomicBool,
+            Ordering::{Acquire, Relaxed, Release},
         };
         static LOCKS: [AtomicBool; 64] = [const { AtomicBool::new(false) }; 64];
         let off = self.locate(addr, 16).ok_or(NotRam { addr, len: 16 })?;
-        // SAFETY: `locate` proved off..off+16 inside the backing store; guest RAM is only ever accessed through raw
-        // pointers and atomics.
-        let b = unsafe { self.inner.backing.ptr.add(off as usize) };
-        let p = b as *const AtomicU64;
+        let b = &self.inner.backing;
         // (the halves as 64-bit atomics where they are aligned, so that a 64-bit reader never sees half a store)
-        let aligned = (b as usize) % 8 == 0;
+        let aligned = b.aligned(off, 8);
         let lock = &LOCKS[(addr >> 4) as usize % LOCKS.len()];
         while lock
             .compare_exchange_weak(false, true, Acquire, Relaxed)
@@ -412,22 +616,19 @@ impl PhysMem {
             std::hint::spin_loop();
         }
         let now = if aligned {
-            let (lo, hi) = unsafe { ((*p).load(SeqCst), (*p.add(1)).load(SeqCst)) };
-            u64::from_le(lo) as u128 | (u64::from_le(hi) as u128) << 64
+            b.atomic_get64(off) as u128 | (b.atomic_get64(off + 8) as u128) << 64
         } else {
             let mut v = [0u8; 16];
-            unsafe { std::ptr::copy_nonoverlapping(b, v.as_mut_ptr(), 16) };
+            b.copy_out(off, &mut v);
             u128::from_le_bytes(v)
         };
         let done = now == old;
         if done {
             if aligned {
-                unsafe {
-                    (*p).store((new as u64).to_le(), SeqCst);
-                    (*p.add(1)).store(((new >> 64) as u64).to_le(), SeqCst);
-                }
+                b.atomic_put64(off, new as u64);
+                b.atomic_put64(off + 8, (new >> 64) as u64);
             } else {
-                unsafe { std::ptr::copy_nonoverlapping(new.to_le_bytes().as_ptr(), b, 16) };
+                b.copy_in(off, &new.to_le_bytes());
             }
         }
         lock.store(false, Release);
@@ -445,59 +646,30 @@ impl PhysMem {
         old: u64,
         new: u64,
     ) -> Result<bool, NotRam> {
-        use std::sync::atomic::{
-            AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::SeqCst,
-        };
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
         let off = self.locate(addr, size as u64).ok_or(NotRam {
             addr,
             len: size as u64,
         })?;
-        // SAFETY: `locate` proved off..off+size inside the backing store; guest RAM is only ever accessed through
-        // raw pointers and atomics.
-        let p = unsafe { self.inner.backing.ptr.add(off as usize) };
-        let done = if (p as usize) % size as usize == 0 {
-            unsafe {
-                match size {
-                    1 => (*(p as *const AtomicU8))
-                        .compare_exchange(old as u8, new as u8, SeqCst, SeqCst)
-                        .is_ok(),
-                    2 => (*(p as *const AtomicU16))
-                        .compare_exchange(
-                            (old as u16).to_le(),
-                            (new as u16).to_le(),
-                            SeqCst,
-                            SeqCst,
-                        )
-                        .is_ok(),
-                    4 => (*(p as *const AtomicU32))
-                        .compare_exchange(
-                            (old as u32).to_le(),
-                            (new as u32).to_le(),
-                            SeqCst,
-                            SeqCst,
-                        )
-                        .is_ok(),
-                    _ => (*(p as *const AtomicU64))
-                        .compare_exchange(old.to_le(), new.to_le(), SeqCst, SeqCst)
-                        .is_ok(),
-                }
-            }
+        let b = &self.inner.backing;
+        let done = if b.aligned(off, size as u64) {
+            b.cmpxchg(off, size, old, new)
         } else {
             static SPLIT: AtomicBool = AtomicBool::new(false);
             while SPLIT.swap(true, SeqCst) {
                 std::hint::spin_loop();
             }
-            let mut b = [0u8; 8];
             let n = size as usize;
-            unsafe { std::ptr::copy_nonoverlapping(p, b.as_mut_ptr(), n) };
+            let mut v = [0u8; 8];
+            b.copy_out(off, &mut v[..n]);
             let mask = if size == 8 {
                 u64::MAX
             } else {
                 (1u64 << (8 * size)) - 1
             };
-            let same = u64::from_le_bytes(b) == old & mask;
+            let same = u64::from_le_bytes(v) == old & mask;
             if same {
-                unsafe { std::ptr::copy_nonoverlapping(new.to_le_bytes().as_ptr(), p, n) };
+                b.copy_in(off, &new.to_le_bytes()[..n]);
             }
             SPLIT.store(false, SeqCst);
             same
@@ -510,29 +682,20 @@ impl PhysMem {
     /// the bytes were different. An address that is not 8-byte aligned is compared and written without atomicity.
     pub fn compare_exchange_u64(&self, addr: u64, old: u64, new: u64) -> Result<bool, NotRam> {
         let off = self.locate(addr, 8).ok_or(NotRam { addr, len: 8 })?;
-        // SAFETY: `locate` proved off..off+8 inside the backing store.
-        let p = unsafe { self.inner.backing.ptr.add(off as usize) };
-        let done = if (p as usize) & 7 == 0 {
-            use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
-            // SAFETY: aligned and in bounds; guest RAM is only ever accessed through raw pointers and atomics.
-            let a = unsafe { &*(p as *const AtomicU64) };
-            a.compare_exchange(old.to_le(), new.to_le(), SeqCst, SeqCst)
-                .is_ok()
+        let b = &self.inner.backing;
+        let done = if b.aligned(off, 8) {
+            b.cmpxchg(off, 8, old, new)
         } else {
-            let mut b = [0u8; 8];
-            // SAFETY: as above.
-            unsafe { std::ptr::copy_nonoverlapping(p, b.as_mut_ptr(), 8) };
-            let same = u64::from_le_bytes(b) == old;
+            let mut v = [0u8; 8];
+            b.copy_out(off, &mut v);
+            let same = u64::from_le_bytes(v) == old;
             if same {
-                // SAFETY: as above.
-                unsafe { std::ptr::copy_nonoverlapping(new.to_le_bytes().as_ptr(), p, 8) };
+                b.copy_in(off, &new.to_le_bytes());
             }
             same
         };
-        if done {
-            if let Some(o) = &self.inner.observer {
-                o.written(addr, 8);
-            }
+        if done && let Some(o) = &self.inner.observer {
+            o.written(addr, 8);
         }
         Ok(done)
     }

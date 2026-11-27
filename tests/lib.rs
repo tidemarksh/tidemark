@@ -52,7 +52,8 @@ pub fn validate(name: &str, wasm: &[u8]) {
     let features = wasmparser::WasmFeatures::default()
         | wasmparser::WasmFeatures::THREADS
         | wasmparser::WasmFeatures::TAIL_CALL
-        | wasmparser::WasmFeatures::MEMORY64;
+        | wasmparser::WasmFeatures::MEMORY64
+        | wasmparser::WasmFeatures::MULTI_MEMORY;
     if let Err(e) = wasmparser::Validator::new_with_features(features).validate_all(wasm) {
         panic!("the module of {name} is not valid wasm: {e}");
     }

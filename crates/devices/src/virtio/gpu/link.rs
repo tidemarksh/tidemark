@@ -20,7 +20,7 @@ impl Link {
         Link { local, memory }
     }
 
-    /// Tell the renderer where the pool of the memory it shares with the guest is (the VM's memory) and how big
+    /// Tell the renderer where the pool of the memory it shares with the guest is (in the guest's memory) and how big
     /// (before it starts).
     pub fn set_pool(&self, at: u64, size: u64) {
         let l = &self.local;

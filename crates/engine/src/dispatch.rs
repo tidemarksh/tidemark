@@ -312,19 +312,22 @@ impl<T: Target> Engine for FnEngine<T> {
             versions: (0..MAX_SLOTS).map(|_| AtomicU32::new(0)).collect(),
             space,
         });
-        // SAFETY: the space has `bytes` at `ram_at`, lives as long as the engine, and is only reached through raw
-        // pointers and atomics
+        let observer = Some(Arc::new(Outside(world.clone())) as Arc<dyn WriteObserver>);
+        let at = world.space.ram_at();
+        // SAFETY: the space's guest memory has `bytes` at `ram_at`, lives as long as the engine, and is only reached
+        // through raw pointers and atomics
+        #[cfg(not(target_family = "wasm"))]
         let mem = unsafe {
             PhysMem::from_raw(
-                world
-                    .space
-                    .base()
-                    .wrapping_add(world.space.ram_at() as usize),
+                world.space.guest_base().wrapping_add(at as usize),
+                at,
                 bytes,
                 regions,
-                Some(Arc::new(Outside(world.clone())) as Arc<dyn WriteObserver>),
+                observer,
             )
         };
+        #[cfg(target_family = "wasm")]
+        let mem = PhysMem::in_guest_memory(at, bytes, regions, observer);
         assert!(self.world.set(world).is_ok());
         mem
     }
@@ -335,7 +338,7 @@ impl<T: Target> Engine for FnEngine<T> {
         let mut host = world.space.code_host();
         let ctx_at = world.alloc(BLOCK_BYTES, 4096);
         world.arena_used[0].fetch_add(BLOCK_BYTES, Ordering::SeqCst);
-        host.set_base(ctx_at);
+        host.set_base(ctx_at as u32);
         let (tlb_at, calls_at) = (ctx_at + TLB_OFF, ctx_at + CALLS_OFF);
         let base = world.space.base();
         let written: Arc<Written> = Arc::default();
@@ -923,7 +926,7 @@ impl<T: Target> FnVcpu<T> {
                 // SAFETY: the table has room for the cells, in the linear memory
                 unsafe { *p.add(k) = *c };
             }
-            unsafe { *self.cell64(cell + 16) = at };
+            unsafe { *self.cell(cell + 16) = at as u32 };
         }
         let compiling = now_ns();
         if let Err(e) = self.host.install(slot, r.wasm.0, r.wasm.1) {

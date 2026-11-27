@@ -174,7 +174,7 @@ pub unsafe extern "C" fn copy_buffer_to_image(
             };
             let dst = texture_at(img, &r.imageSubresource, r.imageOffset);
             let size = extent_of(img, &r.imageSubresource, r.imageExtent);
-            if !(*src).shadow.is_null() {
+            if (*src).place != 0 {
                 // from host visible memory: by the queue, from where the texels are
                 let len = layout.bytesPerRow as usize
                     * rows as usize
@@ -182,7 +182,7 @@ pub unsafe extern "C" fn copy_buffer_to_image(
                     + layout.bytesPerRow as usize * (size.height as usize - 1)
                     + (size.width * f.bytes) as usize;
                 rec.ops.push(Op::WriteTexture {
-                    data: (*src).shadow.add(r.bufferOffset as usize),
+                    data: (*src).place + r.bufferOffset,
                     len,
                     layout: WGPUTexelCopyBufferLayout {
                         offset: 0,
@@ -259,12 +259,12 @@ pub unsafe extern "C" fn copy_image_to_buffer(
                 },
                 size,
             });
-            if !(*dst).shadow.is_null() {
+            if (*dst).place != 0 {
                 rec.readbacks.push(Readback {
                     src: temp,
                     offset: 0,
                     size: pitch * rows,
-                    dst: (*dst).shadow.add(r.bufferOffset as usize),
+                    dst: (*dst).place + r.bufferOffset,
                     row,
                     rows,
                     src_pitch: pitch,

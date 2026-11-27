@@ -326,9 +326,7 @@ impl<E: Lowering> Body<'_, E> {
         self.em.ctx_addr();
         self.em.e(W::I32Const(0));
         self.em.e(W::I32Store(ma(ctx::ENTRY, 2)));
-        // (the table is 64-bit, as the module's: its index is an i64)
         self.em.e(W::LocalGet(slot));
-        self.em.e(W::I64ExtendI32U);
         self.em.e(W::CallIndirect {
             type_index: 0,
             table_index: 0,
@@ -397,7 +395,6 @@ impl<E: Lowering> Body<'_, E> {
         self.em.e(W::I32Const(why::NO_UNIT as i32));
         self.em.e(W::I32Store(ma(ctx::WHY, 2)));
         self.em.e(W::LocalGet(index));
-        self.em.e(W::I64ExtendI32U);
         self.em.e(W::ReturnCallIndirect {
             type_index: 0,
             table_index: 0,
@@ -408,17 +405,17 @@ impl<E: Lowering> Body<'_, E> {
     /// there is none now: from the table of call targets, or from the runtime (which fills the table).
     fn unit_index(&mut self, v: TV) {
         let l = E::LOCALS;
-        // (the entry's address: an i64, as every address)
-        let k = self.em.t64();
+        let k = self.em.t32();
         self.em.push(v);
-        self.em.e(W::I64Const(2));
-        self.em.e(W::I64ShrU);
-        self.em.e(W::I64Const(CALLS as i64 - 1));
-        self.em.e(W::I64And);
-        self.em.e(W::I64Const(5));
-        self.em.e(W::I64Shl);
+        self.em.e(W::I32WrapI64);
+        self.em.e(W::I32Const(2));
+        self.em.e(W::I32ShrU);
+        self.em.e(W::I32Const(CALLS as i32 - 1));
+        self.em.e(W::I32And);
+        self.em.e(W::I32Const(5));
+        self.em.e(W::I32Shl);
         self.em.e(W::LocalGet(l.ctx));
-        self.em.e(W::I64Add);
+        self.em.e(W::I32Add);
         self.em.e(W::LocalTee(k));
         self.em.e(W::I64Load(ma(self.calls, 3)));
         self.em.push(v);
@@ -677,8 +674,7 @@ impl<E: Lowering> Body<'_, E> {
         let l = E::LOCALS;
         let size = self.unit.hi - self.unit.lo;
         let off = self.em.t64();
-        // (the cell's address: an i64)
-        let at = self.em.t64();
+        let at = self.em.t32();
         self.em.push(v);
         self.em.e(W::LocalGet(l.delta));
         self.em.e(W::I64Sub);
@@ -702,15 +698,14 @@ impl<E: Lowering> Body<'_, E> {
         self.em.open(W::Loop(BlockType::Empty), Frame::Inner);
         // (the table is this vCPU's: its offset is in the unit's verification cell)
         self.em.e(W::LocalGet(h));
-        self.em.e(W::I64ExtendI32U);
-        self.em.e(W::I64Const(3));
-        self.em.e(W::I64Shl);
+        self.em.e(W::I32Const(3));
+        self.em.e(W::I32Shl);
         self.em.ctx_addr();
-        self.em.e(W::I64Load(ma(
+        self.em.e(W::I32Load(ma(
             CELLS_OFF + self.slot as u64 * CELL_BYTES + 16,
-            3,
+            2,
         )));
-        self.em.e(W::I64Add);
+        self.em.e(W::I32Add);
         self.em.e(W::LocalTee(at));
         self.em.e(W::I32Load(ma(0, 2)));
         self.em.e(W::LocalTee(l.e));

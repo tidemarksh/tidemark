@@ -19,6 +19,6 @@ scope.onmessage = async (event: MessageEvent<GpuStart>) => {
   };
   await Promise.all([
     runVirgl(start, new Screen(post), log, () => post({ type: "ready" })),
-    start.venus === null ? undefined : runVenus(start.venus, start.memory, log, start.venusDebug),
+    start.venus === null ? undefined : runVenus(start.venus, start.memory, start.guest, log, start.venusDebug),
   ]);
 };

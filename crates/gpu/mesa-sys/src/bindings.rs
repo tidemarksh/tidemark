@@ -10,27 +10,27 @@ pub type VkInstance = *mut VkInstance_T;
 pub type VkPhysicalDevice = *mut VkPhysicalDevice_T;
 pub type VkDevice = *mut VkDevice_T;
 pub type VkQueue = *mut VkQueue_T;
-pub type VkSemaphore = *mut VkSemaphore_T;
+pub type VkSemaphore = u64;
 pub type VkCommandBuffer = *mut VkCommandBuffer_T;
-pub type VkFence = *mut VkFence_T;
-pub type VkDeviceMemory = *mut VkDeviceMemory_T;
-pub type VkBuffer = *mut VkBuffer_T;
-pub type VkImage = *mut VkImage_T;
-pub type VkQueryPool = *mut VkQueryPool_T;
-pub type VkImageView = *mut VkImageView_T;
-pub type VkCommandPool = *mut VkCommandPool_T;
-pub type VkRenderPass = *mut VkRenderPass_T;
-pub type VkFramebuffer = *mut VkFramebuffer_T;
-pub type VkEvent = *mut VkEvent_T;
-pub type VkBufferView = *mut VkBufferView_T;
-pub type VkShaderModule = *mut VkShaderModule_T;
-pub type VkPipelineCache = *mut VkPipelineCache_T;
-pub type VkPipeline = *mut VkPipeline_T;
-pub type VkPipelineLayout = *mut VkPipelineLayout_T;
-pub type VkDescriptorSetLayout = *mut VkDescriptorSetLayout_T;
-pub type VkSampler = *mut VkSampler_T;
-pub type VkDescriptorSet = *mut VkDescriptorSet_T;
-pub type VkDescriptorPool = *mut VkDescriptorPool_T;
+pub type VkFence = u64;
+pub type VkDeviceMemory = u64;
+pub type VkBuffer = u64;
+pub type VkImage = u64;
+pub type VkQueryPool = u64;
+pub type VkImageView = u64;
+pub type VkCommandPool = u64;
+pub type VkRenderPass = u64;
+pub type VkFramebuffer = u64;
+pub type VkEvent = u64;
+pub type VkBufferView = u64;
+pub type VkShaderModule = u64;
+pub type VkPipelineCache = u64;
+pub type VkPipeline = u64;
+pub type VkPipelineLayout = u64;
+pub type VkDescriptorSetLayout = u64;
+pub type VkSampler = u64;
+pub type VkDescriptorSet = u64;
+pub type VkDescriptorPool = u64;
 pub type VkResult = core::ffi::c_int;
 pub type VkStructureType = core::ffi::c_uint;
 pub type VkObjectType = core::ffi::c_uint;
@@ -1206,8 +1206,8 @@ pub type PFN_vkCmdNextSubpass = ::core::option::Option<
 >;
 pub type PFN_vkCmdEndRenderPass =
     ::core::option::Option<unsafe extern "C" fn(commandBuffer: VkCommandBuffer)>;
-pub type VkDescriptorUpdateTemplate = *mut VkDescriptorUpdateTemplate_T;
-pub type VkSamplerYcbcrConversion = *mut VkSamplerYcbcrConversion_T;
+pub type VkDescriptorUpdateTemplate = u64;
+pub type VkSamplerYcbcrConversion = u64;
 pub type VkPointClippingBehavior = core::ffi::c_uint;
 pub type VkDescriptorUpdateTemplateType = core::ffi::c_uint;
 pub type VkSamplerYcbcrModelConversion = core::ffi::c_uint;
@@ -1528,7 +1528,7 @@ pub type PFN_vkCmdEndRenderPass2 = ::core::option::Option<
     unsafe extern "C" fn(commandBuffer: VkCommandBuffer, pSubpassEndInfo: *const VkSubpassEndInfo),
 >;
 pub type VkFlags64 = u64;
-pub type VkPrivateDataSlot = *mut VkPrivateDataSlot_T;
+pub type VkPrivateDataSlot = u64;
 pub type VkToolPurposeFlagBits = core::ffi::c_uint;
 pub type VkToolPurposeFlags = VkFlags;
 pub type VkPrivateDataSlotCreateFlagBits = core::ffi::c_uint;
@@ -1888,7 +1888,7 @@ pub type PFN_vkCmdSetRenderingInputAttachmentIndices = ::core::option::Option<
         pInputAttachmentIndexInfo: *const VkRenderingInputAttachmentIndexInfo,
     ),
 >;
-pub type VkSurfaceKHR = *mut VkSurfaceKHR_T;
+pub type VkSurfaceKHR = u64;
 pub type VkPresentModeKHR = core::ffi::c_uint;
 pub type VkColorSpaceKHR = core::ffi::c_uint;
 pub type VkSurfaceTransformFlagBitsKHR = core::ffi::c_uint;
@@ -1933,7 +1933,7 @@ pub type PFN_vkGetPhysicalDeviceSurfacePresentModesKHR = ::core::option::Option<
         pPresentModes: *mut VkPresentModeKHR,
     ) -> VkResult,
 >;
-pub type VkSwapchainKHR = *mut VkSwapchainKHR_T;
+pub type VkSwapchainKHR = u64;
 pub type VkSwapchainCreateFlagBitsKHR = core::ffi::c_uint;
 pub type VkSwapchainCreateFlagsKHR = VkFlags;
 pub type VkDeviceGroupPresentModeFlagBitsKHR = core::ffi::c_uint;
@@ -2002,8 +2002,8 @@ pub type PFN_vkAcquireNextImage2KHR = ::core::option::Option<
         pImageIndex: *mut u32,
     ) -> VkResult,
 >;
-pub type VkDisplayKHR = *mut VkDisplayKHR_T;
-pub type VkDisplayModeKHR = *mut VkDisplayModeKHR_T;
+pub type VkDisplayKHR = u64;
+pub type VkDisplayModeKHR = u64;
 pub type VkDisplayModeCreateFlagsKHR = VkFlags;
 pub type VkDisplayPlaneAlphaFlagBitsKHR = core::ffi::c_uint;
 pub type VkDisplayPlaneAlphaFlagsKHR = VkFlags;
@@ -2072,8 +2072,8 @@ pub type PFN_vkCreateSharedSwapchainsKHR = ::core::option::Option<
         pSwapchains: *mut VkSwapchainKHR,
     ) -> VkResult,
 >;
-pub type VkVideoSessionKHR = *mut VkVideoSessionKHR_T;
-pub type VkVideoSessionParametersKHR = *mut VkVideoSessionParametersKHR_T;
+pub type VkVideoSessionKHR = u64;
+pub type VkVideoSessionParametersKHR = u64;
 pub type VkQueryResultStatusKHR = core::ffi::c_int;
 pub type VkVideoCodecOperationFlagBitsKHR = core::ffi::c_uint;
 pub type VkVideoCodecOperationFlagsKHR = VkFlags;
@@ -2802,7 +2802,7 @@ pub type PFN_vkGetDeviceMemoryOpaqueCaptureAddressKHR = ::core::option::Option<
         pInfo: *const VkDeviceMemoryOpaqueCaptureAddressInfo,
     ) -> u64,
 >;
-pub type VkDeferredOperationKHR = *mut VkDeferredOperationKHR_T;
+pub type VkDeferredOperationKHR = u64;
 pub type PFN_vkCreateDeferredOperationKHR = ::core::option::Option<
     unsafe extern "C" fn(
         device: VkDevice,
@@ -2955,7 +2955,7 @@ pub type PFN_vkQueueSubmit2KHR = ::core::option::Option<
         fence: VkFence,
     ) -> VkResult,
 >;
-pub type VkAccelerationStructureKHR = *mut VkAccelerationStructureKHR_T;
+pub type VkAccelerationStructureKHR = u64;
 pub type VkAccelerationStructureTypeKHR = core::ffi::c_uint;
 pub type VkAddressCommandFlagBitsKHR = core::ffi::c_uint;
 pub type VkAddressCommandFlagsKHR = VkFlags;
@@ -3216,7 +3216,7 @@ pub type PFN_vkWaitForPresent2KHR = ::core::option::Option<
         pPresentWait2Info: *const VkPresentWait2InfoKHR,
     ) -> VkResult,
 >;
-pub type VkPipelineBinaryKHR = *mut VkPipelineBinaryKHR_T;
+pub type VkPipelineBinaryKHR = u64;
 pub type PFN_vkCreatePipelineBinariesKHR = ::core::option::Option<
     unsafe extern "C" fn(
         device: VkDevice,
@@ -3432,7 +3432,7 @@ pub type VkImageUsageFlags2KHR = VkFlags64;
 pub type VkImageUsageFlagBits2KHR = VkFlags64;
 pub type VkImageCreateFlags2KHR = VkFlags64;
 pub type VkImageCreateFlagBits2KHR = VkFlags64;
-pub type VkDebugReportCallbackEXT = *mut VkDebugReportCallbackEXT_T;
+pub type VkDebugReportCallbackEXT = u64;
 pub type VkDebugReportObjectTypeEXT = core::ffi::c_uint;
 pub type VkDebugReportFlagBitsEXT = core::ffi::c_uint;
 pub type VkDebugReportFlagsEXT = VkFlags;
@@ -3559,8 +3559,8 @@ pub type PFN_vkCmdDrawIndirectByteCountEXT = ::core::option::Option<
         vertexStride: u32,
     ),
 >;
-pub type VkCuModuleNVX = *mut VkCuModuleNVX_T;
-pub type VkCuFunctionNVX = *mut VkCuFunctionNVX_T;
+pub type VkCuModuleNVX = u64;
+pub type VkCuFunctionNVX = u64;
 pub type PFN_vkCreateCuModuleNVX = ::core::option::Option<
     unsafe extern "C" fn(
         device: VkDevice,
@@ -3776,7 +3776,7 @@ pub type PFN_vkSetHdrMetadataEXT = ::core::option::Option<
         pMetadata: *const VkHdrMetadataEXT,
     ),
 >;
-pub type VkDebugUtilsMessengerEXT = *mut VkDebugUtilsMessengerEXT_T;
+pub type VkDebugUtilsMessengerEXT = u64;
 pub type VkDebugUtilsMessengerCallbackDataFlagsEXT = VkFlags;
 pub type VkDebugUtilsMessageSeverityFlagBitsEXT = core::ffi::c_uint;
 pub type VkDebugUtilsMessageTypeFlagBitsEXT = core::ffi::c_uint;
@@ -3845,7 +3845,7 @@ pub type PFN_vkSubmitDebugUtilsMessageEXT = ::core::option::Option<
 pub type VkSamplerReductionModeCreateInfoEXT = VkSamplerReductionModeCreateInfo;
 pub type VkPhysicalDeviceSamplerFilterMinmaxPropertiesEXT =
     VkPhysicalDeviceSamplerFilterMinmaxProperties;
-pub type VkGpaSessionAMD = *mut VkGpaSessionAMD_T;
+pub type VkGpaSessionAMD = u64;
 pub type VkGpaPerfBlockAMD = core::ffi::c_uint;
 pub type VkGpaSampleTypeAMD = core::ffi::c_uint;
 pub type VkGpaDeviceClockModeAMD = core::ffi::c_uint;
@@ -3913,7 +3913,7 @@ pub type PFN_vkResetGpaSessionAMD = ::core::option::Option<
 pub type PFN_vkCmdCopyGpaSessionResultsAMD = ::core::option::Option<
     unsafe extern "C" fn(commandBuffer: VkCommandBuffer, gpaSession: VkGpaSessionAMD),
 >;
-pub type VkTensorARM = *mut VkTensorARM_T;
+pub type VkTensorARM = u64;
 pub type VkDescriptorMappingSourceEXT = core::ffi::c_uint;
 pub type VkTensorViewCreateFlagsARM = VkFlags64;
 pub type VkTensorViewCreateFlagBitsARM = VkFlags64;
@@ -4008,7 +4008,7 @@ pub type PFN_vkGetImageDrmFormatModifierPropertiesEXT = ::core::option::Option<
         pProperties: *mut VkImageDrmFormatModifierPropertiesEXT,
     ) -> VkResult,
 >;
-pub type VkValidationCacheEXT = *mut VkValidationCacheEXT_T;
+pub type VkValidationCacheEXT = u64;
 pub type VkValidationCacheHeaderVersionEXT = core::ffi::c_uint;
 pub type VkValidationCacheCreateFlagsEXT = VkFlags;
 pub type PFN_vkCreateValidationCacheEXT = ::core::option::Option<
@@ -4077,7 +4077,7 @@ pub type PFN_vkCmdSetCoarseSampleOrderNV = ::core::option::Option<
         pCustomSampleOrders: *const VkCoarseSampleOrderCustomNV,
     ),
 >;
-pub type VkAccelerationStructureNV = *mut VkAccelerationStructureNV_T;
+pub type VkAccelerationStructureNV = u64;
 pub type VkRayTracingShaderGroupTypeKHR = core::ffi::c_uint;
 pub type VkGeometryTypeKHR = core::ffi::c_uint;
 pub type VkCopyAccelerationStructureModeKHR = core::ffi::c_uint;
@@ -4364,7 +4364,7 @@ pub type PFN_vkGetPastPresentationTimingEXT = ::core::option::Option<
         pPastPresentationTimingProperties: *mut VkPastPresentationTimingPropertiesEXT,
     ) -> VkResult,
 >;
-pub type VkPerformanceConfigurationINTEL = *mut VkPerformanceConfigurationINTEL_T;
+pub type VkPerformanceConfigurationINTEL = u64;
 pub type VkPerformanceConfigurationTypeINTEL = core::ffi::c_uint;
 pub type VkQueryPoolSamplingModeINTEL = core::ffi::c_uint;
 pub type VkPerformanceOverrideTypeINTEL = core::ffi::c_uint;
@@ -4628,7 +4628,7 @@ pub type PFN_vkReleaseSwapchainImagesEXT = ::core::option::Option<
 >;
 pub type VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT =
     VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures;
-pub type VkIndirectCommandsLayoutNV = *mut VkIndirectCommandsLayoutNV_T;
+pub type VkIndirectCommandsLayoutNV = u64;
 pub type VkIndirectCommandsTokenTypeNV = core::ffi::c_uint;
 pub type VkIndirectStateFlagBitsNV = core::ffi::c_uint;
 pub type VkIndirectStateFlagsNV = VkFlags;
@@ -5016,7 +5016,7 @@ pub type PFN_vkCmdDrawMultiIndexedEXT = ::core::option::Option<
         pVertexOffset: *const i32,
     ),
 >;
-pub type VkMicromapEXT = *mut VkMicromapEXT_T;
+pub type VkMicromapEXT = u64;
 pub type VkMicromapTypeEXT = core::ffi::c_uint;
 pub type VkBuildMicromapModeEXT = core::ffi::c_uint;
 pub type VkCopyMicromapModeEXT = core::ffi::c_uint;
@@ -5397,7 +5397,7 @@ pub type PFN_vkGetInstanceProcAddrLUNARG = ::core::option::Option<
         pName: *const core::ffi::c_char,
     ) -> PFN_vkVoidFunction,
 >;
-pub type VkTensorViewARM = *mut VkTensorViewARM_T;
+pub type VkTensorViewARM = u64;
 pub type VkTensorTilingARM = core::ffi::c_uint;
 pub type VkTensorCreateFlagsARM = VkFlags64;
 pub type VkTensorCreateFlagBitsARM = VkFlags64;
@@ -5495,7 +5495,7 @@ pub type PFN_vkGetShaderModuleCreateInfoIdentifierEXT = ::core::option::Option<
         pIdentifier: *mut VkShaderModuleIdentifierEXT,
     ),
 >;
-pub type VkOpticalFlowSessionNV = *mut VkOpticalFlowSessionNV_T;
+pub type VkOpticalFlowSessionNV = u64;
 pub type VkOpticalFlowPerformanceLevelNV = core::ffi::c_uint;
 pub type VkOpticalFlowSessionBindingPointNV = core::ffi::c_uint;
 pub type VkOpticalFlowGridSizeFlagBitsNV = core::ffi::c_uint;
@@ -5551,7 +5551,7 @@ pub type VkAntiLagModeAMD = core::ffi::c_uint;
 pub type VkAntiLagStageAMD = core::ffi::c_uint;
 pub type PFN_vkAntiLagUpdateAMD =
     ::core::option::Option<unsafe extern "C" fn(device: VkDevice, pData: *const VkAntiLagDataAMD)>;
-pub type VkShaderEXT = *mut VkShaderEXT_T;
+pub type VkShaderEXT = u64;
 pub type VkShaderCodeTypeEXT = core::ffi::c_uint;
 pub type VkDepthClampModeEXT = core::ffi::c_uint;
 pub type VkShaderCreateFlagBitsEXT = core::ffi::c_uint;
@@ -5670,7 +5670,7 @@ pub type PFN_vkGetLatencyTimingsNV = ::core::option::Option<
 pub type PFN_vkQueueNotifyOutOfBandNV = ::core::option::Option<
     unsafe extern "C" fn(queue: VkQueue, pQueueTypeInfo: *const VkOutOfBandQueueTypeInfoNV),
 >;
-pub type VkDataGraphPipelineSessionARM = *mut VkDataGraphPipelineSessionARM_T;
+pub type VkDataGraphPipelineSessionARM = u64;
 pub type VkDataGraphPipelineSessionBindPointARM = core::ffi::c_uint;
 pub type VkDataGraphPipelineSessionBindPointTypeARM = core::ffi::c_uint;
 pub type VkDataGraphPipelinePropertyARM = core::ffi::c_uint;
@@ -5864,8 +5864,8 @@ pub type PFN_vkCmdBuildPartitionedAccelerationStructuresNV = ::core::option::Opt
         pBuildInfo: *const VkBuildPartitionedAccelerationStructureInfoNV,
     ),
 >;
-pub type VkIndirectExecutionSetEXT = *mut VkIndirectExecutionSetEXT_T;
-pub type VkIndirectCommandsLayoutEXT = *mut VkIndirectCommandsLayoutEXT_T;
+pub type VkIndirectExecutionSetEXT = u64;
+pub type VkIndirectCommandsLayoutEXT = u64;
 pub type VkIndirectExecutionSetInfoTypeEXT = core::ffi::c_uint;
 pub type VkIndirectCommandsTokenTypeEXT = core::ffi::c_uint;
 pub type VkIndirectCommandsInputModeFlagBitsEXT = core::ffi::c_uint;
@@ -5958,7 +5958,7 @@ pub type PFN_vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM 
             pCounterDescriptions: *mut VkPerformanceCounterDescriptionARM,
         ) -> VkResult,
     >;
-pub type VkShaderInstrumentationARM = *mut VkShaderInstrumentationARM_T;
+pub type VkShaderInstrumentationARM = u64;
 pub type VkShaderInstrumentationValuesFlagsARM = VkFlags;
 pub type PFN_vkEnumeratePhysicalDeviceShaderInstrumentationMetricsARM = ::core::option::Option<
     unsafe extern "C" fn(
@@ -6599,107 +6599,7 @@ pub struct VkQueue_T {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct VkSemaphore_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct VkCommandBuffer_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkFence_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkDeviceMemory_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkBuffer_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkImage_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkQueryPool_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkImageView_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkCommandPool_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkRenderPass_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkFramebuffer_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkEvent_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkBufferView_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkShaderModule_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkPipelineCache_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkPipeline_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkPipelineLayout_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkDescriptorSetLayout_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkSampler_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkDescriptorSet_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkDescriptorPool_T {
     _unused: [u8; 0],
 }
 #[repr(C)]
@@ -7894,16 +7794,6 @@ pub struct VkRenderPassBeginInfo {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct VkDescriptorUpdateTemplate_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkSamplerYcbcrConversion_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct VkBindBufferMemoryInfo {
     pub sType: VkStructureType,
     pub pNext: *const core::ffi::c_void,
@@ -9064,11 +8954,6 @@ pub struct VkAttachmentDescriptionStencilLayout {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct VkPrivateDataSlot_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct VkPhysicalDeviceVulkan13Features {
     pub sType: VkStructureType,
     pub pNext: *mut core::ffi::c_void,
@@ -10142,11 +10027,6 @@ pub struct VkRenderingInputAttachmentIndexInfo {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct VkSurfaceKHR_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct VkSurfaceCapabilitiesKHR {
     pub minImageCount: u32,
     pub maxImageCount: u32,
@@ -10164,11 +10044,6 @@ pub struct VkSurfaceCapabilitiesKHR {
 pub struct VkSurfaceFormatKHR {
     pub format: VkFormat,
     pub colorSpace: VkColorSpaceKHR,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkSwapchainKHR_T {
-    _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -10256,16 +10131,6 @@ pub struct VkDeviceGroupSwapchainCreateInfoKHR {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct VkDisplayKHR_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkDisplayModeKHR_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct VkDisplayModeParametersKHR {
     pub visibleRegion: VkExtent2D,
     pub refreshRate: u32,
@@ -10336,16 +10201,6 @@ pub struct VkDisplayPresentInfoKHR {
     pub srcRect: VkRect2D,
     pub dstRect: VkRect2D,
     pub persistent: VkBool32,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkVideoSessionKHR_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkVideoSessionParametersKHR_T {
-    _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -11973,11 +11828,6 @@ pub struct VkPhysicalDevicePresentWaitFeaturesKHR {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct VkDeferredOperationKHR_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR {
     pub sType: VkStructureType,
     pub pNext: *mut core::ffi::c_void,
@@ -12154,11 +12004,6 @@ pub struct VkVideoEncodeSessionParametersFeedbackInfoKHR {
     pub sType: VkStructureType,
     pub pNext: *mut core::ffi::c_void,
     pub hasOverrides: VkBool32,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkAccelerationStructureKHR_T {
-    _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -12447,11 +12292,6 @@ pub struct VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR {
     pub sType: VkStructureType,
     pub pNext: *mut core::ffi::c_void,
     pub rayTracingPositionFetch: VkBool32,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkPipelineBinaryKHR_T {
-    _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -13927,11 +13767,6 @@ pub struct VkSharedPresentSurfaceCapabilities2KHR {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct VkDebugReportCallbackEXT_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct VkDebugReportCallbackCreateInfoEXT {
     pub sType: VkStructureType,
     pub pNext: *const core::ffi::c_void,
@@ -14027,16 +13862,6 @@ pub struct VkPipelineRasterizationStateStreamCreateInfoEXT {
     pub pNext: *const core::ffi::c_void,
     pub flags: VkPipelineRasterizationStateStreamCreateFlagsEXT,
     pub rasterizationStream: u32,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkCuModuleNVX_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkCuFunctionNVX_T {
-    _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -14403,11 +14228,6 @@ pub struct VkPhysicalDeviceRelaxedLineRasterizationFeaturesIMG {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct VkDebugUtilsMessengerEXT_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct VkDebugUtilsLabelEXT {
     pub sType: VkStructureType,
     pub pNext: *const core::ffi::c_void,
@@ -14460,11 +14280,6 @@ pub struct VkDebugUtilsObjectTagInfoEXT {
     pub tagName: u64,
     pub tagSize: usize,
     pub pTag: *const core::ffi::c_void,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkGpaSessionAMD_T {
-    _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -14557,11 +14372,6 @@ pub struct VkGpaSessionCreateInfoAMD {
     pub sType: VkStructureType,
     pub pNext: *const core::ffi::c_void,
     pub secondaryCopySource: VkGpaSessionAMD,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkTensorARM_T {
-    _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -15013,11 +14823,6 @@ pub struct VkDrmFormatModifierPropertiesList2EXT {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct VkValidationCacheEXT_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct VkValidationCacheCreateInfoEXT {
     pub sType: VkStructureType,
     pub pNext: *const core::ffi::c_void,
@@ -15087,11 +14892,6 @@ pub struct VkPipelineViewportCoarseSampleOrderStateCreateInfoNV {
     pub sampleOrderType: VkCoarseSampleOrderTypeNV,
     pub customSampleOrderCount: u32,
     pub pCustomSampleOrders: *const VkCoarseSampleOrderCustomNV,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkAccelerationStructureNV_T {
-    _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -15544,11 +15344,6 @@ pub struct VkPhysicalDeviceShaderIntegerFunctions2FeaturesINTEL {
     pub shaderIntegerFunctions2: VkBool32,
 }
 #[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkPerformanceConfigurationINTEL_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
 #[derive(Copy, Clone)]
 pub struct VkPerformanceValueINTEL {
     pub type_: VkPerformanceValueTypeINTEL,
@@ -15898,11 +15693,6 @@ pub struct VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT {
     pub shaderSharedFloat64AtomicMinMax: VkBool32,
     pub shaderImageFloat32AtomicMinMax: VkBool32,
     pub sparseImageFloat32AtomicMinMax: VkBool32,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkIndirectCommandsLayoutNV_T {
-    _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -17012,11 +16802,6 @@ pub struct VkPhysicalDeviceShaderTileImagePropertiesEXT {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct VkMicromapEXT_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct VkMicromapUsageEXT {
     pub count: u32,
     pub subdivisionLevel: u32,
@@ -17615,11 +17400,6 @@ pub struct VkDirectDriverLoadingListLUNARG {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct VkTensorViewARM_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct VkTensorDescriptionARM {
     pub sType: VkStructureType,
     pub pNext: *const core::ffi::c_void,
@@ -17859,11 +17639,6 @@ pub struct VkShaderModuleIdentifierEXT {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct VkOpticalFlowSessionNV_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct VkPhysicalDeviceOpticalFlowFeaturesNV {
     pub sType: VkStructureType,
     pub pNext: *mut core::ffi::c_void,
@@ -17963,11 +17738,6 @@ pub struct VkAntiLagDataAMD {
     pub mode: VkAntiLagModeAMD,
     pub maxFPS: u32,
     pub pPresentationInfo: *const VkAntiLagPresentationInfoAMD,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkShaderEXT_T {
-    _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -18259,11 +18029,6 @@ pub struct VkLatencySurfaceCapabilitiesNV {
     pub pNext: *const core::ffi::c_void,
     pub presentModeCount: u32,
     pub pPresentModes: *mut VkPresentModeKHR,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkDataGraphPipelineSessionARM_T {
-    _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -19004,16 +18769,6 @@ pub struct VkBuildPartitionedAccelerationStructureInfoNV {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct VkIndirectExecutionSetEXT_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkIndirectCommandsLayoutEXT_T {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT {
     pub sType: VkStructureType,
     pub pNext: *mut core::ffi::c_void,
@@ -19372,11 +19127,6 @@ pub struct VkRenderPassPerformanceCountersByRegionBeginInfoARM {
     pub serializeRegions: VkBool32,
     pub counterIndexCount: u32,
     pub pCounterIndices: *mut u32,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct VkShaderInstrumentationARM_T {
-    _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -27844,6 +27594,7 @@ pub struct vk_sync_signal {
     pub signal_value: u64,
 }
 #[repr(C)]
+#[repr(align(8))]
 #[derive(Copy, Clone)]
 pub struct vk_fence {
     pub base: vk_object_base,
@@ -27851,11 +27602,13 @@ pub struct vk_fence {
     pub permanent: vk_sync,
 }
 #[repr(C)]
+#[repr(align(8))]
 #[derive(Copy, Clone)]
 pub struct vk_semaphore {
     pub base: vk_object_base,
     pub type_: VkSemaphoreType,
     pub temporary: *mut vk_sync,
+    pub __bindgen_padding_0: u32,
     pub permanent: vk_sync,
 }
 #[repr(C)]
@@ -32012,7 +31765,8 @@ pub struct nir_calc_tensor_info {
     pub decode_fnptr: *mut nir_function,
 }
 pub const VK_VERSION_1_0: u32 = 1;
-pub const VK_USE_64_BIT_PTR_DEFINES: u32 = 1;
+pub const VK_USE_64_BIT_PTR_DEFINES: u32 = 0;
+pub const VK_NULL_HANDLE: u32 = 0;
 pub const VK_HEADER_VERSION: u32 = 363;
 pub const VK_HEADER_VERSION_COMPLETE: u32 = 4211051;
 pub const VK_API_VERSION_1_0: u32 = 4194304;
@@ -33640,7 +33394,7 @@ pub const MESA_SHADER_STAGES: u32 = 6;
 pub const MESA_SHADER_MESH_STAGES: u32 = 8;
 pub const MESA_VULKAN_SHADER_STAGES: u32 = 14;
 pub const MESA_ALL_SHADER_STAGES: u32 = 15;
-pub const VK_PNEXT_OFFSET: u32 = 8;
+pub const VK_PNEXT_OFFSET: u32 = 4;
 pub const VK_EXT_OFFSET: u32 = 1000000000;
 pub const MESA_VK_SHADER_STAGE_WORKGRAPH_HACK_BIT_FIXME: u32 = 1073741824;
 pub const MESA_VK_SHADER_STAGE_ALL: u32 = 16383;
@@ -33714,6 +33468,7 @@ pub const NIR_STREAM_PACKED: u32 = 256;
 pub const NIR_TENSOR_VIEW_MAX_PERMUTATIONS: u32 = 5;
 pub const NIR_VARIABLE_NO_INDEX: i32 = -1;
 pub const NIR_SRC_PARENT_IS_IF: u32 = 1;
+pub const NIR_SRC_PARENT_MASK: u32 = 4294967294;
 pub const NIR_ALU_MAX_INPUTS: u32 = 16;
 pub const NIR_FP_MATH_CONTROL_BIT_COUNT: u32 = 6;
 pub const NIR_CMAT_CALL_MAX_CONST_INDEX: u32 = 5;
@@ -46978,16 +46733,16 @@ pub union VK_LOADER_DATA {
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub union pthread_mutex_t__bindgen_ty_1 {
-    pub __i: [core::ffi::c_int; 10usize],
-    pub __vi: [core::ffi::c_int; 10usize],
-    pub __p: [*mut core::ffi::c_void; 5usize],
+    pub __i: [core::ffi::c_int; 6usize],
+    pub __vi: [core::ffi::c_int; 6usize],
+    pub __p: [*mut core::ffi::c_void; 6usize],
 }
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub union pthread_cond_t__bindgen_ty_1 {
     pub __i: [core::ffi::c_int; 12usize],
     pub __vi: [core::ffi::c_int; 12usize],
-    pub __p: [*mut core::ffi::c_void; 6usize],
+    pub __p: [*mut core::ffi::c_void; 12usize],
 }
 #[repr(C)]
 #[derive(Copy, Clone)]

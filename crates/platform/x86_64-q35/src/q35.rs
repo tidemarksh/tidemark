@@ -673,6 +673,7 @@ impl Q35 {
                     bpp: 32,
                     stride: width * 4,
                     at: 0,
+                    in_guest: false,
                     on_gpu: true,
                 });
             }
@@ -683,18 +684,21 @@ impl Q35 {
                 bpp: 32,
                 stride,
                 at: at as u64,
+                in_guest: false,
                 on_gpu: false,
             });
         }
         let vga = self.pci.vga()?;
         let m = vga.mode()?;
-        let at = self.mem.host_ptr() as u64 + self.layout.vram_offset() + m.offset as u64;
+        // (the frame buffer is in VRAM, in the store: where the store is in the guest's memory, plus the offset)
+        let at = self.mem.store_at() + self.layout.vram_offset() + m.offset as u64;
         Some(Shown {
             width: m.width,
             height: m.height,
             bpp: m.bpp,
             stride: m.stride,
             at,
+            in_guest: true,
             on_gpu: false,
         })
     }

@@ -230,7 +230,8 @@ impl Runtime {
                 // (where the page starts in the store: a page need not start at a multiple of 4 KiB there, as a
                 // device's memory shared with the guest does not)
                 let ram = h.ram.unwrap() - (va & 0xfff);
-                let in_memory = (self.mem.host_ptr() as u64).wrapping_sub(self.base as u64) + ram;
+                // (where translated code finds the page: in the guest's memory)
+                let in_memory = self.mem.store_at() + ram;
                 let user = self.st.pstate.el == 0 || p == Priv::Unprivileged;
                 let code = self.world.is_code(h.pa & !0xfff);
                 self.tlb.fill(user, va, in_memory, write && !code);

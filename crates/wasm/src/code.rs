@@ -20,7 +20,7 @@ unsafe extern "C" {
     /// make table index `index` exist (holding the stub if it is new)
     fn host_ensure(index: u32);
     /// the units' instances of this thread are to be given this as their base (the vCPU's block)
-    fn host_set_base(at: u64);
+    fn host_set_base(at: u32);
     /// the first table index of the region for translated code (every index from there holds the stub or a unit)
     fn host_table_base() -> u32;
 }
@@ -31,7 +31,8 @@ pub extern "C" fn tm_stub() -> u32 {
     tm_engine::host::EXITED
 }
 
-/// Translated code lives in this module's own memory and function table; the JavaScript host compiles it.
+/// Translated code lives in this module's own memory and function table, and reaches guest RAM in the guest's memory
+/// (the module's memory 1); the JavaScript host compiles it.
 pub struct JsSpace {
     pub ram_at: u64,
     pub arena: (u64, u64),
@@ -39,7 +40,11 @@ pub struct JsSpace {
 
 impl tm_engine::host::Space for JsSpace {
     fn base(&self) -> *mut u8 {
-        // offsets in the linear memory are addresses
+        // offsets in the module's memory are addresses
+        std::ptr::null_mut()
+    }
+    fn guest_base(&self) -> *mut u8 {
+        // (Rust cannot point into the guest's memory: the store is reached through `tm_memory::guest`)
         std::ptr::null_mut()
     }
     fn ram_at(&self) -> u64 {
@@ -69,7 +74,7 @@ struct JsHost {
 }
 
 impl CodeHost for JsHost {
-    fn set_base(&mut self, at: u64) {
+    fn set_base(&mut self, at: u32) {
         unsafe { host_set_base(at) }
     }
     fn table_base(&self) -> u32 {

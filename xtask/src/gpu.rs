@@ -89,7 +89,7 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        // the crate, for 64-bit wasm without std (atomics: the module's memory is shared; 64-bit: design/memory-ja.md)
+        // the crate, for wasm without std (atomics: the module's memory is the VM's shared one)
         let mut flags = vec![
             "-Ctarget-feature=+atomics,+bulk-memory,+mutable-globals".to_string(),
             "-Cpanic=abort".to_string(),
@@ -107,7 +107,7 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
                     &package,
                     "--release",
                     "--target",
-                    "wasm64-unknown-unknown",
+                    "wasm32-unknown-unknown",
                 ])
                 .args(["-Z", "build-std=core,alloc", "--target-dir", "target/gpu"]),
         );
@@ -115,7 +115,7 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
             return ExitCode::FAILURE;
         }
         let staticlib = root.join(format!(
-            "target/gpu/wasm64-unknown-unknown/release/lib{}.a",
+            "target/gpu/wasm32-unknown-unknown/release/lib{}.a",
             package.replace('-', "_")
         ));
         // the libraries it links, and their projects' notices (each once)
@@ -187,6 +187,9 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
         if let Some(lib) = &m.js_library {
             link.arg("--js-library").arg(dir.join(lib));
         }
+        // the renderers' runtime's reach into the guest's memory (tm_gpu_rt::guest): every renderer links it
+        link.arg("--js-library")
+            .arg(root.join("crates/gpu/rt/guest.js"));
         if !run(&format!("linking {}", m.out), &mut link) {
             return ExitCode::FAILURE;
         }

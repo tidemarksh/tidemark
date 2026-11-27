@@ -420,7 +420,7 @@ fn vulkan_memory() -> PhysMem {
     )
 }
 
-/// The Vulkan renderer's side of its link, and where the pool is in the VM's memory (its addresses).
+/// The Vulkan renderer's side of its link, and where the pool is in the guest's memory (its places).
 fn vulkan_link(d: &Driver) -> (&Local, u64) {
     let link = d
         .gpu
@@ -633,11 +633,7 @@ fn vulkan_contexts_blobs_and_rings() {
     let (vlink, pool_at) = vulkan_link(&d);
     // SAFETY: the link lives as long as the device, which the test keeps
     let vlink: &Local = unsafe { &*(vlink as *const Local) };
-    assert_eq!(
-        pool_at,
-        mem.host_ptr() as u64 + POOL_OFFSET,
-        "the pool's place"
-    );
+    assert_eq!(pool_at, mem.store_at() + POOL_OFFSET, "the pool's place");
     let w = |k| vlink.load(k) as u64;
     assert_eq!(
         w(tm_gpu_link::word::POOL_SIZE) | w(tm_gpu_link::word::POOL_SIZE + 1) << 32,
@@ -707,14 +703,13 @@ fn vulkan_contexts_blobs_and_rings() {
     );
     // the blob is RAM at the region: the guest's writes are the renderer's bytes, and the other way round
     let at = WINDOW_BAR + 0x2_0000;
-    let renderer = |off: u64| (pool_at + 0x4_0000 + off) as usize as *mut u8;
+    // (the renderer finds the blob in the guest's memory, where it said it is: the store's bytes there)
+    let renderer = |off: u64| pool_at + 0x4_0000 + off - mem.store_at();
     mem.write_u64(at + 8, 0x1122_3344_5566_7788).unwrap();
-    // SAFETY: the pool is the store's, which `mem` keeps
-    assert_eq!(
-        unsafe { (renderer(8) as *const u64).read_unaligned() },
-        0x1122_3344_5566_7788
-    );
-    unsafe { (renderer(0xfffc) as *mut u32).write_unaligned(0xcafe_f00d) };
+    let mut b = [0u8; 8];
+    mem.read_store(renderer(8), &mut b);
+    assert_eq!(u64::from_le_bytes(b), 0x1122_3344_5566_7788);
+    mem.write_store(renderer(0xfffc), &0xcafe_f00du32.to_le_bytes());
     assert_eq!(mem.read_u32(at + 0xfffc).unwrap(), 0xcafe_f00d);
     // around it the region is still the device's: nothing there
     assert!(mem.read_u32(at + 0x1_0000).is_err());
@@ -811,7 +806,7 @@ fn vulkan_contexts_blobs_and_rings() {
     );
     assert!(tm_gpu_link::post(
         vlink,
-        Event::mapped(4, Some((mem.host_ptr() as u64, 0x1_0000)))
+        Event::mapped(4, Some((mem.store_at(), 0x1_0000)))
     ));
     d.gpu.poll(&mem, &mut d.msis);
     let mut reply = vec![0u8; HEADER];

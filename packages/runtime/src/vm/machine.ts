@@ -85,6 +85,8 @@ export class VmMachine implements Machine {
   private events: Int32Array | undefined;
   /** the module's memory and where the screen's words are in it */
   private memory: WebAssembly.Memory | undefined;
+  /** the guest's memory (a frame buffer in VRAM is there) */
+  private guest: WebAssembly.Memory | undefined;
   private displayAt: number | undefined;
   private canvas: HTMLCanvasElement | undefined;
   private frame = 0;
@@ -308,6 +310,7 @@ export class VmMachine implements Machine {
     this.inputRing = new Uint8Array(first.input);
     this.events = new Int32Array(first.events);
     this.memory = undefined;
+    this.guest = undefined;
     this.displayAt = undefined;
     if (this.wantSize !== undefined) {
       Atomics.store(this.ctl, CTL.SCREEN_W, this.wantSize[0]);
@@ -351,7 +354,8 @@ export class VmMachine implements Machine {
         // The machine is built: the other processors, the thread that looks at the devices, the files thread, the
         // network thread.
         this.memory = message.memory;
-        if (this.gpuLink !== 0) this.startGpu(message.memory, this.gpuLink, this.vulkanLink);
+        this.guest = message.guest;
+        if (this.gpuLink !== 0) this.startGpu(message.memory, message.guest, this.gpuLink, this.vulkanLink);
         const files =
           first.disks.length > 0 || first.cds.some((cd) => cd !== null) || first.vars !== null || first.seed.length > 0;
         const roles: ThreadStart["role"][] = [
@@ -367,8 +371,8 @@ export class VmMachine implements Machine {
             role,
             cpu: n + 1,
             module: message.module,
-            signatures: message.signatures,
             memory: message.memory,
+            guest: message.guest,
             ...room,
             ...common,
           } satisfies ThreadStart);
@@ -589,8 +593,11 @@ export class VmMachine implements Machine {
     if (memory === undefined || at === undefined || this.workers.length === 0) return;
     const words = new Uint32Array(memory.buffer, at, 17);
     const [, on, width, height, stride, low, bpp] = words;
-    // (the memory is 64-bit: the address's high half is word 15)
+    // (where the first pixel is: its high half is word 15; word 16 says it is in the guest's memory, a frame buffer in
+    // VRAM, and not in the VM's)
     const first = low + words[15] * 2 ** 32;
+    const pixels = words[16] !== 0 ? this.guest : memory;
+    if (pixels === undefined) return;
     this.showCursor(memory, words);
     // a VirGL GPU's screen: the renderer worker's last picture
     if (words[14] !== 0 && on !== 0) {
@@ -624,7 +631,7 @@ export class VmMachine implements Machine {
     }
     const out = this.image.data;
     const bytes = Math.ceil(bpp / 8);
-    const src = new Uint8Array(memory.buffer, first, stride * (height - 1) + width * bytes);
+    const src = new Uint8Array(pixels.buffer, first, stride * (height - 1) + width * bytes);
     for (let y = 0; y < height; y++) {
       let s = y * stride;
       let d = y * width * 4;
@@ -658,8 +665,7 @@ export class VmMachine implements Machine {
    */
   private showCursor(memory: WebAssembly.Memory, words: Uint32Array): void {
     const canvas = this.canvas!;
-    const [shape, visible, hotX, hotY, low, own] = words.subarray(8, 14);
-    const image = low + words[16] * 2 ** 32;
+    const [shape, visible, hotX, hotY, image, own] = words.subarray(8, 14);
     const key = own === 0 ? "" : shape === 0 ? "-" : `${shape}:${visible}:${hotX}:${hotY}`;
     if (key === this.cursorKey) return;
     this.cursorKey = key;
@@ -700,9 +706,9 @@ export class VmMachine implements Machine {
     return true;
   }
 
-  /** A 3D GPU's renderers: their own worker, on the machine's memory, with the device's links (the Vulkan renderer's
+  /** A 3D GPU's renderers: their own worker, on the machine's memories, with the device's links (the Vulkan renderer's
    *  0 if the guest's Vulkan is not offered). */
-  private startGpu(memory: WebAssembly.Memory, link: number, vulkan: number): void {
+  private startGpu(memory: WebAssembly.Memory, guest: WebAssembly.Memory, link: number, vulkan: number): void {
     const worker = new Worker(new URL("./gpu-worker.ts", import.meta.url), { type: "module" });
     worker.onmessage = (event: MessageEvent<GpuMessage>) => {
       const message = event.data;
@@ -716,6 +722,7 @@ export class VmMachine implements Machine {
     worker.onerror = (event) => this.log(`3D: the renderer stopped: ${event.message}`);
     worker.postMessage({
       memory,
+      guest,
       link,
       renderer: new URL(this.files.virgl, location.href).href,
       debug: new URLSearchParams(location.search).get("virgl-debug"),

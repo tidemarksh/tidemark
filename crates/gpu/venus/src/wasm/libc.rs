@@ -201,14 +201,16 @@ pub unsafe extern "C" fn mmap(
     fd: i32,
     off: i64,
 ) -> Ptr {
-    match fds::place(fd) {
-        Some((at, size))
-            if off >= 0 && off as usize + len <= size.next_multiple_of(tm_gpu_rt::pool::PAGE) =>
-        {
-            (at + off as usize) as Ptr
-        }
-        Some(_) => usize::MAX as Ptr,
-        None => unsafe { emscripten_builtin_mmap(addr, len, prot, flags, fd, off) },
+    if fds::place(fd).is_none() {
+        return unsafe { emscripten_builtin_mmap(addr, len, prot, flags, fd, off) };
+    }
+    // (memory in the guest's memory: a copy here, see tm_gpu_rt::fds)
+    match (off >= 0)
+        .then(|| fds::map(fd, off as usize, len))
+        .flatten()
+    {
+        Some(p) => p as Ptr,
+        None => usize::MAX as Ptr,
     }
 }
 
@@ -270,8 +272,8 @@ pub unsafe extern "C" fn close(fd: i32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn munmap(addr: Ptr, len: usize) -> i32 {
-    // (a descriptor's memory stays until the descriptor is closed)
-    if fds::owns_address(addr as usize) {
+    // (a descriptor's memory stays until the descriptor is closed; a copy of the guest's goes now)
+    if fds::unmap(addr as usize) {
         return 0;
     }
     unsafe { emscripten_builtin_munmap(addr, len) }

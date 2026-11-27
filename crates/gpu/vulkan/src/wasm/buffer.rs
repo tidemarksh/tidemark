@@ -1,6 +1,6 @@
-//! Buffers: each a WebGPU buffer made with it (every use WebGPU has for it). Bound to host visible memory, it has a
-//! shadow there (the bytes the guest reads and writes): sent to the GPU when a submission uses it, read back when the
-//! GPU writes it (`submit`).
+//! Buffers: each a WebGPU buffer made with it (every use WebGPU has for it). Bound to host visible memory, it has its
+//! bytes there, in the guest's memory (the bytes the guest reads and writes): sent to the GPU when a submission uses
+//! it, read back when the GPU writes it (`submit`).
 
 use tm_mesa_sys::*;
 use tm_webgpu_sys::*;
@@ -15,8 +15,8 @@ pub struct Buffer {
     pub gpu: WGPUBuffer,
     /// the WebGPU buffer's size (the Vulkan size rounded up to 4)
     pub gpu_size: u64,
-    /// its bytes in host visible memory, if bound there
-    pub shadow: *mut u8,
+    /// where its bytes are in the guest's memory, if bound to host visible memory (0: not)
+    pub place: u64,
     /// read backs of it still to come (the GPU's bytes are newer: not sent again until they are back)
     pub pending: u32,
 }
@@ -63,7 +63,7 @@ pub unsafe extern "C" fn create(
         }
         (*b).gpu_size = (*info).size.max(4).next_multiple_of(4);
         (*b).gpu = webgpu::buffer((*b).gpu_size, usage);
-        (*b).shadow = core::ptr::null_mut();
+        (*b).place = 0;
         (*b).pending = 0;
         if (*b).gpu.is_null() {
             vk_buffer_destroy(device as *mut vk_device, alloc, &mut (*b).vk);
@@ -135,10 +135,10 @@ pub unsafe extern "C" fn bind(
         unsafe {
             let b = from(i.buffer);
             let m = i.memory as usize as *mut Memory;
-            (*b).shadow = if super::memory::host_visible(m) {
-                (*m).data.add(i.memoryOffset as usize)
+            (*b).place = if super::memory::host_visible(m) {
+                (*m).place + i.memoryOffset
             } else {
-                core::ptr::null_mut()
+                0
             };
         }
     }

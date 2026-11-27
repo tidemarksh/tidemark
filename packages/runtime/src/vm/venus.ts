@@ -28,10 +28,11 @@ interface Module {
   _malloc(size: number): number;
 }
 
-/** Load the renderer on the VM's `memory` and run it for as long as the worker lives. */
+/** Load the renderer on the VM's `memory` (the guest's `guest` beside it) and run it for as long as the worker lives. */
 export async function runVenus(
   venus: NonNullable<GpuStart["venus"]>,
   memory: WebAssembly.Memory,
+  guest: WebAssembly.Memory,
   log: (text: string) => void,
   debug: boolean,
 ) {
@@ -55,6 +56,8 @@ export async function runVenus(
     const factory = (await import(/* @vite-ignore */ url)).default as (options: object) => Promise<Module>;
     m = await factory({
       wasmMemory: memory,
+      // the guest's memory: the pool the renderer shares with the guest is there (crates/gpu/rt/guest.js)
+      guestMemory: guest,
       preinitializedWebGPUDevice: device,
       locateFile: (file: string) => new URL(file, url).href,
       print: (text: string) => log(text),

@@ -1,6 +1,6 @@
 //! `cargo xtask bindings`: the Rust bindings of C headers our wasm code calls, each crate's `bindings.toml` turned
-//! into its `src/bindings.rs` by bindgen, as Emscripten's clang sees the headers for wasm64 (its flags from
-//! `emcc -m64 --cflags`: the renderers are 64-bit, design/memory-ja.md). The result is committed: building and testing need neither bindgen nor the headers; run this when
+//! into its `src/bindings.rs` by bindgen, as Emscripten's clang sees the headers for wasm32 (its flags from
+//! `emcc --cflags`). The result is committed: building and testing need neither bindgen nor the headers; run this when
 //! a header's version changes. This file knows bindgen, not any library.
 
 use std::path::{Path, PathBuf};
@@ -66,7 +66,7 @@ pub fn bindings() -> ExitCode {
     ) {
         return ExitCode::FAILURE;
     }
-    // Emscripten's clang flags (its sysroot), as it would compile for wasm64
+    // Emscripten's clang flags (its sysroot), as it would compile for wasm32
     let Some(version) = crate::third_party::emscripten_version() else {
         eprintln!("emcc --version did not say its version");
         return ExitCode::FAILURE;
@@ -89,7 +89,7 @@ pub fn bindings() -> ExitCode {
     };
     let cflags = match Command::new("emcc")
         .env("EM_CACHE", &cache)
-        .args(["-m64", "--cflags"])
+        .arg("--cflags")
         .output()
     {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),

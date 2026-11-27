@@ -21,8 +21,34 @@ unsafe extern "C" {
 pub struct Commands {
     /// the cursor's image in the link
     cursor: *mut u32,
-    /// each resource's backing: the iovec array virglrenderer keeps a pointer to
-    backings: BTreeMap<u32, Vec<v::iovec>>,
+    /// each resource's backing: the iovec array virglrenderer keeps a pointer to, and the records its entries point to
+    /// (the pages' places in the guest's memory: `guest_iov`)
+    backings: BTreeMap<u32, (Vec<v::iovec>, Vec<u64>)>,
+}
+
+/// The records of places in the guest's memory that iovec entries point to (design/memory-ja.md 0.2: the guest's
+/// pages are in the guest's memory, which C here cannot point into, and an iovec's base is a 32-bit pointer): each
+/// resource's records, by where they start and end in this module's memory.
+static RECORDS: tm_gpu_rt::Global<BTreeMap<usize, usize>> = tm_gpu_rt::Global::new(BTreeMap::new());
+
+/// (for virglrenderer, include/tm_guest.h) whether `base` is a record of a place in the guest's memory; the place to
+/// `place`, unless it is null.
+///
+/// # Safety
+/// `place` is null or points to a u64 of this module's memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_gpu_guest_iov(base: *const c_void, place: *mut u64) -> bool {
+    let at = base as usize;
+    let found = RECORDS.with(|r| {
+        r.range(..=at)
+            .next_back()
+            .is_some_and(|(&start, &end)| at < end && (at - start).is_multiple_of(8))
+    });
+    if found && !place.is_null() {
+        // SAFETY: a record, inside a resource's records, which live while they are registered
+        unsafe { *place = *(base as *const u64) };
+    }
+    found
 }
 
 impl Commands {
@@ -36,7 +62,8 @@ impl Commands {
     }
 
     fn drop_backing(&mut self, id: u32) {
-        if self.backings.remove(&id).is_some() {
+        if self.backings.contains_key(&id) {
+            // (virglrenderer may write the resource back to its pages as it lets them go: the records stay until then)
             unsafe {
                 v::virgl_renderer_resource_detach_iov(
                     id as c_int,
@@ -44,6 +71,9 @@ impl Commands {
                     core::ptr::null_mut(),
                 )
             };
+            if let Some((_, records)) = self.backings.remove(&id) {
+                RECORDS.with(|r| r.remove(&(records.as_ptr() as usize)));
+            }
         }
     }
 
@@ -91,20 +121,28 @@ impl Commands {
                 op::ATTACH_BACKING => {
                     let (id, count) = (a(0), a(1) as usize);
                     self.drop_backing(id);
+                    // (each entry points to the record of its pages' place in the guest's memory; the records do
+                    // not move while they are registered)
+                    let records: Vec<u64> = (0..count)
+                        .map(|k| a(2 + 3 * k) as u64 | (a(3 + 3 * k) as u64) << 32)
+                        .collect();
                     let mut iov: Vec<v::iovec> = (0..count)
                         .map(|k| v::iovec {
-                            iov_base: (a(2 + 3 * k) as u64 | (a(3 + 3 * k) as u64) << 32) as usize
-                                as *mut c_void,
+                            iov_base: records.as_ptr().wrapping_add(k) as *mut c_void,
                             iov_len: a(4 + 3 * k) as usize,
                         })
                         .collect();
+                    let start = records.as_ptr() as usize;
+                    RECORDS.with(|r| r.insert(start, start + 8 * count));
                     if v::virgl_renderer_resource_attach_iov(
                         id as c_int,
                         iov.as_mut_ptr(),
                         count as c_int,
                     ) == 0
                     {
-                        self.backings.insert(id, iov);
+                        self.backings.insert(id, (iov, records));
+                    } else {
+                        RECORDS.with(|r| r.remove(&start));
                     }
                 }
                 op::DETACH_BACKING => self.drop_backing(a(0)),

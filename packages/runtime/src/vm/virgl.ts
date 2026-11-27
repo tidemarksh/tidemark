@@ -37,6 +37,8 @@ export async function runVirgl(start: GpuStart, screen: Screen, log: (text: stri
     const factory = (await import(/* @vite-ignore */ url)).default as (options: object) => Promise<Module>;
     m = await factory({
       wasmMemory: memory,
+      // the guest's memory: the guest's pages and the Vulkan pool are there (crates/gpu/rt/guest.js)
+      guestMemory: start.guest,
       canvas: screen.canvas,
       locateFile: (file: string) => new URL(file, url).href,
       print: (text: string) => log(text),

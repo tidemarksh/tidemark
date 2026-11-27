@@ -1,6 +1,7 @@
 //! (the module's parts: wasm only)
 
 pub mod fds;
+pub mod guest;
 pub mod pool;
 pub mod room;
 

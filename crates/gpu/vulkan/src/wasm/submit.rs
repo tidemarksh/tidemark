@@ -14,7 +14,7 @@ use tm_mesa_sys::*;
 use tm_webgpu_sys::*;
 
 use super::command::{CommandBuffer, Op, Readback};
-use super::webgpu;
+use super::{guest, webgpu};
 
 /// A submission until the GPU is done with it.
 struct Pending {
@@ -33,13 +33,7 @@ unsafe fn replay(cb: *mut CommandBuffer, pending: &mut Pending) {
         // the host visible buffers it reads, unless the GPU's bytes are newer (a read back still to come)
         for &b in &rec.uploads {
             if (*b).pending == 0 {
-                wgpuQueueWriteBuffer(
-                    queue,
-                    (*b).gpu,
-                    0,
-                    (*b).shadow as *const c_void,
-                    (*b).gpu_size as usize,
-                );
+                guest::write_buffer(queue, (*b).gpu, (*b).place, (*b).gpu_size as usize);
             }
         }
         // the linear images it reads, likewise
@@ -63,14 +57,7 @@ unsafe fn replay(cb: *mut CommandBuffer, pending: &mut Pending) {
                     height: h,
                     depthOrArrayLayers: 1,
                 };
-                wgpuQueueWriteTexture(
-                    queue,
-                    &dst,
-                    l.shadow as *const c_void,
-                    (l.pitch * h) as usize,
-                    &layout,
-                    &size,
-                );
+                guest::write_texture(queue, &dst, l.place, (l.pitch * h) as usize, &layout, &size);
             }
         }
         let mut enc = webgpu::encoder();
@@ -144,7 +131,7 @@ unsafe fn replay(cb: *mut CommandBuffer, pending: &mut Pending) {
                         enc = webgpu::encoder();
                         used = false;
                     }
-                    wgpuQueueWriteTexture(queue, dst, *data as *const c_void, *len, layout, size);
+                    guest::write_texture(queue, dst, *data, *len, layout, size);
                 }
                 Op::SetPipeline(p) => wgpuRenderPassEncoderSetPipeline(pass, *p),
                 Op::SetBindGroup {
@@ -275,7 +262,7 @@ unsafe fn replay(cb: *mut CommandBuffer, pending: &mut Pending) {
                     src: staging,
                     offset: 0,
                     size: src_pitch * h as u64,
-                    dst: l.shadow,
+                    dst: l.place,
                     row,
                     rows: h as u64,
                     src_pitch,
@@ -288,16 +275,14 @@ unsafe fn replay(cb: *mut CommandBuffer, pending: &mut Pending) {
     }
 }
 
-/// `len` bytes at `offset` (a multiple of 8) of the mapped `staging` buffer to `dst`. WebGPU gives a mapped range from
-/// a multiple of 8, a multiple of 4 long, not overlapping another: the whole multiples of 8 go straight to `dst`, the
-/// last bytes through a word (the mapping covers the buffer's size rounded up to 4). False: WebGPU refused.
-unsafe fn read_mapped(staging: WGPUBuffer, offset: u64, dst: *mut u8, len: usize) -> bool {
+/// `len` bytes at `offset` (a multiple of 8) of the mapped `staging` buffer to `dst` in the guest's memory. WebGPU
+/// gives a mapped range from a multiple of 8, a multiple of 4 long, not overlapping another: the whole multiples of 8
+/// go straight to `dst` (the page copies them), the last bytes through a word (the mapping covers the buffer's size
+/// rounded up to 4). False: WebGPU refused.
+unsafe fn read_mapped(staging: WGPUBuffer, offset: u64, dst: u64, len: usize) -> bool {
     unsafe {
         let body = len / 8 * 8;
-        if body > 0
-            && wgpuBufferReadMappedRange(staging, offset as usize, dst as *mut c_void, body)
-                != WGPUStatus_WGPUStatus_Success
-        {
+        if body > 0 && !guest::read_mapped(staging, offset, dst, body) {
             return false;
         }
         let rest = len - body;
@@ -312,7 +297,7 @@ unsafe fn read_mapped(staging: WGPUBuffer, offset: u64, dst: *mut u8, len: usize
             {
                 return false;
             }
-            core::ptr::copy_nonoverlapping(word.as_ptr(), dst.add(body), rest);
+            tm_gpu_rt::guest::write(dst + body as u64, &word[..rest]);
         }
         true
     }
@@ -333,7 +318,7 @@ unsafe fn arrived(p: *mut Pending) {
                 read_mapped(
                     *staging,
                     k * r.src_pitch,
-                    r.dst.add((k * r.dst_pitch) as usize),
+                    r.dst + k * r.dst_pitch,
                     r.row as usize,
                 )
             });

@@ -6,7 +6,7 @@
 //! the unit is structured wasm control flow; there is no dispatch loop.
 
 use iced_x86::Instruction;
-use wasm_encoder::{BlockType, Instruction as W, MemArg, ValType};
+use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 use crate::arch::rflags;
 use crate::engine::rt::{Op, TLB_BYTES, TLB_OFF, ctx};
@@ -20,7 +20,7 @@ use tm_engine::host::EXITED;
 pub use tm_engine::shape::EntryTable;
 
 pub use tm_engine::wasm::MAX_DEPTH;
-use tm_engine::wasm::Sink;
+use tm_engine::wasm::{Sink, ga, ma};
 
 // locals
 const L_GPR: u32 = 0;
@@ -132,14 +132,6 @@ impl std::ops::Deref for Emitter<'_> {
 impl std::ops::DerefMut for Emitter<'_> {
     fn deref_mut(&mut self) -> &mut Base {
         &mut self.base
-    }
-}
-
-fn ma(offset: u64, align: u32) -> MemArg {
-    MemArg {
-        offset,
-        align,
-        memory_index: 0,
     }
 }
 
@@ -305,10 +297,10 @@ impl<'a> Emitter<'a> {
         self.open_if(true);
         self.tlb_address(addr, e, tlb_table);
         self.e(match size {
-            1 => W::I64Load8U(ma(0, 0)),
-            2 => W::I64Load16U(ma(0, 0)),
-            4 => W::I64Load32U(ma(0, 0)),
-            _ => W::I64Load(ma(0, 0)),
+            1 => W::I64Load8U(ga(0, 0)),
+            2 => W::I64Load16U(ga(0, 0)),
+            4 => W::I64Load32U(ga(0, 0)),
+            _ => W::I64Load(ga(0, 0)),
         });
         self.e(W::LocalSet(v));
         self.e(W::Else);
@@ -439,10 +431,10 @@ impl<'a> Emitter<'a> {
         self.push(old);
         self.push(v);
         self.e(match size {
-            1 => W::I64AtomicRmw8CmpxchgU(ma(0, 0)),
-            2 => W::I64AtomicRmw16CmpxchgU(ma(0, 1)),
-            4 => W::I64AtomicRmw32CmpxchgU(ma(0, 2)),
-            _ => W::I64AtomicRmwCmpxchg(ma(0, 3)),
+            1 => W::I64AtomicRmw8CmpxchgU(ga(0, 0)),
+            2 => W::I64AtomicRmw16CmpxchgU(ga(0, 1)),
+            4 => W::I64AtomicRmw32CmpxchgU(ga(0, 2)),
+            _ => W::I64AtomicRmwCmpxchg(ga(0, 3)),
         });
         self.push(old);
         self.e(W::I64Eq);
@@ -680,10 +672,10 @@ impl<'a> Ops for Emitter<'a> {
         self.tlb_address(addr, e, tlb_table);
         self.push(v);
         self.e(match size {
-            1 => W::I64Store8(ma(0, 0)),
-            2 => W::I64Store16(ma(0, 0)),
-            4 => W::I64Store32(ma(0, 0)),
-            _ => W::I64Store(ma(0, 0)),
+            1 => W::I64Store8(ga(0, 0)),
+            2 => W::I64Store16(ga(0, 0)),
+            4 => W::I64Store32(ga(0, 0)),
+            _ => W::I64Store(ga(0, 0)),
         });
         self.e(W::Else);
         self.push(addr);
@@ -700,7 +692,7 @@ impl<'a> Ops for Emitter<'a> {
         let e = self.tlb_hit(addr, 16, tlb_table, false);
         self.open_if(true);
         self.tlb_address(addr, e, tlb_table);
-        self.e(W::V128Load(ma(0, 0)));
+        self.e(W::V128Load(ga(0, 0)));
         self.e(W::LocalSet(t));
         self.e(W::Else);
         self.push(addr);
@@ -720,7 +712,7 @@ impl<'a> Ops for Emitter<'a> {
         self.open_if(true);
         self.tlb_address(addr, e, tlb_table);
         self.e(W::LocalGet(v.0));
-        self.e(W::V128Store(ma(0, 0)));
+        self.e(W::V128Store(ga(0, 0)));
         self.e(W::Else);
         self.ctx_addr();
         self.e(W::LocalGet(v.0));
@@ -1301,9 +1293,8 @@ pub fn emit(
             (N64, I64),
             (N32, I32),
             (NX, ValType::V128),
-            // entry, why; then the vCPU's block (an address: i64) and the delta
-            (2, I32),
-            (2, I64),
+            (3, I32),
+            (1, I64),
         ],
         code: &code,
         shared_memory,

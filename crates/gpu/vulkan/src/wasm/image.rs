@@ -21,11 +21,12 @@ pub struct Image {
     pub linear: Option<Linear>,
 }
 
-/// A linear image's pixels in memory: rows `pitch` bytes apart at `shadow` (once bound); sent to the texture before a
-/// submission reads it, read back after one writes it (`pending`: read backs still to come).
+/// A linear image's pixels in memory: rows `pitch` bytes apart at `place` in the guest's memory (once bound to host
+/// visible memory; 0: not); sent to the texture before a submission reads it, read back after one writes it
+/// (`pending`: read backs still to come).
 pub struct Linear {
     pub pitch: u32,
-    pub shadow: *mut u8,
+    pub place: u64,
     pub pending: u32,
 }
 
@@ -130,7 +131,7 @@ pub unsafe extern "C" fn create(
             };
             Some(Linear {
                 pitch,
-                shadow: core::ptr::null_mut(),
+                place: 0,
                 pending: 0,
             })
         } else {
@@ -248,10 +249,10 @@ pub unsafe extern "C" fn bind(
             let img = from(i.image);
             let m = i.memory as usize as *mut Memory;
             if let Some(l) = &mut (*img).linear {
-                l.shadow = if super::memory::host_visible(m) {
-                    (*m).data.add(i.memoryOffset as usize)
+                l.place = if super::memory::host_visible(m) {
+                    (*m).place + i.memoryOffset
                 } else {
-                    core::ptr::null_mut()
+                    0
                 };
             }
         }

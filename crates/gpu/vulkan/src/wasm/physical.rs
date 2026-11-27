@@ -22,13 +22,9 @@ const MAX_2D: u32 = 8192;
 /// The device-local heap's size (what is bound to it lives in WebGPU only).
 const HEAP: u64 = 1 << 30;
 
-/// The host visible heap's size: the pool's (its memory is shared with the guest), or the device-local heap's without
-/// one (the driver run on its own).
+/// The host visible heap's size: the pool's (its memory is shared with the guest; none without a pool).
 fn host_heap() -> u64 {
-    match tm_gpu_rt::pool::size() {
-        0 => HEAP,
-        n => n as u64,
-    }
+    tm_gpu_rt::pool::size()
 }
 /// The memory types: device-local; and host-visible, coherent, cached (device-local too: there is one memory).
 const DEVICE_LOCAL: u32 = VkMemoryPropertyFlagBits_VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;

@@ -1,7 +1,7 @@
 //! Translated code run natively, under wasmtime, for the engines' tests and the native tools. In the product the
-//! browser compiles and runs translated code (the VM module's memory and function table); here one wasmtime engine
-//! does, with one shared memory for the guest RAM, the engines' data and every vCPU, and a store and a function
-//! table per vCPU thread.
+//! browser compiles and runs translated code (the VM module's memories and function table); here one wasmtime engine
+//! does, with the same two shared memories (design/memory-ja.md 0.2): the engine's (32-bit: each vCPU's block and
+//! tables) and the guest's (64-bit: the store of guest RAM), and a store and a function table per vCPU thread.
 //!
 //! The host knows no instruction set: the runtime functions a unit imports (module "rt") are given by whoever
 //! builds the space, in the order the instruction set's emitter declares them.
@@ -18,9 +18,11 @@ use wasmtime::{
     TypedFunc, Val, ValType,
 };
 
-/// Linear memory below the RAM is left unused (offset 0 is never a valid address of anything).
+/// Each memory's first 64 KiB is left unused (offset 0 is never a valid address of anything): the guest RAM's store
+/// starts there in the guest's memory, the engine's own data in the engine's memory.
 const RAM_AT: u64 = 0x1_0000;
-/// Room after the RAM for the engine's own data (each vCPU's block, the tables of entries).
+const ARENA_AT: u64 = 0x1_0000;
+/// Room for the engine's own data (each vCPU's block, the tables of entries).
 const ARENA: u64 = 256 << 20;
 /// Slots of the function table (the engines have at most `tm_engine::layout::MAX_SLOTS` units).
 const SLOTS: u32 = tm_engine::layout::MAX_SLOTS as u32;
@@ -72,49 +74,55 @@ fn runtime_import(store: &mut Store<StoreLimits>, f: &tm_engine::host::RtFn) -> 
     }
 }
 
-/// One shared memory; a store and a table per thread.
+/// The two shared memories; a store and a table per thread.
 pub struct WasmtimeSpace {
     engine: Engine,
+    /// the engine's memory (memory 0)
     memory: SharedMemory,
-    ram: u64,
+    /// the guest's memory (memory 1)
+    guest: SharedMemory,
     modules: Arc<Mutex<HashMap<u64, Arc<Vec<u8>>>>>,
     imports: Imports,
 }
 
 impl WasmtimeSpace {
-    /// A memory with room for `ram` bytes of guest RAM and the arena; `imports` makes the runtime functions.
+    /// The guest's memory with room for `ram` bytes of guest RAM, the engine's with the arena; `imports` makes the
+    /// runtime functions.
     pub fn new(ram: u64, imports: Imports) -> WasmtimeSpace {
         let mut config = Config::new();
         config.wasm_threads(true);
         config.shared_memory(true);
         config.wasm_tail_call(true);
-        // (translated code addresses a 64-bit memory: design/memory-ja.md)
+        config.wasm_multi_memory(true);
         config.wasm_memory64(true);
         // (TM_WASM_OPT=none: compiled faster, run slower; the browser starts with its baseline compiler)
         if std::env::var("TM_WASM_OPT").as_deref() == Ok("none") {
             config.cranelift_opt_level(wasmtime::OptLevel::None);
         }
         let engine = Engine::new(&config).expect("wasmtime engine");
-        let pages = (RAM_AT + ram + ARENA).div_ceil(65536);
+        let pages = (ARENA_AT + ARENA).div_ceil(65536) as u32;
+        let memory =
+            SharedMemory::new(&engine, MemoryType::shared(pages, pages)).expect("engine memory");
+        let guest_pages = (RAM_AT + ram).div_ceil(65536);
         assert!(
-            pages <= tm_engine::wasm::MAX_PAGES,
-            "more than 16 GiB of linear memory"
+            guest_pages <= tm_engine::wasm::GUEST_MAX_PAGES,
+            "more than 16 GiB of guest memory"
         );
-        let memory = SharedMemory::new(
+        let guest = SharedMemory::new(
             &engine,
             MemoryType::builder()
                 .memory64(true)
                 .shared(true)
-                .min(pages)
-                .max(Some(pages))
+                .min(guest_pages)
+                .max(Some(guest_pages))
                 .build()
                 .expect("a memory type"),
         )
-        .expect("linear memory");
+        .expect("guest memory");
         WasmtimeSpace {
             engine,
             memory,
-            ram,
+            guest,
             modules: Default::default(),
             imports,
         }
@@ -150,11 +158,14 @@ impl Space for WasmtimeSpace {
     fn base(&self) -> *mut u8 {
         self.memory.data().as_ptr() as *mut u8
     }
+    fn guest_base(&self) -> *mut u8 {
+        self.guest.data().as_ptr() as *mut u8
+    }
     fn ram_at(&self) -> u64 {
         RAM_AT
     }
     fn arena(&self) -> (u64, u64) {
-        (RAM_AT + self.ram, RAM_AT + self.ram + ARENA)
+        (ARENA_AT, ARENA_AT + ARENA)
     }
     fn shared_memory(&self) -> bool {
         true
@@ -184,19 +195,23 @@ impl Space for WasmtimeSpace {
             .expect("stub function");
         let table = Table::new(
             &mut store,
-            // (64-bit, as translated code imports it: design/memory-ja.md)
-            TableType::new64(RefType::FUNCREF, SLOTS as u64, None),
+            TableType::new(RefType::FUNCREF, SLOTS, None),
             Ref::Func(Some(stub)),
         )
         .expect("function table");
         // (the global with the vCPU's block is put in when the vCPU says where its block is)
         let base = Global::new(
             &mut store,
-            GlobalType::new(ValType::I64, Mutability::Const),
-            Val::I64(0),
+            GlobalType::new(ValType::I32, Mutability::Const),
+            Val::I32(0),
         )
         .expect("global");
-        let mut imports: Vec<Extern> = vec![self.memory.clone().into(), table.into(), base.into()];
+        let mut imports: Vec<Extern> = vec![
+            self.memory.clone().into(),
+            self.guest.clone().into(),
+            table.into(),
+            base.into(),
+        ];
         imports.extend((self.imports)(&mut store));
         Box::new(WasmtimeHost {
             engine: self.engine.clone(),
@@ -222,11 +237,11 @@ struct WasmtimeHost {
 }
 
 impl CodeHost for WasmtimeHost {
-    fn set_base(&mut self, at: u64) {
-        self.imports[2] = Global::new(
+    fn set_base(&mut self, at: u32) {
+        self.imports[3] = Global::new(
             &mut self.store,
-            GlobalType::new(ValType::I64, Mutability::Const),
-            Val::I64(at as i64),
+            GlobalType::new(ValType::I32, Mutability::Const),
+            Val::I32(at as i32),
         )
         .expect("global")
         .into();

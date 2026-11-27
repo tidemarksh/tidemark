@@ -8,3 +8,6 @@ publish.workspace = true
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 toml = { version = "1", features = ["preserve_order"] }
+# (the VM module's guest-memory functions get their bodies after linking: guest.rs)
+wasm-encoder = { version = "0.262", features = ["wasmparser"] }
+wasmparser = "0.262"

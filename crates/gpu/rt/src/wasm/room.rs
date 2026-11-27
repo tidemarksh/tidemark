@@ -40,7 +40,7 @@ pub unsafe fn sbrk(increment: isize, end: usize) -> *mut c_void {
 /// (the link's GLOBAL_BASE and STACK_SIZE).
 pub fn check(start: usize, end: usize) -> Result<(), alloc::string::String> {
     let heap = unsafe { &__heap_base as *const u8 as usize };
-    if (core::arch::wasm64::memory_size(0) << 16) < end || !(start..end).contains(&heap) {
+    if (core::arch::wasm32::memory_size(0) << 16) < end || !(start..end).contains(&heap) {
         return Err("the machine's memory does not leave the renderer its room".into());
     }
     Ok(())

@@ -1,6 +1,5 @@
 // What the threads of one running machine share, and the messages between them and the page.
 
-import type { Signatures } from "./wasm64.ts";
 import type { ScreenDevice } from "../config.ts";
 import type { RelayLink } from "../machine.ts";
 
@@ -141,9 +140,10 @@ export interface ThreadStart extends Common, ThreadRoom {
   /** the processor's number (role "cpu") */
   cpu: number;
   module: WebAssembly.Module;
-  /** the types of the module's functions that pass 64-bit values (`wasm64.ts`) */
-  signatures: Signatures;
+  /** the VM's memory (32-bit) */
   memory: WebAssembly.Memory;
+  /** the guest's memory (64-bit: the store of guest RAM; design/memory-ja.md 0.2) */
+  guest: WebAssembly.Memory;
 }
 
 export type VmMessage =
@@ -155,8 +155,8 @@ export type VmMessage =
   | {
       type: "threads";
       module: WebAssembly.Module;
-      signatures: Signatures;
       memory: WebAssembly.Memory;
+      guest: WebAssembly.Memory;
       rooms: ThreadRoom[];
     }
   | { type: "ended"; code: number }
@@ -190,7 +190,10 @@ export const END = [
 
 /** What the page gives a 3D GPU's worker (gpu-worker.ts). */
 export interface GpuStart {
+  /** the VM's memory: the renderers run in rooms of it */
   memory: WebAssembly.Memory;
+  /** the guest's memory: the bytes the renderers share with the guest are there (design/memory-ja.md 0.2) */
+  guest: WebAssembly.Memory;
   /** where the device's link words are (`tm_gpu_link`) */
   link: number;
   /** the renderer's module (its wasm is beside it) */

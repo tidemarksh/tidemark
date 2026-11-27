@@ -15,6 +15,9 @@ url = "https://gitlab.freedesktop.org/virgl/virglrenderer.git"
 # its tag 1.3.0
 commit = "ca50e008863837e094747a69974dde3ae148aeaa"
 about = "1.3.0"
+# the bytes shared with the guest are in the guest's memory, beside the renderer's: reached through include/tm_guest.h
+# (design/memory-ja.md 0.2)
+patches = ["guest-memory.patch"]
 
 [toolchain]
 kind = "emscripten"
@@ -43,8 +46,6 @@ name = "virglrenderer"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
-  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
-  "-m64",
   "-fvisibility=hidden",
   "-fno-strict-aliasing",
   "-Wno-missing-field-initializers",
@@ -146,8 +147,6 @@ name = "vkr"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
-  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
-  "-m64",
   "-fvisibility=hidden",
   "-fno-strict-aliasing",
   "-DHAVE_CONFIG_H=1",

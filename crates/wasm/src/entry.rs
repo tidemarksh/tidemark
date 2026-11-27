@@ -70,9 +70,13 @@ fn vm() -> &'static Vm {
     VM.get().expect("tm_boot has not run")
 }
 
-/// What the module holds of the guest's memory (RAM, the firmware's code, a frame buffer) together: one allocation in
-/// the 64-bit linear memory, which holds 16 GiB with everything else.
-const MAX_BACKING: u64 = 14 << 30;
+/// Where the store of guest memory starts in the guest's memory (memory 1): its first 64 KiB are left unused, so that
+/// offset 0 is never a valid place of anything.
+const STORE_AT: u64 = 1 << 16;
+
+/// What the module holds of the guest's memory (RAM, the firmware's code, a frame buffer, the GPU's shared pool)
+/// together: the store, in the guest's memory, which holds 16 GiB (V8's limit for a 64-bit memory).
+const MAX_BACKING: u64 = (16 << 30) - STORE_AT;
 
 /// Build the machine `id` (its SMBIOS UUID comes from it, where the machine kind has SMBIOS) with `cpus` processors, `ram_mib` MiB of RAM and the disks whose
 /// sizes are the `disks_len` numbers at `disks` (served by `tm_run_disk`), and, if `seed_len` > 0, a cloud-init seed
@@ -224,12 +228,22 @@ pub unsafe extern "C" fn tm_boot(
         }
         let engine = FnEngine::<Translating>::new(
             Box::new(|ram| {
-                // the engine's own data first: low addresses, which the compiler of translated code folds into its
-                // instructions (above 2 GiB it cannot)
+                // the engine's own data in the module's memory, at low addresses, which the compiler of translated
+                // code folds into its instructions (above 2 GiB it cannot)
                 let arena = leak(crate::code::ARENA);
-                let at = leak(ram);
+                // the store in the guest's memory, grown to hold it (the page made it with one page; new pages are
+                // zero)
+                let want = (STORE_AT + ram).div_ceil(1 << 16);
+                let have = tm_memory::guest::tm_guest_pages();
+                if want > have {
+                    assert_ne!(
+                        tm_memory::guest::tm_guest_grow(want - have),
+                        u64::MAX,
+                        "the guest's memory cannot hold {ram} bytes"
+                    );
+                }
                 std::sync::Arc::new(JsSpace {
-                    ram_at: at,
+                    ram_at: STORE_AT,
                     arena: (arena, arena + crate::code::ARENA),
                 }) as std::sync::Arc<dyn tm_engine::host::Space>
             }),
@@ -240,8 +254,8 @@ pub unsafe extern "C" fn tm_boot(
         // allocator: the linear memory then does not grow while the guest runs. Each growth makes V8 update every
         // instance that uses the memory, and there is one per translated unit and processor.
         {
-            let have = (core::arch::wasm64::memory_size(0) as u64) << 16;
-            let room = ((16u64 << 30) - have).saturating_sub(96 << 20).min(1 << 30);
+            let have = (core::arch::wasm32::memory_size(0) as u64) << 16;
+            let room = ((4u64 << 30) - have).saturating_sub(96 << 20).min(1 << 30);
             let mut v = Vec::<u8>::new();
             let _ = v.try_reserve_exact(room as usize);
         }
@@ -464,12 +478,9 @@ pub extern "C" fn tm_poll(
     let (tablet, cursor) = v.smp.with_machine(|m| {
         let tablet = Front::tablet_in_use(m) as u32;
         // the virtio GPU's cursor: its image is the device's, at a stable address while the machine runs
-        let cursor = Front::gpu(m).map_or(([0; 5], 0), |g| {
+        let cursor = Front::gpu(m).map_or([0; 6], |g| {
             let (c, image) = g.cursor();
-            (
-                [c.shape, c.visible as u32, c.hot_x, c.hot_y, 1],
-                image as u64,
-            )
+            [c.shape, c.visible as u32, c.hot_x, c.hot_y, image as u32, 1]
         });
         (tablet, cursor)
     });
@@ -479,6 +490,7 @@ pub extern "C" fn tm_poll(
             height: s.height,
             stride: s.stride,
             at: s.at,
+            in_guest: s.in_guest,
             bpp: s.bpp,
             on_gpu: s.on_gpu,
         }),
@@ -587,8 +599,8 @@ pub unsafe extern "C" fn tm_saved(place: *mut u64) {
     }
 }
 
-/// Where guest memory's store is in this module's memory and how long it is, written to `place` (two u64): the host
-/// saves it (Suspend) and fills it before `tm_restore`.
+/// Where guest memory's store is in the guest's memory (memory 1) and how long it is, written to `place` (two u64):
+/// the host saves it (Suspend) and fills it before `tm_restore`.
 ///
 /// # Safety
 /// `place` points to two u64 in the module's memory.
@@ -596,7 +608,7 @@ pub unsafe extern "C" fn tm_saved(place: *mut u64) {
 pub unsafe extern "C" fn tm_backing(place: *mut u64) {
     let v = vm();
     unsafe {
-        *place = v.mem.host_ptr() as u64;
+        *place = v.mem.store_at();
         *place.add(1) = v.backing;
     }
 }

@@ -28,9 +28,14 @@ unsafe impl Sync for RtFn {}
 /// The linear memory that the guest RAM, the engine's data and the translated code share, whatever thread they are
 /// used from.
 pub trait Space: Send + Sync {
-    /// Address of offset 0 of the linear memory, in this process (0 in the wasm build, where they are the same).
+    /// Address of offset 0 of the engine's memory (memory 0: each vCPU's block and tables), in this process (0 in
+    /// the wasm build, where they are the same).
     fn base(&self) -> *mut u8;
-    /// Offset of the guest RAM.
+    /// Address of offset 0 of the guest's memory (memory 1, 64-bit: the store of guest RAM), in this process; null
+    /// in the wasm build, where Rust cannot point into it (design/memory-ja.md 0.2).
+    fn guest_base(&self) -> *mut u8;
+    /// Offset of the store of guest RAM in the guest's memory (it holds `ram_at() + bytes` when `new_ram` is asked
+    /// for `bytes`).
     fn ram_at(&self) -> u64;
     /// Offsets (first, one past the last) of zeroed room for the engine's own data.
     fn arena(&self) -> (u64, u64);
@@ -52,7 +57,7 @@ pub trait CodeHost {
         0
     }
     /// Where this vCPU's block is in the linear memory: what the units' instances are given as their base.
-    fn set_base(&mut self, at: u64);
+    fn set_base(&mut self, at: u32);
     /// A slot is about to be referred to by translated code: it must be callable (and empty) from now on.
     fn reserve(&mut self, _slot: u32) {}
     /// The slot must be callable from now on; what it holds stays.

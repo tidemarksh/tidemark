@@ -90,7 +90,7 @@ pub const TLB_OFF: u64 = 1024;
 pub const CALLS_OFF: u64 = TLB_OFF + 2 * TLB_BYTES;
 pub const CELLS_OFF: u64 = CALLS_OFF + 2 * CALLS_BYTES;
 /// (epoch of the last verification: u32; translation count: u32; delta verified with: u64; offset of the unit's
-/// table of entries by address: u64)
+/// table of entries by address: u32)
 pub const CELL_BYTES: u64 = 32;
 /// The most units there can be (a slot each).
 pub const MAX_SLOTS: u64 = 1 << 18;

@@ -5,6 +5,7 @@ use std::process::{Command, ExitCode};
 
 mod bindings;
 mod gpu;
+mod guest;
 mod third_party;
 
 fn main() -> ExitCode {
@@ -49,7 +50,7 @@ pub(crate) fn root() -> PathBuf {
         .to_path_buf()
 }
 
-/// The VM as one wasm module on a shared 64-bit memory, for the web UI to serve.
+/// The VM as one wasm module on a shared memory, for the web UI to serve.
 fn wasm() -> ExitCode {
     let root = root();
     // shared memory needs the atomics target feature in every crate, the standard library included
@@ -57,8 +58,7 @@ fn wasm() -> ExitCode {
     let mut rustflags: Vec<String> = [
         "-Ctarget-feature=+atomics,+bulk-memory,+mutable-globals,+simd128",
         "-Clink-arg=--shared-memory",
-        // one 64-bit memory of up to 16 GiB, V8's largest (design/memory-ja.md)
-        "-Clink-arg=--max-memory=17179869184",
+        "-Clink-arg=--max-memory=4294967296",
         // every thread instantiates the module on the one memory, with its own stack and thread-local block
         "-Clink-arg=--import-memory",
         "-Clink-arg=--initial-memory=67108864",
@@ -94,7 +94,7 @@ fn wasm() -> ExitCode {
                 "-Z",
                 "build-std=std,panic_abort",
                 "--target",
-                "wasm64-unknown-unknown",
+                "wasm32-unknown-unknown",
                 "--release",
                 "-p",
                 "tm-wasm",
@@ -107,9 +107,17 @@ fn wasm() -> ExitCode {
             eprintln!("the wasm build ({name}) failed");
             return ExitCode::FAILURE;
         }
-        let built = root.join("target/wasm/wasm64-unknown-unknown/release/tm_wasm.wasm");
+        let built = root.join("target/wasm/wasm32-unknown-unknown/release/tm_wasm.wasm");
         std::fs::create_dir_all(out.join(kind)).expect("create the kind's directory");
-        std::fs::copy(&built, out.join(&name)).expect("copy the module");
+        // the guest's memory and the functions on it (design/memory-ja.md 0.2)
+        let module = std::fs::read(&built).expect("read the module");
+        match guest::add_guest_memory(&module) {
+            Ok(m) => std::fs::write(out.join(&name), m).expect("write the module"),
+            Err(e) => {
+                eprintln!("the guest's memory in {name}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
         // what the kind offers, as its crate says (through the native tool, which has every kind built in)
         let info = Command::new("cargo")
             .current_dir(&root)

@@ -21,13 +21,14 @@ struct Mapping {
     placed: bool,
 }
 
-/// The pool in the store, and where it is in the VM's memory (what the renderer's addresses are).
+/// The pool in the store, and where it is in the guest's memory (what the renderer's places are: design/memory-ja.md
+/// 0.2).
 #[derive(Clone, Copy)]
 pub struct Pool {
     /// its offset in the store, and its size
     pub offset: u64,
     pub size: u64,
-    /// its address in the VM's memory
+    /// its place in the guest's memory
     pub at: u64,
 }
 
@@ -63,7 +64,7 @@ impl Blobs {
         })
     }
 
-    /// Map `resource`'s `len` bytes, at `addr` of the VM's memory, at `offset` of the region. False: it does not fit
+    /// Map `resource`'s `len` bytes, at `addr` of the guest's memory, at `offset` of the region. False: it does not fit
     /// the region, overlaps a blob mapped there, or is not in the pool.
     pub fn map(&mut self, offset: u64, len: u64, resource: u32, addr: u64) -> bool {
         let fits = len > 0

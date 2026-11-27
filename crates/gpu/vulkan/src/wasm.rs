@@ -11,6 +11,7 @@ mod device;
 mod draw;
 mod entry;
 mod format;
+mod guest;
 mod image;
 mod instance;
 mod memory;

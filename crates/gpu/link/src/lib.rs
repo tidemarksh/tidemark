@@ -4,13 +4,12 @@
 //! its event ring (fences that passed, blobs it mapped), the capability sets it fills, the state word, and the
 //! cursor's image.
 //!
-//! Both renderers run inside the VM's memory (design/memory-ja.md), so a link is memory both sides reach as their own:
-//! the device makes it, and the page hands its address to the renderer. Either side reaches the link through
+//! Both renderers run inside the VM's memory (design/memory-ja.md 0.2), so a link is memory both sides reach as their
+//! own: the device makes it, and the page hands its address to the renderer. What the renderers share with the guest
+//! (guest pages, the Vulkan pool) is in the guest's memory: the link names it by its place there. Either side reaches the link through
 //! [`Shared`]; the ring operations are written once over it.
 #![no_std]
 #![cfg_attr(target_family = "wasm", feature(stdarch_wasm_atomic_wait))]
-// (the 64-bit wasm's intrinsics, `core::arch::wasm64`, are a nightly API)
-#![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -32,7 +31,7 @@ pub mod word {
     /// moves whenever the renderer has read a cursor image back
     pub const CURSOR_SHAPE: usize = 6;
     /// (the Vulkan renderer's link) the pool the memory it shares with the guest comes from (its host visible memory,
-    /// vkr's rings): where it is in the VM's memory (low, high) and its size (low, high). The device writes them
+    /// vkr's rings): where it is in the guest's memory (low, high) and its size (low, high). The device writes them
     /// before the renderer starts, and places what the guest maps of it at the guest's BAR as RAM.
     pub const POOL_AT: usize = 7;
     pub const POOL_SIZE: usize = 9;
@@ -82,8 +81,8 @@ pub mod op {
     pub const RESOURCE_CREATE: u32 = 5;
     /// resource
     pub const RESOURCE_UNREF: u32 = 6;
-    /// resource, entries, then (address's low half, high half, length) for each (the renderer's addresses: its memory
-    /// is 64-bit)
+    /// resource, entries, then (address's low half, high half, length) for each (where the pages are in the guest's
+    /// memory)
     pub const ATTACH_BACKING: u32 = 7;
     /// resource
     pub const DETACH_BACKING: u32 = 8;
@@ -108,8 +107,7 @@ pub mod op {
     /// resource
     pub const UNMAP_BLOB: u32 = 19;
     /// (to the OpenGL renderer) resource, address (low, high), size (low, high): a Vulkan blob the guest's OpenGL
-    /// context uses (a dma-buf it imported), in the VM's memory, where the Vulkan renderer keeps it: the renderer
-    /// reads it from there
+    /// context uses (a dma-buf it imported), in the guest's memory (the Vulkan pool): the renderer reads it from there
     pub const SHARE_BLOB: u32 = 20;
 }
 
@@ -141,8 +139,8 @@ pub mod event {
     /// a fence passed: ctx, ring flag (1: the ring below; 0: the device's one timeline), ring, id (low, high); a fence
     /// stands for every earlier one of its timeline
     pub const FENCE: u32 = 1;
-    /// a blob's place: resource, address in the VM's memory (low, high), size (low, high), and 1 (or 0: it cannot be
-    /// mapped)
+    /// a blob's place: resource, address in the guest's memory (low, high), size (low, high), and 1 (or 0: it cannot
+    /// be mapped)
     pub const MAPPED: u32 = 2;
     /// a blob was made: its place, as [`MAPPED`] says it (said whether or not it is mapped: another renderer may read
     /// it from there)
@@ -195,10 +193,10 @@ impl Shared for Local {
     }
     fn ring(&self, k: usize) {
         self.word(k).fetch_add(1, Ordering::Release);
-        #[cfg(target_arch = "wasm64")]
+        #[cfg(target_family = "wasm")]
         // SAFETY: an aligned word of shared memory
         unsafe {
-            core::arch::wasm64::memory_atomic_notify(self.word(k).as_ptr() as *mut i32, u32::MAX);
+            core::arch::wasm32::memory_atomic_notify(self.word(k).as_ptr() as *mut i32, u32::MAX);
         }
     }
     fn write(&self, at: usize, bytes: &[u8]) {

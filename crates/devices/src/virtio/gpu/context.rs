@@ -80,7 +80,7 @@ struct Fenced {
     reply: Vec<u8>,
 }
 
-/// A resource of a renderer's: whose it is, and a blob's size (0 for others). A Vulkan blob's place in the VM's memory
+/// A resource of a renderer's: whose it is, and a blob's size (0 for others). A Vulkan blob's place in the guest's memory
 /// (None: not said yet; Some(None): it has none), and whether the OpenGL renderer was given it (a guest's OpenGL
 /// context imported it).
 #[derive(Clone, Copy)]
@@ -578,8 +578,9 @@ impl ThreeD {
                 if n > MAX_ENTRIES || body.len() < 8 + 16 * n as usize {
                     return err(RESP_ERR_INVALID_PARAMETER);
                 }
-                // each entry as the module address of its pages (one RAM region each)
-                let base = mem.host_ptr() as usize as u64;
+                // each entry as where its pages are in the guest's memory (one RAM region each: the renderer copies
+                // from and to them there; design/memory-ja.md 0.2)
+                let base = mem.store_at();
                 let mut words = vec![id, n];
                 for k in 0..n as usize {
                     let (addr, len) = (le64(body, 8 + 16 * k), le32(body, 16 + 16 * k));

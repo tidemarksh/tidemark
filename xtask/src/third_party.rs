@@ -32,6 +32,9 @@ struct Source {
     url: String,
     commit: String,
     about: String,
+    /// changes of ours to the project (patch files beside build.toml), applied to the checkout once
+    #[serde(default)]
+    patches: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -153,6 +156,32 @@ fn fetch(what: &str, url: &str, commit: &str, dir: &Path) -> bool {
         let _ = std::fs::remove_dir_all(dir);
     }
     ok
+}
+
+/// Apply the patch to the checkout in `dir`, unless it is applied already. False: it applies neither way.
+fn apply(dir: &Path, patch: &Path) -> bool {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .arg(patch)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if git(&["apply", "--reverse", "--check"]) {
+        return true;
+    }
+    if git(&["apply"]) {
+        return true;
+    }
+    eprintln!(
+        "{} does not apply to {}: remove the checkout to fetch it again",
+        patch.display(),
+        dir.display()
+    );
+    false
 }
 
 fn head(dir: &Path) -> String {
@@ -314,6 +343,11 @@ fn build(root: &Path, name: &str) -> ExitCode {
             b.source.commit
         );
         return ExitCode::FAILURE;
+    }
+    for patch in &b.source.patches {
+        if !apply(&src, &dir.join(patch)) {
+            return ExitCode::FAILURE;
+        }
     }
     let Some((tool_dir, cc, ar)) = toolchain(root, &b.toolchain) else {
         return ExitCode::FAILURE;

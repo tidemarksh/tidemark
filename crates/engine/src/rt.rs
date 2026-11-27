@@ -66,7 +66,7 @@ impl<O> Core<O> {
         let Some(off) = self.mem.locate(pa & !0xfff, 4096) else {
             return;
         };
-        let in_memory = (self.mem.host_ptr() as u64).wrapping_sub(self.base as u64) + off;
+        let in_memory = self.mem.store_at() + off;
         self.tlb.unwrite(in_memory);
     }
 

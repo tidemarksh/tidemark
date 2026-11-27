@@ -26,17 +26,17 @@ mod x86_64 {
 
     /// (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED: &[(&str, usize, u64)] = &[
-        ("addv", 7188, 0x6c333dcfb4f73aac),
-        ("bits", 3151, 0xe65343f13b405bb2),
-        ("calls", 1211, 0xf752e97237fbccd7),
-        ("classify", 1206, 0x496f1e6c5bb84fed),
-        ("copy", 9325, 0x0e7a6c9d152ee8bb),
-        ("dispatch", 6312, 0x2e993c375e808822),
-        ("divide", 3028, 0xb984e2d48cd533c3),
-        ("helper", 881, 0x760e5ed8b82e70b4),
-        ("poly", 3660, 0x61ad0d518338e620),
-        ("strlen_", 1149, 0x916d146932b193c1),
-        ("sum", 3455, 0x2fe847c661ac47b5),
+        ("addv", 7236, 0xe8006b5824819a2d),
+        ("bits", 3169, 0xe1c4e03cc67f18ad),
+        ("calls", 1229, 0xd740522537547118),
+        ("classify", 1226, 0x69b57f3b36e6334e),
+        ("copy", 9391, 0xc5ec12623ca37a81),
+        ("dispatch", 6351, 0xfbe4248212139cbb),
+        ("divide", 3046, 0xb68ec654407373e6),
+        ("helper", 899, 0xd7f8fb91d374b2cb),
+        ("poly", 3690, 0x2e072846ed97531a),
+        ("strlen_", 1169, 0x4467138363e0e390),
+        ("sum", 3481, 0x1b98b4357e237f89),
     ];
 
     fn translate(image: &Image, entry: u64, size: u64) -> Vec<u8> {
@@ -107,17 +107,17 @@ mod aarch64 {
 
     /// (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED: &[(&str, usize, u64)] = &[
-        ("addv", 3361, 0x179bb534b0f06cd5),
-        ("bits", 1544, 0x1bfcf17304d9bd6e),
-        ("calls", 837, 0x668ca3bb9248ce00),
-        ("classify", 928, 0x89e9a3f36f056cd4),
-        ("copy", 3771, 0x132341e57eda7d33),
-        ("dispatch", 1328, 0x78d3d3d64803e5fc),
-        ("divide", 741, 0x1db7d5accc6956de),
-        ("helper", 732, 0x2551c66b46935638),
-        ("poly", 1593, 0x4807bae593482560),
-        ("strlen_", 871, 0x217c2fadfb3bcc59),
-        ("sum", 3172, 0x8e404d736d455e0c),
+        ("addv", 3377, 0x8c27b1bbe040fae1),
+        ("bits", 1560, 0x387f8236bafa2c1c),
+        ("calls", 853, 0xe05eb1631f34f13c),
+        ("classify", 946, 0xf53b55e944933295),
+        ("copy", 3791, 0xa994cdaa7a86d83e),
+        ("dispatch", 1345, 0x0a59fdc617bdcf97),
+        ("divide", 757, 0x70b1e104d3b9d730),
+        ("helper", 748, 0xfa25a862b688f5c8),
+        ("poly", 1609, 0x9d60ca7163ed299e),
+        ("strlen_", 889, 0xd656473f1e25a37f),
+        ("sum", 3190, 0xfdf657b138a7046e),
     ];
 
     fn translate(image: &Image, entry: u64, size: u64) -> Vec<u8> {

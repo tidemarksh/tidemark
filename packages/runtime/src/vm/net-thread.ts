@@ -105,10 +105,10 @@ export async function runNetwork(
   keep: (network: string, leases: Uint8Array) => void,
   linked: (link: RelayLink) => void,
 ): Promise<never> {
-  const bytes = (ptr: number, len: number) => new Uint8Array(memory.buffer, ptr, len);
-  const frameBuf = x.tm_alloc(FRAME_ROOM);
-  const leasesBuf = x.tm_alloc(LEASES_ROOM);
-  const word = x.tm_net_word() / 4;
+  const bytes = (ptr: number, len: number) => new Uint8Array(memory.buffer, ptr >>> 0, len);
+  const frameBuf = x.tm_alloc(FRAME_ROOM) >>> 0;
+  const leasesBuf = x.tm_alloc(LEASES_ROOM) >>> 0;
+  const word = (x.tm_net_word() >>> 0) / 4;
   const cards = nics.map((nic, k) => ({ k, mac: macBytes(nic.mac), network: nic.network }));
 
   const nets = networks.map((network, index) => ({
@@ -203,7 +203,7 @@ export async function runNetwork(
     const text = new TextEncoder();
     const user = text.encode(relay.user);
     const password = text.encode(relay.password);
-    const strings = x.tm_alloc(user.length + password.length + 1);
+    const strings = x.tm_alloc(user.length + password.length + 1) >>> 0;
     bytes(strings, user.length).set(user);
     bytes(strings + user.length, password.length).set(password);
     for (const card of outward) {
@@ -226,7 +226,7 @@ export async function runNetwork(
       );
       gateways.add(card.k);
     }
-    const relayBuf = x.tm_alloc(RELAY_ROOM);
+    const relayBuf = x.tm_alloc(RELAY_ROOM) >>> 0;
     // (a larger message from another relay: a larger buffer, kept for the next one)
     let inBuf = relayBuf;
     let inRoom = RELAY_ROOM;
@@ -272,7 +272,7 @@ export async function runNetwork(
         const data = new Uint8Array(event.data);
         if (data.length > inRoom) {
           inRoom = data.length;
-          inBuf = x.tm_alloc(inRoom);
+          inBuf = x.tm_alloc(inRoom) >>> 0;
         }
         bytes(inBuf, data.length).set(data);
         x.tm_relay_message(inBuf, data.length, Date.now());

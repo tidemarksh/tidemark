@@ -1,5 +1,5 @@
-// A thread of a running machine. Every thread instantiates the VM's wasm module on the one shared memory and gives it
-// its imports. The first builds the machine and runs processor 0; the others run a processor each, look at the
+// A thread of a running machine. Every thread instantiates the VM's wasm module on the two shared memories (the VM's,
+// 32-bit, and the guest's, 64-bit: design/memory-ja.md 0.2) and gives it its imports. The first builds the machine and runs processor 0; the others run a processor each, look at the
 // devices every millisecond, or serve the disk (the one thread that opens the disk image's file). Console output,
 // logs and the end are posted to the page.
 
@@ -20,7 +20,6 @@ import {
 import { runNetwork } from "./net-thread.ts";
 import { readMemory, readWhole, writeMemory, writeWhole } from "./saved-state.ts";
 import { type SyncAccessHandle, openSyncHandle, storageImports } from "./storage.ts";
-import { adaptExports, adaptImports, memory64, signatures, value } from "./wasm64.ts";
 
 // (the worker's global scope, typed as much as is used: the DOM types describe the page, not a worker)
 const scope = globalThis as unknown as {
@@ -37,13 +36,6 @@ scope.addEventListener("unhandledrejection", (event) => {
     text: `a thread of the machine failed: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}`,
   });
 });
-
-/** A 64-bit function table, as JavaScript reaches it: indices and sizes are BigInts. */
-interface Table64 {
-  readonly length: bigint;
-  grow(delta: bigint, value: unknown): bigint;
-  set(index: bigint, value: unknown): void;
-}
 
 /** The stack of each thread other than the first. */
 const STACK_BYTES = 8 << 20;
@@ -79,13 +71,18 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     start.role === "first"
       ? // (a VirGL GPU's renderer lives in [64 MiB, 256 MiB) of this memory, which the module's allocator then never
         // uses)
-        memory64(start.screen !== "virgl" ? INITIAL_PAGES : start.vulkan ? VULKAN_PAGES : VIRGL_PAGES)
+        new WebAssembly.Memory({
+          initial: start.screen !== "virgl" ? INITIAL_PAGES : start.vulkan ? VULKAN_PAGES : VIRGL_PAGES,
+          maximum: 65536,
+          shared: true,
+        })
       : start.memory;
+  // the guest's memory: the store of guest RAM (the module grows it to the machine's size when it builds it)
+  const guest = start.role === "first" ? guestMemory() : start.guest;
   const module = start.role === "first" ? new WebAssembly.Module(start.wasm as BufferSource) : start.module;
-  // the types of the module's functions that pass 64-bit values (read once, by the first thread)
-  const sigs = start.role === "first" ? signatures(start.wasm) : start.signatures;
-  // The buffer object changes when the memory grows: it is taken at every use.
-  const bytes = (ptr: number, len: number) => new Uint8Array(memory.buffer, ptr, len);
+  // The buffer object changes when the memory grows: it is taken at every use. (A wasm i32 arrives signed: addresses
+  // above 2 GiB are negative until made unsigned.)
+  const bytes = (ptr: number, len: number) => new Uint8Array(memory.buffer, ptr >>> 0, len);
   const text = (ptr: number, len: number) => new TextDecoder().decode(bytes(ptr, len).slice());
   const piece = (buffers: SharedArrayBuffer[], at: number, len: number) =>
     new Uint8Array(buffers[Math.floor(at / STORE_PIECE)], at % STORE_PIECE, len);
@@ -94,14 +91,11 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   let tableBase = 0;
   let stub: unknown;
   let unitImports!: WebAssembly.Imports;
-  // every index of the region holds a function: the stub until a unit is installed (the table is 64-bit, as the
-  // module is: its indices and size are BigInts)
-  const table64 = () => table as unknown as Table64;
-  const length = () => Number(table64().length);
+  // every index of the region holds a function: the stub until a unit is installed
   const ensure = (index: number) => {
-    if (index >= length()) table64().grow(BigInt(Math.max(index + 1 - length(), 4096)), stub);
+    if (index >= table.length) table.grow(Math.max(index + 1 - table.length, 4096), stub);
   };
-  const put = (index: number, f: unknown) => table64().set(BigInt(index), f);
+  const put = (index: number, f: unknown) => table.set(index, f);
 
   const host = {
     host_now_ns: () => (performance.timeOrigin + performance.now()) * 1e6,
@@ -124,7 +118,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     },
     host_random: () => crypto.getRandomValues(new Uint32Array(1))[0],
     // (a network card sent frames: the network thread waits on this word)
-    host_notify: (ptr: number) => Atomics.notify(new Int32Array(memory.buffer), ptr / 4),
+    host_notify: (ptr: number) => Atomics.notify(new Int32Array(memory.buffer), (ptr >>> 0) / 4),
     ...storageImports(files, bytes, (error) => post({ type: "log", text: `disk: ${String(error)}` })),
     host_log: (ptr: number, len: number) => post({ type: "log", text: text(ptr, len) }),
     // whether the guest's Vulkan is offered (its renderer then runs in the GPU worker on this memory)
@@ -132,10 +126,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     // Translated code: compiled here, synchronously, and put into this instance's own function table.
     host_table_base: () => tableBase,
     host_set_base: (at: number) => {
-      (unitImports.env as Record<string, unknown>).ctx = new WebAssembly.Global(
-        { value: "i64", mutable: false },
-        BigInt(at),
-      );
+      (unitImports.env as Record<string, unknown>).ctx = new WebAssembly.Global({ value: "i32", mutable: false }, at);
     },
     host_store_bytes: () => start.store.length * STORE_PIECE,
     host_store_put: (at: number, ptr: number, len: number) => {
@@ -161,26 +152,25 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     },
   };
 
-  const instance = new WebAssembly.Instance(module, adaptImports({ env: { memory }, host }, sigs));
-  // (its functions as JavaScript calls them: 64-bit values as numbers)
-  const x = adaptExports(instance.exports, sigs);
+  const instance = new WebAssembly.Instance(module, { env: { memory, guest, tm_guest_unreplaced }, host });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const x = instance.exports as Record<string, any>;
   if (start.role !== "first") {
     // this thread's own stack and thread-local block (the first thread uses the module's)
-    x.__stack_pointer.value = BigInt(start.stackTop - (start.stackTop % 16));
+    x.__stack_pointer.value = start.stackTop - (start.stackTop % 16);
     x.__wasm_init_tls(start.tls);
   }
   table = x.__indirect_function_table;
   stub = x.tm_stub;
-  tableBase = length();
+  tableBase = table.length;
   // the runtime functions translated code imports, by name: the module's exports with the machine kind's prefix
   const prefix = start.runtime;
-  // (the exports themselves: wasm calls them, with 64-bit values as they are)
   const rt: WebAssembly.ModuleImports = Object.fromEntries(
     Object.entries(instance.exports)
       .filter(([name, f]) => name.startsWith(prefix) && typeof f === "function")
       .map(([name, f]) => [name.slice(prefix.length), f as WebAssembly.ImportValue]),
   );
-  unitImports = { env: { memory, table }, rt };
+  unitImports = { env: { memory, guest, table }, rt };
 
   if (start.role === "devices") {
     // timers and the console, every millisecond; a stop, the power button, the screen size and the keys and pointer
@@ -214,7 +204,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
         const quiet = now - Atomics.load(ctl, CTL.CONSOLE_AT);
         if (quiet >= start.describe && now - described >= 600) {
           described = now;
-          if (dump === 0) dump = x.tm_alloc(room);
+          if (dump === 0) dump = x.tm_alloc(room) >>> 0;
           const n = x.tm_describe(dump, room);
           post({ type: "log", text: `the console has been silent ${quiet} s; the machine:\n${text(dump, n)}` });
         }
@@ -240,7 +230,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
       }
       if (Atomics.load(ctl, CTL.SAVE) === 0) refused = false;
       // the machine's state was taken (it stands frozen): write it with guest memory
-      if (polled === 2) await writeSaved(x, start, memory);
+      if (polled === 2) await writeSaved(x, start, memory, guest);
       Atomics.wait(ctl, CTL.TICK, 0, 1);
     }
     return;
@@ -272,7 +262,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   const first = start as FirstStart;
 
   const place = (data: Uint8Array) => {
-    const ptr = x.tm_alloc(data.length);
+    const ptr = x.tm_alloc(data.length) >>> 0;
     bytes(ptr, data.length).set(data);
     return ptr;
   };
@@ -303,7 +293,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
   ];
   // a VirGL GPU's renderer goes above the module's allocator's first chunk
   if (first.screen === "virgl") {
-    const heapEnd = value(x.__heap_end as WebAssembly.Global);
+    const heapEnd = (x.__heap_end as WebAssembly.Global).value >>> 0;
     const pages = start.vulkan ? VULKAN_PAGES : VIRGL_PAGES;
     if (heapEnd > VIRGL_BASE || memory.buffer.byteLength < pages * 65536) {
       post({
@@ -355,14 +345,14 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
       const [at, len] = backing(x, memory);
       const file = await openSyncHandle(first.suspend.memory);
       try {
-        readMemory(file, new Uint8Array(memory.buffer, at, len));
+        readMemory(file, new Uint8Array(guest.buffer, at, len));
       } finally {
         file.close();
       }
       const stateFile = await openSyncHandle(first.suspend.state);
       const state = readWhole(stateFile);
       stateFile.close();
-      const ptr = x.tm_alloc(state.length);
+      const ptr = x.tm_alloc(state.length) >>> 0;
       bytes(ptr, state.length).set(state);
       if (x.tm_restore(ptr, state.length) !== 0) {
         post({ type: "ended", code: -1 });
@@ -376,18 +366,25 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart>) => {
     }
   }
   // room for the other processors' threads, the device thread and the disk thread
-  const [tlsSize, tlsAlign] = [value(x.__tls_size), Math.max(value(x.__tls_align), 16)];
+  const [tlsSize, tlsAlign] = [x.__tls_size.value as number, Math.max(x.__tls_align.value as number, 16)];
   const rooms: ThreadRoom[] = [];
   const filesThread =
     first.disks.length > 0 || first.cds.some((cd) => cd !== null) || first.vars !== null || first.seed.length > 0;
   const netThread = first.nics.length > 0;
   for (let n = 0; n < first.cpus + (filesThread ? 1 : 0) + (netThread ? 1 : 0); n++) {
-    const stack = x.tm_alloc(STACK_BYTES);
-    const raw = x.tm_alloc(tlsSize + tlsAlign);
+    const stack = x.tm_alloc(STACK_BYTES) >>> 0;
+    const raw = x.tm_alloc(tlsSize + tlsAlign) >>> 0;
     rooms.push({ stackTop: stack + STACK_BYTES, tls: Math.ceil(raw / tlsAlign) * tlsAlign });
   }
-  if (first.screen) post({ type: "display", at: x.tm_display(), gpu: x.tm_gpu_link(), vulkan: x.tm_gpu_vulkan_link() });
-  post({ type: "threads", module, signatures: sigs, memory, rooms });
+  if (first.screen) {
+    post({
+      type: "display",
+      at: x.tm_display() >>> 0,
+      gpu: x.tm_gpu_link() >>> 0,
+      vulkan: x.tm_gpu_vulkan_link() >>> 0,
+    });
+  }
+  post({ type: "threads", module, memory, guest, rooms });
   x.tm_run_cpu(0);
   post({ type: "ended", code: x.tm_end() });
 };
@@ -410,10 +407,24 @@ function packList(pieces: Uint8Array[]): Uint8Array {
   return out;
 }
 
-/** Where guest memory's store is in the module's memory, and its length. */
+/** The guest's memory: 64-bit, shared, up to 16 GiB (V8's limit), one page to begin with. */
+function guestMemory(): WebAssembly.Memory {
+  // (the address type is not in the DOM's types yet)
+  return new WebAssembly.Memory({ address: "i64", initial: 1n, maximum: 262144n, shared: true } as never);
+}
+
+/** What the module calls in place of a function on the guest's memory whose body was not given (`cargo xtask wasm`
+ *  gives every one its body): never, in a module built as it should be. */
+function tm_guest_unreplaced(which: number): never {
+  throw new Error(
+    `the module's guest-memory function ${which} has no body (the module was not built by cargo xtask wasm)`,
+  );
+}
+
+/** Where guest memory's store is in the guest's memory, and its length. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function backing(x: Record<string, any>, memory: WebAssembly.Memory): [number, number] {
-  const place = x.tm_alloc(16);
+  const place = x.tm_alloc(16) >>> 0;
   x.tm_backing(place);
   const view = new DataView(memory.buffer, place, 16);
   return [Number(view.getBigUint64(0, true)), Number(view.getBigUint64(8, true))];
@@ -425,6 +436,7 @@ async function writeSaved(
   x: Record<string, any>,
   start: ThreadStart,
   memory: WebAssembly.Memory,
+  guest: WebAssembly.Memory,
 ): Promise<void> {
   post({ type: "saving" });
   try {
@@ -432,11 +444,11 @@ async function writeSaved(
     const file = await openSyncHandle(start.suspend.memory, { create: true });
     let written: number;
     try {
-      written = writeMemory(file, new Uint8Array(memory.buffer, at, len));
+      written = writeMemory(file, new Uint8Array(guest.buffer, at, len));
     } finally {
       file.close();
     }
-    const place = x.tm_alloc(16);
+    const place = x.tm_alloc(16) >>> 0;
     x.tm_saved(place);
     const view = new DataView(memory.buffer, place, 16);
     const [ptr, n] = [Number(view.getBigUint64(0, true)), Number(view.getBigUint64(8, true))];

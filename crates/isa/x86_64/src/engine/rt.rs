@@ -140,15 +140,8 @@ impl Runtime {
 
     fn write_phys(&mut self, pa: u64, data: &[u8]) {
         if let Some(off) = self.mem.locate(pa, data.len() as u64) {
-            // (not through the port: the engine itself notices writes to code, just below)
-            // SAFETY: `locate` proved the range inside the RAM
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    data.as_ptr(),
-                    self.mem.host_ptr().add(off as usize),
-                    data.len(),
-                )
-            };
+            // (not through the port's observer: the engine itself notices writes to code, just below)
+            self.mem.write_store(off, data);
             self.wrote(pa, data.len() as u64);
             return;
         }
@@ -220,7 +213,8 @@ impl Runtime {
         let Some(off) = self.mem.locate(l.page, 4096) else {
             return;
         };
-        let in_memory = (self.mem.host_ptr() as u64).wrapping_sub(self.base as u64) + off;
+        // (where translated code finds the page: in the guest's memory)
+        let in_memory = self.mem.store_at() + off;
         // (a page that holds translated code of any vCPU is never written without the runtime seeing it)
         let code = self.world.is_code(l.page);
         self.tlb.fill(user, va, in_memory, write && !code);

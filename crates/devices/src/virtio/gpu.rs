@@ -269,8 +269,9 @@ impl VirtioGpu {
             used: 0,
             three_d: three_d.then(|| {
                 let venus = venus.map(|v| {
-                    // (the renderer's addresses are the VM's memory's: where the store is, plus the offset)
-                    let at = v.mem.host_ptr() as usize as u64 + v.pool_offset;
+                    // (the renderer finds the pool's bytes in the guest's memory: where the store is there, plus the
+                    // offset; design/memory-ja.md 0.2)
+                    let at = v.mem.store_at() + v.pool_offset;
                     let pool = blob::Pool {
                         offset: v.pool_offset,
                         size: v.pool,

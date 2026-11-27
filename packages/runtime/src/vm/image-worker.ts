@@ -3,7 +3,6 @@
 // for each (`ImageReply`), and progress while a disk image is imported.
 
 import { type SyncAccessHandle, missingImports, openSyncHandle, storageImports } from "./storage.ts";
-import { adaptExports, adaptImports, memory64, signatures } from "./wasm64.ts";
 
 export type ImageRequest = { id: number } & (
   | { op: "load"; wasmUrl: string }
@@ -45,26 +44,31 @@ const files: SyncAccessHandle[] = [];
 /** what the module logged during the current request */
 let logged: string[] = [];
 
-const bytes = (ptr: number, len: number) => new Uint8Array(memory.buffer, ptr, len);
+const bytes = (ptr: number, len: number) => new Uint8Array(memory.buffer, ptr >>> 0, len);
 
 async function load(wasmUrl: string): Promise<void> {
   const response = await fetch(wasmUrl);
   if (!response.ok) throw new Error(`cannot read the VM's module at ${wasmUrl}: ${response.status}`);
-  const wasm = await response.arrayBuffer();
-  const module = await WebAssembly.compile(wasm);
-  const sigs = signatures(new Uint8Array(wasm));
-  memory = memory64(1024);
+  const module = await WebAssembly.compile(await response.arrayBuffer());
+  memory = new WebAssembly.Memory({ initial: 1024, maximum: 65536, shared: true });
   const host: Record<string, unknown> = {
     host_log: (ptr: number, len: number) => logged.push(new TextDecoder().decode(bytes(ptr, len).slice())),
     ...storageImports(files, bytes, (error) => logged.push(String(error))),
   };
   const imports = {
-    env: { memory },
+    // (the module also has the guest's memory, which the image tools do not use: a page of it; design/memory-ja.md)
+    env: {
+      memory,
+      guest: new WebAssembly.Memory({ address: "i64", initial: 1n, maximum: 1n, shared: true } as never),
+      tm_guest_unreplaced: () => {
+        throw new Error("a guest-memory function of the module has no body (it was not built by cargo xtask wasm)");
+      },
+    },
     host: { ...host, ...missingImports(module, host, "to the image tools") },
   } as WebAssembly.Imports;
-  const instance = await WebAssembly.instantiate(module, adaptImports(imports, sigs));
-  exports = adaptExports(instance.exports, sigs);
-  buffer = exports.tm_alloc(CHUNK);
+  const instance = await WebAssembly.instantiate(module, imports);
+  exports = instance.exports as Record<string, any>;
+  buffer = exports.tm_alloc(CHUNK) >>> 0;
 }
 
 function x(): Record<string, any> {

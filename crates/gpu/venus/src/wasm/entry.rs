@@ -27,7 +27,7 @@ pub extern "C" fn tm_gpu_venus_init(at: usize) -> i32 {
     let w = |k: usize| l.load(k) as u64;
     let pool = w(word::POOL_AT) | w(word::POOL_AT + 1) << 32;
     let size = w(word::POOL_SIZE) | w(word::POOL_SIZE + 1) << 32;
-    tm_gpu_rt::pool::init(pool as usize, size as usize);
+    tm_gpu_rt::pool::init(pool, size);
     let started = room::room()
         .and_then(|()| {
             if size == 0 {

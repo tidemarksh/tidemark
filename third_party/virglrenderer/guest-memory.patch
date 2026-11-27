@@ -1,0 +1,560 @@
+diff --git i/src/venus/vkr_context.c w/src/venus/vkr_context.c
+index 4bf526a..1eceb7b 100644
+--- i/src/venus/vkr_context.c
++++ w/src/venus/vkr_context.c
+@@ -5,6 +5,7 @@
+ 
+ #include "vkr_context.h"
+ 
++#include "tm_guest.h"
+ #include <sys/mman.h>
+ #include <sys/types.h>
+ #include <unistd.h>
+@@ -171,6 +172,8 @@ vkr_context_submit_cmd(struct vkr_context *ctx, const void *buffer, size_t size)
+ 
+    while (vkr_cs_decoder_has_command(&ctx->decoder)) {
+       vn_dispatch_command(&ctx->dispatch);
++      /* (Tidemark) its reply reaches the guest's memory before its fence can pass */
++      vkr_cs_encoder_flush(&ctx->encoder);
+       if (vkr_context_get_fatal(ctx)) {
+          vkr_log("submit_cmd: vn_dispatch_command failed");
+ 
+@@ -187,7 +190,7 @@ static inline void
+ vkr_context_free_resource(struct hash_entry *entry)
+ {
+    struct vkr_resource *res = entry->data;
+-   if (res->fd_type == VIRGL_RESOURCE_FD_SHM)
++   if (res->fd_type == VIRGL_RESOURCE_FD_SHM && !res->guest)
+       munmap(res->u.data, res->size);
+    else if (res->u.fd >= 0)
+       close(res->u.fd);
+@@ -235,6 +238,7 @@ vkr_context_import_resource_internal(struct vkr_context *ctx,
+    res->res_id = res_id;
+    res->fd_type = fd_type;
+    res->size = blob_size;
++   res->guest = 0;
+ 
+    /* fd and mmap_ptr cannot be valid at the same time, but allowed to be -1 and NULL */
+    assert(fd < 0 || !mmap_ptr);
+@@ -251,6 +255,22 @@ vkr_context_import_resource_internal(struct vkr_context *ctx,
+    return true;
+ }
+ 
++/* (Tidemark) a shm resource whose bytes are at `guest` in the guest's memory */
++static bool
++vkr_context_import_resource_guest(struct vkr_context *ctx,
++                                  uint32_t res_id,
++                                  uint64_t blob_size,
++                                  uint64_t guest)
++{
++   if (!vkr_context_import_resource_internal(ctx, res_id, blob_size, VIRGL_RESOURCE_FD_SHM, -1,
++                                             NULL))
++      return false;
++   struct vkr_resource *res = vkr_context_get_resource(ctx, res_id);
++   res->u.data = NULL;
++   res->guest = guest;
++   return true;
++}
++
+ static bool
+ vkr_context_import_resource_from_shm(struct vkr_context *ctx,
+                                      uint32_t res_id,
+@@ -259,6 +279,11 @@ vkr_context_import_resource_from_shm(struct vkr_context *ctx,
+ {
+    assert(!vkr_context_get_resource(ctx, res_id));
+ 
++   /* (Tidemark) bytes in the guest's memory are not mapped: their place is kept */
++   const uint64_t guest = tm_gpu_shm_guest(fd);
++   if (guest)
++      return vkr_context_import_resource_guest(ctx, res_id, blob_size, guest);
++
+    void *mmap_ptr = mmap(NULL, blob_size, PROT_WRITE | PROT_READ, MAP_SHARED, fd, 0);
+    if (mmap_ptr == MAP_FAILED)
+       return false;
+@@ -284,6 +309,21 @@ vkr_context_create_resource_from_shm(struct vkr_context *ctx,
+    if (fd < 0)
+       return false;
+ 
++   /* (Tidemark) bytes in the guest's memory are not mapped: their place is kept */
++   const uint64_t guest = tm_gpu_shm_guest(fd);
++   if (guest) {
++      if (!vkr_context_import_resource_guest(ctx, res_id, blob_size, guest)) {
++         close(fd);
++         return false;
++      }
++      *out_blob = (struct virgl_context_blob){
++         .type = VIRGL_RESOURCE_FD_SHM,
++         .u.fd = fd,
++         .map_info = VIRGL_RENDERER_MAP_CACHE_CACHED,
++      };
++      return true;
++   }
++
+    void *mmap_ptr = mmap(NULL, blob_size, PROT_WRITE | PROT_READ, MAP_SHARED, fd, 0);
+    if (mmap_ptr == MAP_FAILED) {
+       close(fd);
+diff --git i/src/venus/vkr_context.h w/src/venus/vkr_context.h
+index 12541a7..14eac22 100644
+--- i/src/venus/vkr_context.h
++++ w/src/venus/vkr_context.h
+@@ -32,6 +32,9 @@ struct vkr_resource {
+    } u;
+ 
+    size_t size;
++
++   /* (Tidemark) where a shm resource's bytes are in the guest's memory (tm_guest.h); 0: mapped here at u.data */
++   uint64_t guest;
+ };
+ 
+ enum vkr_context_validate_level {
+diff --git i/src/venus/vkr_cs.c w/src/venus/vkr_cs.c
+index a9e3f09..9c1d777 100644
+--- i/src/venus/vkr_cs.c
++++ w/src/venus/vkr_cs.c
+@@ -6,6 +6,28 @@
+ #include "vkr_cs.h"
+ 
+ #include "vkr_context.h"
++#include "tm_guest.h"
++
++void
++vkr_cs_encoder_flush(struct vkr_cs_encoder *enc)
++{
++   if (!enc->guest || enc->dirty_begin >= enc->dirty_end)
++      return;
++   tm_gpu_guest_copy_in(enc->guest + enc->dirty_begin, enc->shadow + enc->dirty_begin,
++                        enc->dirty_end - enc->dirty_begin);
++   enc->dirty_begin = SIZE_MAX;
++   enc->dirty_end = 0;
++}
++
++/* (Tidemark) the copy of a stream in the guest's memory, flushed and freed */
++static void
++vkr_cs_encoder_drop_shadow(struct vkr_cs_encoder *enc)
++{
++   vkr_cs_encoder_flush(enc);
++   free(enc->shadow);
++   enc->shadow = NULL;
++   enc->guest = 0;
++}
+ 
+ void
+ vkr_cs_encoder_set_stream_locked(struct vkr_cs_encoder *enc,
+@@ -13,6 +35,7 @@ vkr_cs_encoder_set_stream_locked(struct vkr_cs_encoder *enc,
+                                  size_t offset,
+                                  size_t size)
+ {
++   vkr_cs_encoder_drop_shadow(enc);
+    if (!res) {
+       memset(&enc->stream, 0, sizeof(enc->stream));
+       enc->cur = NULL;
+@@ -32,6 +55,21 @@ vkr_cs_encoder_set_stream_locked(struct vkr_cs_encoder *enc,
+    enc->stream.offset = offset;
+    enc->stream.size = size;
+ 
++   if (res->guest) {
++      enc->shadow = malloc(res->size - offset);
++      if (!enc->shadow) {
++         memset(&enc->stream, 0, sizeof(enc->stream));
++         vkr_cs_encoder_set_fatal(enc);
++         return;
++      }
++      enc->guest = res->guest + offset;
++      enc->dirty_begin = SIZE_MAX;
++      enc->dirty_end = 0;
++      enc->end = enc->shadow + (res->size - offset);
++      vkr_cs_encoder_seek_stream_locked(enc, 0);
++      return;
++   }
++
+    enc->end = res->u.data + res->size;
+ 
+    vkr_cs_encoder_seek_stream_locked(enc, 0);
+@@ -46,6 +84,10 @@ vkr_cs_encoder_seek_stream_locked(struct vkr_cs_encoder *enc, size_t pos)
+       return;
+    }
+ 
++   if (enc->guest) {
++      enc->cur = enc->shadow + pos;
++      return;
++   }
+    enc->cur = enc->stream.resource->u.data + enc->stream.offset + pos;
+ }
+ 
+@@ -67,6 +109,7 @@ vkr_cs_decoder_fini(struct vkr_cs_decoder *dec)
+       free(pool->buffers[i]);
+    if (pool->buffers)
+       free(pool->buffers);
++   free(dec->guest_copy);
+ 
+    mtx_destroy(&dec->resource_mutex);
+ }
+@@ -86,6 +129,25 @@ vkr_cs_decoder_set_resource_stream(struct vkr_cs_decoder *dec,
+       return false;
+    }
+ 
++   if (res->guest) {
++      /* (Tidemark) read from a copy here */
++      if (size > dec->guest_copy_size) {
++         uint8_t *copy = realloc(dec->guest_copy, size);
++         if (!copy) {
++            mtx_unlock(&dec->resource_mutex);
++            return false;
++         }
++         dec->guest_copy = copy;
++         dec->guest_copy_size = size;
++      }
++      tm_gpu_guest_copy_out(dec->guest_copy, res->guest + offset, size);
++      dec->resource = res;
++      dec->cur = dec->guest_copy;
++      dec->end = dec->cur + size;
++      mtx_unlock(&dec->resource_mutex);
++      return true;
++   }
++
+    dec->resource = res;
+    dec->cur = res->u.data + offset;
+    dec->end = dec->cur + size;
+diff --git i/src/venus/vkr_cs.h w/src/venus/vkr_cs.h
+index c72c5cc..f2665f5 100644
+--- i/src/venus/vkr_cs.h
++++ w/src/venus/vkr_cs.h
+@@ -30,6 +30,13 @@ struct vkr_cs_encoder {
+ 
+    uint8_t *cur;
+    const uint8_t *end;
++
++   /* (Tidemark) a stream in the guest's memory (tm_guest.h) is written in a copy here, from the stream's offset to
++    * the resource's end, and the range written since is copied there by vkr_cs_encoder_flush */
++   uint8_t *shadow;
++   uint64_t guest;
++   size_t dirty_begin;
++   size_t dirty_end;
+ };
+ 
+ struct vkr_cs_decoder_saved_state {
+@@ -80,6 +87,10 @@ struct vkr_cs_decoder {
+ 
+    const uint8_t *cur;
+    const uint8_t *end;
++
++   /* (Tidemark) a command stream in the guest's memory, copied here to be read */
++   uint8_t *guest_copy;
++   size_t guest_copy_size;
+ };
+ 
+ static inline int
+@@ -94,9 +105,14 @@ vkr_cs_encoder_init(struct vkr_cs_encoder *enc, bool *fatal_error)
+ static inline void
+ vkr_cs_encoder_fini(struct vkr_cs_encoder *enc)
+ {
++   free(enc->shadow);
+    mtx_destroy(&enc->mutex);
+ }
+ 
++/* (Tidemark) what was written of a stream in the guest's memory since the last flush, copied there */
++void
++vkr_cs_encoder_flush(struct vkr_cs_encoder *enc);
++
+ static inline void
+ vkr_cs_encoder_set_fatal(const struct vkr_cs_encoder *enc)
+ {
+@@ -194,6 +210,13 @@ vkr_cs_encoder_write(struct vkr_cs_encoder *enc,
+    /* we should not rely on the compiler to optimize away memcpy... */
+    if (enc->cur != val)
+       memcpy(enc->cur, val, val_size);
++   if (enc->guest) {
++      const size_t at = (size_t)(enc->cur - enc->shadow);
++      if (enc->dirty_begin > at)
++         enc->dirty_begin = at;
++      if (enc->dirty_end < at + size)
++         enc->dirty_end = at + size;
++   }
+    enc->cur += size;
+ }
+ 
+diff --git i/src/venus/vkr_ring.c w/src/venus/vkr_ring.c
+index 0e46df8..be0010e 100644
+--- i/src/venus/vkr_ring.c
++++ w/src/venus/vkr_ring.c
+@@ -12,6 +12,7 @@
+ #include "venus-protocol/vn_protocol_renderer_dispatches.h"
+ 
+ #include "vkr_context.h"
++#include "tm_guest.h"
+ 
+ static inline void *
+ get_resource_pointer(const struct vkr_resource *res, size_t offset)
+@@ -20,6 +21,14 @@ get_resource_pointer(const struct vkr_resource *res, size_t offset)
+    return res->u.data + offset;
+ }
+ 
++/* (Tidemark) the place of `offset` in the guest's memory, if the resource is there; 0 otherwise */
++static inline uint64_t
++get_resource_guest(const struct vkr_resource *res, size_t offset)
++{
++   assert(offset < res->size);
++   return res->guest ? res->guest + offset : 0;
++}
++
+ static void
+ vkr_ring_init_extra(struct vkr_ring *ring, const struct vkr_ring_layout *layout)
+ {
+@@ -38,7 +47,8 @@ vkr_ring_init_buffer(struct vkr_ring *ring, const struct vkr_ring_layout *layout
+    assert(util_is_power_of_two_nonzero(buf->size));
+    buf->mask = buf->size - 1;
+    buf->cur = 0;
+-   buf->data = get_resource_pointer(layout->resource, layout->buffer.begin);
++   buf->guest = get_resource_guest(layout->resource, layout->buffer.begin);
++   buf->data = buf->guest ? NULL : get_resource_pointer(layout->resource, layout->buffer.begin);
+ }
+ 
+ static bool
+@@ -46,6 +56,19 @@ vkr_ring_init_control(struct vkr_ring *ring, const struct vkr_ring_layout *layou
+ {
+    struct vkr_ring_control *ctrl = &ring->control;
+ 
++   if (layout->resource->guest) {
++      ctrl->head = NULL;
++      ctrl->tail = NULL;
++      ctrl->status = NULL;
++      ctrl->guest_head = get_resource_guest(layout->resource, layout->head.begin);
++      ctrl->guest_tail = get_resource_guest(layout->resource, layout->tail.begin);
++      ctrl->guest_status = get_resource_guest(layout->resource, layout->status.begin);
++      return !tm_gpu_guest_load_u32(ctrl->guest_head) &&
++             !tm_gpu_guest_load_u32(ctrl->guest_status);
++   }
++   ctrl->guest_head = 0;
++   ctrl->guest_tail = 0;
++   ctrl->guest_status = 0;
+    ctrl->head = get_resource_pointer(layout->resource, layout->head.begin);
+    ctrl->tail = get_resource_pointer(layout->resource, layout->tail.begin);
+    ctrl->status = get_resource_pointer(layout->resource, layout->status.begin);
+@@ -63,6 +86,10 @@ vkr_ring_store_head(struct vkr_ring *ring, uint32_t ring_head)
+    /* the renderer is expected to load the head with memory_order_acquire,
+     * forming a release-acquire ordering
+     */
++   if (ring->control.guest_head) {
++      tm_gpu_guest_store_u32(ring->control.guest_head, ring_head);
++      return;
++   }
+    atomic_store_explicit(ring->control.head, ring_head, memory_order_release);
+ }
+ 
+@@ -72,12 +99,18 @@ vkr_ring_load_tail(const struct vkr_ring *ring)
+    /* the driver is expected to store the tail with memory_order_release,
+     * forming a release-acquire ordering
+     */
++   if (ring->control.guest_tail)
++      return tm_gpu_guest_load_u32(ring->control.guest_tail);
+    return atomic_load_explicit(ring->control.tail, memory_order_acquire);
+ }
+ 
+ static void
+ vkr_ring_unset_status_bits(struct vkr_ring *ring, uint32_t mask)
+ {
++   if (ring->control.guest_status) {
++      tm_gpu_guest_and_u32(ring->control.guest_status, ~mask);
++      return;
++   }
+    atomic_fetch_and_explicit(ring->control.status, ~mask, memory_order_seq_cst);
+ }
+ 
+@@ -88,7 +121,15 @@ vkr_ring_read_buffer(struct vkr_ring *ring, void *data, uint32_t size)
+ 
+    const size_t offset = buf->cur & buf->mask;
+    assert(size <= buf->size);
+-   if (offset + size <= buf->size) {
++   if (buf->guest) {
++      if (offset + size <= buf->size) {
++         tm_gpu_guest_copy_out(data, buf->guest + offset, size);
++      } else {
++         const size_t s = buf->size - offset;
++         tm_gpu_guest_copy_out(data, buf->guest + offset, s);
++         tm_gpu_guest_copy_out((uint8_t *)data + s, buf->guest, size - s);
++      }
++   } else if (offset + size <= buf->size) {
+       memcpy(data, buf->data + offset, size);
+    } else {
+       const size_t s = buf->size - offset;
+@@ -230,6 +271,9 @@ vkr_ring_submit_cmd(struct vkr_ring *ring,
+          return false;
+       }
+ 
++      /* (Tidemark) the replies written so far reach the guest's memory before the head says they are there */
++      vkr_cs_encoder_flush(&ring->encoder);
++
+       /* update the ring head intra-cs to optimize ring space */
+       const uint32_t cur_ring_head = ring_head + (dec->cur - buffer);
+       vkr_ring_store_head(ring, cur_ring_head);
+@@ -384,17 +428,23 @@ vkr_ring_write_extra(struct vkr_ring *ring, size_t offset, uint32_t val)
+ {
+    struct vkr_ring_extra *extra = &ring->extra;
+ 
+-   if (unlikely(extra->cached_offset != offset || !extra->cached_data)) {
++   if (unlikely(extra->cached_offset != offset || !(extra->cached_data || extra->cached_guest))) {
+       const struct vkr_region access = VKR_REGION_INIT(offset, sizeof(val));
+       if (!vkr_region_is_valid(&access) || !vkr_region_is_within(&access, &extra->region))
+          return false;
+ 
+       /* Mesa always sets offset to 0 and the cache hit rate will be 100% */
+       extra->cached_offset = offset;
+-      extra->cached_data = get_resource_pointer(ring->resource, extra->offset + offset);
++      extra->cached_guest = get_resource_guest(ring->resource, extra->offset + offset);
++      extra->cached_data = extra->cached_guest
++                              ? NULL
++                              : get_resource_pointer(ring->resource, extra->offset + offset);
+    }
+ 
+-   atomic_store_explicit(extra->cached_data, val, memory_order_release);
++   if (extra->cached_guest)
++      tm_gpu_guest_store_u32(extra->cached_guest, val);
++   else
++      atomic_store_explicit(extra->cached_data, val, memory_order_release);
+ 
+    {
+       TRACE_SCOPE("ring extra done");
+diff --git i/src/venus/vkr_ring.h w/src/venus/vkr_ring.h
+index cd70c14..fae3bb6 100644
+--- i/src/venus/vkr_ring.h
++++ w/src/venus/vkr_ring.h
+@@ -46,6 +46,11 @@ struct vkr_ring_control {
+    volatile atomic_uint *head;
+    const volatile atomic_uint *tail;
+    volatile atomic_uint *status;
++
++   /* (Tidemark) their places in the guest's memory, when the ring is there (tm_guest.h; the pointers are then null) */
++   uint64_t guest_head;
++   uint64_t guest_tail;
++   uint64_t guest_status;
+ };
+ 
+ /* the buffer region of a ring */
+@@ -59,6 +64,8 @@ struct vkr_ring_buffer {
+    uint32_t cur;
+ 
+    const uint8_t *data;
++   /* (Tidemark) its place in the guest's memory, when it is there (`data` is then null) */
++   uint64_t guest;
+ };
+ 
+ /* the extra region of a ring */
+@@ -71,6 +78,8 @@ struct vkr_ring_extra {
+    /* cache the latest offset->pointer result */
+    size_t cached_offset;
+    volatile atomic_uint *cached_data;
++   /* (Tidemark) the same, as a place in the guest's memory */
++   uint64_t cached_guest;
+ };
+ 
+ struct vkr_ring {
+diff --git i/src/vrend/iov.c w/src/vrend/iov.c
+index 0ee58b2..62758ba 100644
+--- i/src/vrend/iov.c
++++ w/src/vrend/iov.c
+@@ -42,6 +42,7 @@
+ #include <stdlib.h>
+ #include <stdbool.h>
+ #include "vrend_iov.h"
++#include "tm_guest.h"
+ 
+ size_t vrend_get_iovec_size(const struct iovec *iov, int iovlen) {
+   size_t size = 0;
+@@ -68,7 +69,11 @@ size_t vrend_read_from_iovec(const struct iovec *iov, int iovlen,
+ 
+       if (count < len) len = count;
+ 
+-      memcpy(buf, (char*)iov->iov_base + offset, len);
++      uint64_t place;
++      if (tm_gpu_guest_iov(iov->iov_base, &place))
++         tm_gpu_guest_copy_out(buf, place + offset, len);
++      else
++         memcpy(buf, (char*)iov->iov_base + offset, len);
+       read += len;
+ 
+       buf += len;
+@@ -97,7 +102,11 @@ size_t vrend_write_to_iovec(const struct iovec *iov, int iovlen,
+ 
+       if (count < len) len = count;
+ 
+-      memcpy((char*)iov->iov_base + offset, buf, len);
++      uint64_t place;
++      if (tm_gpu_guest_iov(iov->iov_base, &place))
++         tm_gpu_guest_copy_in(place + offset, buf, len);
++      else
++         memcpy((char*)iov->iov_base + offset, buf, len);
+       written += len;
+ 
+       offset = 0;
+@@ -126,7 +135,18 @@ size_t vrend_read_from_iovec_cb(const struct iovec *iov, int iovlen,
+ 
+       if (count < len) len = count;
+ 
+-      (*iocb)(cookie, read, (char*)iov->iov_base + offset, len);
++      uint64_t place;
++      if (tm_gpu_guest_iov(iov->iov_base, &place)) {
++         /* (the guest's bytes, through a copy here) */
++         char *copy = malloc(len);
++         if (!copy)
++            break;
++         tm_gpu_guest_copy_out(copy, place + offset, len);
++         (*iocb)(cookie, read, copy, len);
++         free(copy);
++      } else {
++         (*iocb)(cookie, read, (char*)iov->iov_base + offset, len);
++      }
+       read += len;
+ 
+       count -= len;
+diff --git i/src/vrend/vrend_renderer.c w/src/vrend/vrend_renderer.c
+index 4bf88e0..0c293e4 100644
+--- i/src/vrend/vrend_renderer.c
++++ w/src/vrend/vrend_renderer.c
+@@ -49,6 +49,7 @@
+ #include "vrend_shader.h"
+ 
+ #include "vrend_renderer.h"
++#include "tm_guest.h"
+ #include "vrend_blitter.h"
+ #include "vrend_debug.h"
+ #include "vrend_winsys.h"
+@@ -9335,7 +9336,8 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
+                                                 u_minify(res->base.height0, info->level));
+ 
+       compressed = util_format_is_compressed(res->base.format);
+-      if (num_iovs > 1 || compressed) {
++      /* (backing pages in the guest's memory are read through the iovec helpers into a temporary) */
++      if (num_iovs > 1 || compressed || tm_gpu_guest_iov(iov[0].iov_base, NULL)) {
+          need_temp = true;
+       }
+ 
+@@ -9784,7 +9786,8 @@ static int vrend_transfer_send_readpixels(struct vrend_context *ctx,
+    glPixelStorei(GL_PACK_SWAP_BYTES, 1);
+ #endif
+ 
+-   if (num_iovs > 1 || separate_invert)
++   /* (backing pages in the guest's memory are written through the iovec helpers, from a temporary) */
++   if (num_iovs > 1 || separate_invert || tm_gpu_guest_iov(iov[0].iov_base, NULL))
+       need_temp = 1;
+ 
+    if (vrend_state.use_gles && vrend_format_is_bgra(res->base.format))
+@@ -13625,7 +13628,10 @@ void vrend_renderer_get_meminfo(struct vrend_context *ctx, uint32_t res_handle)
+        return;
+    }
+ 
+-   info = (struct virgl_memory_info *)res->iov->iov_base;
++   /* (filled here, then written through the iovec helpers: the backing may be in the guest's memory) */
++   struct virgl_memory_info filled;
++   memset(&filled, 0, sizeof(filled));
++   info = &filled;
+ 
+    if (has_feature(feat_nvx_gpu_memory_info)) {
+          GLint i;
+@@ -13645,6 +13651,7 @@ void vrend_renderer_get_meminfo(struct vrend_context *ctx, uint32_t res_handle)
+       info->avail_device_memory = i[0];
+       info->avail_staging_memory = i[2];
+    }
++   vrend_write_to_iovec(res->iov, res->num_iovs, 0, (const char *)&filled, sizeof(filled));
+ }
+ 
+ static uint32_t vrend_renderer_get_video_memory(void)

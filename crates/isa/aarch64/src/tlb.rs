@@ -128,15 +128,9 @@ impl TlbMem<'_> {
 
     fn read_phys(&mut self, h: Hit, out: &mut [u8]) {
         if h.ram != NOT_RAM {
-            // SAFETY: the page was located in the backing store when the entry was made, and the map has not
-            // changed since (the TLB is flushed whenever the vCPU starts a run, after any change of the map)
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    self.mem.host_ptr().add(h.ram as usize),
-                    out.as_mut_ptr(),
-                    out.len(),
-                )
-            };
+            // (the page was located in the store when the entry was made, and the map has not changed since: the
+            // TLB is flushed whenever the vCPU starts a run, after any change of the map)
+            self.mem.read_store(h.ram, out);
             return;
         }
         let pa = h.pa;
@@ -158,14 +152,8 @@ impl TlbMem<'_> {
 
     fn write_phys(&mut self, h: Hit, data: &[u8]) {
         if h.ram != NOT_RAM {
-            // SAFETY: as in `read_phys`
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    data.as_ptr(),
-                    self.mem.host_ptr().add(h.ram as usize),
-                    data.len(),
-                )
-            };
+            // (as in `read_phys`)
+            self.mem.write_store(h.ram, data);
             if let Some(w) = self.written {
                 w(h.pa, data.len() as u64);
             }
@@ -213,11 +201,9 @@ impl Memory for TlbMem<'_> {
         let a = access(st, false, true, Priv::Current);
         let (page, el0, generation, ram) = self.tlb.fetch_page;
         if page == (va >> 12) + 1 && el0 == a.el0 && generation == self.tlb.table.generation() {
-            // SAFETY: as in `read_phys` (an aligned word inside the page)
-            return Ok(unsafe {
-                (self.mem.host_ptr().add((ram + (va & 0xfff)) as usize) as *const u32)
-                    .read_unaligned()
-            });
+            let mut w = [0u8; 4];
+            self.mem.read_store(ram + (va & 0xfff), &mut w);
+            return Ok(u32::from_le_bytes(w));
         }
         let h = self.tlb.lookup(st, self.mem, va, a)?;
         if h.ram != NOT_RAM {
@@ -227,10 +213,9 @@ impl Memory for TlbMem<'_> {
                 self.tlb.table.generation(),
                 h.ram - (va & 0xfff),
             );
-            // SAFETY: as in `read_phys` (an aligned word inside the page)
-            return Ok(unsafe {
-                (self.mem.host_ptr().add(h.ram as usize) as *const u32).read_unaligned()
-            });
+            let mut w = [0u8; 4];
+            self.mem.read_store(h.ram, &mut w);
+            return Ok(u32::from_le_bytes(w));
         }
         self.mem.read_u32(h.pa).map_err(|_| Fault {
             kind: FaultKind::External,

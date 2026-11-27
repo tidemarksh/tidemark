@@ -181,6 +181,8 @@ impl Front for Virt {
             bpp: 32,
             stride,
             at,
+            // (the virtio GPU's own copy of the scanout: in the VM's memory)
+            in_guest: false,
             on_gpu,
         })
     }

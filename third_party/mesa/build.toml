@@ -390,8 +390,6 @@ name = "mesa_util"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
-  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
-  "-m64",
   "-fvisibility=hidden",
   "-DNDEBUG",
   "-D_FILE_OFFSET_BITS=64",
@@ -609,8 +607,6 @@ name = "mesa_util_c11"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
-  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
-  "-m64",
   "-fvisibility=hidden",
   "-DNDEBUG",
   "-D_FILE_OFFSET_BITS=64",
@@ -717,8 +713,6 @@ name = "vulkan_util"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
-  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
-  "-m64",
   "-fvisibility=hidden",
   "-DNDEBUG",
   "-D_FILE_OFFSET_BITS=64",
@@ -850,8 +844,6 @@ name = "vulkan_lite_runtime"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
-  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
-  "-m64",
   "-fvisibility=hidden",
   "-DNDEBUG",
   "-D_FILE_OFFSET_BITS=64",
@@ -1031,8 +1023,6 @@ name = "vulkan_lite_instance"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
-  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
-  "-m64",
   "-fvisibility=hidden",
   "-DNDEBUG",
   "-D_FILE_OFFSET_BITS=64",
@@ -1159,8 +1149,6 @@ name = "xmlconfig"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
-  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
-  "-m64",
   "-fvisibility=hidden",
   "-DNDEBUG",
   "-D_FILE_OFFSET_BITS=64",
@@ -1281,8 +1269,6 @@ name = "compiler"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
-  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
-  "-m64",
   "-fvisibility=hidden",
   "-DNDEBUG",
   "-D_FILE_OFFSET_BITS=64",
@@ -1398,8 +1384,6 @@ name = "nir"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
-  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
-  "-m64",
   "-fvisibility=hidden",
   "-DNDEBUG",
   "-D_FILE_OFFSET_BITS=64",
@@ -1760,8 +1744,6 @@ name = "vtn"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
-  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
-  "-m64",
   "-fvisibility=hidden",
   "-DNDEBUG",
   "-D_FILE_OFFSET_BITS=64",
@@ -1899,8 +1881,6 @@ name = "vulkan_runtime"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
-  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
-  "-m64",
   "-fvisibility=hidden",
   "-DNDEBUG",
   "-D_FILE_OFFSET_BITS=64",
@@ -2040,8 +2020,6 @@ name = "vulkan_instance"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
-  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
-  "-m64",
   "-fvisibility=hidden",
   "-DNDEBUG",
   "-D_FILE_OFFSET_BITS=64",
@@ -2168,8 +2146,6 @@ name = "blake3"
 flags = [
   "-O2",
   "-sSHARED_MEMORY",
-  # (64-bit: the VM's memory and the renderers' are 64-bit, design/memory-ja.md)
-  "-m64",
   "-fvisibility=hidden",
   "-DNDEBUG",
   "-D_FILE_OFFSET_BITS=64",

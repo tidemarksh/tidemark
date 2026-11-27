@@ -116,11 +116,12 @@ fn run(rec: Record<'_>) {
                 COMMANDS.with(|c| {
                     let c = c.as_mut().unwrap();
                     c.blobs.insert(res, Blob { ctx, fd, size });
-                    // (where it is in the VM's memory: the OpenGL renderer reads it from there if the guest's OpenGL
-                    // imports it; device-local memory has none)
-                    let place = fds::place(fd)
-                        .filter(|&(addr, _)| addr != 0)
-                        .map(|(addr, _)| (addr as u64, size));
+                    // (where it is in the guest's memory: the OpenGL renderer reads it from there if the guest's
+                    // OpenGL imports it; device-local memory has none)
+                    let place = match fds::place(fd) {
+                        Some((fds::Place::Guest(at), _)) => Some((at, size)),
+                        _ => None,
+                    };
                     let _ = tm_gpu_link::post(&c.link, Event::placed(res, place));
                 });
             } else {
@@ -134,8 +135,11 @@ fn run(rec: Record<'_>) {
             let res = a(0);
             let place = COMMANDS.with(|c| {
                 let b = c.as_ref().unwrap().blobs.get(&res)?;
-                let (addr, _) = fds::place(b.fd).filter(|&(addr, _)| addr != 0)?;
-                Some((addr as u64, b.size))
+                // (only memory in the guest's memory can be mapped by the guest: the pool's)
+                match fds::place(b.fd) {
+                    Some((fds::Place::Guest(at), _)) => Some((at, b.size)),
+                    _ => None,
+                }
             });
             COMMANDS.with(|c| {
                 let link = &c.as_ref().unwrap().link;
