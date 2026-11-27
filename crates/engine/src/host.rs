@@ -32,7 +32,7 @@ pub trait Space: Send + Sync {
     /// the wasm build, where they are the same).
     fn base(&self) -> *mut u8;
     /// Address of offset 0 of the guest's memory (memory 1, 64-bit: the store of guest RAM), in this process; null
-    /// in the wasm build, where Rust cannot point into it (design/memory-ja.md 0.2).
+    /// in the wasm build, where Rust cannot point into it.
     fn guest_base(&self) -> *mut u8;
     /// Offset of the store of guest RAM in the guest's memory (it holds `ram_at() + bytes` when `new_ram` is asked
     /// for `bytes`).

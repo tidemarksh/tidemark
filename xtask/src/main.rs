@@ -109,7 +109,7 @@ fn wasm() -> ExitCode {
         }
         let built = root.join("target/wasm/wasm32-unknown-unknown/release/tm_wasm.wasm");
         std::fs::create_dir_all(out.join(kind)).expect("create the kind's directory");
-        // the guest's memory and the functions on it (design/memory-ja.md 0.2)
+        // the guest's memory and the functions on it
         let module = std::fs::read(&built).expect("read the module");
         match guest::add_guest_memory(&module) {
             Ok(m) => std::fs::write(out.join(&name), m).expect("write the module"),

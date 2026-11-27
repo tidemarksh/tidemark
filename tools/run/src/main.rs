@@ -3,13 +3,13 @@
 //! processor, one that looks at the devices every millisecond, one that serves the files).
 //!
 //! ```text
-//! tm-run --machine x86_64-q35|aarch64-virt [--engine interp|fn] [--hot N]
+//! tm-run --machine x86_64-q35|aarch64-virt [--engine interp|translate] [--hot N]
 //!        (--firmware CODE --vars VARS | --kernel KERNEL [--initrd INITRD] [--append ARGS])
 //!        [--disk FILE]... [--cd ISO]... [--seed DIR] [--nic] [--screen vga|virtio]
 //!        [--mem MiB] [--cpus N] [--seconds N] [--power-at N]
 //! ```
 //!
-//! - `--engine interp` (the default): the reference runs every instruction. `fn`: guest code is translated to wasm,
+//! - `--engine interp` (the default): the reference runs every instruction. `translate`: guest code is translated to wasm,
 //!   run by wasmtime (`tools/wasm-host`); `--hot` sets how often an entry is reached before its function is
 //!   translated.
 //! - `--disk`: a qcow2 or raw image, written in place. `--cd`: a CD/DVD image, booted before the disks. `--seed`: the
@@ -42,7 +42,7 @@ use tm_devices::qcow2::Qcow2;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum EngineKind {
     Interp,
-    Fn,
+    Translate,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,7 +75,7 @@ pub struct Args {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: tm-run --machine x86_64-q35|aarch64-virt [--engine interp|fn] [--hot N] \
+        "usage: tm-run --machine x86_64-q35|aarch64-virt [--engine interp|translate] [--hot N] \
          (--firmware CODE --vars VARS | --kernel KERNEL [--initrd INITRD] [--append ARGS]) [--disk FILE]... \
          [--cd ISO]... [--seed DIR] [--nic] [--screen vga|virtio] [--mem MiB] [--cpus N] [--seconds N] \
          [--power-at N]"
@@ -116,7 +116,7 @@ fn main() {
             "--engine" => {
                 a.engine = match v().as_str() {
                     "interp" => EngineKind::Interp,
-                    "fn" => EngineKind::Fn,
+                    "translate" => EngineKind::Translate,
                     _ => usage(),
                 }
             }

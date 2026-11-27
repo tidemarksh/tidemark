@@ -168,7 +168,7 @@ pub struct VirtioGpu {
 }
 
 /// The Vulkan renderer a GPU offers (Venus): guest memory's port, the pool in its store that the memory the renderer
-/// shares with the guest comes from (`pool` bytes from offset `pool_offset`: design/memory-ja.md), and where the host
+/// shares with the guest comes from (`pool` bytes from offset `pool_offset`), and where the host
 /// visible region is until the guest places it (in the machine's 64-bit PCI window).
 pub struct Venus {
     pub mem: PhysMem,
@@ -270,7 +270,7 @@ impl VirtioGpu {
             three_d: three_d.then(|| {
                 let venus = venus.map(|v| {
                     // (the renderer finds the pool's bytes in the guest's memory: where the store is there, plus the
-                    // offset; design/memory-ja.md 0.2)
+                    // offset)
                     let at = v.mem.store_at() + v.pool_offset;
                     let pool = blob::Pool {
                         offset: v.pool_offset,

@@ -8,9 +8,7 @@ use iced_x86::Instruction;
 use tm_engine_api::PhysMem;
 
 use super::rt::{self, ctx};
-use super::{
-    Arch, Before, Core, Flush, Key, Mapped, Snap, Use, WarmVcpu, blocks, emit, first, unit,
-};
+use super::{blocks, emit, first, unit};
 use crate::Platform as Machine;
 use crate::WalkMem;
 use crate::arch::{Activity, ArchState};
@@ -21,12 +19,13 @@ use crate::paging::{self, PagingMode};
 use crate::step::Step;
 use crate::step::{deliver_exception, deliver_interrupt, step};
 use crate::sys::insn::is_sys_cached;
+use tm_engine::dispatch::{Arch, Before, Core, Flush, Key, Mapped, Snap, TranslatingVcpu, Use};
 use tm_engine_api::Exit;
 
 /// What a vCPU keeps for x86: the first stage (the page it runs code from, the decoded blocks) and the effects of
 /// system instructions not applied yet.
 pub struct Own {
-    pub(super) warm: first::Warm,
+    pub(super) first: first::Stage,
     pub(super) interp: blocks::Interp,
     pub(super) effects: Vec<SysEffect>,
 }
@@ -35,7 +34,7 @@ impl Own {
     /// `cpus`: the machine's processors (the decoded blocks' room is shared out above 8).
     pub(super) fn new(cpus: usize) -> Own {
         Own {
-            warm: first::Warm::new(),
+            first: first::Stage::new(),
             // (up to 8 processors: the full size each, as measured so far. Above: 128 MiB for all together, 72
             // bytes an instruction. With 16 at half the full size each, 576 MiB, Go's build still ran the VM out of
             // its 1.4 GiB of heap after 92 s.)
@@ -105,7 +104,7 @@ impl crate::Platform for NoMachine {
 /// Instructions a unit does not translate: the reference runs them, one at a time.
 /// Whether the reference runs the instruction for translated code (a unit ends its block at it).
 pub fn is_terminal(i: &Instruction) -> bool {
-    // (form I: cli and sti are translated; in user code, and where an interrupt waits, the unit still leaves them
+    // (cli and sti are translated; in user code, and where an interrupt waits, the unit still leaves them
     // to the reference)
     // (2026-11-24: swapgs too, in kernel code. Counted, Go at 16 processors: of 81 M instructions the reference ran
     // for translated code, 24.6 M were swapgs: one on the way into the kernel and one on the way out, each a turn of
@@ -168,16 +167,16 @@ pub(super) fn translatable(st: &ArchState) -> bool {
     st.long_mode_code() && !st.interrupt_shadow
 }
 
-type V = WarmVcpu<X86>;
+type V = TranslatingVcpu<X86>;
 
-/// Before the turn's code runs: a shutdown ends the run; interrupts are taken where they can be (form I: the
+/// Before the turn's code runs: a shutdown ends the run; interrupts are taken where they can be (the
 /// translated code is told whether one may be waiting that cannot be delivered now); a halted processor
 /// returns.
 fn before(v: &mut V, machine: &mut dyn Machine, attn: u32) -> Before {
     if v.rt.st.activity == Activity::Shutdown {
         return Before::Exit(Exit::Shutdown);
     }
-    // (form I: translated code is told when an interrupt may be waiting that could not be delivered: its next
+    // (translated code is told when an interrupt may be waiting that could not be delivered: its next
     // `sti` is then run by the reference, which keeps the one-instruction shadow)
     if v.rt.st.rflags & rflags::IF != 0 && !v.rt.st.interrupt_shadow {
         unsafe { *v.rt.ctx32(ctx::DEFER) = 0 };
@@ -298,9 +297,9 @@ fn key_at(v: &V, va: u64) -> Option<Key> {
     let st = &v.rt.st;
     let cpl = level(st);
     // (the page the first stage is running code from)
-    if v.own.warm.page.va == va & !0xfff && v.own.warm.page.cpl == cpl {
+    if v.own.first.page.va == va & !0xfff && v.own.first.page.cpl == cpl {
         return Some(Key {
-            pa: v.own.warm.page.pa | (va & 0xfff),
+            pa: v.own.first.page.pa | (va & 0xfff),
             cpl,
         });
     }
@@ -312,7 +311,7 @@ fn key_at(v: &V, va: u64) -> Option<Key> {
 }
 /// What the first stage remembers of code pages goes.
 fn forget_pages(v: &mut V) {
-    v.own.warm.page.va = u64::MAX;
+    v.own.first.page.va = u64::MAX;
     v.own.interp.forget_pages();
 }
 /// The context block from the architectural state, before translated code runs.
@@ -375,7 +374,7 @@ fn from_ctx(v: &mut V) {
     }
 }
 fn ref_step(v: &mut V, machine: &mut dyn Machine, i: &Instruction) -> Step {
-    let mut fills = std::mem::take(&mut v.own.warm.fills);
+    let mut fills = std::mem::take(&mut v.own.first.fills);
     let r = {
         let mut tm = first::TableMem {
             base: v.rt.base,
@@ -391,19 +390,19 @@ fn ref_step(v: &mut V, machine: &mut dyn Machine, i: &Instruction) -> Step {
     for (va, len, write) in fills.drain(..) {
         v.rt.tlb_fill(va, len, write);
     }
-    v.own.warm.fills = fills;
+    v.own.first.fills = fills;
     r
 }
-/// The first stage (form C1, see `interp.rs`): run code that is not translated from RIP on, block by block.
+/// The first stage (see `blocks.rs`): run code that is not translated from RIP on, block by block.
 /// `fresh`: the dispatcher has just seen that RIP is not an entry of a translated unit. Returns how many
 /// instructions were run, whether the last was a call, whether RIP is inside a line (the stage stopped for
 /// another reason than a transfer of control), and what the last step said if not `Done`.
-fn warm_run(
+fn run_first(
     v: &mut V,
     machine: &mut dyn Machine,
     fresh: bool,
 ) -> (u32, bool, bool, Result<(), Exit>) {
-    let r = warm_blocks(v, machine, fresh);
+    let r = run_blocks(v, machine, fresh);
     v.own.interp.lazy.flush(&mut v.rt.st);
     v.stats.interpreted += r.0 as u64;
     let last = match r.3 {
@@ -412,7 +411,7 @@ fn warm_run(
     };
     (r.0, r.1, r.2, last)
 }
-fn warm_blocks(
+fn run_blocks(
     v: &mut V,
     machine: &mut dyn Machine,
     mut fresh: bool,
@@ -456,7 +455,7 @@ fn warm_blocks(
         }
         let pg = v.own.interp.pages[pi];
         // (the dispatcher's `key_at` uses the page the first stage is running code from)
-        v.own.warm.page = first::CodePage {
+        v.own.first.page = first::CodePage {
             va: pg.va,
             cpl: pg.cpl,
             pa: pg.pa,
@@ -548,7 +547,7 @@ fn warm_blocks(
                     v.own.interp.by_handler += (j - k + 1) as u64;
                     call = c;
                     arrived = true;
-                    v.own.warm.lines += 1;
+                    v.own.first.lines += 1;
                     break;
                 }
                 Out::Cut(j) => {
@@ -602,7 +601,7 @@ fn warm_blocks(
                         return (n, call, false, Some(r));
                     }
                     if v.rt.st.rip != i.next_ip() {
-                        v.own.warm.lines += 1;
+                        v.own.first.lines += 1;
                         return (n, call, false, None);
                     }
                     if fx || j + 1 >= nops || v.rt.st.interrupt_shadow || !v.rt.st.long_mode_code()
@@ -665,8 +664,8 @@ pub(super) fn callees(u: &unit::Unit) -> (Vec<u64>, std::collections::HashSet<u6
     (callees, calls)
 }
 
-/// The unit's wasm: its entries settled, the table of its entries for indirect jumps (form T: with the targets of
-/// up to four tables of the guest it jumps through), the stack plan's marks (form M3), the function emitted.
+/// The unit's wasm: its entries settled, the table of its entries for indirect jumps (with the targets of
+/// up to four tables of the guest it jumps through), the stack plan's marks, the function emitted.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower(
     u: &mut unit::Unit,
@@ -758,6 +757,7 @@ impl Arch for X86 {
     type Emitted = emit::Emitted;
     type Table = emit::EntryTable;
     const PC: u64 = ctx::RIP;
+    const COMPILE_AHEAD: bool = true;
 
     fn new_rt(core: Core<X86>, st: ArchState) -> Box<rt::Runtime> {
         new_rt(core, st)
@@ -824,7 +824,7 @@ impl Arch for X86 {
         machine: &mut (dyn Machine + '_),
         fresh: bool,
     ) -> (u32, bool, bool, Result<(), Exit>) {
-        warm_run(v, machine, fresh)
+        run_first(v, machine, fresh)
     }
     fn discover(
         snap: &Snap<X86>,

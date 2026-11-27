@@ -88,7 +88,6 @@ mod x86_64 {
             &mut slot_for,
             &mut op_index,
             0,
-            0,
         );
         emit::module(&[&f], true)
     }
@@ -118,17 +117,17 @@ mod aarch64 {
 
     /// (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED: &[(&str, usize, u64)] = &[
-        ("addv", 3377, 0x8c27b1bbe040fae1),
-        ("bits", 1560, 0x387f8236bafa2c1c),
-        ("calls", 853, 0xe05eb1631f34f13c),
-        ("classify", 946, 0xf53b55e944933295),
-        ("copy", 3791, 0xa994cdaa7a86d83e),
-        ("dispatch", 1345, 0x0a59fdc617bdcf97),
-        ("divide", 757, 0x70b1e104d3b9d730),
-        ("helper", 748, 0xfa25a862b688f5c8),
-        ("poly", 1609, 0x9d60ca7163ed299e),
-        ("strlen_", 889, 0xd656473f1e25a37f),
-        ("sum", 3190, 0xfdf657b138a7046e),
+        ("addv", 3380, 0x0e5b5251a331bd34),
+        ("bits", 1563, 0x5837b4119626e4bc),
+        ("calls", 856, 0x093139692c85aabc),
+        ("classify", 950, 0x52d58c548d096e1c),
+        ("copy", 3796, 0x41f136a220717ecf),
+        ("dispatch", 1353, 0x0624d40479369a38),
+        ("divide", 760, 0x161aece4843c21e0),
+        ("helper", 751, 0x949a333cf243076c),
+        ("poly", 1612, 0x58d5a74fdd7948da),
+        ("strlen_", 893, 0xf67be05637ef1a6c),
+        ("sum", 3194, 0x5a920f010ca35226),
     ];
 
     fn translate(image: &Image, entry: u64, size: u64) -> Vec<u8> {
@@ -148,15 +147,16 @@ mod aarch64 {
         let table = u
             .has_indirect_jump
             .then(|| emit::EntryTable::plan(&u.entries, u.lo));
-        emit::emit(
+        // (as the engine builds a unit: its function, in a module of its own)
+        let f = emit::emit(
             &mut u,
             false,
             SLOT,
             0,
             table.as_ref().map(|t| t.0),
-            true,
             &mut slot_for,
-        )
+        );
+        emit::module(&[&f], true)
     }
 
     #[test]

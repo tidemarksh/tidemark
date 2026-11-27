@@ -181,7 +181,7 @@ pub struct Shown {
     /// VM's own memory
     pub at: u64,
     /// the pixels are in the guest's memory (the store: a frame buffer in VRAM), not in the VM's memory (a device's
-    /// own copy) (design/memory-ja.md 0.2)
+    /// own copy)
     pub in_guest: bool,
     /// the screen is on the GPU worker's canvas (a VirGL GPU showing one of the renderer's resources): no pixels here
     pub on_gpu: bool,

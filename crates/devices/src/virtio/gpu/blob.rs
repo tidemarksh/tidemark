@@ -1,7 +1,7 @@
 //! The host visible region (virtio 1.2, 5.7.2: shared memory region 1, `VIRTIO_GPU_SHM_ID_HOST_VISIBLE`), BAR 2: the
 //! blobs the guest mapped into it with `RESOURCE_MAP_BLOB`, each at the offset the guest chose. A blob's memory is in the
 //! pool the Vulkan renderer takes its shared memory from, which is part of the store guest RAM lives in (the VM's
-//! memory: design/memory-ja.md). Each mapped blob is placed in the guest's physical address space as RAM
+//! memory). Each mapped blob is placed in the guest's physical address space as RAM
 //! ([`PhysMem::place`]), where the BAR is now: the guest's processors read and write it as they do their RAM, the
 //! renderer as its own memory, the same bytes. When the guest moves the BAR, or turns its memory decoding off and on,
 //! the blobs are placed again. Where no blob is mapped, the region is still device memory: a read gives 0 and a write
@@ -21,8 +21,7 @@ struct Mapping {
     placed: bool,
 }
 
-/// The pool in the store, and where it is in the guest's memory (what the renderer's places are: design/memory-ja.md
-/// 0.2).
+/// The pool in the store, and where it is in the guest's memory (where the renderer's places are).
 #[derive(Clone, Copy)]
 pub struct Pool {
     /// its offset in the store, and its size

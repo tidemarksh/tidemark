@@ -108,7 +108,7 @@ export interface Common {
   /** where a suspended machine's saved state is kept: its guest memory and the machine's state */
   suspend: { memory: string[]; state: string[] };
   /** the guest's Vulkan is offered (a 3D screen, when the browser has WebGPU and the machine tab asked for it): the
-   *  Vulkan renderer runs in the GPU worker on the VM's memory, in a room of its own (design: memory-ja.md) */
+   *  Vulkan renderer runs in the GPU worker on the VM's memory, in a room of its own */
   vulkan: boolean;
   /** the machine's state in the log when the guest's console has been silent this many seconds (and every ten minutes
    *  while it stays silent); 0: never. The machine tab's `describe` parameter, for diagnosis */
@@ -156,7 +156,7 @@ export interface ThreadStart extends Common, ThreadRoom {
   module: WebAssembly.Module;
   /** the VM's memory (32-bit) */
   memory: WebAssembly.Memory;
-  /** the guest's memory (64-bit: the store of guest RAM; design/memory-ja.md 0.2) */
+  /** the guest's memory (64-bit: the store of guest RAM) */
   guest: WebAssembly.Memory;
 }
 
@@ -215,7 +215,7 @@ export interface CompilerStart {
 export interface GpuStart {
   /** the VM's memory: the renderers run in rooms of it */
   memory: WebAssembly.Memory;
-  /** the guest's memory: the bytes the renderers share with the guest are there (design/memory-ja.md 0.2) */
+  /** the guest's memory: the bytes the renderers share with the guest are there */
   guest: WebAssembly.Memory;
   /** where the device's link words are (`tm_gpu_link`) */
   link: number;

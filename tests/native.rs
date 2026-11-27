@@ -1,6 +1,6 @@
 //! Booting a machine natively, the same way for every instruction set.
 //!
-//! `interp_and_fn_agree`: a kernel and a small initramfs (tests/fixtures/initramfs/init, run by Debian's static
+//! `interp_and_translation_agree`: a kernel and a small initramfs (tests/fixtures/initramfs/init, run by Debian's static
 //! busybox, `busybox-<Debian's name>` in `TM_IMAGES`, with the kernel `linux-<Debian's name>`) started directly with each engine, two
 //! processors: the same computations, the same output, by the interpreter and by translated code. No guest timeout
 //! can intervene (a cloud image's systemd gives up on devices after 90 s, which the interpreter cannot meet).
@@ -18,7 +18,7 @@
 //!   cargo test -p tm-tests --test native -- --ignored --nocapture
 //! ```
 //!
-//! `TM_NATIVE_MACHINES` (default `x86_64-q35,aarch64-virt`: machine kinds) and `TM_NATIVE_ENGINES` (default `fn,interp`) choose the runs;
+//! `TM_NATIVE_MACHINES` (default `x86_64-q35,aarch64-virt`: machine kinds) and `TM_NATIVE_ENGINES` (default `translate,interp`) choose the runs;
 //! `TM_NATIVE_CPUS` (default 2) sets the processors, `TM_NATIVE_TIMEOUT` (seconds, default 7200) bounds each. Each run boots a copy of the image, made in
 //! `target/native/` (its console and the tool's stderr stay there).
 
@@ -298,7 +298,7 @@ fn every_engine_answers_alike() {
     let sha = "eebe38051480245b7da6d408af6748766362eedb5c0478ca15d8c477cc3f0b56";
     for kind in list("TM_NATIVE_MACHINES", "x86_64-q35,aarch64-virt") {
         let (uname, ..) = machine(&kind);
-        for engine in list("TM_NATIVE_ENGINES", "fn,interp") {
+        for engine in list("TM_NATIVE_ENGINES", "translate,interp") {
             let (answers, _) = run(&kind, &engine, &images, timeout);
             assert_eq!(
                 answers,
@@ -361,7 +361,7 @@ fn initramfs_run(
 
 #[test]
 #[ignore = "needs the kernels and busybox (TM_IMAGES), and the interpreter is slow"]
-fn interp_and_fn_agree() {
+fn interp_and_translation_agree() {
     let images =
         PathBuf::from(std::env::var("TM_IMAGES").expect("TM_IMAGES: the images' directory"));
     let list = |name: &str, default: &str| -> Vec<String> {
@@ -396,7 +396,7 @@ fn interp_and_fn_agree() {
         )
         .unwrap();
         let mut seen: Vec<(String, Vec<String>)> = Vec::new();
-        for engine in list("TM_NATIVE_ENGINES", "fn,interp") {
+        for engine in list("TM_NATIVE_ENGINES", "translate,interp") {
             let t = Instant::now();
             let lines = initramfs_run(&kind, &engine, &images, &initrd, timeout);
             eprintln!(

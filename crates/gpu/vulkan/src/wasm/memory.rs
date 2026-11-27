@@ -2,7 +2,7 @@
 //! memory, which the device places at the guest's BAR as RAM where the guest maps it), zeroed, in whole pages, and
 //! exported as an opaque fd (one of the module's memory descriptors, naming it: vkr hands it to its caller, who maps it
 //! for the guest). Its bytes are the guest's to read and write; this driver only sends them to the GPU and reads them
-//! back, through the page (`queue.rs`'s functions take their place in the guest's memory: design/memory-ja.md 0.2), so
+//! back, through the page (`queue.rs`'s functions take their place in the guest's memory), so
 //! it is not mapped here. Without a pool there is no host visible memory. Device-local memory has no bytes here: what
 //! is bound to it lives in WebGPU only.
 

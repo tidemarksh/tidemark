@@ -42,7 +42,7 @@ pub struct CodePage {
 
 pub const REMEMBERED: usize = 1 << 16;
 
-pub struct Warm {
+pub struct Stage {
     pub table: Vec<Remembered>,
     pub page: CodePage,
     /// accesses the table did not cover: (address, length, write)
@@ -51,8 +51,8 @@ pub struct Warm {
     pub lines: u64,
 }
 
-impl Warm {
-    pub fn new() -> Warm {
+impl Stage {
+    pub fn new() -> Stage {
         let empty = Remembered {
             pa: u64::MAX,
             rip: 0,
@@ -61,9 +61,9 @@ impl Warm {
             slow: false,
             i: Instruction::default(),
         };
-        // (the table is not used since the first stage of `interp.rs`; it was 6 MB a vCPU)
+        // (the table is not used by the first stage of `blocks.rs`; it was 6 MB a vCPU)
         let _ = empty;
-        Warm {
+        Stage {
             table: Vec::new(),
             page: CodePage {
                 va: u64::MAX,
@@ -81,7 +81,7 @@ impl Warm {
     }
 }
 
-impl Default for Warm {
+impl Default for Stage {
     fn default() -> Self {
         Self::new()
     }
@@ -89,7 +89,7 @@ impl Default for Warm {
 
 /// Linear memory through the table of remembered translations; what the table does not cover is done by the
 /// definition (`WalkMem`) and noted in `fills`. The table is in the engine's memory; the guest's bytes it leads to
-/// are in the guest's memory, reached through the store (`PhysMem`: design/memory-ja.md 0.2).
+/// are in the guest's memory, reached through the store (`PhysMem`).
 pub struct TableMem<'a> {
     /// what offsets in the engine's memory are relative to (the tables are there)
     pub base: *mut u8,

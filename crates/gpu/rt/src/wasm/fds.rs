@@ -2,7 +2,7 @@
 //! file, an exported Vulkan memory) is here a number for a place. A descriptor either owns its memory (made here,
 //! freed when it is closed) or names memory someone else owns. A new descriptor's memory is the pool's (`pool`: in the
 //! guest's memory, what the guest maps of it is RAM to it), else this module's heap's. Memory in the guest's memory is
-//! not this module's to point into (design/memory-ja.md 0.2): mapped, it is a copy here (`shadow`), which only vkr's
+//! not this module's to point into: mapped, it is a copy here (`shadow`), which only vkr's
 //! replies use (its rings and streams reach the guest's bytes themselves: `third_party/virglrenderer/vkr-guest.patch`).
 
 extern crate alloc;

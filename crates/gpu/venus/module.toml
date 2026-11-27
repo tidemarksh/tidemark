@@ -24,7 +24,7 @@ pre_js = "pre.js"
 js_library = "library.js"
 # The VM's memory, as the OpenGL renderer's: the module's static data, stack and heap in its room; the link (the
 # device's) in the VM's memory. The pool of the memory it shares with the guest is in the guest's memory, where the
-# device says: the renderer reaches it through the page's functions (tm_gpu_rt::guest; design/memory-ja.md 0.2).
+# device says: the renderer reaches it through the page's functions (tm_gpu_rt::guest).
 #
 # vkr's threads are fibers (Asyncify). Asyncify instruments exactly the functions in asyncify.json (Binaryen's names
 # in the linked module, after inlining; `*` matches anything): those that can be on a fiber's stack when it switches,
@@ -37,8 +37,8 @@ js_library = "library.js"
 # inlining has taken out (Asyncify warns of them) stay: they name the paths, and come back when inlining changes.
 flags = [
   "-O2",
-  # On the VM's memory, in its room from 256 MiB to 512 MiB (the crate's ROOM_BASE and ROOM_END say the same;
-  # design/memory-ja.md 0.2). The memory is the VM's own, imported and shared; it is never grown from here.
+  # On the VM's memory, in its room from 256 MiB to 512 MiB (the crate's ROOM_BASE and ROOM_END say the same).
+  # The memory is the VM's own, imported and shared; it is never grown from here.
   "-sMODULARIZE",
   "-sEXPORT_ES6",
   "-sENVIRONMENT=worker",

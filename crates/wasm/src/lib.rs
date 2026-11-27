@@ -83,8 +83,8 @@ pub(crate) fn random() -> u64 {
 /// cursor: a count of its image's changes, whether it is shown, its hot spot (x, y), where its 64 x 64 B, G, R, A
 /// image is (in this module's memory), and 1 if the display has a cursor of its own (a virtio GPU); then 1 if the
 /// screen is on the GPU worker's canvas (a VirGL GPU showing a resource of the renderer's); then the high half of
-/// where the first pixel is, and 1 if the pixels are in the guest's memory (a frame buffer in VRAM: up to 16 GiB in,
-/// design/memory-ja.md 0.2) rather than in this module's.
+/// where the first pixel is, and 1 if the pixels are in the guest's memory (a frame buffer in VRAM: up to 16 GiB in)
+/// rather than in this module's.
 const DISPLAY_WORDS: usize = 17;
 static DISPLAY: [AtomicU32; DISPLAY_WORDS] = [const { AtomicU32::new(0) }; DISPLAY_WORDS];
 static PREFERRED: Mutex<(u32, u32)> = Mutex::new((0, 0));

@@ -1,5 +1,5 @@
 //! The guest's memory in the browser: memory 1 of the VM module, 64-bit, which Rust cannot point into
-//! (design/memory-ja.md 0.2). The store is reached through these functions. Each is a call into an import here (so
+//!. The store is reached through these functions. Each is a call into an import here (so
 //! that nothing is assumed about what it does); `xtask` replaces every body, after linking, with the few
 //! instructions on memory 1 its name says (`xtask/src/guest.rs`), and V8 compiles them into their callers. An
 //! address is the byte's offset in memory 1. A function whose body was not replaced traps.

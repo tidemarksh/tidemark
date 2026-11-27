@@ -1252,8 +1252,26 @@ pub fn settle_entries(unit: &mut Unit, el0: bool) {
     tm_engine::flow::settle_entries(&A64 { el0 }, unit);
 }
 
-/// The module of a unit: one function `f: () -> i32` (the status). `el0`: the unit runs at EL0. `table`: its table
-/// of entries by address, if it has indirect jumps. `slot_for(t)`: the slot of the unit of a direct callee or
+/// A unit's function (`() -> i32`: the status), to be put into a module with others (`module`).
+pub struct Emitted {
+    pub code: tm_engine::wasm::Code,
+    pub name: String,
+}
+
+/// The module of some units' functions (function `k` exported as `f<k>`).
+pub fn module(fns: &[&Emitted], shared_memory: bool) -> Vec<u8> {
+    let fns: Vec<tm_engine::wasm::UnitFn> = fns
+        .iter()
+        .map(|e| tm_engine::wasm::UnitFn {
+            code: &e.code,
+            name: &e.name,
+        })
+        .collect();
+    tm_engine::wasm::units_module(&fns, &RT_IMPORTS, &LOCALS, shared_memory)
+}
+
+/// A unit's function. `el0`: the unit runs at EL0. `table`: its table of entries by address, if it has indirect
+/// jumps. `slot_for(t)`: the slot of the unit of a direct callee or
 /// branch target outside the function, and the address its code was translated at.
 #[allow(clippy::too_many_arguments)]
 pub fn emit(
@@ -1262,9 +1280,8 @@ pub fn emit(
     slot: u32,
     tbase: u32,
     table: Option<EntryTable>,
-    shared_memory: bool,
     slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
-) -> Vec<u8> {
+) -> Emitted {
     let em = Emitter {
         base: Base::new(Places {
             t64: T64,
@@ -1295,11 +1312,8 @@ pub fn emit(
         code: std::mem::take(&mut em.code),
         hints: em.hints.iter().map(|&(at, v)| (at, v as u32)).collect(),
     };
-    tm_engine::wasm::unit_module(&tm_engine::wasm::UnitModule {
-        imports: &RT_IMPORTS,
-        locals: &LOCALS,
-        code: &code,
-        shared_memory,
-        name: &format!("g{:x}", unit.entry),
-    })
+    Emitted {
+        code,
+        name: format!("g{:x}", unit.entry),
+    }
 }

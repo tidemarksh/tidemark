@@ -1,4 +1,4 @@
-//! The guest's memory, as a renderer reaches it (design/memory-ja.md 0.2): the bytes a renderer shares with the guest
+//! The guest's memory, as a renderer reaches it: the bytes a renderer shares with the guest
 //! (the pages behind an OpenGL resource, the Vulkan pool) are in the guest's memory (memory 1 of the VM, 64-bit), not
 //! in the renderer's (the VM's memory, where its room is). A place there is a u64; the renderer copies to and from it,
 //! and loads and stores single words atomically, through the page's functions (`crates/gpu/rt/guest.js`, each module

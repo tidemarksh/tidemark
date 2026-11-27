@@ -20,9 +20,6 @@ pub use tm_engine::layout::{
     MAX_SLOTS, TLB_BYTES, TLB_OFF, why,
 };
 
-/// What the vCPUs of the AArch64 engine share (no operation list).
-pub type World = tm_engine::world::World<()>;
-
 /// Offsets in the context block (one per vCPU, in linear memory): AArch64's own words after the shared ones.
 pub mod ctx {
     pub use tm_engine::layout::ctx::*;
@@ -91,7 +88,7 @@ pub fn materialize(kind: u32, a: u64, b: u64, r: u64) -> u32 {
 /// it around a call into translated code.
 pub struct Runtime {
     /// what every instruction set's runtime keeps
-    pub core: tm_engine::rt::Core<()>,
+    pub core: tm_engine::rt::Core<super::Arm>,
     /// The architectural state. While translated code runs, only what it cannot change is current here (the
     /// system registers, the exception level, the exclusive monitor): what the memory accesses need.
     pub st: ArchState,
@@ -108,7 +105,7 @@ pub struct Runtime {
 }
 
 impl std::ops::Deref for Runtime {
-    type Target = tm_engine::rt::Core<()>;
+    type Target = tm_engine::rt::Core<super::Arm>;
     fn deref(&self) -> &Self::Target {
         &self.core
     }
@@ -177,8 +174,9 @@ impl Runtime {
     }
 
     /// Forget every remembered translation: the inline tables and the reference's.
-    pub fn flush_translations(&mut self) {
-        self.tlb.flush();
+    /// What the reference's walks remember goes (the dispatcher forgets the remembered translations of translated
+    /// code).
+    pub fn forget_walks(&mut self) {
         self.ref_tlb.flush();
     }
 
@@ -233,8 +231,8 @@ impl Runtime {
                 // (where translated code finds the page: in the guest's memory)
                 let in_memory = self.mem.store_at() + ram;
                 let user = self.st.pstate.el == 0 || p == Priv::Unprivileged;
-                let code = self.world.is_code(h.pa & !0xfff);
-                self.tlb.fill(user, va, in_memory, write && !code);
+                self.core
+                    .tlb_put_at(user, va, in_memory, h.pa, 4096, false, write);
             }
             _ => unsafe { *self.ctx32(ctx::ATTN) |= ATTN_CHECK },
         }
@@ -561,4 +559,33 @@ pub extern "C" fn rta_mulh(a: u64, b: u64, signed: u32) -> u64 {
     } else {
         ((a as u128 * b as u128) >> 64) as u64
     }
+}
+
+/// The runtime functions translated code imports.
+pub fn runtime() -> Vec<tm_engine::host::RtFn> {
+    let addrs: [*const (); 13] = [
+        rta_load as *const (),
+        rta_store as *const (),
+        rta_flags as *const (),
+        rta_slot as *const (),
+        rta_ldx as *const (),
+        rta_stx as *const (),
+        rta_clrex as *const (),
+        rta_mulh as *const (),
+        rta_dczva as *const (),
+        rta_mrs as *const (),
+        rta_daif as *const (),
+        rta_fp as *const (),
+        rta_msr as *const (),
+    ];
+    super::lower::RT_IMPORTS
+        .iter()
+        .zip(addrs)
+        .map(|(&(name, params, results), addr)| tm_engine::host::RtFn {
+            name,
+            params,
+            results,
+            addr,
+        })
+        .collect()
 }

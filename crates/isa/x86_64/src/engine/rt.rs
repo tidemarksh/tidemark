@@ -11,7 +11,12 @@ use crate::flags::materialize;
 use crate::ops::Helper;
 use crate::paging::{self, PagingMode};
 
-pub use super::core::Core;
+pub use tm_engine::layout::{
+    ATTN_CHECK, ATTN_STOP, BLOCK_BYTES, CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELLS_OFF,
+    EMPTY, GLUE_BASE, GLUE_REGS, MAX_SLOTS, NO_PAGE, TLB_BYTES, TLB_ENTRY_SHIFT, TLB_OFF, TLB_SIZE,
+    TlbEntry, why,
+};
+pub use tm_engine::rt::Core;
 
 /// Offsets in the context block (one per vCPU, in linear memory).
 /// The runtime functions a unit imports (module "rt"), in order: names and signatures (exported as `rt_<name>`).
@@ -61,6 +66,8 @@ pub fn runtime() -> Vec<tm_engine::host::RtFn> {
 }
 
 pub mod ctx {
+    pub use tm_engine::layout::ctx::*;
+
     pub const GPR: u64 = 0;
     pub const RIP: u64 = 128;
     /// lazy flags record: kind, size (u32 each), a, b, r, x (u64 each)
@@ -76,40 +83,6 @@ pub mod ctx {
     pub const GS_BASE: u64 = 192;
     /// the base `swapgs` exchanges with the GS base (the MSR KERNEL_GS_BASE)
     pub const KGS_BASE: u64 = 296;
-    /// set by a runtime function: 1 = the instruction raised an exception (kept in the runtime), 2 = code was
-    /// written, leave after this instruction
-    pub const EXC: u64 = 200;
-    /// requests from outside (the stop word of `Kick`): bit 0 = stop, bit 1 = look at the interrupts
-    pub const ATTN: u64 = 204;
-    /// results of runtime functions, and the transfer area of 16-byte accesses
-    pub const SCRATCH: u64 = 208;
-    /// 1: the instruction at RIP is to be run by the reference (the unit does not translate it)
-    pub const STEP: u64 = 240;
-    /// depth of nested unit calls
-    pub const DEPTH: u64 = 244;
-    /// the mapping epoch: a unit runs only if it was verified in this epoch
-    pub const EPOCH: u64 = 248;
-    /// the same for the units of kernel code (2026-11-23): a write of CR3 does not move it while every kernel unit's
-    /// code is on global pages, whose translations a write of CR3 leaves in place
-    pub const EPOCH_K: u64 = 268;
-    /// which entry of the unit to run (0: the function's entry)
-    pub const ENTRY: u64 = 252;
-    /// set by a unit that leaves: RIP is the target of a call (1) or of a jump out of a function (2)
-    pub const CALLT: u64 = 256;
-    /// set by a unit that leaves through an indirect jump: its slot + 1
-    pub const JSLOT: u64 = 264;
-    /// for a unit about to run: where its code is mapped now minus where it was when translated; from a unit that
-    /// left through an indirect jump: its own
-    pub const DELTA: u64 = 272;
-    /// form I: set by the dispatcher when something asked for attention while interrupts could not be delivered
-    pub const DEFER: u64 = 280;
-    /// why the unit left (see `why`)
-    pub const WHY: u64 = 260;
-    /// Form E2: the table index of the unit that the catching function calls
-    pub const ENTER: u64 = 284;
-    /// Form E2: set by the glue around a store: a write that would change translated code of this vCPU is not
-    /// made; EXC becomes 3 (the instruction is to be run by the reference, which writes and has the units dropped)
-    pub const NOWRITE: u64 = 288;
     /// the six segment selectors (u16 each, in the order of `seg`) and CR2, as the dispatcher last set them: translated
     /// code reads them (2026-11-24)
     pub const SEL: u64 = 576;
@@ -117,34 +90,6 @@ pub mod ctx {
     pub const XMM: u64 = 320;
     pub const SIZE: u64 = 576;
 }
-
-/// Why a unit left for the dispatcher (the context's WHY word).
-pub mod why {
-    pub const RETURNED: u32 = 0;
-    pub const ATTENTION: u32 = 1;
-    pub const INDIRECT_JUMP: u32 = 2;
-    pub const EXCEPTION: u32 = 3;
-    pub const CODE_WRITTEN: u32 = 4;
-    pub const CALLEE_LEFT: u32 = 5;
-    pub const NOT_RUN: u32 = 6;
-    pub const NO_UNIT: u32 = 7;
-    pub const REFERENCE: u32 = 8;
-    pub const COUNT: usize = 9;
-    pub const NAMES: [&str; COUNT] = [
-        "returned",
-        "attention",
-        "indirect jump",
-        "exception",
-        "code written",
-        "callee left",
-        "not run",
-        "no unit for the target",
-        "instruction for the reference",
-    ];
-}
-
-pub const ATTN_STOP: u32 = 1;
-pub const ATTN_CHECK: u32 = 2;
 
 /// A vector or floating-point operation translated code asks the runtime to perform (by its index in
 /// [`Runtime::ops`]).
@@ -156,56 +101,6 @@ pub enum Op {
     S(u8, u32),
     F(crate::ops::FOp),
 }
-
-/// A remembered translation of one linear page, as translated code reads it in linear memory. `read` / `write`
-/// hold the page's linear address when an access of that kind is known to be allowed and to need nothing more (for
-/// a write: the dirty bit is set and the page holds no translated code); otherwise an address no page has.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct TlbEntry {
-    pub read: u64,
-    pub write: u64,
-    /// the page's place in the guest's memory (memory 1) minus its linear address
-    pub delta: u64,
-    pub _pad: u64,
-}
-
-/// The table of function entries translated code looks its indirect call targets up in: `CALLS` entries of
-/// (linear address, table index + 1, delta), 32 bytes each, in linear memory, one table per privilege level.
-pub const CALLS: usize = 4096;
-pub const CALLS_BYTES: u64 = CALLS as u64 * 32;
-
-pub const TLB_SIZE: usize = 262144;
-
-/// The block of one vCPU in linear memory, by offsets from its start (which translated code reads once, at the head
-/// of a unit: the code itself is the same for every vCPU): the context block, the tables of remembered
-/// translations (kernel, user), the tables of call targets (kernel, user), the verification words of the units by
-/// slot.
-pub const TLB_OFF: u64 = 1024;
-pub const CALLS_OFF: u64 = TLB_OFF + 2 * TLB_BYTES;
-pub const CELLS_OFF: u64 = CALLS_OFF + 2 * CALLS_BYTES;
-/// (epoch of the last verification: u32; translation count: u32; delta verified with: u64; offset of the unit's
-/// table of entries by address: u32)
-pub const CELL_BYTES: u64 = 32;
-/// The most units there can be (a slot each).
-pub const MAX_SLOTS: u64 = 1 << 18;
-pub const BLOCK_BYTES: u64 = CELLS_OFF + MAX_SLOTS * CELL_BYTES;
-/// Form E2: the last slots hold the glue, not units: at `GLUE_BASE` the function that calls a unit and catches
-/// what is thrown out of it; after it, the functions translated code calls when the inline check of a load or a
-/// store misses (one for each number of values passed along).
-pub const GLUE_BASE: u64 = MAX_SLOTS - 64;
-/// The most general registers a miss passes along; a place with more checks for the exception itself, as before.
-pub const GLUE_REGS: u32 = 8;
-/// log2 of the size of an entry
-pub const TLB_ENTRY_SHIFT: u32 = 5;
-pub const TLB_BYTES: u64 = (TLB_SIZE as u64) << TLB_ENTRY_SHIFT;
-pub const NO_PAGE: u64 = 1;
-pub const EMPTY: TlbEntry = TlbEntry {
-    read: NO_PAGE,
-    write: NO_PAGE,
-    delta: 0,
-    _pad: 0,
-};
 
 /// What the runtime functions work on while translated code runs. One per vCPU; the engine points [`CURRENT`] at
 /// it around a call into translated code.
@@ -308,7 +203,7 @@ impl Runtime {
     }
 
     fn write_phys(&mut self, pa: u64, data: &[u8]) {
-        // Form E2: asked not to write translated code (the glue's store)
+        // Asked not to write translated code (the glue's store)
         if unsafe { *self.ctx32(ctx::NOWRITE) } != 0
             && self.world.is_code(pa & !0xfff)
             && self.overlaps_code(pa, data.len() as u64)
@@ -350,7 +245,7 @@ impl Runtime {
         }
         let mode = PagingMode::of(&self.st);
         if self.tlb_mode != Some(mode) {
-            // (the flags the walk depends on are part of the mode; form X: a change of CR3 alone has been dealt with
+            // (the flags the walk depends on are part of the mode; a change of CR3 alone has been dealt with
             // when it was written: the non-global translations were forgotten then)
             if self.tlb_mode.map(|m| PagingMode { cr3: 0, ..m })
                 != Some(PagingMode { cr3: 0, ..mode })
@@ -379,103 +274,9 @@ impl Runtime {
                 Err(_) => return,
             },
         };
-        let Some(off) = self.mem.locate(l.page, 4096) else {
-            return;
-        };
-        let page = va & !0xfff;
-        // (the page's place in the guest's memory: translated code reaches it in memory 1, design/memory-ja.md 0.2)
-        let in_memory = self.mem.store_at() + off;
-        // SAFETY: the tables are in the linear memory
-        let e = unsafe { &mut *self.tlb_entry(user, va) };
-        // (2026-11-23) An entry of this very page that has it at another place than the walk just made: the paging
-        // structures were changed by another processor, and the interrupt that will have this one forget the page
-        // has not been taken yet. The entry is replaced. Before, it was kept and, on a write, given the right to
-        // write: until the interrupt, this processor's writes then went to the page's old place. The commonest
-        // case: the page is the shared page of zeros (this processor has only read it), another thread writes it
-        // first and gets a page of its own, this processor writes next: its writes went into the page of zeros,
-        // were lost, and showed in every memory not yet written of every process. One processor alone never has
-        // such an entry (the fault that changes the structures is its own, and it forgets the page in it). Found
-        // through Node at 4 processors: V8's objects moved by its GC were still pointed at (a lost write to its
-        // sets of remembered slots), about once in 10 starts.
-        let moved = e.read == page && e.delta != in_memory.wrapping_sub(page);
-        if moved {}
-        if e.read != page || moved {
-            let k = (va >> 12) as u32 & (TLB_SIZE as u32 - 1);
-            if e.read != NO_PAGE {
-                // (filled over an entry of the other kind: the index goes into this kind's list too)
-                if (e._pad & 1 != 0) != l.global {
-                    if l.global {
-                        self.tlb_used_global[user as usize].push(k)
-                    } else {
-                        self.tlb_used[user as usize].push(k)
-                    }
-                }
-            } else if l.global {
-                self.tlb_used_global[user as usize].push(k);
-            } else {
-                self.tlb_used[user as usize].push(k);
-            }
-            // (form X: `_pad` bit 0: the page is global, so a write of CR3 does not end the translation)
-            // (bit 1, bit 2: a piece of a 2 MiB, of a 1 GiB mapping: see `tlb_2m`)
-            let piece = if l.size >= 1 << 30 {
-                4
-            } else if l.size > 4096 {
-                2
-            } else {
-                0
-            };
-            if piece == 2 {
-                self.tlb_2m[user as usize] = true;
-            } else if piece == 4 && !self.tlb_1g[user as usize].contains(&(page >> 30)) {
-                self.tlb_1g[user as usize].push(page >> 30);
-            }
-            *e = TlbEntry {
-                read: page,
-                write: NO_PAGE,
-                delta: in_memory.wrapping_sub(page),
-                _pad: l.global as u64 | piece,
-            };
-            // (an entry emptied by a single-page flush and filled again is named twice: a list that has grown to
-            // twice the table is made anew from the table, which has the new entry by now)
-            if self.tlb_used[user as usize].len() >= 2 * TLB_SIZE
-                || self.tlb_used_global[user as usize].len() >= 2 * TLB_SIZE
-            {
-                let p = self.base.wrapping_add(self.tlb[user as usize] as usize) as *const TlbEntry;
-                let core = &mut self.core;
-                let (used, global) = (
-                    &mut core.tlb_used[user as usize],
-                    &mut core.tlb_used_global[user as usize],
-                );
-                used.clear();
-                global.clear();
-                for j in 0..TLB_SIZE {
-                    // SAFETY: the tables are in the linear memory
-                    let x = unsafe { &*p.add(j) };
-                    if x.read != NO_PAGE {
-                        if x._pad & 1 != 0 {
-                            global.push(j as u32)
-                        } else {
-                            used.push(j as u32)
-                        }
-                    }
-                }
-            }
-        } else if write {
-        }
-        // (a page that holds translated code of any vCPU is never written without the runtime seeing it)
-        let code = self.world.is_code(l.page);
-        // (form X: a page that is writable and already dirty can be written with no change to its entry: the read
-        // gives the right to write at once, instead of a second walk at the first write)
-        if (write || (l.writable && l.dirty)) && !code {
-            e.write = page;
-            let pfn = (l.page >> 12) as usize;
-            if let Some(w) = self.tlb_wrote[user as usize].get_mut(pfn >> 6) {
-                *w |= 1 << (pfn & 63);
-            }
-        }
-        if write && code {
-        } else {
-        }
+        let writable = write || (l.writable && l.dirty);
+        self.core
+            .tlb_put(user, va, l.page, l.size, l.global, writable);
     }
 
     pub fn read(&mut self, va: u64, out: &mut [u8], access: Access) -> Result<(), Exception> {
@@ -608,22 +409,7 @@ pub extern "C" fn rt_slot(va: u64) -> i32 {
     ) else {
         return -1;
     };
-    match r.by_pa.get(&(l.page | (va & 0xfff), cpl)) {
-        Some(&(slot, orig)) => {
-            let delta = va.wrapping_sub(orig);
-            let table = r.base.wrapping_add(r.calls[(cpl == 3) as usize] as usize) as *mut u64;
-            let k = (va as usize >> 2) & (CALLS - 1);
-            // SAFETY: the table and the context block are in the linear memory
-            unsafe {
-                *table.add(4 * k) = va;
-                *table.add(4 * k + 1) = (r.tbase + slot) as u64 + 1;
-                *table.add(4 * k + 2) = delta;
-                *r.ctx64(ctx::DELTA) = delta;
-            }
-            slot as i32
-        }
-        None => -1,
-    }
+    r.core.slot_at(va, l.page | (va & 0xfff), cpl, cpl == 3)
 }
 
 /// A vector operation on the two 16-byte operands in the scratch area; the result replaces the first.
@@ -649,7 +435,7 @@ pub extern "C" fn rt_vop(index: u32) {
 /// A scalar floating-point operation on bit patterns.
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_fop(index: u32, a: u64, b: u64) -> u64 {
-    // (form I: the time-stamp counter and its auxiliary word, for rdtsc and rdtscp in translated code)
+    // (the time-stamp counter and its auxiliary word, for rdtsc and rdtscp in translated code)
     if index >= u32::MAX - 1 {
         let r = rt();
         if index == u32::MAX - 1 {

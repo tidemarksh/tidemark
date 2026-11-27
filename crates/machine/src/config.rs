@@ -72,7 +72,7 @@ pub struct Config<'a> {
     pub screen: Screen,
     /// with a 3D screen: the host offers the guest's Vulkan (the page, when the browser has WebGPU). The store of
     /// guest memory then holds the pool the Vulkan renderer shares memory with the guest from ([`VULKAN_POOL`] bytes
-    /// after everything else: design/memory-ja.md).
+    /// after everything else).
     pub vulkan: bool,
     /// the machine's ID (its SMBIOS UUID is made from it)
     pub id: String,

@@ -3,12 +3,12 @@
 //! - [`Insns`]: what each instruction does to control flow, for the search for a function's code ([`crate::unit`]);
 //! - [`Lowering`]: one instruction as wasm and where the guest's registers live, for the assembly of a unit's
 //!   function ([`crate::flow`]), on the shared emitter base ([`crate::emit::Base`]);
-//! - [`Target`]: the state, the runtime, address translation, decoding, interrupts and the reference, for the
-//!   translating engine's dispatcher ([`crate::dispatch`]);
+//! - [`Arch`]: the state, the runtime, address translation, the context block, interrupts, the first stage and the
+//!   reference, a unit's translation, for the translating engine's dispatcher ([`crate::dispatch`]);
 //! - [`Interpret`]: one instruction by the reference, for the interpreting engine ([`crate::interp`]), which may
 //!   remember translations in a [`crate::interp_tlb::Table`].
 
-pub use crate::dispatch::Target;
+pub use crate::dispatch::Arch;
 pub use crate::flow::Lowering;
 pub use crate::interp::Interpret;
 pub use crate::unit::Insns;

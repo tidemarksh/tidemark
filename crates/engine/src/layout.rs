@@ -1,10 +1,8 @@
-//! The block of one vCPU in linear memory, which translated code reads and writes: the context block, the tables of
-//! remembered translations, the tables of call targets, the verification words of the units. Each instruction set
-//! adds its own words to the context block (its registers, its PC) around the ones shared here, which every
-//! instruction set's dispatcher and translated code use the same way.
+//! The vCPU's block in the module's memory, for every instruction set: the context block's shared words (the
+//! instruction set's own are below `ctx::EXC`, from 296 up to `TLB_OFF`), why a unit left, the requests for
+//! attention, the remembered translations of guest pages (two tables: user and kernel), the table of recent calls
+//! and the cells of the units.
 
-/// The context block's words that do not depend on the instruction set (offsets from the block's start). The
-/// instruction set's own words are below [`ctx::EXC`] and from [`ctx::OWN`] up to [`TLB_OFF`].
 pub mod ctx {
     /// set by a runtime function: 1 = the instruction raised an exception (kept in the runtime), 2 = code was
     /// written, leave after this instruction
@@ -13,25 +11,35 @@ pub mod ctx {
     pub const ATTN: u64 = 204;
     /// results of runtime functions, and the transfer area of 16-byte accesses
     pub const SCRATCH: u64 = 208;
-    /// 1: the instruction at the PC is to be run by the reference (the unit does not translate it)
+    /// 1: the instruction at RIP is to be run by the reference (the unit does not translate it)
     pub const STEP: u64 = 240;
     /// depth of nested unit calls
     pub const DEPTH: u64 = 244;
     /// the mapping epoch: a unit runs only if it was verified in this epoch
     pub const EPOCH: u64 = 248;
+    /// the same for the units of kernel code (2026-11-23): a write of CR3 does not move it while every kernel unit's
+    /// code is on global pages, whose translations a write of CR3 leaves in place
+    pub const EPOCH_K: u64 = 268;
     /// which entry of the unit to run (0: the function's entry)
     pub const ENTRY: u64 = 252;
-    /// set by a unit that leaves: the PC is the target of a call (1) or of a jump out of a function (2)
+    /// set by a unit that leaves: RIP is the target of a call (1) or of a jump out of a function (2)
     pub const CALLT: u64 = 256;
-    /// why the unit left (see `why`)
-    pub const WHY: u64 = 260;
     /// set by a unit that leaves through an indirect jump: its slot + 1
     pub const JSLOT: u64 = 264;
     /// for a unit about to run: where its code is mapped now minus where it was when translated; from a unit that
     /// left through an indirect jump: its own
     pub const DELTA: u64 = 272;
+    /// Set by the dispatcher when something asked for attention while interrupts could not be delivered
+    pub const DEFER: u64 = 280;
+    /// why the unit left (see `why`)
+    pub const WHY: u64 = 260;
+    /// The table index of the unit that the catching function calls
+    pub const ENTER: u64 = 284;
+    /// Set by the glue around a store: a write that would change translated code of this vCPU is not
+    /// made; EXC becomes 3 (the instruction is to be run by the reference, which writes and has the units dropped)
+    pub const NOWRITE: u64 = 288;
     /// where the instruction set's own words may go on after the shared ones (up to `TLB_OFF`)
-    pub const OWN: u64 = 280;
+    pub const OWN: u64 = 296;
 }
 
 /// Why a unit left for the dispatcher (the context's WHY word).
@@ -64,13 +72,13 @@ pub const ATTN_CHECK: u32 = 2;
 
 /// A remembered translation of one linear page, as translated code reads it in linear memory. `read` / `write`
 /// hold the page's linear address when an access of that kind is known to be allowed and to need nothing more (for
-/// a write: the page is writable now and holds no translated code); otherwise an address no page has.
+/// a write: the dirty bit is set and the page holds no translated code); otherwise an address no page has.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct TlbEntry {
     pub read: u64,
     pub write: u64,
-    /// offset of the page in the linear memory minus its linear address
+    /// the page's place in the guest's memory (memory 1) minus its linear address
     pub delta: u64,
     pub _pad: u64,
 }
@@ -80,7 +88,7 @@ pub struct TlbEntry {
 pub const CALLS: usize = 4096;
 pub const CALLS_BYTES: u64 = CALLS as u64 * 32;
 
-pub const TLB_SIZE: usize = 16384;
+pub const TLB_SIZE: usize = 262144;
 
 /// The block of one vCPU in linear memory, by offsets from its start (which translated code reads once, at the head
 /// of a unit: the code itself is the same for every vCPU): the context block, the tables of remembered
@@ -95,10 +103,15 @@ pub const CELL_BYTES: u64 = 32;
 /// The most units there can be (a slot each).
 pub const MAX_SLOTS: u64 = 1 << 18;
 pub const BLOCK_BYTES: u64 = CELLS_OFF + MAX_SLOTS * CELL_BYTES;
+/// The last slots hold the glue, not units: at `GLUE_BASE` the function that calls a unit and catches
+/// what is thrown out of it; after it, the functions translated code calls when the inline check of a load or a
+/// store misses (one for each number of values passed along).
+pub const GLUE_BASE: u64 = MAX_SLOTS - 64;
+/// The most general registers a miss passes along; a place with more checks for the exception itself, as before.
+pub const GLUE_REGS: u32 = 8;
 /// log2 of the size of an entry
 pub const TLB_ENTRY_SHIFT: u32 = 5;
 pub const TLB_BYTES: u64 = (TLB_SIZE as u64) << TLB_ENTRY_SHIFT;
-/// What an entry holds for no page.
 pub const NO_PAGE: u64 = 1;
 pub const EMPTY: TlbEntry = TlbEntry {
     read: NO_PAGE,

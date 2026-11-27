@@ -1,6 +1,6 @@
 //! Whether the machine offers the guest's Vulkan: the page says so (a 3D screen, and a browser with WebGPU). The
 //! Vulkan renderer then runs in the GPU worker on this module's memory, as the OpenGL renderer does
-//! (design/memory-ja.md).
+//!.
 
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {

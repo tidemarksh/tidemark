@@ -1,5 +1,5 @@
 // A thread of a running machine. Every thread instantiates the VM's wasm module on the two shared memories (the VM's,
-// 32-bit, and the guest's, 64-bit: design/memory-ja.md 0.2) and gives it its imports. The first builds the machine and runs processor 0; the others run a processor each, look at the
+// 32-bit, and the guest's, 64-bit) and gives it its imports. The first builds the machine and runs processor 0; the others run a processor each, look at the
 // devices every millisecond, or serve the disk (the one thread that opens the disk image's file). Console output,
 // logs and the end are posted to the page.
 

@@ -1,4 +1,4 @@
-//! Form C1 (2026-11-16): the first stage as an interpreter of decoded instructions.
+//! The first stage as an interpreter of decoded instructions.
 //!
 //! Code that is not translated (yet) is decoded once into blocks: a straight line of instructions inside one
 //! page, each a record of a fixed size. A block is found by the physical address of its first instruction and
@@ -652,7 +652,7 @@ pub enum Out {
 pub struct Env {
     /// the table of remembered translations of the privilege level (in the engine's memory)
     pub tlb: *const TlbEntry,
-    /// the guest's memory: the entries' places are in it (design/memory-ja.md 0.2); the vCPU's, which outlives the
+    /// the guest's memory: the entries' places are in it; the vCPU's, which outlives the
     /// run of a block
     pub mem: *const tm_engine_api::PhysMem,
     /// where the store starts in the guest's memory (an entry's place minus this is an offset in the store)

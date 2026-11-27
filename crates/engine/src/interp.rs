@@ -8,8 +8,17 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use tm_engine_api::{Engine, Exit, Isa, Kick, KickReason, PhysMem, Region, Vcpu, VcpuId};
 
-use crate::dispatch::Said;
 use crate::layout::{ATTN_CHECK, ATTN_STOP};
+
+/// What the instruction set's system semantics said, for the interpreter's loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// the address translation may have changed (one page, or all): what is remembered of it goes; `broadcast`: an
+    /// invalidation every processor must have seen
+    Flush { page: Option<u64>, broadcast: bool },
+    /// the interrupts are to be looked at before the next instruction
+    Look,
+}
 
 /// How many instructions run between two looks at the attention word.
 const SLICE: u32 = 1024;

@@ -1,4 +1,4 @@
-//! The VM module's second memory, the guest's (design/memory-ja.md 0.2): after linking, the module imports it
+//! The VM module's second memory, the guest's: after linking, the module imports it
 //! (`env.guest`, 64-bit, shared, up to 16 GiB; memory 1, as the module imports its own memory first) and the
 //! functions `crates/memory/src/guest.rs` declares get their bodies on it. Rust cannot address a second memory, so
 //! it calls those functions, whose bodies until now call an import; here each body becomes the few instructions its

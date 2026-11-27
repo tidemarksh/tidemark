@@ -26,7 +26,7 @@ pub struct Commands {
     backings: BTreeMap<u32, (Vec<v::iovec>, Vec<u64>)>,
 }
 
-/// The records of places in the guest's memory that iovec entries point to (design/memory-ja.md 0.2: the guest's
+/// The records of places in the guest's memory that iovec entries point to (the guest's
 /// pages are in the guest's memory, which C here cannot point into, and an iovec's base is a 32-bit pointer): each
 /// resource's records, by where they start and end in this module's memory.
 static RECORDS: tm_gpu_rt::Global<BTreeMap<usize, usize>> = tm_gpu_rt::Global::new(BTreeMap::new());

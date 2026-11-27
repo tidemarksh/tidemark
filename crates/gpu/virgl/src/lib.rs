@@ -5,7 +5,7 @@
 //! draws when told, and waits as long as the entry says.
 //!
 //! Built for wasm only (a static library, linked with virglrenderer by `cargo xtask wasm` as `module.toml` says);
-//! elsewhere it is empty. Where each part is, and why: `design/gpu-ja.md`, section 10.
+//! elsewhere it is empty.
 #![cfg_attr(target_family = "wasm", no_std)]
 
 #[cfg(target_family = "wasm")]

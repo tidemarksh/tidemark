@@ -1,7 +1,7 @@
 //! The pool the memory a renderer shares with the guest comes from (the Vulkan renderer's host visible memory, vkr's
 //! rings): a range of the guest's memory, in the store of guest memory, whose place and size the device writes into the
 //! link. What the guest maps of it the device places at the guest's BAR as RAM: the guest reads and writes the same
-//! bytes the renderer does, the guest at the speed of RAM, the renderer through `guest` (design/memory-ja.md 0.2).
+//! bytes the renderer does, the guest at the speed of RAM, the renderer through `guest`.
 //! Pages of 4 KiB, first fit (`Runs`), zeroed when taken. Places are u64 (in the guest's memory). Without a pool (a
 //! module run on its own), nothing is taken from here.
 

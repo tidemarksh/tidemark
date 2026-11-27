@@ -195,53 +195,38 @@ pub fn tlb_address(s: &mut impl Sink, e: u32, table: u64) {
     s.e(W::I64Add);
 }
 
-/// What a unit's module is made of.
-pub struct UnitModule<'a> {
-    /// the runtime functions it imports (module "rt"), by name, with their parameters and results
-    pub imports: &'a [(&'a str, &'a [ValType], &'a [ValType])],
-    /// its function's locals (count, type), in order
-    pub locals: &'a [(u32, ValType)],
-    /// its function's body (after the locals) and its branch hints
+/// One unit's function in a module: its body (after the locals) and branch hints, and its name (V8 passes it on to
+/// profilers).
+pub struct UnitFn<'a> {
     pub code: &'a Code,
-    /// the memory is shared (a module importing it must say so)
-    pub shared_memory: bool,
-    /// the function's name (V8 passes it on to profilers)
     pub name: &'a str,
 }
 
-/// The module of a unit: one function `f: () -> i32` (the status), importing the two memories, the table of units, the
-/// vCPU's block (a global) and the runtime functions.
-pub fn unit_module(u: &UnitModule) -> Vec<u8> {
-    let mut types = TypeSection::new();
-    types.ty().function([], [ValType::I32]);
-    for (_, p, r) in u.imports {
-        types.ty().function(p.iter().copied(), r.iter().copied());
-    }
-    let mut imports = ImportSection::new();
+fn memories_and_table(imports: &mut ImportSection, shared_memory: bool) {
     imports.import(
         "env",
         "memory",
         EntityType::Memory(MemoryType {
             minimum: 1,
-            maximum: if u.shared_memory { Some(65536) } else { None },
+            maximum: if shared_memory { Some(65536) } else { None },
             memory64: false,
-            shared: u.shared_memory,
+            shared: shared_memory,
             page_size_log2: None,
         }),
     );
-    // the guest's memory (memory 1): the store of guest RAM, 64-bit (design/memory-ja.md 0.2)
+    // the guest's memory (memory 1): the store of guest RAM, 64-bit
     imports.import(
         "env",
         "guest",
         EntityType::Memory(MemoryType {
             minimum: 1,
-            maximum: if u.shared_memory {
+            maximum: if shared_memory {
                 Some(GUEST_MAX_PAGES)
             } else {
                 None
             },
             memory64: true,
-            shared: u.shared_memory,
+            shared: shared_memory,
             page_size_log2: None,
         }),
     );
@@ -266,42 +251,98 @@ pub fn unit_module(u: &UnitModule) -> Vec<u8> {
             shared: false,
         }),
     );
-    for (k, (name, _, _)) in u.imports.iter().enumerate() {
-        imports.import("rt", name, EntityType::Function(1 + k as u32));
+}
+
+/// The module of some units: function `k` is exported as `f<k>: () -> i32` (the status); each has the locals
+/// `locals` (count, type, in order). They import the two memories, the table of units, the vCPU's block (a global)
+/// and the runtime functions `imports` (module "rt": name, parameters, results).
+pub fn units_module(
+    fns: &[UnitFn],
+    imports: &[(&str, &[ValType], &[ValType])],
+    locals: &[(u32, ValType)],
+    shared_memory: bool,
+) -> Vec<u8> {
+    let mut types = TypeSection::new();
+    types.ty().function([], [ValType::I32]);
+    for (_, p, r) in imports {
+        types.ty().function(p.iter().copied(), r.iter().copied());
     }
-    let own = u.imports.len() as u32;
+    let mut section = ImportSection::new();
+    memories_and_table(&mut section, shared_memory);
+    for (k, (name, _, _)) in imports.iter().enumerate() {
+        section.import("rt", name, EntityType::Function(1 + k as u32));
+    }
+    let own = imports.len() as u32;
     let mut functions = FunctionSection::new();
-    functions.function(0);
     let mut exports = ExportSection::new();
-    exports.export("f", ExportKind::Func, own);
-    let mut f = Function::new(u.locals.iter().copied());
-    // hint offsets count from the start of the body, the declaration of the locals included
-    let locals_len = f.byte_len() as u32;
     let mut hints = wasm_encoder::BranchHints::new();
-    hints.function_hints(
-        own,
-        u.code
-            .hints
-            .iter()
-            .map(|&(at, v)| wasm_encoder::BranchHint {
-                branch_func_offset: locals_len + at,
-                branch_hint_value: v,
-            }),
-    );
-    f.raw(u.code.code.iter().copied());
     let mut code = CodeSection::new();
-    code.function(&f);
+    let mut fnames = wasm_encoder::NameMap::new();
+    for (k, u) in fns.iter().enumerate() {
+        let index = own + k as u32;
+        functions.function(0);
+        exports.export(&format!("f{k}"), ExportKind::Func, index);
+        let mut f = Function::new(locals.iter().copied());
+        // hint offsets count from the start of the body, the declaration of the locals included
+        let locals_len = f.byte_len() as u32;
+        hints.function_hints(
+            index,
+            u.code
+                .hints
+                .iter()
+                .map(|&(at, v)| wasm_encoder::BranchHint {
+                    branch_func_offset: locals_len + at,
+                    branch_hint_value: v,
+                }),
+        );
+        f.raw(u.code.code.iter().copied());
+        code.function(&f);
+        fnames.append(index, u.name);
+    }
     let mut m = Module::new();
     m.section(&types)
-        .section(&imports)
+        .section(&section)
         .section(&functions)
         .section(&exports)
         .section(&hints)
         .section(&code);
     let mut names = wasm_encoder::NameSection::new();
-    let mut fnames = wasm_encoder::NameMap::new();
-    fnames.append(own, u.name);
     names.functions(&fnames);
     m.section(&names);
+    m.finish()
+}
+
+/// The module of the function the dispatcher enters translated code through (`f: () -> i32`, put at
+/// `layout::GLUE_BASE`): it calls the unit whose table index is in the context block's `ENTER` word and returns its
+/// status. (For an instruction set whose translated code throws nothing.)
+pub fn enter_module(shared_memory: bool) -> Vec<u8> {
+    let mut types = TypeSection::new();
+    types.ty().function([], [ValType::I32]);
+    let mut section = ImportSection::new();
+    memories_and_table(&mut section, shared_memory);
+    let mut functions = FunctionSection::new();
+    functions.function(0);
+    let mut exports = ExportSection::new();
+    exports.export("f", ExportKind::Func, 0);
+    let mut f = Function::new([]);
+    f.instruction(&W::GlobalGet(0));
+    f.instruction(&W::I32Load(MemArg {
+        offset: crate::layout::ctx::ENTER,
+        align: 2,
+        memory_index: 0,
+    }));
+    f.instruction(&W::CallIndirect {
+        type_index: 0,
+        table_index: 0,
+    });
+    f.instruction(&W::End);
+    let mut code = CodeSection::new();
+    code.function(&f);
+    let mut m = Module::new();
+    m.section(&types)
+        .section(&section)
+        .section(&functions)
+        .section(&exports)
+        .section(&code);
     m.finish()
 }

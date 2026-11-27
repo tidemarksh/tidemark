@@ -4,7 +4,7 @@
 //! its event ring (fences that passed, blobs it mapped), the capability sets it fills, the state word, and the
 //! cursor's image.
 //!
-//! Both renderers run inside the VM's memory (design/memory-ja.md 0.2), so a link is memory both sides reach as their
+//! Both renderers run inside the VM's memory, so a link is memory both sides reach as their
 //! own: the device makes it, and the page hands its address to the renderer. What the renderers share with the guest
 //! (guest pages, the Vulkan pool) is in the guest's memory: the link names it by its place there. Either side reaches the link through
 //! [`Shared`]; the ring operations are written once over it.

@@ -16,7 +16,6 @@ url = "https://gitlab.freedesktop.org/virgl/virglrenderer.git"
 commit = "ca50e008863837e094747a69974dde3ae148aeaa"
 about = "1.3.0"
 # the bytes shared with the guest are in the guest's memory, beside the renderer's: reached through include/tm_guest.h
-# (design/memory-ja.md 0.2)
 patches = ["guest-memory.patch"]
 
 [toolchain]

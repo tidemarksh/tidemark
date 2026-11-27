@@ -1,6 +1,5 @@
 // The functions the Vulkan renderer calls in JS (Emscripten's --js-library): WebGPU's calls that take bytes, for bytes
-// in host visible memory, which is in the guest's memory (crates/gpu/vulkan/src/wasm/guest.rs; design/memory-ja.md
-// 0.2): WebGPU gets a view of the guest's memory (Module.guestMemory) there. A place comes as two 32-bit halves.
+// in host visible memory, which is in the guest's memory (crates/gpu/vulkan/src/wasm/guest.rs): WebGPU gets a view of the guest's memory (Module.guestMemory) there. A place comes as two 32-bit halves.
 addToLibrary({
   $tmVkView: (lo, hi, len) =>
     new Uint8Array(Module["guestMemory"].buffer, (lo >>> 0) + (hi >>> 0) * 4294967296, len >>> 0),

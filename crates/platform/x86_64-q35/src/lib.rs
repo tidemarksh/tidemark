@@ -30,4 +30,4 @@ pub type Machine = Q35;
 /// Its instruction set's interpreting engine.
 pub use tm_isa_x86_64::engine::interpreting::Interpreting;
 /// Its instruction set's translating engine.
-pub type TranslatingEngine = tm_isa_x86_64::engine::WarmEngine<tm_isa_x86_64::engine::X86>;
+pub type TranslatingEngine = tm_isa_x86_64::engine::TranslatingEngine<tm_isa_x86_64::engine::X86>;

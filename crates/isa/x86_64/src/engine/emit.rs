@@ -82,7 +82,7 @@ const F_LOAD128: u32 = 2;
 const F_STORE128: u32 = 3;
 const F_FLAGS: u32 = 4;
 const F_DIV: u32 = 5;
-// (6, "mulhi": the high half of a product is computed inline, form F2)
+// (6, "mulhi": the high half of a product is computed inline)
 const F_SLOT: u32 = 7;
 const F_VOP: u32 = 8;
 const F_FOP: u32 = 9;
@@ -126,22 +126,22 @@ pub struct Emitter<'a> {
     /// with the first stage). (2026-11-23: there was no bound while a unit was translated. In the Node workload the
     /// code of one unit grew until the VM's heap was used up, inside `flags_inline`, 22 s into the first run.)
     over: bool,
-    /// Form E2: the table index of slot 0; the kinds of glue function this unit calls, in the order of their types
+    /// The table index of slot 0; the kinds of glue function this unit calls, in the order of their types
     tbase: u32,
     glue_types: Vec<u32>,
-    /// Form L1: the places in `code` of the bytes that name a local
+    /// The places in `code` of the bytes that name a local
     local_at: Vec<u32>,
-    /// Form E2: the frames (by their place in `frames`) of shared exits that some exit branches to
+    /// The frames (by their place in `frames`) of shared exits that some exit branches to
     shared_used: Vec<usize>,
     code: Vec<u8>,
     /// branch hints: (offset in `code` of an `if`, 1 = likely taken, 0 = unlikely)
     hints: Vec<(u32, u8)>,
     /// offset, in the vCPU's block, of the table of remembered translations for this unit's privilege level
     tlb: u64,
-    /// form A1: where the vCPU's block is in linear memory, written into the code as a constant while the engine has
+    /// Where the vCPU's block is in linear memory, written into the code as a constant while the engine has
     /// one vCPU (such code is that vCPU's alone); 0 = through the local, the same code for every vCPU
     cbase: u64,
-    /// form A1: whether the code being emitted reaches the block through the constant (not in the first check
+    /// Whether the code being emitted reaches the block through the constant (not in the first check
     /// of the prologue, which the threads that compile ahead run with a block of their own)
     konst: bool,
     /// what is known, where code is being emitted, about the flags record in the locals: its kind and size
@@ -173,11 +173,11 @@ pub struct Emitter<'a> {
     /// is 1 if the entry covered it)
     last_w: Option<(TV, u32, u32, u32)>,
     cur_ip: u64,
-    /// Form X1: the local holding the tag the last check read
+    /// The local holding the tag the last check read
     miss_tag: Option<u32>,
-    /// Form M3: per instruction address, rsp minus the function's rsp at its entry (None: the unit is not planned)
+    /// Per instruction address, rsp minus the function's rsp at its entry (None: the unit is not planned)
     sp_plan: Option<std::collections::HashMap<u64, i64>>,
-    /// form M3: the edges (from block, to address) that arrive at another depth of the stack than planned
+    /// The edges (from block, to address) that arrive at another depth of the stack than planned
     sp_off: std::collections::HashSet<(usize, u64)>,
     /// the offsets (from the function's rsp at entry) the activation's one check covers
     sp_lo: i64,
@@ -208,7 +208,7 @@ impl<'a> Emitter<'a> {
             self.over = true;
             return;
         }
-        // Form L1: where the code names a local (one byte each: there are fewer than 128 of them)
+        // Where the code names a local (one byte each: there are fewer than 128 of them)
         let local = matches!(i, W::LocalGet(_) | W::LocalSet(_) | W::LocalTee(_));
         i.encode(&mut self.code);
         if local {
@@ -274,7 +274,7 @@ impl<'a> Emitter<'a> {
             self.e(W::LocalGet(L_CTX));
         }
     }
-    /// Form A1: add the block's place to the i32 offset on the stack, unless it is a constant: then it is
+    /// Add the block's place to the i32 offset on the stack, unless it is a constant: then it is
     /// returned, to go into the offsets of the accesses through that value
     fn ctx_plus(&mut self) -> u64 {
         if self.konst {
@@ -285,7 +285,7 @@ impl<'a> Emitter<'a> {
             0
         }
     }
-    /// Form A1: the block's place, if it is in the offsets of accesses through a value from `ctx_plus`
+    /// The block's place, if it is in the offsets of accesses through a value from `ctx_plus`
     fn cb(&self) -> u64 {
         if self.konst { self.cbase } else { 0 }
     }
@@ -355,7 +355,7 @@ impl<'a> Emitter<'a> {
             .expect("exit frame");
         self.e(W::Br(self.depth_of(k)));
     }
-    /// Form E2. The inline check of a load or a store missed, and the callee's own arguments are on the stack:
+    /// The inline check of a load or a store missed, and the callee's own arguments are on the stack:
     /// pass along what is not yet in the context block (which registers, the flags record) and where the instruction
     /// is, and call the glue function for that many values. If the access raises an exception, the glue writes
     /// those values to the context block and throws: nothing here checks for it, and no exit is emitted. A store
@@ -363,7 +363,7 @@ impl<'a> Emitter<'a> {
     /// the instruction.
     /// False: more registers are unwritten than the glue takes (nothing was emitted).
     fn glue_call(&mut self, store: bool) -> bool {
-        // Form X1: the tag read by the check, used here (a word nobody reads) so that V8 reads it once
+        // The tag read by the check, used here (a word nobody reads) so that V8 reads it once
         if let Some(t) = self.miss_tag.take() {
             self.ctx_addr();
             self.e(W::LocalGet(t));
@@ -388,7 +388,7 @@ impl<'a> Emitter<'a> {
             }
         }
         let kind = glue_kind(store, flags, n);
-        // Form S1: the index of a glue function's type is the same in every module (FIRST_GLUE_TYPE + its kind),
+        // The index of a glue function's type is the same in every module (FIRST_GLUE_TYPE + its kind),
         // so that bodies emitted apart can be put into one module
         if !self.glue_types.contains(&kind) {
             self.glue_types.push(kind);
@@ -526,7 +526,7 @@ impl<'a> Emitter<'a> {
     /// The arithmetic flags of the recorded operation, as an i64 on the stack.
     fn flags_value(&mut self) {
         self.need(FLAGS);
-        // Form F2: when the kind of the record is known here, the flags are computed here (as the runtime's
+        // When the kind of the record is known here, the flags are computed here (as the runtime's
         // `materialize` does); before, every such read called the runtime (32 million calls a run: rotates, bit
         // tests and CLC/STC that keep the other flags, LAHF, conditions and carries the inline forms do not cover)
         if let Some((k, size)) = if self.conditional == 0 {
@@ -543,7 +543,7 @@ impl<'a> Emitter<'a> {
         }
         self.e(W::Call(F_FLAGS));
     }
-    /// Form F2: `materialize` of a record of a kind known here, as an i64 on the stack. False: not this kind.
+    /// `materialize` of a record of a kind known here, as an i64 on the stack. False: not this kind.
     fn flags_inline(&mut self, k: FlagKind, size: u32) -> bool {
         use crate::flags::{ARITH_FLAGS, CF, OF};
         let s = 1u64 << (size * 8 - 1);
@@ -703,7 +703,7 @@ impl<'a> Emitter<'a> {
         let c = self.ctx_plus();
         self.e(W::LocalTee(e));
         self.e(W::I64Load(ma(c + self.tlb + if write { 8 } else { 0 }, 3)));
-        // Form X1: the tag is kept in a local that the miss path uses too; a tag used only by the compare is
+        // The tag is kept in a local that the miss path uses too; a tag used only by the compare is
         // read twice by V8 (into a register, and again as the compare's memory operand: V-20)
         let tag = self.t64();
         self.e(W::LocalTee(tag));
@@ -711,7 +711,7 @@ impl<'a> Emitter<'a> {
         self.e(W::I64Eq);
         e
     }
-    /// Where `addr` is in the guest's memory (memory 1, 64-bit: design/memory-ja.md 0.2), for the entry in local
+    /// Where `addr` is in the guest's memory (memory 1, 64-bit), for the entry in local
     /// `e`: the address plus the page's difference.
     fn tlb_address(&mut self, addr: TV, e: u32) {
         self.push(addr);
@@ -719,7 +719,7 @@ impl<'a> Emitter<'a> {
         self.e(W::I64Load(ma(self.cb() + self.tlb + 16, 3)));
         self.e(W::I64Add);
     }
-    /// form M3 (guard). The entry index in local `l` was read from the unit's table for a jump inside the unit; its
+    /// The entry index in local `l` was read from the unit's table for a jump inside the unit; its
     /// top bit says that the entry was planned at another depth of the stack than the one the unit's indirect jumps
     /// leave with: then what the plan says about the stack no longer holds for this activation. The bit is taken off.
     fn off_plan(&mut self, l: u32) {
@@ -739,7 +739,7 @@ impl<'a> Emitter<'a> {
         let TV::L(l) = v else { return None };
         self.sp_prov.iter().rev().find(|p| p.0 == l).map(|p| p.1)
     }
-    /// Whether the access is inside what the activation's one stack check covers (form M3): then it is made
+    /// Whether the access is inside what the activation's one stack check covers: then it is made
     /// without a look-up, at the address plus `L_SDELTA` when `L_SOK` is 1.
     fn direct(&self, addr: TV, size: u32) -> bool {
         !self.is_locked
@@ -865,7 +865,7 @@ impl<'a> Emitter<'a> {
                 });
                 true
             }
-            // Form F2: a + b: CF (r < a), CF or ZF
+            // A + b: CF (r < a), CF or ZF
             (FlagKind::Add, n @ (1 | 3)) => {
                 self.sized(L_FR, size, false);
                 self.sized(L_FA, size, false);
@@ -1045,7 +1045,7 @@ impl<'a> Ops for Emitter<'a> {
             Bin::Rotl => self.e(W::I64Rotl),
             Bin::Rotr => self.e(W::I64Rotr),
             Bin::MulHiU | Bin::MulHiS => {
-                // Form F2: the high half of the product from four 32 x 32 products (24 million runtime calls
+                // The high half of the product from four 32 x 32 products (24 million runtime calls
                 // a run before: IMUL of 8 bytes needs it for OF, MUL and IMUL of one operand for RDX)
                 let (lb, la, t, u) = (self.t64(), self.t64(), self.t64(), self.t64());
                 self.e(W::LocalSet(lb));
@@ -1418,7 +1418,7 @@ impl<'a> Ops for Emitter<'a> {
         for &(k, size) in cases {
             match known {
                 Some((kk, sz)) => {
-                    // (form F2: an addition or subtraction of 1 or 2 bytes too, when it is known here)
+                    // (an addition or subtraction of 1 or 2 bytes too, when it is known here)
                     let any = (k == FlagKind::Add as u32 || k == FlagKind::Sub as u32)
                         && size == 8
                         && matches!(sz, 1 | 2 | 4 | 8);
@@ -1829,7 +1829,7 @@ struct Body<'u, 'a> {
     /// for each block (and the head): which locals are valid and which are dirty when it is entered. Every way
     /// into a block brings the locals to this state first.
     ins: &'u [(u32, u32)],
-    /// Form T: the guest's tables the unit jumps through, in the order of their cells after the table of entries
+    /// The guest's tables the unit jumps through, in the order of their cells after the table of entries
     gotos: &'u [u64],
 }
 
@@ -1916,7 +1916,7 @@ impl<'u, 'a> Body<'u, 'a> {
     /// way), or None when a branch was emitted.
     fn goto(&mut self, x: usize, target: u64) -> Option<usize> {
         if self.em.sp_off.contains(&(x, target)) {
-            // form M3: this way arrives at another depth of the stack than the target was planned at
+            // This way arrives at another depth of the stack than the target was planned at
             self.em.e(W::I32Const(0));
             self.em.e(W::LocalSet(L_SOK));
         }
@@ -2028,7 +2028,7 @@ impl<'u, 'a> Body<'u, 'a> {
         self.em.e(W::LocalSet(slot));
         self.em.calls += 1;
         self.em.sync();
-        // form M3 (guard): the stack pointer as it is when the callee begins (the return address is pushed)
+        // The stack pointer as it is when the callee begins (the return address is pushed)
         let sp0 = self.em.sp_plan.is_some().then(|| {
             let t = self.em.t64();
             self.em.ctx_load64(ctx::GPR + 32);
@@ -2068,7 +2068,7 @@ impl<'u, 'a> Body<'u, 'a> {
         self.em.exit(r, EXITED, why::CALLEE_LEFT);
         self.em.close();
         if let Some(t) = sp0 {
-            // form M3 (guard): the callee came back to the right address; if it did not leave the stack pointer
+            // The callee came back to the right address; if it did not leave the stack pointer
             // where a return leaves it, what the plan says about the stack no longer holds for this activation:
             // from here on every stack reference is looked up as any other
             self.em.ctx_load64(ctx::GPR + 32);
@@ -2250,7 +2250,7 @@ impl<'u, 'a> Body<'u, 'a> {
             // the code goes on after the exits
             self.em.e(W::Br(masks.len() as u32));
         }
-        // Form E2: an exit of the chain writes its part only if some place branches to it or to one after it
+        // An exit of the chain writes its part only if some place branches to it or to one after it
         // (most places that could leave no longer do: the glue throws for them)
         let used = self
             .em
@@ -2298,7 +2298,7 @@ impl<'u, 'a> Body<'u, 'a> {
             if self.em.over {
                 return None;
             }
-            // Form T: a jump through a table of the guest that was read at translation: the guest's own index
+            // A jump through a table of the guest that was read at translation: the guest's own index
             // gives the entry (no read of the guest's table, no search by address); anything else goes the usual way
             if let Some(table) = self.table {
                 use iced_x86::{Mnemonic, OpKind, Register};
@@ -2368,7 +2368,7 @@ impl<'u, 'a> Body<'u, 'a> {
                 self.interp_exit(here);
                 return None;
             }
-            // Form I: the time-stamp counter is read through the runtime; the unit is not left
+            // The time-stamp counter is read through the runtime; the unit is not left
             if matches!(
                 i.mnemonic(),
                 iced_x86::Mnemonic::Rdtsc | iced_x86::Mnemonic::Rdtscp
@@ -2456,7 +2456,7 @@ impl<'u, 'a> Body<'u, 'a> {
                 }
                 continue;
             }
-            // Form I: cli and sti in kernel code change the interrupt flag in the context block and go on
+            // Cli and sti in kernel code change the interrupt flag in the context block and go on
             if matches!(
                 i.mnemonic(),
                 iced_x86::Mnemonic::Cli | iced_x86::Mnemonic::Sti
@@ -2777,13 +2777,13 @@ impl<'u, 'a> Body<'u, 'a> {
 /// some way into it has dirty (and all have valid). Computed from what the instructions read and write; the code
 /// for each edge then makes the real state match (`Body::reconcile`), so a wrong prediction costs time, not
 /// correctness.
-/// Form K1: how many general registers stay in locals from block to block.
+/// How many general registers stay in locals from block to block.
 const KEEP: usize = 6;
 /// The same for units of the form for several vCPUs (the block's place is a variable, which takes a register of its
 /// own). (2026-11-24: 4 was tried; alternated with 6, the differences in all four workloads were within their spread.)
 const KEEP_MULTI: usize = 6;
 
-/// Form K1: the KEEP general registers the unit's instructions use or write most (bit r for register r).
+/// The KEEP general registers the unit's instructions use or write most (bit r for register r).
 fn kept_registers(unit: &Unit, is_terminal: &dyn Fn(&Instruction) -> bool, keep: usize) -> u32 {
     use crate::probe::probe;
     let mut n = [0u32; 16];
@@ -2952,7 +2952,7 @@ pub fn settle_entries(unit: &mut Unit, is_terminal: &dyn Fn(&Instruction) -> boo
 }
 
 pub struct Emitted {
-    /// Form S1: the function's body (the declaration of its locals, then its code) as the code section takes it;
+    /// The function's body (the declaration of its locals, then its code) as the code section takes it;
     /// its branch hints (offset from the start of the body, value); its name; one more than the largest kind of
     /// glue function it calls (0: none). Bodies are put together into a module by `module`.
     pub body: Vec<u8>,
@@ -2969,7 +2969,7 @@ pub struct Emitted {
 /// runtime functions. `cell` is the offset of the unit's verification word; `table` that of its entry table, if it
 /// has indirect jumps. Entries may be added to the unit (targets of edges that go through the head).
 #[allow(clippy::too_many_arguments)]
-/// Form M3 (one stack check per activation). For a unit whose every change of rsp is by a constant: per instruction
+/// For a unit whose every change of rsp is by a constant: per instruction
 /// address, rsp minus the function's rsp at its entry; the lowest and highest such offset the unit reaches
 /// through rsp plus a constant (pushes, pops, calls, returns, `[rsp + disp]`); and how far below and above the
 /// rsp of any of its entries those lie. None if rsp is changed otherwise, or the flow does not agree.
@@ -2993,7 +2993,7 @@ fn stack_plan_why(
     let mut jumps_out: Option<i64> = None;
     let mut work = vec![*unit.index.get(&unit.entry).ok_or((0, String::new()))?];
     at[work[0]] = Some(0);
-    // form M3: a way that reaches a block at another depth than the block was planned at does not refuse the unit:
+    // A way that reaches a block at another depth than the block was planned at does not refuse the unit:
     // it is an edge off the plan (taking it ends the unchecked mode for the activation). The way on after a call is
     // looked at last (after a call that never returns, what follows is reached at whatever depth).
     let mut off: std::collections::HashSet<(usize, u64)> = Default::default();
@@ -3154,7 +3154,7 @@ fn stack_plan_why(
     Ok((offs, lo, hi, below, above, off))
 }
 
-/// form M3 (guard). For a unit that has a stack plan: per entry, whether it was planned at another depth of the stack
+/// For a unit that has a stack plan: per entry, whether it was planned at another depth of the stack
 /// than the one the unit's indirect jumps leave with (every entry, if no such depth is known).
 pub fn entries_off_plan(
     unit: &Unit,
@@ -3228,13 +3228,12 @@ pub fn emit(
     let unit: &Unit = unit;
     let mut ins = entry_states(unit, &succ, &shp, root, is_terminal);
     if user {
-        // Form M3, second cut: the guest's general registers are in locals only within a block (read from
-        // the context block at their first use in it, written back at its end): between blocks no register value
-        // is alive, so the machine registers are free for what lives through the whole activation (the stack
-        // check's two values)
-        // Form K1: the KEEP general registers the unit uses most stay in locals from block to block (they are
+        // In user code the guest's general registers are in locals only within a block (read from the context
+        // block at their first use in it, written back at its end): between blocks no register value is alive, so
+        // the machine registers are free for what lives through the whole activation (the stack check's two
+        // values). The KEEP general registers the unit uses most stay in locals from block to block (they are
         // written back only where nothing may stay in a local: calls, exits, fault paths, entries); the others are
-        // in locals within a block only, as form M3 cut it
+        // in locals within a block only
         let kept = kept_registers(
             unit,
             is_terminal,
@@ -3347,7 +3346,7 @@ pub fn emit(
     em.e(W::I32Const(EXITED as i32));
     em.e(W::Return);
     em.e(W::End);
-    // Form A1: past the first check only this vCPU runs the unit (a thread that compiles ahead has left above,
+    // Past the first check only this vCPU runs the unit (a thread that compiles ahead has left above,
     // with a block of its own): from here the block is reached through the constant
     em.konst = em.cbase != 0;
     em.ctx_addr();
@@ -3371,7 +3370,7 @@ pub fn emit(
     em.e(W::I32Const(why::NOT_RUN as i32));
     em.e(W::I32Store(ma(ctx::WHY, 2)));
     if let Some((below, above)) = window {
-        // Form M3: the one stack check of this activation. rsp (in the context: nothing is in the locals yet) minus
+        // The one stack check of this activation. rsp (in the context: nothing is in the locals yet) minus
         // `below` and plus `above` bound every address the unit forms from rsp and a constant; if both ends are in
         // one page and that page is remembered as writable, its place is kept for the whole activation.
         let a = T64;
@@ -3430,7 +3429,7 @@ pub fn emit(
     em.e(W::End);
 
     use ValType::{I32, I64};
-    // Form L1: only the locals the unit's code names are declared (V8's first tier keeps a record of every local
+    // Only the locals the unit's code names are declared (V8's first tier keeps a record of every local
     // at every join of control flow, and clears the stack slots of all of them when the function is entered). The
     // code was written with the fixed numbering below; the bytes that name a local are renumbered here.
     // (places in the guest's memory are 64-bit: `L_SDELTA`)
@@ -3498,7 +3497,7 @@ pub fn emit(
     }
 }
 
-/// Form S1. The module of some units: their functions `f0`, `f1`, ...: each `() -> i32` (the status), importing the
+/// The module of some units: their functions `f0`, `f1`, ...: each `() -> i32` (the status), importing the
 /// memory, the table of units and the runtime functions. (One module costs the host a fixed time to make, whatever
 /// is in it: measured 2026-11-17, about 124 microseconds a module besides 3.8 microseconds per KiB.)
 pub fn module(fns: &[&Emitted], shared_memory: bool) -> Vec<u8> {
@@ -3525,7 +3524,7 @@ pub fn module(fns: &[&Emitted], shared_memory: bool) -> Vec<u8> {
     for (p, r) in sigs {
         types.ty().function(p.iter().copied(), r.iter().copied());
     }
-    // Form E2 / S1: the types of the glue functions, by kind, up to the largest kind one of the functions calls
+    // The types of the glue functions, by kind, up to the largest kind one of the functions calls
     for k in 0..fns.iter().map(|f| f.glue_kinds).max().unwrap_or(0) {
         let (p, r) = glue_type(k);
         types.ty().function(p, r);
@@ -3542,7 +3541,7 @@ pub fn module(fns: &[&Emitted], shared_memory: bool) -> Vec<u8> {
             page_size_log2: None,
         }),
     );
-    // the guest's memory (memory 1, 64-bit: design/memory-ja.md 0.2)
+    // the guest's memory (memory 1, 64-bit)
     imports.import(
         "env",
         "guest",
@@ -3637,7 +3636,7 @@ fn glue_type(kind: u32) -> (Vec<ValType>, Vec<ValType>) {
     (p, if store { vec![] } else { vec![I64] })
 }
 
-/// Form E2. The modules of the glue, each with the slot its function `f` goes into (in every vCPU's table).
+/// The modules of the glue, each with the slot its function `f` goes into (in every vCPU's table).
 ///
 /// - At `GLUE_BASE`: `f: () -> i32` calls the function at the table index in the context's `ENTER` word and
 ///   returns what it returns; if something is thrown out of it, it returns `EXITED` (the context block is then
@@ -3686,7 +3685,7 @@ pub fn glue_modules(shared_memory: bool) -> Vec<(u32, Vec<u8>)> {
                 page_size_log2: None,
             }),
         );
-        // the guest's memory (memory 1, 64-bit: design/memory-ja.md 0.2)
+        // the guest's memory (memory 1, 64-bit)
         imports.import(
             "env",
             "guest",

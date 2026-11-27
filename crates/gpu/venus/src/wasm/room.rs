@@ -1,5 +1,5 @@
 //! The renderer's room in the VM's memory (`tm_gpu_rt::room`): from ROOM_BASE (the link's GLOBAL_BASE) to ROOM_END (the
-//! link's INITIAL_MEMORY), after the OpenGL renderer's (design/memory-ja.md).
+//! link's INITIAL_MEMORY), after the OpenGL renderer's.
 
 extern crate alloc;
 

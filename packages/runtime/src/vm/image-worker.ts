@@ -56,7 +56,7 @@ async function load(wasmUrl: string): Promise<void> {
     ...storageImports(files, bytes, (error) => logged.push(String(error))),
   };
   const imports = {
-    // (the module also has the guest's memory, which the image tools do not use: a page of it; design/memory-ja.md)
+    // (the module also has the guest's memory, which the image tools do not use: a page of it)
     env: {
       memory,
       guest: new WebAssembly.Memory({ address: "i64", initial: 1n, maximum: 1n, shared: true } as never),

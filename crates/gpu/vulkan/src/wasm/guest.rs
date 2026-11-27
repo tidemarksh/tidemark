@@ -1,5 +1,5 @@
-//! WebGPU's calls that take bytes, for bytes in host visible memory: they are in the guest's memory (the pool:
-//! design/memory-ja.md 0.2), which this module cannot point into, so the page hands WebGPU a view of the guest's memory
+//! WebGPU's calls that take bytes, for bytes in host visible memory: they are in the guest's memory (the pool),
+//! which this module cannot point into, so the page hands WebGPU a view of the guest's memory
 //! there (`crates/gpu/venus/library.js`). A place is a u64, given to the page as two halves.
 
 use tm_webgpu_sys::*;

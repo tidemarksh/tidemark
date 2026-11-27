@@ -1,5 +1,5 @@
 //! A renderer's room in the VM's memory: its module's static data and stack from the room's start (the link's
-//! GLOBAL_BASE), its heap after them up to the room's end, never beyond: around it is the VM's own (design/memory-ja.md).
+//! GLOBAL_BASE), its heap after them up to the room's end, never beyond: around it is the VM's own.
 //! Each renderer's module defines `sbrk` (what Emscripten's malloc grows its heap with) over [`sbrk`] with its room's
 //! end.
 

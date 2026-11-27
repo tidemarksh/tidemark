@@ -8,7 +8,7 @@
 //!
 //! Where the bytes are: in the browser, in the guest's memory (memory 1 of the VM module, 64-bit), which Rust cannot
 //! point into, so the port reaches them through a few functions on memory 1 (`guest.rs`); natively, in this
-//! process's memory, through a pointer (design/memory-ja.md 0.2).
+//! process's memory, through a pointer.
 //!
 //! The bytes are shared between vCPU threads without locks, as real RAM is: two guest processors racing on a
 //! location is the guest's business. The port therefore copies with raw pointers (or memory 1's functions) and

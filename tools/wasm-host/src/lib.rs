@@ -1,6 +1,6 @@
 //! Translated code run natively, under wasmtime, for the engines' tests and the native tools. In the product the
 //! browser compiles and runs translated code (the VM module's memories and function table); here one wasmtime engine
-//! does, with the same two shared memories (design/memory-ja.md 0.2): the engine's (32-bit: each vCPU's block and
+//! does, with the same two shared memories: the engine's (32-bit: each vCPU's block and
 //! tables) and the guest's (64-bit: the store of guest RAM), and a store and a function table per vCPU thread.
 //!
 //! The host knows no instruction set: the runtime functions a unit imports (module "rt") are given by whoever
@@ -258,8 +258,14 @@ impl CodeHost for WasmtimeHost {
             .ok_or("nothing in the store there")?;
         assert_eq!(wasm.len() as u64, len);
         let module = Module::new(&self.engine, &wasm[..]).map_err(|e| format!("{e:#}"))?;
-        let inst =
-            Instance::new(&mut self.store, &module, &self.imports).map_err(|e| format!("{e:#}"))?;
+        // (the imports a module declares are a prefix of the full list: the memories, the table, the block's global,
+        // then the runtime functions; a helper function's module stops before the runtime functions)
+        let inst = Instance::new(
+            &mut self.store,
+            &module,
+            &self.imports[..module.imports().len()],
+        )
+        .map_err(|e| format!("{e:#}"))?;
         let f = inst.get_func(&mut self.store, "f").ok_or("no export f")?;
         // (a unit is `() -> i32` and can be called from here; an engine's helper functions, which units call
         // through the table with arguments, are only put into the table)
@@ -283,8 +289,14 @@ impl CodeHost for WasmtimeHost {
             .ok_or("nothing in the store there")?;
         assert_eq!(wasm.len() as u64, len);
         let module = Module::new(&self.engine, &wasm[..]).map_err(|e| format!("{e:#}"))?;
-        let inst =
-            Instance::new(&mut self.store, &module, &self.imports).map_err(|e| format!("{e:#}"))?;
+        // (the imports a module declares are a prefix of the full list: the memories, the table, the block's global,
+        // then the runtime functions; a helper function's module stops before the runtime functions)
+        let inst = Instance::new(
+            &mut self.store,
+            &module,
+            &self.imports[..module.imports().len()],
+        )
+        .map_err(|e| format!("{e:#}"))?;
         for &(slot, k) in fns {
             let f = inst
                 .get_func(&mut self.store, &format!("f{k}"))

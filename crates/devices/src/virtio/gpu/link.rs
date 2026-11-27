@@ -1,6 +1,6 @@
 //! The device's side of a link with one renderer in the machine tab's GPU worker (`tm_gpu_link`): commands put into
 //! its ring, its events taken, its capability sets and state read. Both renderers run inside the VM's memory
-//! (design/memory-ja.md): a link is this device's own memory, which the page hands to the renderer.
+//!: a link is this device's own memory, which the page hands to the renderer.
 
 use tm_gpu_link::{Event, Fence, Local, Shared, word};
 

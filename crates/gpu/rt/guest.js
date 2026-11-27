@@ -1,4 +1,4 @@
-// The guest's memory, as a renderer reaches it (crates/gpu/rt/src/wasm/guest.rs; design/memory-ja.md 0.2): the GPU
+// The guest's memory, as a renderer reaches it (crates/gpu/rt/src/wasm/guest.rs): the GPU
 // worker gives each renderer module the VM's guest memory (64-bit) as Module.guestMemory. A place there comes as two
 // 32-bit halves. Every buffer is taken as it is now: the VM grows its memories (a shared memory that grew has a new,
 // longer buffer).

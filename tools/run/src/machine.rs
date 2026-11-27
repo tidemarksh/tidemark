@@ -85,7 +85,7 @@ where
         return;
     }
     match a.engine {
-        EngineKind::Fn => {
+        EngineKind::Translate => {
             let engine = T::make(
                 Box::new(|bytes| {
                     Arc::new(tm_wasm_host::WasmtimeSpace::new(

@@ -18,11 +18,11 @@
 //!   program draws the same pictures with it as with lavapipe (headless, on SwiftShader's WebGPU), its mapped memory as
 //!   fast as RAM and a 256 MiB upload whole; vkcube turns on the screen, vkmark gives a score.
 //!
-//! - `four_workloads`: the four workloads of the performance goal (design/requirements-ja.md), each in an x86 machine of
+//! - `four_workloads`: the four workloads of the performance goal, each in an x86 machine of
 //!   its own made from its disk image (`TM_WORKLOADS`: the directory of wl-py.raw, wl-rust.raw, wl-node.raw and
 //!   wl-go.raw; `TM_WORKLOADS_ONLY` chooses some, as `python,go`): Python's on 1 processor, Rust's on 8, Node's on 4,
 //!   Go's on 16, 2000 MiB each; the time each takes and that its output is the one it gives natively
-//!   (design/memory-ja.md 6c). Measurement, not a check of the product: only this test needs `TM_WORKLOADS`.
+//!  . Measurement, not a check of the product: only this test needs `TM_WORKLOADS`.
 //!
 //! They need the images (`TM_IMAGES`: debian-13-genericcloud-amd64.qcow2, -arm64.qcow2,
 //! debian-13.8.0-amd64-netinst.iso, -arm64-netinst.iso) and take long, so they run only when asked:
@@ -259,7 +259,7 @@ async fn an_iso_boots() {
 }
 
 /// The dialog's sizes (Small 2 GiB, Medium 4 GiB, Large 8 GiB; one machine each, from the cloud image): each boots to
-/// its login prompt and the guest sees its memory, past 4 GiB too (the VM's memory is 64-bit: design memory-ja.md);
+/// its login prompt and the guest sees its memory, past 4 GiB too (the guest's memory is 64-bit);
 /// the screen shows what the firmware writes as it boots (on x86 the standard VGA's frame buffer, which follows the
 /// guest's RAM in the VM's memory: past 8 GiB on the largest; the cloud kernel then leaves the screen in text mode).
 #[tokio::test(flavor = "multi_thread")]
@@ -516,7 +516,7 @@ fn window_costs(line: &str) -> Option<(u32, u32)> {
 /// blobs, context init and host visible region, Mesa's Venus driver finds the renderer's device (vulkaninfo), a small
 /// program (`tests/guest/vkdraw.c`, built in the guest) draws the same pictures with it as with lavapipe (also into a
 /// linear image, as a swapchain's), reads and writes mapped memory at the speed of the guest's RAM (it is placed at the
-/// host visible region as RAM: design/memory-ja.md) and uploads 256 MiB through it, vkcube turns on the screen through
+/// host visible region as RAM) and uploads 256 MiB through it, vkcube turns on the screen through
 /// weston's GL, and vkmark gives a score.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES), the dev server and the relay, and takes long"]
@@ -580,7 +580,7 @@ async fn vulkan_draws() {
             )
             .await;
         // what an access of mapped host visible memory costs: with Venus the blob placed at the region as RAM (the
-        // VM's memory: design/memory-ja.md), with lavapipe the guest's own memory
+        // VM's memory), with lavapipe the guest's own memory
         let window = m
             .run(
                 12,
@@ -720,7 +720,7 @@ async fn vulkan_draws() {
 }
 
 /// One of the four workloads of the performance goal, as the earlier proof of concept ran it in the same disk images
-/// (its `design/measure/workloads.sh` is in each, at /root/w): the image, the processors, what the run needs in its
+/// (its workload script is in each, at /root/w): the image, the processors, what the run needs in its
 /// environment (after `. /root/.tmenv`), the run, and the command whose output shows the run did what it does natively,
 /// with that output.
 struct Workload {

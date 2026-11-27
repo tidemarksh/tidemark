@@ -579,7 +579,7 @@ impl ThreeD {
                     return err(RESP_ERR_INVALID_PARAMETER);
                 }
                 // each entry as where its pages are in the guest's memory (one RAM region each: the renderer copies
-                // from and to them there; design/memory-ja.md 0.2)
+                // from and to them there)
                 let base = mem.store_at();
                 let mut words = vec![id, n];
                 for k in 0..n as usize {
