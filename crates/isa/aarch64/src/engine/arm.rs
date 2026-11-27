@@ -80,6 +80,8 @@ impl Arch for Arm {
     type Table = EntryTable;
     const PC: u64 = ctx::PC;
     const BROADCAST_TLBI: bool = true;
+    // (a unit's head leaves at once when the block's attention word is set)
+    const COMPILE_AHEAD: bool = true;
 
     fn new_rt(core: Core<Arm>, st: ArchState) -> Box<Runtime> {
         Box::new(Runtime {

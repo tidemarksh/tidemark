@@ -57,20 +57,15 @@ const VIRGL_BASE = 64 << 20;
 function compileAhead(start: CompilerStart): never {
   const ring = new Int32Array(start.compile);
   const table = new WebAssembly.Table({ element: "anyfunc", initial: 1 });
-  const [zero, none, zero32] = [() => 0n, () => {}, () => 0];
-  const rt = {
-    load: zero,
-    store: none,
-    load128: none,
-    store128: none,
-    flags: zero,
-    div: zero,
-    mulhi: zero,
-    slot: zero32,
-    vop: none,
-    fop: zero,
-    cas: zero32,
-  };
+  // (the runtime functions a module imports are never called here: a unit returns at once, the block's attention
+  // word being set; each is given a function that does nothing)
+  const none = () => 0;
+  const standIns = (mod: WebAssembly.Module) =>
+    Object.fromEntries(
+      WebAssembly.Module.imports(mod)
+        .filter((i) => i.module === "rt")
+        .map((i) => [i.name, none]),
+    );
   // (the modules are kept a while: the browser keeps their code while some thread holds the module)
   const kept: WebAssembly.Module[] = [];
   for (;;) {
@@ -102,7 +97,7 @@ function compileAhead(start: CompilerStart): never {
           table,
           ctx: new WebAssembly.Global({ value: "i32", mutable: false }, ctx),
         },
-        rt,
+        rt: standIns(mod),
       });
       for (let k = 0; k < fns; k++) (unit.exports["f" + k] as () => number)();
       kept.push(mod);
