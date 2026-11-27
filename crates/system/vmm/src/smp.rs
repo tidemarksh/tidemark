@@ -111,9 +111,10 @@ impl<M: Machine> Smp<M> {
         self.cpus
     }
 
-    /// The machine (one lock for the whole machine). A thread that sleeps on a lock is woken long after it is free
-    /// (in Chromium about a millisecond; tens of microseconds natively): a waiter first looks for a while at the
-    /// word the holder sets, without touching the lock, and sleeps only if it stays held.
+    /// The machine (one lock for the whole machine). A thread that sleeps on a lock is woken tens of microseconds
+    /// after it is free (the PoC, Go at 16 processors: a quarter of 36 M takings waited, 49 microseconds each on
+    /// average): a waiter first looks for a while at the word the holder sets, without touching the lock, and sleeps
+    /// only if it stays held.
     pub fn machine(&self) -> Locked<'_, M> {
         let take = || match self.machine.try_lock() {
             Ok(g) => Some(g),
