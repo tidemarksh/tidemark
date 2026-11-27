@@ -6,6 +6,7 @@
 //! broadcasts it).
 
 mod arm;
+mod blocks;
 pub mod lower;
 pub mod rt;
 

@@ -1,4 +1,4 @@
-//! The first stage as an interpreter of decoded instructions.
+//! The interpreter of decoded blocks: code that is not translated (yet) runs here.
 //!
 //! Code that is not translated (yet) is decoded once into blocks: a straight line of instructions inside one
 //! page, each a record of a fixed size. A block is found by the physical address of its first instruction and
@@ -13,6 +13,10 @@ use crate::flags::{FlagKind, mask, materialize};
 use iced_x86::{Code, ConditionCode, FlowControl, Instruction, Mnemonic, OpKind, Register};
 
 use super::rt::{TLB_SIZE, TlbEntry};
+use crate::effect::{Access, Exception};
+use crate::platform::Platform;
+use crate::{LinearMem, WalkMem};
+use tm_engine_api::PhysMem;
 
 pub const NONE: u8 = 16;
 
@@ -1143,3 +1147,153 @@ impl Default for Interp {
         Self::new(MAX_OPS)
     }
 }
+
+/// Where the page of the instruction pointer is.
+pub struct CodePage {
+    /// linear address of the page (`u64::MAX`: not known)
+    pub va: u64,
+    pub cpl: u8,
+    pub pa: u64,
+    /// where the page is in the store
+    pub store: u64,
+}
+
+/// Linear memory through the table of remembered translations; what the table does not cover is done by the
+/// definition (`WalkMem`) and noted in `fills`. The table is in the engine's memory; the guest's bytes it leads to
+/// are in the guest's memory, reached through the store (`PhysMem`).
+pub struct TableMem<'a> {
+    /// what offsets in the engine's memory are relative to (the tables are there)
+    pub base: *mut u8,
+    /// offsets of the supervisor's and the user's table
+    pub tlb: [u64; 2],
+    pub walk: WalkMem<'a>,
+    pub fills: &'a mut Vec<(u64, u64, bool)>,
+}
+
+impl<'a> TableMem<'a> {
+    #[inline(always)]
+    fn entry(&self, st: &ArchState, va: u64) -> &TlbEntry {
+        let k = (va >> 12) as usize & (TLB_SIZE - 1);
+        // SAFETY: the tables are in the linear memory, `TLB_SIZE` entries each
+        unsafe {
+            &*(self
+                .base
+                .wrapping_add(self.tlb[(st.cpl() == 3) as usize] as usize)
+                as *const TlbEntry)
+                .wrapping_add(k)
+        }
+    }
+    /// Where `va` is in the store, for its entry (the entry has the page's place in the guest's memory).
+    #[inline(always)]
+    fn at(&self, va: u64, e: &TlbEntry) -> u64 {
+        va.wrapping_add(e.delta)
+            .wrapping_sub(self.walk.mem.store_at())
+    }
+}
+
+impl<'a> LinearMem for TableMem<'a> {
+    #[inline]
+    fn read(
+        &mut self,
+        st: &ArchState,
+        va: u64,
+        out: &mut [u8],
+        supervisor: bool,
+    ) -> Result<(), Exception> {
+        let n = out.len();
+        if !supervisor && n != 0 {
+            let e = self.entry(st, va);
+            if e.read == va.wrapping_add(n as u64 - 1) & !0xfff {
+                // (the entry says the page is in the store at this place and may be read)
+                let at = self.at(va, e);
+                self.walk.mem.read_store(at, out);
+                return Ok(());
+            }
+        }
+        self.walk.read(st, va, out, supervisor)?;
+        if !supervisor {
+            self.fills.push((va, n as u64, false));
+        }
+        Ok(())
+    }
+    #[inline]
+    fn write(
+        &mut self,
+        st: &ArchState,
+        va: u64,
+        data: &[u8],
+        supervisor: bool,
+    ) -> Result<(), Exception> {
+        let n = data.len();
+        if !supervisor && n != 0 {
+            let e = self.entry(st, va);
+            if e.write == va.wrapping_add(n as u64 - 1) & !0xfff {
+                // (the entry says the page may be written directly: it holds no translated code)
+                let at = self.at(va, e);
+                self.walk.mem.write_store(at, data);
+                return Ok(());
+            }
+        }
+        self.walk.write(st, va, data, supervisor)?;
+        if !supervisor {
+            self.fills.push((va, n as u64, true));
+        }
+        Ok(())
+    }
+    #[inline]
+    fn read_for_write(&mut self, st: &ArchState, va: u64, out: &mut [u8]) -> Result<(), Exception> {
+        let n = out.len();
+        if n != 0 {
+            let e = self.entry(st, va);
+            if e.write == va.wrapping_add(n as u64 - 1) & !0xfff {
+                // (as in `read`)
+                let at = self.at(va, e);
+                self.walk.mem.read_store(at, out);
+                return Ok(());
+            }
+        }
+        self.walk.read_for_write(st, va, out)?;
+        self.fills.push((va, n as u64, true));
+        Ok(())
+    }
+    fn compare_exchange(
+        &mut self,
+        st: &ArchState,
+        va: u64,
+        size: u32,
+        old: u64,
+        new: u64,
+    ) -> Result<bool, Exception> {
+        // (2026-11-23) Through the entry the load of the instruction used (`read_for_write`), as a processor uses
+        // one translation for both: the load took the table's, this took the paging structures', and when the two
+        // differed the instruction was executed again without end.
+        let e = self.entry(st, va);
+        if size != 0 && e.write == va.wrapping_add(size as u64 - 1) & !0xfff {
+            let at = self.at(va, e);
+            if self.walk.mem.store_aligned(at, size as u64) {
+                // (the entry says the page is in the store at this place and may be written directly)
+                return Ok(self.walk.mem.compare_exchange_store(at, size, old, new));
+            }
+        }
+        self.walk.compare_exchange(st, va, size, old, new)
+    }
+    fn probe(
+        &mut self,
+        st: &ArchState,
+        va: u64,
+        len: u64,
+        access: Access,
+        supervisor: bool,
+    ) -> Result<(), Exception> {
+        self.walk.probe(st, va, len, access, supervisor)
+    }
+    fn fetch(&mut self, st: &ArchState, va: u64, out: &mut [u8; 15]) -> Result<usize, Exception> {
+        self.walk.fetch(st, va, out)
+    }
+    fn platform(&mut self) -> &mut dyn Platform {
+        self.walk.platform
+    }
+}
+
+/// (kept for the type's users)
+pub type Mem = PhysMem;

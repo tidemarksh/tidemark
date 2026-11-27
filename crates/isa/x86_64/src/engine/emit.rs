@@ -123,7 +123,7 @@ const OVER: usize = 7_500_000;
 
 pub struct Emitter<'a> {
     /// The code has grown past `OVER`: nothing more is written, and the translation is given up (the unit stays
-    /// with the first stage). (2026-11-23: there was no bound while a unit was translated. In the Node workload the
+    /// with the block interpreter). (2026-11-23: there was no bound while a unit was translated. In the Node workload the
     /// code of one unit grew until the VM's heap was used up, inside `flags_inline`, 22 s into the first run.)
     over: bool,
     /// The table index of slot 0; the kinds of glue function this unit calls, in the order of their types

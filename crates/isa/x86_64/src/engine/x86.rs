@@ -1,4 +1,4 @@
-//! What the dispatcher needs of x86: the context block from and to the architectural state, the first stage (the
+//! What the dispatcher needs of x86: the context block from and to the architectural state, the block interpreter (the
 //! interpreter of decoded blocks, with the reference for what it does not decode), the effects of system
 //! instructions on the address translation.
 
@@ -8,7 +8,7 @@ use iced_x86::Instruction;
 use tm_engine_api::PhysMem;
 
 use super::rt::{self, ctx};
-use super::{blocks, emit, first, unit};
+use super::{blocks, emit, unit};
 use crate::Platform as Machine;
 use crate::WalkMem;
 use crate::arch::{Activity, ArchState};
@@ -22,10 +22,13 @@ use crate::sys::insn::is_sys_cached;
 use tm_engine::dispatch::{Arch, Before, Core, Flush, Key, Mapped, Snap, TranslatingVcpu, Use};
 use tm_engine_api::Exit;
 
-/// What a vCPU keeps for x86: the first stage (the page it runs code from, the decoded blocks) and the effects of
+/// What a vCPU keeps for x86: the block interpreter (the page it runs code from, the decoded blocks) and the effects of
 /// system instructions not applied yet.
 pub struct Own {
-    pub(super) first: first::Stage,
+    /// the page the block interpreter runs code from
+    pub(super) page: blocks::CodePage,
+    /// accesses of the reference that the remembered translations did not cover: (address, length, write)
+    pub(super) fills: Vec<(u64, u64, bool)>,
     pub(super) interp: blocks::Interp,
     pub(super) effects: Vec<SysEffect>,
 }
@@ -34,7 +37,13 @@ impl Own {
     /// `cpus`: the machine's processors (the decoded blocks' room is shared out above 8).
     pub(super) fn new(cpus: usize) -> Own {
         Own {
-            first: first::Stage::new(),
+            page: blocks::CodePage {
+                va: u64::MAX,
+                cpl: 0,
+                pa: 0,
+                store: 0,
+            },
+            fills: Vec::new(),
             // (up to 8 processors: the full size each, as measured so far. Above: 128 MiB for all together, 72
             // bytes an instruction. With 16 at half the full size each, 576 MiB, Go's build still ran the VM out of
             // its 1.4 GiB of heap after 92 s.)
@@ -233,7 +242,7 @@ fn deliver_pending(v: &mut V, machine: &mut dyn Machine) -> Option<Result<(), Ex
     Some(step_result(v, r))
 }
 
-/// One instruction by the reference (what neither translated code nor the first stage runs).
+/// One instruction by the reference (what neither translated code nor the block interpreter runs).
 fn reference(v: &mut V, machine: &mut dyn Machine) -> Result<(), Exit> {
     let mem = v.mem();
     let mut wm = WalkMem {
@@ -296,10 +305,10 @@ fn apply_effects(v: &mut V) {
 fn key_at(v: &V, va: u64) -> Option<Key> {
     let st = &v.rt.st;
     let cpl = level(st);
-    // (the page the first stage is running code from)
-    if v.own.first.page.va == va & !0xfff && v.own.first.page.cpl == cpl {
+    // (the page the block interpreter is running code from)
+    if v.own.page.va == va & !0xfff && v.own.page.cpl == cpl {
         return Some(Key {
-            pa: v.own.first.page.pa | (va & 0xfff),
+            pa: v.own.page.pa | (va & 0xfff),
             cpl,
         });
     }
@@ -309,9 +318,9 @@ fn key_at(v: &V, va: u64) -> Option<Key> {
         cpl,
     })
 }
-/// What the first stage remembers of code pages goes.
+/// What the block interpreter remembers of code pages goes.
 fn forget_pages(v: &mut V) {
-    v.own.first.page.va = u64::MAX;
+    v.own.page.va = u64::MAX;
     v.own.interp.forget_pages();
 }
 /// The context block from the architectural state, before translated code runs.
@@ -374,9 +383,9 @@ fn from_ctx(v: &mut V) {
     }
 }
 fn ref_step(v: &mut V, machine: &mut dyn Machine, i: &Instruction) -> Step {
-    let mut fills = std::mem::take(&mut v.own.first.fills);
+    let mut fills = std::mem::take(&mut v.own.fills);
     let r = {
-        let mut tm = first::TableMem {
+        let mut tm = blocks::TableMem {
             base: v.rt.base,
             tlb: v.rt.tlb,
             walk: WalkMem {
@@ -390,14 +399,14 @@ fn ref_step(v: &mut V, machine: &mut dyn Machine, i: &Instruction) -> Step {
     for (va, len, write) in fills.drain(..) {
         v.rt.tlb_fill(va, len, write);
     }
-    v.own.first.fills = fills;
+    v.own.fills = fills;
     r
 }
-/// The first stage (see `blocks.rs`): run code that is not translated from RIP on, block by block.
+/// The block interpreter (see `blocks.rs`): run code that is not translated from RIP on, block by block.
 /// `fresh`: the dispatcher has just seen that RIP is not an entry of a translated unit. Returns how many
 /// instructions were run, whether the last was a call, whether RIP is inside a line (the stage stopped for
 /// another reason than a transfer of control), and what the last step said if not `Done`.
-fn run_first(
+fn run_untranslated(
     v: &mut V,
     machine: &mut dyn Machine,
     fresh: bool,
@@ -454,8 +463,8 @@ fn run_blocks(
             };
         }
         let pg = v.own.interp.pages[pi];
-        // (the dispatcher's `key_at` uses the page the first stage is running code from)
-        v.own.first.page = first::CodePage {
+        // (the dispatcher's `key_at` uses the page the block interpreter is running code from)
+        v.own.page = blocks::CodePage {
             va: pg.va,
             cpl: pg.cpl,
             pa: pg.pa,
@@ -547,7 +556,6 @@ fn run_blocks(
                     v.own.interp.by_handler += (j - k + 1) as u64;
                     call = c;
                     arrived = true;
-                    v.own.first.lines += 1;
                     break;
                 }
                 Out::Cut(j) => {
@@ -601,7 +609,6 @@ fn run_blocks(
                         return (n, call, false, Some(r));
                     }
                     if v.rt.st.rip != i.next_ip() {
-                        v.own.first.lines += 1;
                         return (n, call, false, None);
                     }
                     if fx || j + 1 >= nops || v.rt.st.interrupt_shadow || !v.rt.st.long_mode_code()
@@ -819,12 +826,12 @@ impl Arch for X86 {
     fn reference(v: &mut V, machine: &mut (dyn Machine + '_)) -> Result<(), Exit> {
         reference(v, machine)
     }
-    fn first_stage(
+    fn run_untranslated(
         v: &mut V,
         machine: &mut (dyn Machine + '_),
         fresh: bool,
     ) -> (u32, bool, bool, Result<(), Exit>) {
-        run_first(v, machine, fresh)
+        run_untranslated(v, machine, fresh)
     }
     fn discover(
         snap: &Snap<X86>,

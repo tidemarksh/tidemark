@@ -29,10 +29,12 @@ type V = TranslatingVcpu<Arm>;
 /// AArch64, for the dispatcher.
 pub struct Arm;
 
-/// What a vCPU keeps for AArch64: the interrupts are to be looked at before the next instruction.
+/// What a vCPU keeps for AArch64: the interrupts are to be looked at before the next instruction; the first
+/// stage's blocks.
 #[derive(Default)]
 pub struct Own {
-    look: bool,
+    pub(super) look: bool,
+    pub(super) blocks: super::blocks::Blocks,
 }
 
 fn is_call(i: u32) -> bool {
@@ -45,7 +47,7 @@ fn may_branch(i: u32) -> bool {
 
 /// What became of the address translation, and whether every processor must see it (a TLB invalidation), from the
 /// effects of system instructions; whether the interrupts are to be looked at.
-fn apply(v: &mut V, effects: &[SysEffect]) {
+pub(super) fn apply(v: &mut V, effects: &[SysEffect]) {
     let mut broadcast = false;
     for e in effects {
         match e {
@@ -288,13 +290,12 @@ impl Arch for Arm {
             }),
         }
     }
-    fn first_stage(
-        _v: &mut V,
-        _machine: &mut (dyn Platform + '_),
-        _fresh: bool,
+    fn run_untranslated(
+        v: &mut V,
+        machine: &mut (dyn Platform + '_),
+        fresh: bool,
     ) -> (u32, bool, bool, Result<(), Exit>) {
-        // (no first stage yet: the reference runs what is not translated)
-        (0, false, false, Ok(()))
+        super::blocks::run(v, machine, fresh)
     }
 
     fn discover(
