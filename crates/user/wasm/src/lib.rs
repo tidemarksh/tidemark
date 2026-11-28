@@ -1,0 +1,441 @@
+//! The program product's devices as one wasm module for the browser (`cargo xtask wasm user` writes
+//! `packages/webui/public/user/devices.wasm`, and `devices-64.wasm` for a 64-bit guest memory): io's devices
+//! (`tm_devices`) on a PCI bus behind an ECAM window, as Linux's generic PCI host finds them (`pci-host-ecam-generic`), in
+//! the device tree this module writes for the kernel; their messages (MSI-X) go to the CPUs (the kernel's
+//! arch/wasm/kernel/msi.c); a thread of its own serves the disks.
+//!
+//! Every thread that reaches the devices has an instance on this module's memory: a CPU's thread (the kernel reads and
+//! writes the devices' registers: `tm_u_mmio_read`, `tm_u_mmio_write`) and the disk's (`tm_u_run_disk`). The devices
+//! reach the guest's RAM through their port on it (`PhysMem`), which tells the engine of what they write there (it may
+//! be a program's code).
+#![cfg(target_family = "wasm")]
+
+mod storage;
+
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use tm_devices::pci::{Bus, Function};
+use tm_devices::qcow2::{Qcow2, Storage};
+use tm_devices::virtio::{self, VirtioBlk};
+use tm_devices::{Disk, Msi, RawDisk, ReadOnlyDisk, Signal, ecam, fdt::Fdt};
+use tm_engine_api::{PhysMem, Region, WriteObserver};
+use tm_memory::guest;
+
+use storage::HostStorage;
+
+#[link(wasm_import_module = "engine")]
+unsafe extern "C" {
+    fn tm_engine_written(addr: u64, len: u64);
+    fn tm_vcpu_kick(k: u32, reason: u32);
+}
+
+#[link(wasm_import_module = "host")]
+unsafe extern "C" {
+    /// a line for the page's log
+    fn host_log(ptr: *const u8, len: usize);
+    /// wake whoever waits on the 32-bit word at `at` in the guest's memory
+    fn host_guest_notify(at: u64);
+}
+
+fn log(text: &str) {
+    unsafe { host_log(text.as_ptr(), text.len()) }
+}
+
+/// The physical map above the RAM (which is at 0 and may be as large as the guest's memory allows): the ECAM window of
+/// bus 0, then the window the devices' BARs are in (64-bit, as the virtio devices' BAR 0 is).
+pub const ECAM: u64 = 1 << 44;
+pub const ECAM_SIZE: u64 = 1 << 20;
+pub const MMIO: u64 = ECAM + (1 << 32);
+pub const MMIO_SIZE: u64 = 1 << 32;
+
+/// A device's message: this address, with the CPU in bits 12..19, and the number in the data (the kernel's msi.c).
+const MSI_ADDR: u32 = 0xfee0_0000;
+/// A CPU's area in the guest's memory (the kernel's `struct wasm_cpu_area`): its pending bits, its deadline, its
+/// messages' bits.
+const AREA_BYTES: u64 = 64;
+const AREA_PENDING: u64 = 0;
+const AREA_MSI: u64 = 16;
+const IRQ_MSI: u64 = 1 << 1;
+const MSI_VECTORS: u32 = 256;
+/// `tm_vcpu_kick`'s reason: stop at the next instruction boundary (the kernel then takes the interrupt).
+const KICK_STOP: u32 = 1;
+
+struct Machine {
+    mem: PhysMem,
+    bus: Mutex<Bus>,
+    signal: Arc<Signal>,
+    /// each disk's size in bytes, in the order of its storage
+    disks: Vec<u64>,
+    /// the cloud-init seed's volume (a read-only disk after them)
+    seed: Option<Vec<u8>>,
+    cpus: u32,
+    /// where the CPUs' areas are in the guest's memory (the kernel says: `tm_u_areas`)
+    areas: AtomicU64,
+}
+
+static MACHINE: OnceLock<Machine> = OnceLock::new();
+static DISKS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static SEED: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+fn machine() -> &'static Machine {
+    MACHINE.get().expect("tm_u_make has not run")
+}
+
+/// What the devices write in the guest's RAM: the engine forgets what it translated there.
+struct ToldEngine;
+
+impl WriteObserver for ToldEngine {
+    fn written(&self, addr: u64, len: u64) {
+        unsafe { tm_engine_written(addr, len) }
+    }
+}
+
+/// The devices' messages, to the CPUs: the number's bit in the CPU's area, the CPU woken, its program stopped.
+struct ToCpus;
+
+impl Msi for ToCpus {
+    fn msi(&mut self, addr: u32, data: u32) {
+        let m = machine();
+        let cpu = (addr >> 12) & 0xff;
+        if addr & 0xfff0_0000 != MSI_ADDR || cpu >= m.cpus || data >= MSI_VECTORS {
+            log(&format!(
+                "a device's message to {addr:#x} ({data}) names no CPU's number"
+            ));
+            return;
+        }
+        let area = m.areas.load(SeqCst) + cpu as u64 * AREA_BYTES;
+        if area < AREA_BYTES {
+            return;
+        }
+        or64(area + AREA_MSI + (data / 64) as u64 * 8, 1 << (data % 64));
+        or32(area + AREA_PENDING, IRQ_MSI);
+        unsafe {
+            host_guest_notify(area + AREA_PENDING);
+            tm_vcpu_kick(cpu, KICK_STOP);
+        }
+    }
+}
+
+fn or64(at: u64, bits: u64) {
+    let mut old = guest::tm_guest_atomic_get64(at);
+    loop {
+        let seen = guest::tm_guest_cmpxchg64(at, old, old | bits);
+        if seen == old {
+            return;
+        }
+        old = seen;
+    }
+}
+
+fn or32(at: u64, bits: u64) {
+    let mut old = guest::tm_guest_get32(at);
+    loop {
+        let seen = guest::tm_guest_cmpxchg32(at, old, old | bits);
+        if seen == old {
+            return;
+        }
+        old = seen;
+    }
+}
+
+/// A disk of `bytes` bytes, storage `k`'s image (before `tm_u_make`; in their order).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_disk(bytes: u64) {
+    DISKS.lock().unwrap().push(bytes);
+}
+
+/// The cloud-init seed (NoCloud): its files, `len` bytes at `packed` in this module's memory, each its name's length
+/// and name, its length and bytes (lengths 32-bit little-endian), as the system product's machine takes them; a FAT
+/// volume labelled CIDATA of them is a read-only disk after the others (before `tm_u_make`). 0: they do not fit a
+/// volume.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_seed(packed: *const u8, len: usize) -> u32 {
+    let packed = unsafe { std::slice::from_raw_parts(packed, len) };
+    let mut pieces = Vec::new();
+    let mut at = 0usize;
+    while let Some(n) = packed.get(at..at + 4) {
+        let n = u32::from_le_bytes(n.try_into().unwrap()) as usize;
+        let Some(piece) = packed.get(at + 4..at + 4 + n) else {
+            break;
+        };
+        pieces.push(piece);
+        at += 4 + n;
+    }
+    let files: Vec<(String, &[u8])> = pieces
+        .chunks_exact(2)
+        .map(|p| (String::from_utf8_lossy(p[0]).into_owned(), p[1]))
+        .collect();
+    let list: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (n.as_str(), *d)).collect();
+    match tm_devices::fat::volume("cidata", &list) {
+        Some(v) => {
+            *SEED.lock().unwrap() = Some(v);
+            1
+        }
+        None => 0,
+    }
+}
+
+/// Make the machine's devices for `cpus` CPUs and a RAM of `ram` bytes at 0 in the guest's memory: a virtio disk for
+/// each disk given (device 1 on), its BAR in the window above the ECAM's.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_make(ram: u64, cpus: u32) {
+    let mem = PhysMem::in_guest_memory(
+        0,
+        ram,
+        vec![Region {
+            guest: 0,
+            len: ram,
+            offset: 0,
+        }],
+        Some(Arc::new(ToldEngine)),
+    );
+    let disks = std::mem::take(&mut *DISKS.lock().unwrap());
+    let seed = SEED.lock().unwrap().take();
+    let signal = Arc::new(Signal::default());
+    let mut bus = Bus::default();
+    let sizes = disks
+        .iter()
+        .map(|&b| (b, false))
+        .chain(seed.iter().map(|v| (v.len() as u64, true)));
+    for (k, (bytes, read_only)) in sizes.enumerate() {
+        let bar = MMIO + k as u64 * virtio::BAR_SIZE;
+        bus.add(
+            k as u8 + 1,
+            Function::Blk(VirtioBlk::new(bytes, signal.clone(), bar, read_only)),
+        );
+    }
+    let made = Machine {
+        mem,
+        bus: Mutex::new(bus),
+        signal,
+        disks,
+        seed,
+        cpus,
+        areas: AtomicU64::new(0),
+    };
+    assert!(MACHINE.set(made).is_ok(), "tm_u_make runs once");
+}
+
+/// Where the CPUs' areas are in the guest's memory (the kernel's `wasm_cpu_areas`).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_areas(at: u64) {
+    machine().areas.store(at, SeqCst);
+}
+
+/// Write the machine's device tree at `at` in the guest's memory (at most `room` bytes): the memory, the CPUs, the
+/// command line (`len` bytes at `args` in this module's memory), random bytes for the kernel's generator (`seed_len`
+/// at `seed`: a boot loader's `rng-seed`), the initramfs (none: 0, 0), the messages' controller and the PCI host.
+/// Returns its size (0: it did not fit).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_device_tree(
+    at: u64,
+    room: u64,
+    args: *const u8,
+    len: usize,
+    seed: *const u8,
+    seed_len: usize,
+    initrd_start: u64,
+    initrd_end: u64,
+) -> u64 {
+    let m = machine();
+    let args = unsafe { std::str::from_utf8(std::slice::from_raw_parts(args, len)) }.unwrap_or("");
+    let seed = unsafe { std::slice::from_raw_parts(seed, seed_len) };
+    let ram = m.mem.store_len();
+    let mut f = Fdt::new();
+    f.begin("");
+    f.u32s("#address-cells", &[2]);
+    f.u32s("#size-cells", &[2]);
+    f.strings("compatible", &["tidemark,wasm"]);
+    f.string("model", "tidemark wasm");
+
+    f.begin("chosen");
+    f.string("bootargs", args);
+    if !seed.is_empty() {
+        f.prop("rng-seed", seed);
+    }
+    if initrd_end > initrd_start {
+        f.u64("linux,initrd-start", initrd_start);
+        f.u64("linux,initrd-end", initrd_end);
+    }
+    // (the BARs are where this module placed them, inside the window: Linux takes them as they are)
+    f.u32s("linux,pci-probe-only", &[1]);
+    f.end();
+
+    f.begin("memory@0");
+    f.string("device_type", "memory");
+    f.u32s("reg", &[0, 0, (ram >> 32) as u32, ram as u32]);
+    f.end();
+
+    f.begin("cpus");
+    f.u32s("#address-cells", &[1]);
+    f.u32s("#size-cells", &[0]);
+    for k in 0..m.cpus {
+        f.begin(&format!("cpu@{k}"));
+        f.string("device_type", "cpu");
+        f.u32s("reg", &[k]);
+        f.end();
+    }
+    f.end();
+
+    f.begin("msi");
+    f.strings("compatible", &["tidemark,wasm-msi"]);
+    // (Linux starts the interrupt controllers of the device tree: of_irq_init)
+    f.empty("interrupt-controller");
+    f.empty("msi-controller");
+    f.u32s("phandle", &[1]);
+    f.end();
+
+    f.begin(&format!("pcie@{ECAM:x}"));
+    f.strings("compatible", &["pci-host-ecam-generic"]);
+    f.string("device_type", "pci");
+    f.u32s("#address-cells", &[3]);
+    f.u32s("#size-cells", &[2]);
+    f.u32s("bus-range", &[0, 0]);
+    f.u32s("linux,pci-domain", &[0]);
+    f.empty("dma-coherent");
+    f.u32s("msi-parent", &[1]);
+    f.u32s(
+        "reg",
+        &[(ECAM >> 32) as u32, ECAM as u32, 0, ECAM_SIZE as u32],
+    );
+    // 64-bit memory, the same addresses on both sides
+    f.u32s(
+        "ranges",
+        &[
+            0x0300_0000,
+            (MMIO >> 32) as u32,
+            MMIO as u32,
+            (MMIO >> 32) as u32,
+            MMIO as u32,
+            (MMIO_SIZE >> 32) as u32,
+            MMIO_SIZE as u32,
+        ],
+    );
+    f.end();
+
+    f.end();
+    let dtb = f.finish();
+    if dtb.len() as u64 > room {
+        return 0;
+    }
+    guest::tm_guest_copy_in(at, dtb.as_ptr(), dtb.len());
+    dtb.len() as u64
+}
+
+/// A read of `size` bytes at physical `addr`: the ECAM window (bus 0, function 0 of each device) or a device's BAR.
+/// Nothing there reads as all ones, as on a PCI bus.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_mmio_read(addr: u64, size: u32) -> u64 {
+    let ones = if size >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (8 * size)) - 1
+    };
+    let mut bus = machine().bus.lock().unwrap();
+    if (ECAM..ECAM + ECAM_SIZE).contains(&addr) {
+        let (b, dev, func, reg) = ecam::decode(addr - ECAM);
+        if b != 0 || func != 0 {
+            return ones;
+        }
+        return match bus.cfg_read(dev as u8, reg & !3) {
+            Some(dword) => ecam::part(dword, reg, size) as u64,
+            None => ones,
+        };
+    }
+    bus.mmio_read(addr, size).unwrap_or(ones)
+}
+
+/// A write of `size` bytes of `value` at physical `addr` (as `tm_u_mmio_read`; a write to nothing is dropped).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_mmio_write(addr: u64, size: u32, value: u64) {
+    let m = machine();
+    let mut bus = m.bus.lock().unwrap();
+    if (ECAM..ECAM + ECAM_SIZE).contains(&addr) {
+        let (b, dev, func, reg) = ecam::decode(addr - ECAM);
+        if b == 0 && func == 0 {
+            bus.cfg_write(dev as u8, reg, size, value as u32);
+        }
+        return;
+    }
+    bus.mmio_write(addr, size, value, &m.mem, &mut ToCpus);
+}
+
+/// Serve the disks on the calling thread (a thread of its own), for as long as the machine runs: their requests
+/// (raised by a queue's notification) run against the images, and their completion interrupts the driver. The
+/// images are storage 0, 1, ... (qcow2 or raw: the page's `host_storage_*`).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_run_disk() -> i32 {
+    let m = machine();
+    let mut images: Vec<Box<dyn Disk>> = Vec::new();
+    for (k, &bytes) in m.disks.iter().enumerate() {
+        let mut probe = HostStorage(k as u32);
+        let mut magic = [0u8; 4];
+        let qcow2 = probe.read_at(0, &mut magic).is_ok() && &magic == b"QFI\xfb";
+        let image: Box<dyn Disk> = if qcow2 {
+            match Qcow2::open(HostStorage(k as u32)) {
+                Ok(i) if i.size() == bytes => Box::new(i),
+                Ok(i) => {
+                    log(&format!("disk {k} holds {} bytes, not {bytes}", i.size()));
+                    return -1;
+                }
+                Err(e) => {
+                    log(&format!("disk {k}: {e}"));
+                    return -1;
+                }
+            }
+        } else {
+            Box::new(RawDisk(HostStorage(k as u32)))
+        };
+        images.push(image);
+    }
+    if let Some(v) = &m.seed {
+        images.push(Box::new(ReadOnlyDisk(v.clone())));
+    }
+    loop {
+        let requests: Vec<(u8, Vec<virtio::Request>)> = {
+            let mut bus = m.bus.lock().unwrap();
+            bus.devices
+                .iter_mut()
+                .filter_map(|d| match &mut d.function {
+                    Function::Blk(b) => Some((d.dev, b.take_requests(&m.mem))),
+                    _ => None,
+                })
+                .collect()
+        };
+        if requests.iter().all(|(_, r)| r.is_empty()) {
+            m.signal.wait(Duration::from_millis(100));
+            continue;
+        }
+        for (dev, reqs) in requests {
+            if reqs.is_empty() {
+                continue;
+            }
+            let disk = &mut images[dev as usize - 1];
+            let done: Vec<virtio::Done> = reqs
+                .iter()
+                .map(|r| {
+                    let (d, e) = virtio::execute(r, &m.mem, disk.as_mut());
+                    if let Some(e) = e {
+                        log(&format!("disk {}: {e}", dev - 1));
+                    }
+                    d
+                })
+                .collect();
+            let mut bus = m.bus.lock().unwrap();
+            if let Some(Function::Blk(b)) = bus.at_mut(dev) {
+                b.complete(&m.mem, &done, &mut ToCpus);
+            }
+        }
+    }
+}
+
+/// Memory for the page to give a thread as its stack and its thread-local block in this module.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_alloc(len: usize) -> *mut u8 {
+    let mut v = Vec::<u8>::with_capacity(len);
+    let p = v.as_mut_ptr();
+    std::mem::forget(v);
+    p
+}

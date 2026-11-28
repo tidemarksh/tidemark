@@ -8,9 +8,11 @@
  */
 #include <linux/entry-common.h>
 #include <linux/mm.h>
+#include <linux/moduleparam.h>
 #include <linux/nospec.h>
 #include <linux/sched.h>
 #include <linux/syscalls.h>
+#include <linux/uio.h>
 #include <asm/prctl.h>
 #include <asm/syscall.h>
 
@@ -40,9 +42,20 @@ static long x64_sys_call(const struct pt_regs *regs, unsigned int nr)
  * instruction (rax the number, rcx and r11 already the instruction's: the
  * return address and the flags), and back to user mode.
  */
+/*
+ * wasm_strace=<pid>: the system calls of that process's threads on the
+ * console (0: of every process), as strace shows them: a means to see what a
+ * program does that the kernel cannot run yet.
+ */
+static int wasm_strace = -1;
+core_param(wasm_strace, wasm_strace, int, 0644);
+
 void wasm_isa_syscall(struct pt_regs *regs)
 {
 	long nr = regs->ax;
+	bool traced = wasm_strace >= 0 &&
+		      (wasm_strace == 0 || task_tgid_nr(current) == wasm_strace);
+	unsigned long a0 = regs->di, a1 = regs->si, a2 = regs->dx;
 
 	regs->orig_ax = nr;
 	regs->ax = -ENOSYS;
@@ -55,6 +68,43 @@ void wasm_isa_syscall(struct pt_regs *regs)
 			regs->ax = x64_sys_call(regs, array_index_nospec(nr, NR_syscalls));
 		else if (nr != -1L)
 			regs->ax = -ENOSYS;
+	}
+	if (traced) {
+		/* (the path of the calls that take one: open, stat, access, openat, newfstatat, execve) */
+		char path[96] = "";
+		unsigned long p = nr == 257 || nr == 262 ? a1 :
+				  nr == 2 || nr == 4 || nr == 6 || nr == 21 || nr == 59 ? a0 : 0;
+
+		if (p && strncpy_from_user(path, (const char __user *)p, sizeof(path) - 1) < 0)
+			strscpy(path, "?");
+		/* (and what goes to standard error: write, writev) */
+		if (a0 == 2 && (nr == 1 || nr == 20)) {
+			struct iovec iov[4] = {};
+			unsigned long at = a1, n = a2;
+			int k, used = 0;
+
+			if (nr == 20) {
+				if (copy_from_user(iov, (void __user *)a1,
+						   min_t(unsigned long, a2, 4) * sizeof(*iov)))
+					n = 0;
+				for (k = 0; k < min_t(unsigned long, a2, 4); k++) {
+					unsigned long m = min_t(unsigned long, iov[k].iov_len,
+								sizeof(path) - 1 - used);
+
+					if (copy_from_user(path + used, iov[k].iov_base, m))
+						break;
+					used += m;
+				}
+			} else {
+				used = min_t(unsigned long, n, sizeof(path) - 1);
+				if (copy_from_user(path, (void __user *)at, used))
+					used = 0;
+			}
+			path[used] = 0;
+		}
+		pr_info("strace %d %s: %ld(%lx, %lx, %lx) = %ld %s\n",
+			task_pid_nr(current), current->comm, nr, a0, a1, a2,
+			(long)regs->ax, path);
 	}
 	syscall_exit_to_user_mode(regs);
 }

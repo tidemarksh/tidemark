@@ -14,9 +14,15 @@
 #include <asm/traps-isa.h>
 #include <asm/wasm.h>
 
-/* x86's: the CPU's own CPUID leaves; a processor in 64-bit user mode (crates/engine/wasm) */
+/*
+ * x86's: the CPU's own CPUID leaves; a processor in 64-bit user mode; the
+ * FPU's state of a processor's state as FXSAVE writes it, and back
+ * (crates/engine/wasm)
+ */
 WASM_ENGINE(tm_cpu_cpuid) void tm_cpu_cpuid(u32 leaf, u32 subleaf, u64 at);
 WASM_ENGINE(tm_cpu_user_state) u32 tm_cpu_user_state(u32 k);
+WASM_ENGINE(tm_cpu_fpu_save) void tm_cpu_fpu_save(u64 state, u32 len, u64 image);
+WASM_ENGINE(tm_cpu_fpu_load) u32 tm_cpu_fpu_load(u64 state, u32 len, u64 image);
 
 /* a new program's state (flush_thread), and where the registers are in such bytes */
 static u8 wasm_user_template[WASM_ISA_STATE_BYTES];
@@ -76,6 +82,41 @@ void wasm_isa_new_state(struct task_struct *p)
 {
 	if (wasm_state_len)
 		memcpy(p->thread.isa.state, wasm_user_template, wasm_state_len);
+}
+
+void wasm_isa_fpu_save(struct task_struct *t, u8 *image);
+bool wasm_isa_fpu_load(struct task_struct *t, const u8 *image);
+void wasm_isa_fpu_init(struct task_struct *t);
+
+/* the task's FPU and SSE state, as the 512 bytes of FXSAVE (its signal frames) */
+void wasm_isa_fpu_save(struct task_struct *t, u8 *image)
+{
+	if (!wasm_state_len) {
+		memset(image, 0, 512);
+		return;
+	}
+	tm_cpu_fpu_save(__pa(t->thread.isa.state), wasm_state_len, __pa(image));
+}
+
+/* false: the image is not one FXRSTOR takes (its MXCSR) */
+bool wasm_isa_fpu_load(struct task_struct *t, const u8 *image)
+{
+	if (!wasm_state_len)
+		return true;
+	return tm_cpu_fpu_load(__pa(t->thread.isa.state), wasm_state_len,
+			       __pa(image)) != 0;
+}
+
+/* as after FNINIT, with MXCSR's reset value (a signal handler's start) */
+void wasm_isa_fpu_init(struct task_struct *t)
+{
+	u8 image[512] = {};
+
+	image[0] = 0x7f;
+	image[1] = 0x03;
+	image[24] = 0x80;
+	image[25] = 0x1f;
+	wasm_isa_fpu_load(t, image);
 }
 
 /* the general registers in their encoding order (rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8..r15) */

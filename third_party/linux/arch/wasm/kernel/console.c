@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * The console the programs write to and read from (hvc0: Linux's console of a
- * hypervisor, drivers/tty/hvc): its output is the page's console. No input
- * yet: the page gives none.
+ * hypervisor, drivers/tty/hvc): the page's console, which hvc polls for what
+ * was typed.
  */
 #include <linux/console.h>
 #include <linux/err.h>
@@ -19,7 +19,7 @@ static ssize_t wasm_hvc_put(uint32_t vtermno, const u8 *buf, size_t count)
 
 static ssize_t wasm_hvc_get(uint32_t vtermno, u8 *buf, size_t count)
 {
-	return 0;
+	return wasm_host_console_read((char *)buf, count);
 }
 
 static const struct hv_ops wasm_hvc_ops = {

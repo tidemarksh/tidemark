@@ -31,6 +31,7 @@ members = [
   "crates/system/platform/x86_64-q35",
   "crates/system/vmm",
   "crates/system/wasm",
+  "crates/user/wasm",
   "tests",
   "tools/run",
   "tools/wasm-host",

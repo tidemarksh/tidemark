@@ -18,6 +18,10 @@ struct task_struct;
 WASM_HOST(console_write) void wasm_host_console_write(const char *s, size_t n);
 /* nanoseconds of a monotonic clock */
 WASM_HOST(time_ns) u64 wasm_host_time_ns(void);
+/* the wall clock: nanoseconds since 1970 */
+WASM_HOST(wall_ns) u64 wasm_host_wall_ns(void);
+/* up to n bytes the page's console typed (the number given) */
+WASM_HOST(console_read) size_t wasm_host_console_read(char *s, size_t n);
 /* the machine stops (0: power off, 1: halt, 2: restart); does not return */
 WASM_HOST(stop) void wasm_host_stop(int how);
 /* the wasm stack of the calling task, with its functions' names, to the console */
@@ -25,10 +29,11 @@ WASM_HOST(stack_trace) void wasm_host_stack_trace(void);
 /*
  * Switch this CPU from task prev to task next (JavaScript Promise Integration
  * suspends prev's wasm stack); returns, on prev's stack, when a switch comes
- * back to prev, with the task this CPU ran last.
+ * back to prev, with the task this CPU ran last. dead: prev has exited, and
+ * its stack is never resumed (its task_struct may be another task's later).
  */
 WASM_HOST(switch_task) struct task_struct *wasm_host_switch_task(
-	struct task_struct *prev, struct task_struct *next);
+	struct task_struct *prev, struct task_struct *next, int dead);
 /*
  * What stopped the task's program in user mode (kernel/entry.c), which the
  * engine ran (the instruction set's wasm_isa_enter_user).
@@ -50,11 +55,8 @@ struct wasm_user_event {
  */
 WASM_HOST(take_sent) void wasm_host_take_sent(void);
 
-/*
- * The size of the guest's memory and where the initramfs is in it, before
- * start_kernel (kernel/setup.c)
- */
-void wasm_set_boot(u64 memory, u64 initrd_at, u64 initrd_size, u64 shared_at);
+/* where the device tree is and the place shared with the engine, before start_kernel (kernel/setup.c) */
+void wasm_set_boot(u64 dtb, u64 shared_at);
 
 /* a task that has not run: its C stack, and its first run (kernel/process.c, from kernel/cpu.S) */
 unsigned long wasm_task_stack(struct task_struct *p);

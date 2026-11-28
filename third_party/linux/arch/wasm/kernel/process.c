@@ -23,7 +23,8 @@ struct task_struct *__switch_to(struct task_struct *prev,
 	struct task_struct *last;
 
 	prev->thread.sp = wasm_get_stack_pointer();
-	last = wasm_host_switch_task(prev, next);
+	last = wasm_host_switch_task(prev, next,
+				     READ_ONCE(prev->__state) == TASK_DEAD);
 	/* this CPU runs prev again */
 	wasm_set_stack_pointer(prev->thread.sp);
 	wasm_set_current(prev);
@@ -66,7 +67,12 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	else
 		wasm_isa_copy_thread(p, regs, current_pt_regs(), args);
 	/* the new task's C stack starts below its user registers */
-	p->thread.sp = (unsigned long)regs;
+	/*
+	 * (the C stack's pointer is 16-byte aligned, as clang assumes for wasm:
+	 * it places a frame's arrays with that alignment. pt_regs is not a
+	 * multiple of 16 bytes.)
+	 */
+	p->thread.sp = ALIGN_DOWN((unsigned long)regs, 16);
 	return 0;
 }
 

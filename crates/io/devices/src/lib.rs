@@ -16,9 +16,9 @@ pub mod intx;
 pub mod mc146818;
 pub mod mmc;
 pub mod ns16550;
+pub mod pci;
 pub mod pl011;
 pub mod pl031;
-pub mod pci;
 pub mod pl061;
 pub mod qcow2;
 pub mod vga;
@@ -95,6 +95,36 @@ impl<S: qcow2::Storage + Send> Disk for RawImage<S> {
             io::ErrorKind::PermissionDenied,
             "the image is read only",
         ))
+    }
+    fn discard(&mut self, _: u64, _: u64) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A raw image a disk reads and writes: its bytes are the disk's, one for one (the program product's disks, when the
+/// page gives a raw image as it is).
+pub struct RawDisk<S: qcow2::Storage + Send>(pub S);
+
+impl<S: qcow2::Storage + Send> Disk for RawDisk<S> {
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.0.read_at(offset, buf)
+    }
+    fn write(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
+        self.0.write_at(offset, data)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+    fn write_zeroes(&mut self, offset: u64, len: u64, _: bool) -> io::Result<()> {
+        // (in pieces of 1 MiB: a request may cover the whole disk)
+        let zeros = vec![0u8; len.min(1 << 20) as usize];
+        let mut at = 0;
+        while at < len {
+            let n = (len - at).min(zeros.len() as u64) as usize;
+            self.0.write_at(offset + at, &zeros[..n])?;
+            at += n as u64;
+        }
+        Ok(())
     }
     fn discard(&mut self, _: u64, _: u64) -> io::Result<()> {
         Ok(())

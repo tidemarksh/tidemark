@@ -51,7 +51,8 @@ static void *wasm_user_page_in(unsigned long addr, bool write)
 	void *p = wasm_user_page(addr, write);
 	int err;
 
-	if (p || !mm)
+	/* (a caller that may not sleep takes the fault itself: futexes, copy_*_nofault) */
+	if (p || !mm || pagefault_disabled())
 		return p;
 	mmap_read_lock(mm);
 	err = fixup_user_fault(mm, addr, write ? FAULT_FLAG_WRITE : 0, NULL);
@@ -59,6 +60,7 @@ static void *wasm_user_page_in(unsigned long addr, bool write)
 	return err ? NULL : wasm_user_page(addr, write);
 }
 
+/* kernel NULL: the user bytes are cleared */
 static unsigned long wasm_copy_user(void *kernel, unsigned long user,
 				    unsigned long n, bool write)
 {
@@ -68,15 +70,32 @@ static unsigned long wasm_copy_user(void *kernel, unsigned long user,
 
 		if (!p)
 			break;
-		if (write)
+		if (!kernel)
+			memset(p, 0, chunk);
+		else if (write)
 			memcpy(p, kernel, chunk);
 		else
 			memcpy(kernel, p, chunk);
-		kernel += chunk;
+		if (kernel)
+			kernel += chunk;
 		user += chunk;
 		n -= chunk;
 	}
 	return n;
+}
+
+unsigned long __clear_user(void __user *to, unsigned long n)
+{
+	return wasm_copy_user(NULL, (unsigned long)to, n, true);
+}
+
+u32 *wasm_user_word(u32 __user *uaddr)
+{
+	unsigned long a = (unsigned long)uaddr;
+
+	if (a & 3)
+		return NULL;
+	return wasm_user_page_in(a, true);
 }
 
 unsigned long raw_copy_from_user(void *to, const void __user *from,
@@ -89,4 +108,13 @@ unsigned long raw_copy_to_user(void __user *to, const void *from,
 			       unsigned long n)
 {
 	return wasm_copy_user((void *)from, (unsigned long)to, n, true);
+}
+
+/* the kernel's own memory that may be read without a fault: the RAM, but its first page (a null pointer's) */
+bool copy_from_kernel_nofault_allowed(const void *unsafe_src, size_t size)
+{
+	unsigned long a = (unsigned long)unsafe_src;
+
+	return a >= PAGE_SIZE && a + size >= a &&
+	       a + size <= (unsigned long)high_memory;
 }

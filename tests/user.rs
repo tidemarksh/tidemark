@@ -115,24 +115,49 @@ fn empty() -> PathBuf {
     image
 }
 
-/// Boot a machine of `mib` MiB in Node.js: its console, and how long it ran.
-fn boot(mib: u32, initramfs: &Path, command_line: &str) -> (String, Duration) {
+fn devices() -> PathBuf {
+    let dir = root().join("packages/webui/public/user");
+    assert!(
+        dir.join("devices.wasm").exists() && dir.join("devices-64.wasm").exists(),
+        "{}: build the devices' modules with `cargo xtask wasm user`",
+        dir.display()
+    );
+    dir
+}
+
+/// Boot a machine in Node.js (tests/user/boot.mjs) as `machine` describes it, with the kernels and the modules: its
+/// console, and how long it ran.
+fn boot_machine(mut machine: serde_json::Value) -> (String, Duration) {
+    machine["kernels"] = kernels().display().to_string().into();
+    machine["engines"] = engines().display().to_string().into();
+    machine["devices"] = devices().display().to_string().into();
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "machine-{}-{:?}.json",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::write(&file, machine.to_string()).unwrap();
     let t = Instant::now();
     let out = Command::new("node")
         .arg("--import")
         .arg(root().join("tests/user/ts-loader.mjs"))
         .arg(root().join("tests/user/boot.mjs"))
-        .arg(kernels())
-        .arg(engines())
-        .arg(mib.to_string())
-        .arg(initramfs)
-        .arg(command_line)
+        .arg(&file)
         .output()
         .expect("run node (`nix develop` has it)");
     (
         String::from_utf8_lossy(&out.stdout).into_owned(),
         t.elapsed(),
     )
+}
+
+/// Boot a machine of `mib` MiB from an initramfs in Node.js: its console, and how long it ran.
+fn boot(mib: u32, initramfs: &Path, command_line: &str) -> (String, Duration) {
+    boot_machine(serde_json::json!({
+        "mib": mib,
+        "initramfs": initramfs.display().to_string(),
+        "commandLine": command_line,
+    }))
 }
 
 fn has(console: &str, what: &str) {
@@ -237,6 +262,7 @@ fn in_a_browser(browser: &str, mib: u32, initramfs: &Path, command_line: &str) -
         .arg(root().join("tests/user/browser/run.mjs"))
         .arg(kernels())
         .arg(engines())
+        .arg(devices())
         .arg(initramfs)
         .arg(mib.to_string())
         .arg(command_line)

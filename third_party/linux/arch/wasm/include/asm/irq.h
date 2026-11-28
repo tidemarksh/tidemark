@@ -4,6 +4,9 @@
 
 #define NR_IRQS	64
 
+/* the numbers a device's message may carry (kernel/msi.c) */
+#define WASM_MSI_VECTORS	256
+
 /* an interrupt's number is the device tree's (no legacy ISA numbers to remap) */
 #define irq_canonicalize(irq)	(irq)
 
@@ -22,15 +25,21 @@ struct wasm_cpu_area {
 	u32 unused;
 	/* nanoseconds of the page's clock; U64_MAX: none */
 	u64 deadline;
+	/* the devices' messages (MSI-X) that wait: a bit for each number (kernel/msi.c) */
+	u64 msi[WASM_MSI_VECTORS / 64];
 } __aligned(L1_CACHE_BYTES);
 
 #define WASM_IRQ_TIMER	(1U << 0)
+/* one of msi[] is set */
+#define WASM_IRQ_MSI	(1U << 1)
 
 extern struct wasm_cpu_area wasm_cpu_areas[];
 /* what the watcher waits on: the kernel adds 1 when a deadline changes */
 extern u32 wasm_timer_changed;
 
 void wasm_do_interrupts(void);
+/* a device's message `hwirq` came (kernel/msi.c) */
+void wasm_msi_interrupt(unsigned int hwirq);
 /* the timer's interrupt (kernel/time.c) */
 void wasm_timer_interrupt(void);
 struct pt_regs;

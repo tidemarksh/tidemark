@@ -35,7 +35,8 @@ fn print_usage() {
          wasm       build the machine's wasm module for each machine kind (each feature of crates/system/wasm)\n             \
          into packages/webui/public/<kind>/tidemark.wasm, with what the kind offers (machine.json) and the\n             \
          list of kinds (machines.json); the engine's for each instruction set (each feature of\n             \
-         crates/engine/wasm) into packages/webui/public/engine/<isa>/engine.wasm (`wasm engine`: only these);\n             \
+         crates/engine/wasm) into packages/webui/public/engine/<isa>/engine.wasm (`wasm engine`: only these;\n             \
+         `wasm user`: these and the program product's devices, packages/webui/public/user/devices.wasm);\n             \
          and the GPU renderers'\n             \
          modules (crates/io/gpu/*/module.toml, linking the third_party libraries)\n  \
          firmware   build the UEFI firmware of each machine kind (third_party/edk2/<kind>.toml) into\n             \
@@ -59,11 +60,15 @@ pub(crate) fn root() -> PathBuf {
 /// The VM as one wasm module on a shared memory, for the web UI to serve. `only`: "engine", the engine's modules
 /// alone (what the program product needs of this task).
 fn wasm(only: Option<&str>) -> ExitCode {
-    let engine_only = match only {
-        None => false,
-        Some("engine") => true,
+    let (engine_only, user) = match only {
+        None => (false, false),
+        Some("engine") => (true, false),
+        Some("user") => (true, true),
         Some(other) => {
-            eprintln!("wasm: no part {other} (wasm engine builds the engine's modules alone)");
+            eprintln!(
+                "wasm: no part {other} (wasm engine builds the engine's modules alone; wasm user, them and the program \
+                 product's devices)"
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -163,6 +168,21 @@ fn wasm(only: Option<&str>) -> ExitCode {
         ) {
             return ExitCode::FAILURE;
         }
+    }
+    // the program product's devices (one module: they do not depend on the instruction set)
+    if user {
+        return if build_module(
+            &root,
+            &rustflags,
+            "tm-user-wasm",
+            "devices",
+            &out.join("user"),
+            "devices",
+        ) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
     }
     if engine_only {
         return ExitCode::SUCCESS;

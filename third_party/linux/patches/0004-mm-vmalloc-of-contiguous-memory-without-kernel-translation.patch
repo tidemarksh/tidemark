@@ -49,10 +49,10 @@ index e7245cb88..433a5767d 100644
  ifdef CONFIG_CROSS_MEMORY_ATTACH
 diff --git a/mm/vmalloc-flat.c b/mm/vmalloc-flat.c
 new file mode 100644
-index 000000000..437d081b9
+index 000000000..68c2d5b07
 --- /dev/null
 +++ b/mm/vmalloc-flat.c
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,288 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * vmalloc for an architecture that does not translate the kernel's own
@@ -80,12 +80,12 @@ index 000000000..437d081b9
 +
 +#include "vmalloc.h"
 +
-+/* kmalloc's memory, or vmalloc_user's plain pages */
++/* kmalloc's memory, or vmalloc_user's plain pages (the type is the folio's: an object may be in a tail page) */
 +static bool is_kmalloc_memory(const void *addr)
 +{
-+	struct page *page = virt_to_page(addr);
++	struct folio *folio = virt_to_folio(addr);
 +
-+	return PageSlab(page) || PageLargeKmalloc(page);
++	return folio_test_slab(folio) || folio_test_large_kmalloc(folio);
 +}
 +
 +void vfree(const void *addr)
@@ -112,10 +112,19 @@ index 000000000..437d081b9
 +void *vrealloc_node_align_noprof(const void *p, size_t size, unsigned long align,
 +				 gfp_t flags, int node)
 +{
-+	/* (not of vmalloc_user's pages, which krealloc does not know) */
-+	if (WARN_ON_ONCE(!ZERO_OR_NULL_PTR(p) && !is_kmalloc_memory(p)))
-+		return NULL;
-+	return krealloc_noprof(p, size, (flags | __GFP_COMP) & ~__GFP_HIGHMEM);
++	void *n;
++	size_t old;
++
++	if (ZERO_OR_NULL_PTR(p) || is_kmalloc_memory(p))
++		return krealloc_noprof(p, size, (flags | __GFP_COMP) & ~__GFP_HIGHMEM);
++	/* vmalloc_user's pages, which krealloc does not know: moved */
++	old = page_private(virt_to_page(p));
++	n = __vmalloc_noprof(size, flags);
++	if (n) {
++		memcpy(n, p, min(old, size));
++		vfree(p);
++	}
++	return n;
 +}
 +
 +void *__vmalloc_node_range_noprof(unsigned long size, unsigned long align,

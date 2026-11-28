@@ -36,6 +36,11 @@ wasm-uapi-arch-aarch64 := arm64
 KBUILD_CPPFLAGS += -I$(srctree)/$(wasm-abi)/include \
 		   -I$(srctree)/$(wasm-abi)/include/uapi \
 		   -I$(srctree)/arch/$(wasm-uapi-arch-$(WASM_USER_ISA))/include/uapi
+# What Linux's common headers decide by the compiler's instruction set
+# (__x86_64__, which the kernel's, wasm, is not): x86-64's epoll_event is
+# packed (include/uapi/linux/eventpoll.h).
+wasm-cppflags-x86_64 := '-DEPOLL_PACKED=__attribute__((packed))'
+KBUILD_CPPFLAGS += $(wasm-cppflags-$(WASM_USER_ISA))
 core-y += $(wasm-abi)/
 libs-y += arch/wasm/lib/
 

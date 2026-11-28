@@ -77,23 +77,20 @@ wasm_set_stack_pointer:
 	end_function
 
 /*
- * The page calls this on the first CPU's instance, with the size of the
- * guest's RAM (from 0; all of it is the kernel's), where in it the page put the
- * initramfs (its physical address and size; 0 and 0: none) and where the place
- * the kernel shares with the engine is (after the RAM), after writing the
- * command line into boot_command_line. It does not return.
+ * The page calls this on the first CPU's instance, with where it put the
+ * device tree in the guest's memory (the machine: memory, command line,
+ * initramfs, devices) and where the place the kernel shares with the engine
+ * is (after the RAM). It does not return.
  */
 	.functype	start_kernel () -> ()
-	.functype	wasm_set_boot (i64, i64, i64, i64) -> ()
+	.functype	wasm_set_boot (i64, i64) -> ()
 	.globl	wasm_boot
 	.type	wasm_boot,@function
 	.export_name	wasm_boot, wasm_boot
 wasm_boot:
-	.functype	wasm_boot (i64, i64, i64, i64) -> ()
+	.functype	wasm_boot (i64, i64) -> ()
 	local.get	0
 	local.get	1
-	local.get	2
-	local.get	3
 	call	wasm_set_boot
 	i64.const	init_task
 	global.set	wasm_current
@@ -101,15 +98,6 @@ wasm_boot:
 	global.set	__stack_pointer
 	call	start_kernel
 	unreachable
-	end_function
-
-/* where the page writes the command line before wasm_boot */
-	.globl	wasm_command_line_export
-	.type	wasm_command_line_export,@function
-	.export_name	wasm_command_line_export, wasm_command_line
-wasm_command_line_export:
-	.functype	wasm_command_line_export () -> (i64)
-	i64.const	boot_command_line
 	end_function
 
 /*

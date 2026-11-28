@@ -32,6 +32,9 @@ config WASM
 	# the devices: a PCI bus, which a device tree describes (design/user-ja.md 12)
 	select HAVE_PCI
 	select GENERIC_PCI_IOMAP
+	# the devices' interrupts: messages (MSI-X) to the CPUs (kernel/msi.c)
+	select GENERIC_MSI_IRQ
+	select IRQ_MSI_LIB
 	select OF
 	select OF_EARLY_FLATTREE
 	# a system call's number and arguments are read from the user registers (the instruction set's asm/syscall.h)
@@ -100,3 +103,25 @@ config WASM_USER_ISA
 source "kernel/Kconfig.hz"
 
 endmenu
+
+config CMDLINE
+	string "Built-in kernel command line"
+	help
+	  Arguments the kernel takes besides those the page gives it (the
+	  device tree's bootargs): see CMDLINE_EXTEND.
+
+choice
+	prompt "Built-in command line usage"
+	depends on CMDLINE != ""
+	default CMDLINE_EXTEND
+
+config CMDLINE_FALLBACK
+	bool "Use the page's arguments if it gives any"
+
+config CMDLINE_EXTEND
+	bool "Add the built-in arguments to the page's"
+
+config CMDLINE_FORCE
+	bool "Use the built-in arguments only"
+
+endchoice

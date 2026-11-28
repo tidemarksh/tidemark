@@ -31,4 +31,23 @@ extern unsigned int wasm_elf_hwcap;
 
 #define SET_PERSONALITY(ex)	set_personality(PER_LINUX)
 
+/*
+ * A core dump's registers: pt_regs is in user_regs_struct's order up to SS
+ * (asm/user-regs.h); then the FS and GS bases; the data segments are 0 (64-bit
+ * code has none of its own). (Its uses add no semicolon: linux/elfcore.h.)
+ */
+#define ELF_CORE_COPY_REGS(pr_reg, regs)				\
+do {									\
+	struct user_regs_struct *__u = (void *)&(pr_reg);		\
+									\
+	memcpy(__u, (regs), sizeof(struct pt_regs));			\
+	__u->fs_base = current->thread.isa.fs_base;			\
+	__u->gs_base = current->thread.isa.gs_base;			\
+	__u->ds = __u->es = __u->fs = __u->gs = 0;			\
+} while (0);
+
+/* how much of a stack a signal frame needs at most (kernel/signal.c) */
+unsigned long wasm_sigframe_size(void);
+#define ARCH_DLINFO	NEW_AUX_ENT(AT_MINSIGSTKSZ, wasm_sigframe_size())
+
 #endif

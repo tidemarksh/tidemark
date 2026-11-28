@@ -9,7 +9,7 @@ export interface Thread {
   terminate(): void;
 }
 
-/** Starts a thread running the module at `url` (cpu.ts, watcher.ts, helper.ts). */
+/** Starts a thread running the module at `url` (cpu.ts, watcher.ts, helper.ts, disk.ts). */
 export type Spawn = (url: URL) => Thread;
 
 /** The guest's memory: a 32-bit memory for a machine of at most 4 GiB, a 64-bit one beyond. */
@@ -39,10 +39,30 @@ export const IRQ_TIMER = 1;
 /** "no deadline" (U64_MAX) */
 export const NO_DEADLINE = 2n ** 64n - 1n;
 
-/** The engine's module for the guest's memory, its own memory, and what its threads share. */
+/** The console's input: a ring of bytes on a SharedArrayBuffer, its head and tail first (Int32 words), then the
+ *  bytes. The page writes at the tail; the kernel reads at the head. */
+export const INPUT_BYTES = 1 << 16;
+export const INPUT_HEAD = 0;
+export const INPUT_TAIL = 1;
+export const INPUT_AT = 8;
+
+/** A module of the page's on a memory of its own, which every thread that uses it instantiates. */
+export interface ModuleParts {
+  module: WebAssembly.Module;
+  memory: WebAssembly.Memory;
+}
+
+/** The engine's module and what its threads share. */
 export interface EngineParts {
   module: WebAssembly.Module;
   shared: EngineShared;
+}
+
+/** A disk: its image (a file's path in Node.js; in a browser, a path in the origin's private file system) and its
+ *  size in bytes as the guest sees it (a raw image's length, a qcow2 image's virtual size). */
+export interface DiskImage {
+  file: string;
+  bytes: number;
 }
 
 /** The first CPU's thread is told how to start the kernel. */
@@ -53,15 +73,20 @@ export interface CpuStart {
   memory: WebAssembly.Memory;
   kernel: WebAssembly.Module;
   engine: EngineParts;
+  devices: ModuleParts;
   /** this processor's ports from the threads that compile ahead */
   mods: MessagePort[];
   origin: number;
-  /** the guest's RAM from 0 (the place shared with the engine is after it), and where the page put the initramfs in
-   *  it and its size (0: none) */
+  /** the guest's RAM from 0 (the place shared with the engine is after it), where the page put the initramfs in it
+   *  and its size (0: none) */
   ram: number;
   initrdAt: number;
   initrdSize: number;
   commandLine: string;
+  /** the disks' sizes, and the cloud-init seed's files packed as the devices take them (none: empty) */
+  disks: number[];
+  seed: Uint8Array;
+  input: SharedArrayBuffer;
 }
 
 /** A thread of the engine's own (helper.ts): it translates, or it compiles translated code ahead. */
@@ -82,6 +107,18 @@ export type HelperStart =
       mods: MessagePort[];
     };
 
+/** The disks' thread (disk.ts): the devices' module and the engine's on it, and the images. */
+export interface DiskStart {
+  kind: "start";
+  guest: WebAssembly.Memory;
+  engine: EngineParts;
+  engineMemory: WebAssembly.Memory;
+  engineRoom: ThreadRoom;
+  devices: ModuleParts;
+  devicesRoom: ThreadRoom;
+  disks: DiskImage[];
+}
+
 /** The watcher's thread: where the CPUs' areas are, the word the kernel changes with a deadline, and the engine (to
  *  stop a CPU's program for its timer). */
 export interface WatcherStart {
@@ -100,6 +137,11 @@ export interface WatcherStart {
 export type CpuMessage =
   | { kind: "console"; text: string }
   | { kind: "log"; text: string }
-  | { kind: "engine"; engineMemory: WebAssembly.Memory; rooms: ThreadRoom[] }
+  | {
+      kind: "engine";
+      engineMemory: WebAssembly.Memory;
+      engineRooms: ThreadRoom[];
+      devicesRooms: ThreadRoom[];
+    }
   | { kind: "places"; areas: number; changed: number }
   | { kind: "stopped"; why: string };

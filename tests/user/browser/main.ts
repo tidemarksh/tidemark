@@ -10,6 +10,8 @@ const machine = boot({
   kernel64: await WebAssembly.compile(await bytes("/kernel/vmlinux-64.wasm")),
   engine32: await WebAssembly.compile(await bytes("/engine/engine.wasm")),
   engine64: await WebAssembly.compile(await bytes("/engine/engine-64.wasm")),
+  devices32: await WebAssembly.compile(await bytes("/user/devices.wasm")),
+  devices64: await WebAssembly.compile(await bytes("/user/devices-64.wasm")),
   mib: Number(params.get("mib") ?? "256"),
   commandLine: params.get("cmdline") ?? "console=hvc0",
   initramfs: await bytes("/initramfs.cpio"),

@@ -1,0 +1,27 @@
+eventpoll: an architecture may say how epoll_event is packed
+
+x86-64's struct epoll_event is packed (12 bytes), which the header decides
+by __x86_64__. A kernel built for another instruction set that gives its
+programs x86-64's system calls (the wasm architecture's, arch/wasm, the
+Tidemark project's: the programs run on its engine) defines EPOLL_PACKED
+itself; elsewhere nothing changes. Without it, epoll_wait() writes 16 bytes
+for each event: a program's stack is overwritten.
+
+diff --git a/include/uapi/linux/eventpoll.h b/include/uapi/linux/eventpoll.h
+index 4f4b948ef..6d7e3101a 100644
+--- a/include/uapi/linux/eventpoll.h
++++ b/include/uapi/linux/eventpoll.h
+@@ -74,11 +74,13 @@
+  *
+  * UML/x86_64 needs the same packing as x86_64
+  */
++#ifndef EPOLL_PACKED
+ #ifdef __x86_64__
+ #define EPOLL_PACKED __attribute__((packed))
+ #else
+ #define EPOLL_PACKED
+ #endif
++#endif
+ 
+ struct epoll_event {
+ 	__poll_t events;

@@ -1,12 +1,15 @@
-// Boots the program product's kernel (packages/user) in Node.js and prints its console, then why it stopped.
-// `node --import ./tests/user/ts-loader.mjs tests/user/boot.mjs <directory of the kernels> <directory of the engine's
-// modules> <MiB> [initramfs] [command line]`.
+// Boots the program product (packages/user) in Node.js and prints its console, then why it stopped.
+// `node --import ./tests/user/ts-loader.mjs tests/user/boot.mjs <machine.json>`, the machine described by the JSON:
+//   kernels, engines, devices: the directories of the kernels, the engine's modules and the devices' modules
+//   mib: the guest's memory; commandLine; initramfs (a file); disks: [{ file, bytes }]; seed: [{ name, file }]
+//   script: what to type, each step { wait, type } (wait for the text on the console, then type), in order
+//   until: a text on the console after which the machine is stopped (none: until it stops itself)
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { boot } from "../../packages/user/src/index.ts";
 
-const [kernels, engines, mib, initramfs, commandLine = ""] = process.argv.slice(2);
+const machine = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const module = (dir, name) => new WebAssembly.Module(readFileSync(join(dir, name)));
 
 // Node.js's worker_threads, as the page's threads (Web Workers)
@@ -22,18 +25,43 @@ const spawn = (url) => {
   return t;
 };
 
+let seen = "";
+const script = [...(machine.script ?? [])];
+let typeOn = null;
+const steps = () => {
+  while (script.length > 0 && seen.includes(script[0].wait)) {
+    const step = script.shift();
+    // (from what follows the text: a later step waits for a later line)
+    seen = seen.slice(seen.indexOf(step.wait) + step.wait.length);
+    typeOn?.(step.type);
+  }
+  if (machine.until && seen.includes(machine.until)) {
+    process.stdout.write(`\n[host] the machine stopped: "${machine.until}" was on the console\n`);
+    process.exit(0);
+  }
+};
+
 const m = boot({
-  kernel32: module(kernels, "vmlinux.wasm"),
-  kernel64: module(kernels, "vmlinux-64.wasm"),
-  engine32: module(engines, "engine.wasm"),
-  engine64: module(engines, "engine-64.wasm"),
-  mib: Number(mib),
-  commandLine,
-  initramfs: initramfs ? readFileSync(initramfs) : undefined,
+  kernel32: module(machine.kernels, "vmlinux.wasm"),
+  kernel64: module(machine.kernels, "vmlinux-64.wasm"),
+  engine32: module(machine.engines, "engine.wasm"),
+  engine64: module(machine.engines, "engine-64.wasm"),
+  devices32: module(machine.devices, "devices.wasm"),
+  devices64: module(machine.devices, "devices-64.wasm"),
+  mib: machine.mib,
+  commandLine: machine.commandLine ?? "",
+  initramfs: machine.initramfs ? readFileSync(machine.initramfs) : undefined,
+  disks: machine.disks ?? [],
+  seed: (machine.seed ?? []).map((f) => ({ name: f.name, data: readFileSync(f.file) })),
   spawn,
-  console: (text) => process.stdout.write(text),
+  console: (text) => {
+    process.stdout.write(text);
+    seen += text;
+    steps();
+  },
   log: (text) => process.stdout.write(`[host] ${text}\n`),
 });
-process.stdout.write(`[host] a ${m.width}-bit memory of ${mib} MiB\n`);
+typeOn = m.type;
+process.stdout.write(`[host] a ${m.width}-bit memory of ${machine.mib} MiB\n`);
 process.stdout.write(`\n[host] the machine stopped: ${await m.stopped}\n`);
 process.exit(0);

@@ -1,13 +1,20 @@
 // The program product: a Linux kernel for wasm (third_party/linux) on the guest's memory, which runs the user programs
-// on the engine (packages/engine and its module); a thread for each CPU, the engine's own threads, and a watcher for
-// the CPUs' timers. The page gives the kernels and the engine's modules (each for a 32-bit memory and for a 64-bit
-// memory: the guest's memory is a 32-bit memory for a machine of at most 4 GiB, as the system product's), how to start
-// a thread, and where the console goes.
+// on the engine (packages/engine and its module) and reaches io's devices through the devices' module
+// (crates/user/wasm); a thread for each CPU, the engine's own threads, the disks' thread, and a watcher for the CPUs'
+// timers. The page gives the kernels and the modules (each for a 32-bit memory and for a 64-bit memory: the guest's
+// memory is a 32-bit memory for a machine of at most 4 GiB, as the system product's), the disks, how to start a
+// thread, and where the console goes.
 import { COMPILERS, engineShared } from "@tidemarksh/engine";
 import {
   type CpuMessage,
+  type DiskImage,
+  type DiskStart,
   type EngineParts,
   type HelperStart,
+  INPUT_AT,
+  INPUT_BYTES,
+  INPUT_HEAD,
+  INPUT_TAIL,
   MAX_32,
   SHARED_BYTES,
   STORE_PIECES,
@@ -16,15 +23,21 @@ import {
   type WatcherStart,
 } from "./shared.ts";
 
-export type { Spawn, Thread } from "./shared.ts";
+export type { DiskImage, Spawn, Thread } from "./shared.ts";
 
 export interface BootOptions {
   /** the kernel for a 32-bit memory (vmlinux.wasm) and for a 64-bit memory (vmlinux-64.wasm) */
   kernel32: WebAssembly.Module;
   kernel64: WebAssembly.Module;
-  /** the engine's module for each (engine.wasm, engine-64.wasm) */
+  /** the engine's module for each (engine.wasm, engine-64.wasm), and the devices' (devices.wasm, devices-64.wasm) */
   engine32: WebAssembly.Module;
   engine64: WebAssembly.Module;
+  devices32: WebAssembly.Module;
+  devices64: WebAssembly.Module;
+  /** the disks, in order (the first is /dev/vda) */
+  disks?: DiskImage[];
+  /** the cloud-init seed's files (NoCloud: meta-data, user-data, ...), a read-only disk after the others */
+  seed?: { name: string; data: Uint8Array }[];
   /** the size of the guest's memory, in MiB */
   mib: number;
   commandLine?: string;
@@ -41,6 +54,8 @@ export interface Machine {
   width: 32 | 64;
   /** settles when the machine stops, with why */
   stopped: Promise<string>;
+  /** type on the console */
+  type: (text: string) => void;
 }
 
 export function boot(o: BootOptions): Machine {
@@ -70,6 +85,15 @@ export function boot(o: BootOptions): Machine {
   }
 
   const engine: EngineParts = { module: width === 64 ? o.engine64 : o.engine32, shared: engineShared(STORE_PIECES) };
+  const devices = {
+    module: width === 64 ? o.devices64 : o.devices32,
+    // (as large as the module was linked to start with: 64 MiB)
+    memory: new WebAssembly.Memory({ initial: 1024, maximum: 65536, shared: true }),
+  };
+  const disks = o.disks ?? [];
+  // the seed's files packed: for each, its name's length and name, its length and bytes (32-bit little-endian)
+  const seed = pack((o.seed ?? []).flatMap((f) => [new TextEncoder().encode(f.name), f.data]));
+  const input = new SharedArrayBuffer(INPUT_AT + INPUT_BYTES);
   // the threads that compile ahead send each processor's thread the modules they made
   const toCpus: MessagePort[][] = Array.from({ length: COMPILERS }, () => []);
   const fromCompilers: MessagePort[][] = Array.from({ length: cpus }, () => []);
@@ -95,6 +119,9 @@ export function boot(o: BootOptions): Machine {
   watcher.onmessage = ({ data }) => log((data as { text: string }).text);
   let engineMemory: WebAssembly.Memory | null = null;
   let watcherRoom: WatcherStart["room"] | null = null;
+  const disk = o.spawn(new URL("./disk.ts", import.meta.url));
+  disk.onmessage = ({ data }) => log((data as { text: string }).text);
+  threads.push(disk);
   const stopped = new Promise<string>((resolve) => {
     cpu.onmessage = ({ data }) => {
       const m = data as CpuMessage;
@@ -103,8 +130,18 @@ export function boot(o: BootOptions): Machine {
       else if (m.kind === "engine") {
         // the engine is made: its own threads
         engineMemory = m.engineMemory;
-        watcherRoom = m.rooms[1];
-        helper({ kind: "translate", engine, engineMemory, guest: memory, room: m.rooms[0] });
+        watcherRoom = m.engineRooms[1];
+        helper({ kind: "translate", engine, engineMemory, guest: memory, room: m.engineRooms[0] });
+        disk.postMessage({
+          kind: "start",
+          guest: memory,
+          engine,
+          engineMemory,
+          engineRoom: m.engineRooms[2],
+          devices,
+          devicesRoom: m.devicesRooms[0],
+          disks,
+        } satisfies DiskStart);
         for (let n = 0; n < COMPILERS; n++)
           helper({ kind: "compiler", n, engine, engineMemory, guest: memory, mods: toCpus[n] }, toCpus[n]);
       } else if (m.kind === "places")
@@ -133,14 +170,42 @@ export function boot(o: BootOptions): Machine {
       memory,
       kernel: width === 64 ? o.kernel64 : o.kernel32,
       engine,
+      devices,
       mods: fromCompilers[0],
       origin,
       ram,
       initrdAt,
       initrdSize,
       commandLine: o.commandLine ?? "",
+      disks: disks.map((d) => d.bytes),
+      seed,
+      input,
     },
     fromCompilers[0],
   );
-  return { width, stopped };
+  const ring = new Int32Array(input, 0, 2);
+  const typed = new Uint8Array(input, INPUT_AT, INPUT_BYTES);
+  const type = (text: string) => {
+    let tail = Atomics.load(ring, INPUT_TAIL);
+    for (const b of new TextEncoder().encode(text)) {
+      if ((tail + 1) % INPUT_BYTES === Atomics.load(ring, INPUT_HEAD)) break;
+      typed[tail] = b;
+      tail = (tail + 1) % INPUT_BYTES;
+    }
+    Atomics.store(ring, INPUT_TAIL, tail);
+  };
+  return { width, stopped, type };
+}
+
+/** Pieces one after another, each its length (32-bit little-endian) and bytes. */
+function pack(pieces: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(pieces.reduce((n, p) => n + 4 + p.length, 0));
+  const view = new DataView(out.buffer);
+  let at = 0;
+  for (const p of pieces) {
+    view.setUint32(at, p.length, true);
+    out.set(p, at + 4);
+    at += 4 + p.length;
+  }
+  return out;
 }

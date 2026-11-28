@@ -2060,6 +2060,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tm-user-wasm"
+version = "0.1.0"
+dependencies = [
+ "tm-devices",
+ "tm-engine-api",
+ "tm-memory",
+]
+
+[[package]]
 name = "tm-virglrenderer-sys"
 version = "0.1.0"
 

@@ -1,10 +1,12 @@
-// One CPU of the kernel for wasm (third_party/linux): this thread's instance of the kernel on the guest's memory, and
-// the engine's module beside it, which runs the user programs (the kernel imports it as "engine", and answers its
-// questions to the machine). The kernel's tasks switch within the thread: each task's kernel side is a wasm stack of
+// One CPU of the kernel for wasm (third_party/linux): this thread's instance of the kernel on the guest's memory, the
+// engine's module beside it, which runs the user programs (the kernel imports it as "engine", and answers its
+// questions to the machine), and the devices' module (imported as "devices": their registers). The first CPU's makes
+// the engine and the devices, and the device tree the kernel starts from. The kernel's tasks switch within the thread: each task's kernel side is a wasm stack of
 // its own, which the switch suspends and another switch resumes (JavaScript Promise Integration:
 // arch/wasm/kernel/process.c).
-import { EngineThread, engineMemory } from "@tidemarksh/engine";
-import { type CpuMessage, type CpuStart, clock } from "./shared.ts";
+import { EngineThread, engineMemory, rooms } from "@tidemarksh/engine";
+import { devicesInstance } from "./devices.ts";
+import { type CpuMessage, type CpuStart, INPUT_AT, INPUT_BYTES, INPUT_HEAD, INPUT_TAIL, clock } from "./shared.ts";
 import { parentPort } from "./port.ts";
 
 // JavaScript Promise Integration, as far as this needs it (not yet in TypeScript's library)
@@ -17,9 +19,8 @@ const jspi = WebAssembly as unknown as Jspi;
 
 // (functions of the instance, not methods: they take no `this`)
 interface Kernel {
-  wasm_boot: (ram: bigint, initrdAt: bigint, initrdSize: bigint, sharedAt: bigint) => void;
+  wasm_boot: (dtb: bigint, sharedAt: bigint) => void;
   wasm_task_start: (task: bigint, last: bigint) => void;
-  wasm_command_line: () => bigint;
   wasm_cpu_areas: () => bigint;
   wasm_timer_changed: () => bigint;
 }
@@ -56,8 +57,47 @@ function start(s: CpuStart) {
   make.tm_engine_user_only();
   make.tm_engine_region(0n, BigInt(s.ram), 0n);
   const sharedAt = make.tm_engine_make(s.cpus, BigInt(s.ram));
-  // (rooms in the engine's memory for the thread that translates and for the watcher)
-  post({ kind: "engine", engineMemory: engine.memory, rooms: engine.rooms(2) });
+
+  // The devices, and the device tree: below the initramfs (or at the top of the RAM), on pages of its own.
+  const devices = devicesInstance(s.devices, memory, engine.exports, null, [], (text) => post({ kind: "log", text }));
+  const dx = devices.exports;
+  const inDevices = (b: Uint8Array) => {
+    const at = dx.tm_alloc(Math.max(b.length, 1)) >>> 0;
+    new Uint8Array(s.devices.memory.buffer, at, b.length).set(b);
+    return at;
+  };
+  for (const bytes of s.disks) dx.tm_u_disk(BigInt(bytes));
+  if (s.seed.length > 0 && dx.tm_u_seed(inDevices(s.seed), s.seed.length) === 0)
+    post({ kind: "log", text: "the cloud-init seed's files do not fit a volume" });
+  dx.tm_u_make(BigInt(s.ram), s.cpus);
+  const DTB_ROOM = 1 << 20;
+  const dtbAt = (s.initrdSize > 0 ? s.initrdAt : s.ram) - DTB_ROOM;
+  const args = new TextEncoder().encode(s.commandLine);
+  const rng = crypto.getRandomValues(new Uint8Array(64));
+  const dtbLen = dx.tm_u_device_tree(
+    BigInt(dtbAt),
+    BigInt(DTB_ROOM),
+    inDevices(args),
+    args.length,
+    inDevices(rng),
+    rng.length,
+    BigInt(s.initrdAt),
+    BigInt(s.initrdAt + s.initrdSize),
+  );
+  if (dtbLen === 0n) throw new Error("the device tree does not fit its room");
+  // (rooms in the engine's memory for the thread that translates, the watcher and the disks' thread; in the devices',
+  // for the disks' thread)
+  post({
+    kind: "engine",
+    engineMemory: engine.memory,
+    engineRooms: engine.rooms(3),
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    devicesRooms: rooms(devices.raw as Record<string, any>, 1),
+  });
+
+  // what the console typed: the ring's bytes from its head to its tail
+  const ring = new Int32Array(s.input, 0, 2);
+  const typed = new Uint8Array(s.input, INPUT_AT, INPUT_BYTES);
 
   // A task this CPU switched away from: what resumes it, with the task the CPU ran last.
   const waiting = new Map<bigint, (last: bigint) => void>();
@@ -69,17 +109,32 @@ function start(s: CpuStart) {
     );
 
   const host = {
-    console_write: (at: bigint, n: bigint) => post({ kind: "console", text: decoder.decode(bytes(at, n)) }),
+    console_write: (at: bigint, n: bigint) =>
+      post({ kind: "console", text: decoder.decode(bytes(at, n), { stream: true }) }),
     time_ns: () => now(),
+    wall_ns: () => BigInt(Date.now()) * 1_000_000n,
+    console_read: (at: bigint, n: bigint) => {
+      let head = Atomics.load(ring, INPUT_HEAD);
+      const tail = Atomics.load(ring, INPUT_TAIL);
+      const out = new Uint8Array(memory.buffer, Number(at), Number(n));
+      let k = 0;
+      while (k < out.length && head !== tail) {
+        out[k++] = typed[head];
+        head = (head + 1) % INPUT_BYTES;
+      }
+      Atomics.store(ring, INPUT_HEAD, head);
+      return BigInt(k);
+    },
     stop: (how: number) => {
       throw new Stop(["the kernel powered off", "the kernel halted", "the kernel restarted"][how] ?? `stop ${how}`);
     },
     stack_trace: () => post({ kind: "console", text: `${new Error("the stack").stack}\n` }),
-    // prev's stack waits here until a switch comes back to it; next goes on where it waits, or starts
+    // prev's stack waits here until a switch comes back to it (a dead task's, never); next goes on where it waits, or
+    // starts
     switch_task: new jspi.Suspending(
-      (prev: bigint, next: bigint) =>
+      (prev: bigint, next: bigint, dead: number) =>
         new Promise<bigint>((resolve) => {
-          waiting.set(prev, resolve);
+          if (dead === 0) waiting.set(prev, resolve);
           const resume = waiting.get(next);
           if (resume) {
             waiting.delete(next);
@@ -94,15 +149,17 @@ function start(s: CpuStart) {
     take_sent: new jspi.Suspending(() => engine.takeSent()),
   };
 
-  // (the devices' module: none yet, so no device answers)
-  const devices = { mmio_read: () => -1n, mmio_write: () => {} };
-  const kernel = new WebAssembly.Instance(s.kernel, { env: { memory }, host, engine: engine.exports, devices });
+  const kernel = new WebAssembly.Instance(s.kernel, {
+    env: { memory },
+    host,
+    engine: engine.exports,
+    devices: { mmio_read: dx.tm_u_mmio_read, mmio_write: dx.tm_u_mmio_write },
+  });
   const k = kernel.exports as unknown as Kernel;
   // the kernel's answers to the engine's questions
   engine.connect(kernel.exports);
   taskStart = jspi.promising(k.wasm_task_start);
+  dx.tm_u_areas(k.wasm_cpu_areas());
   post({ kind: "places", areas: Number(k.wasm_cpu_areas()), changed: Number(k.wasm_timer_changed()) });
-  const line = new TextEncoder().encode(s.commandLine);
-  new Uint8Array(memory.buffer).set([...line, 0], Number(k.wasm_command_line()));
-  void run(jspi.promising(k.wasm_boot)(BigInt(s.ram), BigInt(s.initrdAt), BigInt(s.initrdSize), sharedAt));
+  void run(jspi.promising(k.wasm_boot)(BigInt(dtbAt), sharedAt));
 }

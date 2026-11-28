@@ -28,4 +28,5 @@ patches = [
   "patches/0005-xfs-the-place-of-a-failed-check-in-code-without-addresses.patch",
   "patches/0006-dtbs-a-built-in-device-tree-in-a-wasm-object.patch",
   "patches/0007-init-certs-the-kernels-built-in-data-in-a-wasm-object.patch",
+  "patches/0008-eventpoll-an-architecture-may-say-how-epoll_event-is-packed.patch",
 ]

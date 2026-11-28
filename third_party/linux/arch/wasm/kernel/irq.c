@@ -9,6 +9,7 @@
 #include <linux/hardirq.h>
 #include <linux/init.h>
 #include <linux/irq.h>
+#include <linux/irqchip.h>
 #include <linux/irqflags.h>
 #include <linux/sched.h>
 #include <linux/smp.h>
@@ -59,6 +60,21 @@ void wasm_take_interrupts(struct pt_regs *regs)
 	pending = __atomic_exchange_n(&this_area()->pending, 0, __ATOMIC_SEQ_CST);
 	if (pending & WASM_IRQ_TIMER)
 		wasm_timer_interrupt();
+	if (pending & WASM_IRQ_MSI) {
+		int w;
+
+		for (w = 0; w < WASM_MSI_VECTORS / 64; w++) {
+			u64 bits = __atomic_exchange_n(&this_area()->msi[w], 0,
+						       __ATOMIC_SEQ_CST);
+
+			while (bits) {
+				unsigned int b = __builtin_ctzll(bits);
+
+				bits &= bits - 1;
+				wasm_msi_interrupt(w * 64 + b);
+			}
+		}
+	}
 	irq_exit_rcu();
 	set_irq_regs(old);
 	irqentry_exit(regs, state);
@@ -96,7 +112,8 @@ void arch_cpu_idle(void)
 	raw_local_irq_enable();
 }
 
-/* the interrupts of devices and of other CPUs come with them */
+/* the devices' interrupt controller, from the device tree (kernel/msi.c) */
 void __init init_IRQ(void)
 {
+	irqchip_init();
 }

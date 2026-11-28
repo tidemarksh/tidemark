@@ -1,7 +1,7 @@
 // The browser's check of the program product's kernel: serves tests/user/browser (Vite, cross-origin isolated) with
 // the kernels and an initramfs, opens it in headless Chromium, and prints what the page sends back (its console and
 // why the machine stopped). `node tests/user/browser/run.mjs <directory of the kernels> <directory of the engine's
-// modules> <initramfs> <MiB> [command line]`; TM_BROWSER=firefox opens it in Firefox (TM_FIREFOX names another),
+// modules> <directory of the devices' modules> <initramfs> <MiB> [command line]`; TM_BROWSER=firefox opens it in Firefox (TM_FIREFOX names another),
 // otherwise Chromium (TM_CHROMIUM).
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "vite-plus";
 
-const [kernels, engines, initramfs, mib = "256", commandLine = "console=hvc0"] = process.argv.slice(2);
+const [kernels, engines, devices, initramfs, mib = "256", commandLine = "console=hvc0"] = process.argv.slice(2);
 const here = import.meta.dirname;
 const isolation = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" };
 
@@ -29,9 +29,11 @@ const server = await createServer({
             ? join(kernels, req.url.slice("/kernel/".length))
             : req.url?.startsWith("/engine/")
               ? join(engines, req.url.slice("/engine/".length))
-              : req.url === "/initramfs.cpio"
-                ? initramfs
-                : undefined;
+              : req.url?.startsWith("/user/")
+                ? join(devices, req.url.slice("/user/".length))
+                : req.url === "/initramfs.cpio"
+                  ? initramfs
+                  : undefined;
           if (file) {
             for (const [k, v] of Object.entries(isolation)) res.setHeader(k, v);
             res.setHeader("Content-Type", "application/octet-stream");

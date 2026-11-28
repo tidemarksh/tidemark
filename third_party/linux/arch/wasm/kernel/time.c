@@ -114,3 +114,9 @@ void __init time_init(void)
 	clocksource_register_hz(&wasm_clocksource, NSEC_PER_SEC);
 	wasm_clockevent_init(0);
 }
+
+/* the wall clock at boot (a machine's RTC, which the page's clock is) */
+void read_persistent_clock64(struct timespec64 *ts)
+{
+	*ts = ns_to_timespec64(wasm_host_wall_ns());
+}

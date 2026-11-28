@@ -7,6 +7,7 @@
 #include <linux/sched.h>
 #include <asm/irq.h>
 #include <asm/processor.h>
+#include <asm/syscall.h>
 #include <asm/wasm.h>
 
 void __noreturn wasm_user_loop(struct pt_regs *regs)
@@ -22,10 +23,13 @@ void __noreturn wasm_user_loop(struct pt_regs *regs)
 			wasm_isa_syscall(regs);
 			break;
 		case WASM_USER_EXCEPTION:
+			/* (not a system call: nothing to restart) */
+			syscall_set_nr(current, regs, -1);
 			wasm_isa_exception(regs, event.vector, event.code,
 					   event.addr);
 			break;
 		case WASM_USER_INTERRUPT:
+			syscall_set_nr(current, regs, -1);
 			wasm_take_interrupts(regs);
 			break;
 		default:

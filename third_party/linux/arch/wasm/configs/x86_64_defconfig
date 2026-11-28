@@ -20,3 +20,6 @@ CONFIG_DEBUG_INFO_NONE=y
 # CONFIG_DEBUG_INFO_BTF is not set
 # (the symbols of the kernel's own symbol table, which it does not have: see KALLSYMS)
 # CONFIG_STRIP_ASM_SYMS is not set
+# Modules of Debian's that make devices when they load (and are loaded only when asked): built in, none at the start.
+CONFIG_CMDLINE="brd.rd_nr=0 zram.num_devices=0 null_blk.nr_devices=0 scsi_debug.add_host=0 scsi_debug.fake_rw=1"
+CONFIG_CMDLINE_EXTEND=y
