@@ -149,7 +149,9 @@ export function boot(o: BootOptions): Machine {
       : performance.timeOrigin + performance.now() - Number(BigInt(unpackState(o.restore.state).header.clock)) / 1e6;
   const cpu = o.spawn(new URL("./cpu.ts", import.meta.url));
   const watcher = o.spawn(new URL("./watcher.ts", import.meta.url));
-  const threads: Thread[] = [cpu, watcher];
+  // (the other CPUs' threads, started now: they load while the first boots)
+  const others = Array.from({ length: cpus - 1 }, () => o.spawn(new URL("./cpu.ts", import.meta.url)));
+  const threads: Thread[] = [cpu, watcher, ...others];
   const helper = (start: HelperStart, transfer: Transferable[] = []) => {
     const t = o.spawn(new URL("./helper.ts", import.meta.url));
     t.onmessage = ({ data }) => log((data as { text: string }).text);
@@ -266,10 +268,10 @@ export function boot(o: BootOptions): Machine {
     },
     fromCompilers[0],
   );
-  /** Another CPU, which the kernel starts: a thread of its own, on its rooms and its ports from the compilers. */
+  /** Another CPU, which the kernel starts: a thread of its own (started with the machine: a worker takes about
+   *  0.14 s to load its script, which the kernel would wait for), on its rooms and its ports from the compilers. */
   function startCpu(k: number, idle: bigint, resume: boolean) {
-    const t = o.spawn(new URL("./cpu.ts", import.meta.url));
-    threads.push(t);
+    const t = others[k - 1];
     t.onmessage = cpu.onmessage;
     t.postMessage(
       {
