@@ -236,6 +236,23 @@ pub extern "C" fn tm_vcpu_set_state(len: u32) -> u32 {
     })
 }
 
+/// The page tables this thread's vCPU translates with changed (outside a run): `kind` 0 every translation, 1 every
+/// translation but those of global pages (an address space's), 2 the translation of the page of `addr`. What a guest's
+/// own invalidation does (x86's INVLPG and CR3, AArch64's TLBI), for an operating system outside the processor.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_vcpu_flush(kind: u32, addr: u64) {
+    use tm_engine::dispatch::Flush;
+    VCPU.with(|v| {
+        let mut v = v.borrow_mut();
+        let (_, vcpu) = v.as_mut().expect("tm_vcpu_make has not run on this thread");
+        vcpu.flush(match kind {
+            0 => Flush::All,
+            1 => Flush::NonGlobal,
+            _ => Flush::Page(addr),
+        });
+    })
+}
+
 /// Processor `k`'s attention, from any thread: `reason` 0 an interrupt may be pending, 1 stop at the next instruction
 /// boundary (`KickReason`).
 #[unsafe(no_mangle)]
