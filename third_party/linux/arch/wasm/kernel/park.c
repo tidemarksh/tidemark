@@ -27,6 +27,7 @@
 #include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/smp.h>
+#include <linux/timekeeping.h>
 #include <asm/engine.h>
 #include <asm/irq.h>
 #include <asm/wasm.h>
@@ -275,6 +276,18 @@ void arch_cpu_idle_enter(void)
 		wasm_hold();
 }
 
+/*
+ * The wall clock is the page's again (its clock went on from the saved time,
+ * so CLOCK_REALTIME was behind by the time the machine was stopped), as a
+ * machine's clock is set from its RTC when it resumes.
+ */
+static void wasm_wall_clock_on(void)
+{
+	struct timespec64 host = ns_to_timespec64(wasm_host_wall_ns());
+
+	do_settimeofday64(&host);
+}
+
 /* a restored machine: CPU 0 on its idle task, every task's stack gone (kernel/cpu.S) */
 void wasm_resume_entry(void)
 {
@@ -304,6 +317,7 @@ void wasm_resume_entry(void)
 		if (cpu != 0)
 			wasm_host_resume_cpu(cpu, idle_task(cpu));
 	wasm_unpark_all();
+	wasm_wall_clock_on();
 	pr_info("wasm: the machine was restored\n");
 	local_irq_enable();
 	cpu_startup_entry(CPUHP_ONLINE);

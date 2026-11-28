@@ -546,8 +546,8 @@ fn debian_on_four_cpus_with_the_network() {
 
 /// Suspend: Debian on 2 CPUs with a network card, logged in, a counter running in the background, is saved (its memory
 /// and its devices' state, in two files) and stops; another machine goes on from the files: the shell answers, the
-/// counter goes on counting, both CPUs run programs, timers fire, the card keeps its address, nothing warns (also after
-/// half a minute, longer than RCU's stall timeout), and the power button powers it off.
+/// counter goes on counting, the wall clock is right, both CPUs run programs, timers fire, the card keeps its address,
+/// nothing warns (also after half a minute, longer than RCU's stall timeout), and the power button powers it off.
 #[test]
 #[ignore = "needs the workloads' images (TM_WORKLOADS), the relay (TM_USER_RELAY), the kernels and the modules built"]
 fn debian_suspends_and_resumes() {
@@ -585,7 +585,8 @@ fn debian_suspends_and_resumes() {
     second["restore"] = saved;
     second["script"] = serde_json::json!([
         { "wait": "wasm: the machine was restored", "type": "\n" },
-        { "wait": "# ", "type": "echo A $(cat /tmp/count); sleep 2; echo B $(cat /tmp/count); for c in 0 1; do \
+        { "wait": "# ", "type": "echo A $(cat /tmp/count); sleep 2; echo B $(cat /tmp/count); echo WALL $(date +%s); \
+            for c in 0 1; do \
             taskset -c $c echo ON$c; done; ip -c=never -4 -br addr show enp0s2; sleep 25; echo LATER$((1+1))\n" },
         { "wait": "LATER2", "button": "power" },
     ]);
@@ -603,6 +604,16 @@ fn debian_suspends_and_resumes() {
     assert!(
         count("B ") > count("A ") && count("A ") > 0,
         "the counter did not go on:\n{console}"
+    );
+    // (the wall clock is the host's again, not behind by the time the machine was stopped)
+    let host = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(
+        host.abs_diff(count("WALL ")) < 120,
+        "the wall clock is {}, not {host}",
+        count("WALL ")
     );
     has(&console, "ON0");
     has(&console, "ON1");
