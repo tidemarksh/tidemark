@@ -397,6 +397,8 @@ SYSCALL_DEFINE1(get_thread_area, struct user_desc __user *, u_info)
 
 /* the FPU as after FNINIT (engine.c) */
 void wasm_isa_fpu_init(struct task_struct *t);
+void wasm_fpu_sync(struct task_struct *t);
+void wasm_fpu_changed(struct task_struct *t);
 
 /* the fsave header of struct _fpstate_32 (x86's struct user_i387_ia32_struct) */
 struct wasm_i387_ia32 {
@@ -492,8 +494,10 @@ static void convert_to_fxsr(u8 *fx, const struct wasm_i387_ia32 *env)
 static bool ia32_save_fpstate(struct _fpstate_32 __user *buf)
 {
 	struct wasm_i387_ia32 env;
-	u16 sw = get_unaligned_le16(current->thread.isa.fxsave + 2);
+	u16 sw;
 
+	wasm_fpu_sync(current);
+	sw = get_unaligned_le16(current->thread.isa.fxsave + 2);
 	convert_from_fxsr(&env, current);
 	if (copy_to_user(buf, &env, sizeof(env)) ||
 	    put_user(sw, &buf->status) ||
@@ -521,6 +525,7 @@ static bool ia32_restore_fpstate(struct _fpstate_32 __user *buf)
 	/* the x87's registers from the fsave header, which the handler may have changed */
 	convert_to_fxsr(fx, &env);
 	memcpy(current->thread.isa.fxsave, fx, sizeof(fx));
+	wasm_fpu_changed(current);
 	return true;
 }
 

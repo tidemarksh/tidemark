@@ -59,6 +59,8 @@ struct rt_sigframe {
 
 /* the FPU as after FNINIT (kernel/engine.c) */
 void wasm_isa_fpu_init(struct task_struct *t);
+void wasm_fpu_sync(struct task_struct *t);
+void wasm_fpu_changed(struct task_struct *t);
 
 /* the frame's size at most, with the FPU's state and the alignments: AT_MINSIGSTKSZ */
 unsigned long wasm_sigframe_size(void)
@@ -86,6 +88,7 @@ static void __user *get_sigframe(struct ksignal *ksig, struct pt_regs *regs,
 		return (void __user *)-1L;
 	}
 	/* (the task's FXSAVE image: struct wasm_isa_thread) */
+	wasm_fpu_sync(current);
 	if (copy_to_user(*fpstate, current->thread.isa.fxsave, FXSAVE_BYTES))
 		return (void __user *)-1L;
 	return (void __user *)sp;
@@ -269,6 +272,7 @@ static bool restore_sigcontext(struct pt_regs *regs,
 	if (get_unaligned_le32(image + 24) & ~0xffffU)
 		return false;
 	memcpy(current->thread.isa.fxsave, image, FXSAVE_BYTES);
+	wasm_fpu_changed(current);
 	return true;
 }
 
@@ -301,6 +305,7 @@ badframe:
 /* a core dump's FPU registers: the FXSAVE image (x86's user_i387_struct) */
 int elf_core_copy_task_fpregs(struct task_struct *t, elf_fpregset_t *fpu)
 {
+	wasm_fpu_sync(t);
 	memcpy(fpu, t->thread.isa.fxsave, sizeof(*fpu));
 	return 1;
 }

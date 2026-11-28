@@ -52,6 +52,9 @@ struct thread_struct {
 
 #define INIT_THREAD	{ .stack_cpu = 0 }
 
+/* a task leaves the CPU: what the instruction set's processor has of it goes to it (abi/<isa>/kernel/engine.c) */
+void wasm_isa_switch_out(struct task_struct *prev);
+
 /* a kernel thread that waits where it may start again on another CPU (kernel/kthread.c) */
 void wasm_restart_point(void (*fn)(void *), void *arg);
 void wasm_restart_cancel(void);

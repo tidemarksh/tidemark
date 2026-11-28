@@ -26,7 +26,8 @@
  */
 WASM_ENGINE(tm_cpu_cpuid) void tm_cpu_cpuid(u32 leaf, u32 subleaf, u64 at);
 WASM_ENGINE(tm_cpu_user_state) u32 tm_cpu_user_state(u32 k);
-WASM_ENGINE(tm_vcpu_run_regs) u32 tm_vcpu_run_regs(u64 pt, u64 ext);
+WASM_ENGINE(tm_vcpu_run_regs) u32 tm_vcpu_run_regs(u64 pt, u64 ext, u32 load_fpu);
+WASM_ENGINE(tm_vcpu_store_fpu) void tm_vcpu_store_fpu(u64 ext);
 WASM_ENGINE(tm_vcpu_set_pgd) void tm_vcpu_set_pgd(u64 cr3);
 WASM_ENGINE(tm_vcpu_set_gdt) void tm_vcpu_set_gdt(u64 base, u32 limit);
 
@@ -34,9 +35,39 @@ WASM_ENGINE(tm_vcpu_set_gdt) void tm_vcpu_set_gdt(u64 base, u32 limit);
 static_assert(sizeof(struct pt_regs) == 21 * 8);
 static_assert(offsetof(struct wasm_isa_thread, fs_base) == 0);
 static_assert(offsetof(struct wasm_isa_thread, gs_base) == 8);
-static_assert(offsetof(struct wasm_isa_thread, fxsave) == 16);
-static_assert(offsetof(struct wasm_isa_thread, ds) == 528);
-static_assert(offsetof(struct wasm_isa_thread, gsindex) == 534);
+static_assert(offsetof(struct wasm_isa_thread, ds) == 16);
+static_assert(offsetof(struct wasm_isa_thread, gsindex) == 22);
+static_assert(offsetof(struct wasm_isa_thread, fxsave) == 32);
+
+/* the task whose FPU each CPU's processor has (NULL: none's; fxsave is the truth) */
+static struct task_struct *wasm_fpu_owner[NR_CPUS];
+
+/* task t's fxsave as its program left it (t is current, or not running: then it is already) */
+void wasm_fpu_sync(struct task_struct *t)
+{
+	unsigned int cpu = wasm_get_cpu();
+
+	if (t == current && wasm_fpu_owner[cpu] == t && !t->thread.isa.fpu_changed)
+		tm_vcpu_store_fpu(__pa(&t->thread.isa));
+}
+
+/* the kernel wrote task t's fxsave: its program gets it at its next run */
+void wasm_fpu_changed(struct task_struct *t)
+{
+	t->thread.isa.fpu_changed = true;
+}
+
+/* a task leaves this CPU: its FPU goes to its fxsave (arch/wasm/kernel/process.c's __switch_to) */
+void wasm_isa_switch_out(struct task_struct *prev)
+{
+	unsigned int cpu = wasm_get_cpu();
+
+	if (wasm_fpu_owner[cpu] != prev)
+		return;
+	if (!prev->thread.isa.fpu_changed)
+		tm_vcpu_store_fpu(__pa(&prev->thread.isa));
+	wasm_fpu_owner[cpu] = NULL;
+}
 
 /* the page tables each CPU's processor ran with last (0: none yet) */
 static unsigned long wasm_last_cr3[NR_CPUS];
@@ -45,6 +76,7 @@ static unsigned long wasm_last_cr3[NR_CPUS];
 void wasm_isa_forget_cpus(void)
 {
 	memset(wasm_last_cr3, 0, sizeof(wasm_last_cr3));
+	memset(wasm_fpu_owner, 0, sizeof(wasm_fpu_owner));
 }
 
 /* whether CPU `cpu`'s processor may keep translations of `mm` (arch/wasm/mm/tlb.c) */
@@ -162,6 +194,7 @@ void wasm_isa_fpu_init(struct task_struct *t)
 {
 	u8 *x = t->thread.isa.fxsave;
 
+	wasm_fpu_changed(t);
 	memset(x, 0, sizeof(t->thread.isa.fxsave));
 	x[0] = 0x7f;
 	x[1] = 0x03;
@@ -179,6 +212,7 @@ void wasm_isa_enter_user(struct pt_regs *regs, struct wasm_user_event *event)
 {
 	unsigned int cpu = wasm_get_cpu();
 	unsigned long cr3 = __pa(current->mm->pgd);
+	bool load_fpu;
 	u8 *sh;
 	u32 code;
 
@@ -201,7 +235,11 @@ void wasm_isa_enter_user(struct pt_regs *regs, struct wasm_user_event *event)
 #ifdef CONFIG_IA32_EMULATION
 	wasm_load_tls(cpu, &current->thread.isa);
 #endif
-	code = tm_vcpu_run_regs(__pa(regs), __pa(&current->thread.isa));
+	/* (the FPU's state from fxsave only if the processor does not have the task's own) */
+	load_fpu = wasm_fpu_owner[cpu] != current || current->thread.isa.fpu_changed;
+	wasm_fpu_owner[cpu] = current;
+	current->thread.isa.fpu_changed = false;
+	code = tm_vcpu_run_regs(__pa(regs), __pa(&current->thread.isa), load_fpu);
 
 	*event = (struct wasm_user_event) { .kind = WASM_USER_INTERRUPT };
 	switch (code) {
@@ -229,9 +267,12 @@ void wasm_isa_enter_user(struct pt_regs *regs, struct wasm_user_event *event)
 	case TM_EXIT_SHUTDOWN:
 		panic("wasm: the processor shut down in user mode");
 	default:
-		/* stopped (a kick: an interrupt may wait) */
+		/*
+		 * stopped: a kick (an interrupt may wait), or the page has
+		 * modules for this thread (the engine stops for them only so)
+		 */
+		if (tm_vcpu_inbox())
+			wasm_host_take_sent();
 		break;
 	}
-	if (tm_vcpu_inbox())
-		wasm_host_take_sent();
 }

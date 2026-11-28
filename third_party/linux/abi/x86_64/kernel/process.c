@@ -7,6 +7,7 @@
 #include <asm/compat.h>
 #include <asm/ldt.h>
 
+void wasm_fpu_sync(struct task_struct *t);
 int wasm_ia32_set_tls(struct task_struct *p, int idx,
 		      struct user_desc __user *u_info, int can_allocate);
 
@@ -19,7 +20,10 @@ void wasm_isa_copy_thread(struct task_struct *p, struct pt_regs *regs,
 	regs->ax = 0;
 	if (args->stack)
 		regs->sp = args->stack;
+	/* (the parent's FPU as its program has it; the child's program loads it) */
+	wasm_fpu_sync(current);
 	p->thread.isa = current->thread.isa;
+	p->thread.isa.fpu_changed = true;
 	if (args->flags & CLONE_SETTLS) {
 #ifdef CONFIG_IA32_EMULATION
 		/* a 32-bit program's: a user_desc for its TLS (as x86's do_set_thread_area) */

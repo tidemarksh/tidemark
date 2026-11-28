@@ -127,6 +127,8 @@ struct task_struct *__switch_to(struct task_struct *prev,
 	bool dead = READ_ONCE(prev->__state) == TASK_DEAD;
 
 	wasm_drop_stacks(cpu);
+	/* (what the instruction set's processor has of prev goes to prev: its FPU) */
+	wasm_isa_switch_out(prev);
 	if (next->thread.stack_cpu >= 0 && next->thread.stack_cpu != cpu) {
 		/* its stack is another CPU's: only a task at a restart point comes here */
 		BUG_ON(!next->thread.restart_fn);
