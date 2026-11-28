@@ -436,9 +436,10 @@ fn four_workloads() {
             "until": "CHECKDONE",
         }));
         std::fs::write(dir.join(format!("{}.log", w.name)), &console).unwrap();
+        // (the line may start with the terminal's control codes: bash's bracketed paste mode)
         let result = console
             .lines()
-            .find(|l| l.starts_with("RESULT "))
+            .find_map(|l| l.find("RESULT rc=").map(|at| l[at..].trim_end()))
             .unwrap_or("no result");
         // (pytest ends with 1 when tests fail, as 8 do natively too)
         let rc_ok = if w.name == "python" { "rc=1 " } else { "rc=0 " };
