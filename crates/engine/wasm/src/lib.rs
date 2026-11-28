@@ -265,6 +265,20 @@ pub extern "C" fn tm_vcpu_run_regs(pt: u64, ext: u64) -> u32 {
     code
 }
 
+/// This thread's vCPU's GDT (between runs): `limit + 1` bytes at linear `base`, which its programs' segment loads read
+/// (a 32-bit program's TLS: Linux's GDT, which the system maps in every address space).
+#[cfg(feature = "x86_64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_vcpu_set_gdt(base: u64, limit: u32) {
+    VCPU.with(|v| {
+        let mut v = v.borrow_mut();
+        let (_, vcpu) = v.as_mut().expect("tm_vcpu_make has not run on this thread");
+        let gdtr = &mut vcpu.state_in_place().sys.gdtr;
+        gdtr.base = base;
+        gdtr.limit = limit as _;
+    })
+}
+
 /// This thread's vCPU runs with the page tables at `cr3` (between runs): another address space, whose translations it
 /// drops, as a write of CR3 does.
 #[cfg(feature = "x86_64")]

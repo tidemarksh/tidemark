@@ -7,9 +7,14 @@ use crate::arch::{ArchState, Segment, cr0, cr4, efer, rflags, seg};
 use crate::step::UserStop;
 use crate::sys::exc::{ATTR_CODE64_U, ATTR_DATA_U};
 
-/// The selectors of 64-bit user code and data, as Linux's GDT has them (`__USER_CS`, `__USER_DS`).
+/// The selectors of 64-bit user code and data, and of 32-bit user code, as Linux's GDT has them (`__USER_CS`,
+/// `__USER_DS`, `__USER32_CS`).
 pub const USER_CS: u16 = 0x33;
 pub const USER_DS: u16 = 0x2b;
+pub const USER32_CS: u16 = 0x23;
+
+/// 32-bit user code: present, DPL 3, execute/read, accessed; 4 KiB granularity, 32-bit (D).
+const ATTR_CODE32_U: u16 = 0xc0fb;
 
 /// An [`Exit::Exception`]'s code for a software interrupt (INT n, INT3, INTO: [`UserStop::SoftInt`]): this bit, and
 /// the instruction's length in the low byte.
@@ -73,14 +78,18 @@ pub fn exit_of(stop: UserStop) -> Exit {
 ///
 /// The first is x86's `struct pt_regs` (the order of ptrace's `user_regs_struct` up to SS), 21 u64: R15 R14 R13
 /// R12 RBP RBX R11 R10 R9 R8 RAX RCX RDX RSI RDI, the system call's number (not read or written), RIP, CS, RFLAGS,
-/// RSP, SS (CS and SS not read or written: the processor is in 64-bit user mode). The second: the FS base, the GS
-/// base, then from byte 16 the FPU's and SSE's state as FXSAVE writes it (512 bytes).
+/// RSP, SS. CS says the mode: 32-bit code (compatibility mode) if it is [`USER32_CS`], 64-bit code otherwise; SS's
+/// selector is kept. The second: the FS base, the GS base, from byte 16 the FPU's and SSE's state as FXSAVE writes it
+/// (512 bytes), then the selectors of DS, ES, FS and GS (u16 each): what x86's thread_struct keeps of them (a
+/// segment's base is the one given, the rest flat data; a null selector of FS or GS keeps its base, as in 64-bit
+/// mode).
 pub mod regs {
     pub const PT_REGS_BYTES: usize = 21 * 8;
     pub const FS_BASE: usize = 0;
     pub const GS_BASE: usize = 8;
     pub const FXSAVE: usize = 16;
-    pub const EXT_BYTES: usize = FXSAVE + 512;
+    pub const SELECTORS: usize = FXSAVE + 512;
+    pub const EXT_BYTES: usize = SELECTORS + 8;
 }
 
 /// pt_regs's words 0..15, as general registers (in encoding order); RSP is word 19, RIP 16, RFLAGS 18.
@@ -100,9 +109,31 @@ pub fn load(st: &mut ArchState, pt: &[u8; regs::PT_REGS_BYTES], ext: &[u8; regs:
     st.rip = w(16);
     st.rflags = (w(18) & USER_FLAGS) | rflags::FIXED | rflags::IF;
     let e = |at: usize| u64::from_le_bytes(ext[at..at + 8].try_into().unwrap());
+    let selector = |k: usize| u16::from_le_bytes(ext[regs::SELECTORS + 2 * k..][..2].try_into().unwrap());
+    let flat = |selector: u16, attr: u16| Segment {
+        selector,
+        attr,
+        limit: 0xffff_ffff,
+        base: 0,
+    };
+    let cs = w(17) as u16;
+    st.seg[seg::CS] = if cs == USER32_CS {
+        flat(USER32_CS, ATTR_CODE32_U)
+    } else {
+        flat(USER_CS, ATTR_CODE64_U)
+    };
+    st.seg[seg::SS] = flat(w(20) as u16, ATTR_DATA_U);
+    for (k, s) in [seg::DS, seg::ES, seg::FS, seg::GS].into_iter().enumerate() {
+        let sel = selector(k);
+        st.seg[s] = if sel == 0 {
+            Segment::default()
+        } else {
+            flat(sel, ATTR_DATA_U)
+        };
+    }
     st.seg[seg::FS].base = e(regs::FS_BASE);
     st.seg[seg::GS].base = e(regs::GS_BASE);
-    crate::x87::fxrstor_image(&mut st.fpu, ext[regs::FXSAVE..].try_into().unwrap());
+    crate::x87::fxrstor_image(&mut st.fpu, ext[regs::FXSAVE..regs::SELECTORS].try_into().unwrap());
 }
 
 /// Put a program's registers into its blocks, as [`load`] takes them (the words a run does not write keep theirs).
@@ -113,10 +144,15 @@ pub fn store(st: &ArchState, pt: &mut [u8; regs::PT_REGS_BYTES], ext: &mut [u8; 
     }
     put(19, st.gpr[crate::arch::gpr::RSP]);
     put(16, st.rip);
+    put(17, st.seg[seg::CS].selector as u64);
     put(18, st.rflags);
+    put(20, st.seg[seg::SS].selector as u64);
+    for (k, s) in [seg::DS, seg::ES, seg::FS, seg::GS].into_iter().enumerate() {
+        ext[regs::SELECTORS + 2 * k..][..2].copy_from_slice(&st.seg[s].selector.to_le_bytes());
+    }
     ext[regs::FS_BASE..regs::FS_BASE + 8].copy_from_slice(&st.seg[seg::FS].base.to_le_bytes());
     ext[regs::GS_BASE..regs::GS_BASE + 8].copy_from_slice(&st.seg[seg::GS].base.to_le_bytes());
-    ext[regs::FXSAVE..].copy_from_slice(&crate::x87::fxsave_image(&st.fpu));
+    ext[regs::FXSAVE..regs::SELECTORS].copy_from_slice(&crate::x87::fxsave_image(&st.fpu));
 }
 
 #[cfg(test)]
@@ -300,6 +336,23 @@ mod tests {
     }
 
     #[test]
+    fn a_32_bit_program_runs_in_compatibility_mode_with_its_segments() {
+        let mut st = user_mode_64();
+        let (mut pt, mut ext) = ([0u8; regs::PT_REGS_BYTES], [0u8; regs::EXT_BYTES]);
+        store(&st, &mut pt, &mut ext);
+        pt[136..144].copy_from_slice(&(USER32_CS as u64).to_le_bytes());
+        // GS: the TLS's selector (GDT entry 12, RPL 3) and its base
+        ext[regs::SELECTORS + 6..][..2].copy_from_slice(&0x63u16.to_le_bytes());
+        ext[regs::GS_BASE..][..8].copy_from_slice(&0x0804_c000u64.to_le_bytes());
+        load(&mut st, &pt, &ext);
+        assert_eq!(st.seg[seg::CS].attr, ATTR_CODE32_U);
+        assert_eq!((st.seg[seg::GS].selector, st.seg[seg::GS].base), (0x63, 0x0804_c000));
+        let (mut pt2, mut ext2) = ([0u8; regs::PT_REGS_BYTES], [0u8; regs::EXT_BYTES]);
+        store(&st, &mut pt2, &mut ext2);
+        assert_eq!((pt2, ext2), (pt, ext));
+    }
+
+    #[test]
     fn registers_go_through_their_blocks_unchanged() {
         let mut st = user_mode_64();
         for r in 0..16 {
@@ -312,6 +365,8 @@ mod tests {
         st.fpu.mxcsr = 0x1f80 | 1;
         let (mut pt, mut ext) = ([0u8; regs::PT_REGS_BYTES], [0u8; regs::EXT_BYTES]);
         store(&st, &mut pt, &mut ext);
+        // (CS and SS as the processor has them: 64-bit user code)
+        assert_eq!(u64::from_le_bytes(pt[136..144].try_into().unwrap()), USER_CS as u64);
         // RAX is pt_regs's word 10, RSP 19, RIP 16 (x86's order)
         assert_eq!(u64::from_le_bytes(pt[80..88].try_into().unwrap()), 0x1111);
         assert_eq!(u64::from_le_bytes(pt[152..160].try_into().unwrap()), 0x1111 * 5);
