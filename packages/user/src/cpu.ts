@@ -76,6 +76,7 @@ function start(s: CpuStart) {
     return at;
   };
   for (const bytes of s.disks) dx.tm_u_disk(BigInt(bytes));
+  for (const mac of s.nics) dx.tm_u_nic(inDevices(new Uint8Array(mac.split(":").map((b) => parseInt(b, 16)))));
   if (s.seed.length > 0 && dx.tm_u_seed(inDevices(s.seed), s.seed.length) === 0)
     post({ kind: "log", text: "the cloud-init seed's files do not fit a volume" });
   dx.tm_u_make(BigInt(s.ram), s.cpus);
@@ -94,14 +95,14 @@ function start(s: CpuStart) {
     BigInt(s.initrdAt + s.initrdSize),
   );
   if (dtbLen === 0n) throw new Error("the device tree does not fit its room");
-  // (rooms in the engine's memory for the thread that translates, the watcher, the disks' thread and the other CPUs';
-  // in the devices', for the disks' thread and the other CPUs')
+  // (rooms in the engine's memory for the thread that translates, the watcher, the disks' thread, the other CPUs'
+  // and the network's; in the devices', for the disks' thread, the other CPUs' and the network's)
   post({
     kind: "engine",
     engineMemory: engine.memory,
-    engineRooms: engine.rooms(3 + s.cpus - 1),
+    engineRooms: engine.rooms(3 + s.cpus),
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    devicesRooms: rooms(devices.raw as Record<string, any>, 1 + s.cpus - 1),
+    devicesRooms: rooms(devices.raw as Record<string, any>, 1 + s.cpus),
   });
 
   const k = kernelOn(s, engine, devices.exports);

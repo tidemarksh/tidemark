@@ -1,5 +1,6 @@
 // What the page's threads share about the kernel for wasm (third_party/linux): the messages between them, the clock,
 // and the places in the guest's memory the kernel shows them (arch/wasm/include/asm/irq.h).
+import type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/runtime/net-thread";
 import type { EngineShared, ThreadRoom } from "@tidemarksh/engine";
 
 /** A thread of the page: a Web Worker, or Node.js's worker_threads made to look like one (tests/user/boot.mjs). */
@@ -86,6 +87,8 @@ export interface CpuStart {
   /** the disks' sizes, and the cloud-init seed's files packed as the devices take them (none: empty) */
   disks: number[];
   seed: Uint8Array;
+  /** the network cards' MAC addresses ("52:54:00:12:34:56"), in their order */
+  nics: string[];
   input: SharedArrayBuffer;
 }
 
@@ -135,6 +138,27 @@ export interface DiskStart {
   devicesRoom: ThreadRoom;
   disks: DiskImage[];
 }
+
+/** The network's thread: the cards' frames, their networks' services and the relay, as the system product's
+ *  (packages/runtime's net-thread.ts on the devices' module). */
+export interface NetStart {
+  kind: "start";
+  guest: WebAssembly.Memory;
+  engine: EngineParts;
+  engineMemory: WebAssembly.Memory;
+  engineRoom: ThreadRoom;
+  devices: ModuleParts;
+  devicesRoom: ThreadRoom;
+  nics: NicStart[];
+  networks: NetworkStart[];
+  relay: { url: string; user: string; password: string } | null;
+}
+
+/** What the network's thread tells the page. */
+export type NetMessage =
+  | { kind: "log"; text: string }
+  | { kind: "leases"; network: string; leases: Uint8Array }
+  | { kind: "relay"; link: RelayLink };
 
 /** The watcher's thread: where the CPUs' areas are, the word the kernel changes with a deadline, and the engine (to
  *  stop a CPU's program for its timer). */

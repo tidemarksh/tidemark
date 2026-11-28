@@ -8,6 +8,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@tidemarksh/engine": "workspace:*"
+    "@tidemarksh/engine": "workspace:*",
+    "@tidemarksh/runtime": "workspace:*"
   }
 }

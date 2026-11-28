@@ -12,6 +12,9 @@
 import type { RelayLink } from "../machine.ts";
 import type { NetworkStart, NicStart } from "./shared.ts";
 
+// (for another product's module with the same exports: packages/user)
+export type { NetworkStart, NicStart, RelayLink };
+
 /** The exports the network thread uses. */
 interface NetExports {
   tm_alloc(len: number): number;

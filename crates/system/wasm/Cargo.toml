@@ -21,11 +21,10 @@ tm-cpu-aarch64 = { path = "../../engine/cpu/aarch64", optional = true }
 tm-platform-x86_64-q35 = { path = "../platform/x86_64-q35", optional = true }
 tm-devices = { path = "../../io/devices" }
 tm-memory = { path = "../../engine/memory" }
+tm-net-host = { path = "../../io/net-host" }
 tm-netstack = { path = "../../io/netstack" }
 tm-vmm = { path = "../vmm" }
 tm-platform-aarch64-virt = { path = "../platform/aarch64-virt", optional = true }
 tm-machine = { path = "../machine" }
-# the guests' internet: Wisp to the relay
-tm-relay-proto = { path = "../../io/relay-proto" }
 # the cloud-init user's password, hashed in the page
 sha-crypt = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }

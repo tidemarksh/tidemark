@@ -17,6 +17,7 @@ export interface SyncFile {
 export interface Devices {
   tm_alloc: (len: number) => number;
   tm_u_disk: (bytes: bigint) => void;
+  tm_u_nic: (mac: number) => void;
   tm_u_seed: (at: number, len: number) => number;
   tm_u_make: (ram: bigint, cpus: number) => void;
   tm_u_areas: (at: bigint) => void;
@@ -53,6 +54,8 @@ export function devicesInstance(
   };
   const host = {
     host_log: (at: number, len: number) => log(new TextDecoder().decode(bytes(at, len).slice())),
+    // (the network's thread waits on a word of this module's: the cards sent frames)
+    host_notify: (at: number) => void Atomics.notify(new Int32Array(memory.buffer), (at >>> 0) / 4),
     // (a CPU waits on its pending word: arch/wasm/kernel/irq.c)
     host_guest_notify: (at: bigint) => void Atomics.notify(new Int32Array(guest.buffer), Number(at) / 4),
     host_storage_size: (k: number) => (files[k] ? files[k].size() : -1),

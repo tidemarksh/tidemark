@@ -1,10 +1,11 @@
 // The program product: a Linux kernel for wasm (third_party/linux) on the guest's memory, which runs the user programs
 // on the engine (packages/engine and its module) and reaches io's devices through the devices' module
-// (crates/user/wasm); a thread for each CPU, the engine's own threads, the disks' thread, and a watcher for the CPUs'
-// timers. The page gives the kernels and the modules (each for a 32-bit memory and for a 64-bit memory: the guest's
+// (crates/user/wasm); a thread for each CPU, the engine's own threads, the disks' thread, the network's (as the
+// system product's), and a watcher for the CPUs' timers. The page gives the kernels and the modules (each for a 32-bit memory and for a 64-bit memory: the guest's
 // memory is a 32-bit memory for a machine of at most 4 GiB, as the system product's), the disks, how to start a
 // thread, and where the console goes.
 import { COMPILERS, engineShared } from "@tidemarksh/engine";
+import type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/runtime/net-thread";
 import type { ThreadRoom } from "@tidemarksh/engine";
 import {
   type CpuMessage,
@@ -13,6 +14,8 @@ import {
   type DiskStart,
   type EngineParts,
   type HelperStart,
+  type NetMessage,
+  type NetStart,
   INPUT_AT,
   INPUT_BYTES,
   INPUT_HEAD,
@@ -26,6 +29,7 @@ import {
 } from "./shared.ts";
 
 export type { DiskImage, Spawn, Thread } from "./shared.ts";
+export type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/runtime/net-thread";
 
 export interface BootOptions {
   /** the kernel for a 32-bit memory (vmlinux.wasm) and for a 64-bit memory (vmlinux-64.wasm) */
@@ -40,6 +44,14 @@ export interface BootOptions {
   disks?: DiskImage[];
   /** the cloud-init seed's files (NoCloud: meta-data, user-data, ...), a read-only disk after the others */
   seed?: { name: string; data: Uint8Array }[];
+  /** the network cards (their MAC addresses and networks), the networks they are on, and the relay to the internet,
+   *  as the system product's machine takes them; the leases of a network this tab served (to keep), and the relay's
+   *  state */
+  nics?: NicStart[];
+  networks?: NetworkStart[];
+  relay?: { url: string; user: string; password: string } | null;
+  keep?: (network: string, leases: Uint8Array) => void;
+  linked?: (link: RelayLink) => void;
   /** the size of the guest's memory, in MiB, and the number of CPUs (default 1) */
   mib: number;
   cpus?: number;
@@ -94,6 +106,7 @@ export function boot(o: BootOptions): Machine {
     memory: new WebAssembly.Memory({ initial: 1024, maximum: 65536, shared: true }),
   };
   const disks = o.disks ?? [];
+  const nics = o.nics ?? [];
   // the seed's files packed: for each, its name's length and name, its length and bytes (32-bit little-endian)
   const seed = pack((o.seed ?? []).flatMap((f) => [new TextEncoder().encode(f.name), f.data]));
   const input = new SharedArrayBuffer(INPUT_AT + INPUT_BYTES);
@@ -136,7 +149,31 @@ export function boot(o: BootOptions): Machine {
         // the engine is made: its own threads
         engineMemory = m.engineMemory;
         watcherRoom = m.engineRooms[1];
-        cpuRooms = m.engineRooms.slice(3).map((engine, k) => ({ engine, devices: m.devicesRooms[1 + k] }));
+        cpuRooms = m.engineRooms
+          .slice(3, 3 + cpus - 1)
+          .map((engine, k) => ({ engine, devices: m.devicesRooms[1 + k] }));
+        if (nics.length > 0) {
+          const net = o.spawn(new URL("./net.ts", import.meta.url));
+          threads.push(net);
+          net.onmessage = ({ data }) => {
+            const n = data as NetMessage;
+            if (n.kind === "log") log(n.text);
+            else if (n.kind === "leases") o.keep?.(n.network, n.leases);
+            else o.linked?.(n.link);
+          };
+          net.postMessage({
+            kind: "start",
+            guest: memory,
+            engine,
+            engineMemory,
+            engineRoom: m.engineRooms[3 + cpus - 1],
+            devices,
+            devicesRoom: m.devicesRooms[cpus],
+            nics,
+            networks: o.networks ?? [],
+            relay: o.relay ?? null,
+          } satisfies NetStart);
+        }
         helper({ kind: "translate", engine, engineMemory, guest: memory, room: m.engineRooms[0] });
         disk.postMessage({
           kind: "start",
@@ -186,6 +223,7 @@ export function boot(o: BootOptions): Machine {
       commandLine: o.commandLine ?? "",
       disks: disks.map((d) => d.bytes),
       seed,
+      nics: nics.map((n) => n.mac),
       input,
     },
     fromCompilers[0],

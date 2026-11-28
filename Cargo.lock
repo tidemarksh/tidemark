@@ -1973,6 +1973,14 @@ name = "tm-mesa-sys"
 version = "0.1.0"
 
 [[package]]
+name = "tm-net-host"
+version = "0.1.0"
+dependencies = [
+ "tm-netstack",
+ "tm-relay-proto",
+]
+
+[[package]]
 name = "tm-netstack"
 version = "0.1.0"
 dependencies = [
@@ -2066,6 +2074,7 @@ dependencies = [
  "tm-devices",
  "tm-engine-api",
  "tm-memory",
+ "tm-net-host",
 ]
 
 [[package]]
@@ -2097,10 +2106,10 @@ dependencies = [
  "tm-engine-api",
  "tm-machine",
  "tm-memory",
+ "tm-net-host",
  "tm-netstack",
  "tm-platform-aarch64-virt",
  "tm-platform-x86_64-q35",
- "tm-relay-proto",
  "tm-vmm",
 ]
 

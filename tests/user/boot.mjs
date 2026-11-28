@@ -1,7 +1,8 @@
 // Boots the program product (packages/user) in Node.js and prints its console, then why it stopped.
 // `node --import ./tests/user/ts-loader.mjs tests/user/boot.mjs <machine.json>`, the machine described by the JSON:
 //   kernels, engines, devices: the directories of the kernels, the engine's modules and the devices' modules
-//   mib: the guest's memory; cpus (default 1); commandLine; initramfs (a file); disks: [{ file, bytes }]; seed: [{ name, file }]
+//   mib: the guest's memory; cpus (default 1); commandLine; nics ([{ mac, network }]), networks ([{ id, base, prefix,
+//   services, internet }]) and relay ({ url, user, password }), as the system product's machine takes them; initramfs (a file); disks: [{ file, bytes }]; seed: [{ name, file }]
 //   script: what to type, each step { wait, type } (wait for the text on the console, then type), in order
 //   until: a text on the console after which the machine is stopped (none: until it stops itself)
 import { readFileSync } from "node:fs";
@@ -50,6 +51,10 @@ const m = boot({
   devices64: module(machine.devices, "devices-64.wasm"),
   mib: machine.mib,
   cpus: machine.cpus ?? 1,
+  nics: machine.nics ?? [],
+  networks: (machine.networks ?? []).map((n) => ({ ...n, leases: new Uint8Array(0) })),
+  relay: machine.relay ?? null,
+  linked: (link) => console.log(`[host] relay: ${JSON.stringify(link)}`),
   commandLine: machine.commandLine ?? "",
   initramfs: machine.initramfs ? readFileSync(machine.initramfs) : undefined,
   disks: machine.disks ?? [],

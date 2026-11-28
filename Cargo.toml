@@ -23,6 +23,7 @@ members = [
   "crates/io/gpu/vulkan",
   "crates/io/gpu/webgpu-sys",
   "crates/io/gpu/wgsl",
+  "crates/io/net-host",
   "crates/io/netstack",
   "crates/io/relay",
   "crates/io/relay-proto",

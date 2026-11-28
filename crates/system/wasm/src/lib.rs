@@ -17,8 +17,6 @@ use std::sync::{Arc, Mutex};
 
 mod engine;
 mod image;
-mod internet;
-mod net;
 mod renderer;
 mod storage;
 

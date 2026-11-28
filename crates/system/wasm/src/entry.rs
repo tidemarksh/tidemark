@@ -13,7 +13,7 @@ use tm_vmm::smp::Smp;
 
 use crate::engine::{Engine, STORE_AT};
 use crate::platform::Machine;
-use crate::{log, net, seed_volume, storage, unpack_list, unpack_named};
+use crate::{log, seed_volume, storage, unpack_list, unpack_named};
 
 struct WasmHost;
 
@@ -169,7 +169,8 @@ pub unsafe extern "C" fn tm_boot(
             log("boot: the fw_cfg items are not readable");
             return -1;
         };
-        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(net::wake);
+        cards();
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(tm_net_host::wake);
         let signal = std::sync::Arc::new(Signal::default());
         let firmware = !code.is_empty();
         // (a model the kind does not have, as a machine saved when it offered more: its default)
@@ -652,13 +653,21 @@ pub unsafe extern "C" fn tm_restore(ptr: *const u8, len: usize) -> i32 {
     }
 }
 
-/// The next frame card `k` sent (for the network glue, `crate::net`).
-pub(crate) fn nic_take(k: usize) -> Option<Vec<u8>> {
+/// The machine's cards, for the network glue (`tm_net_host`, whose functions this module exports).
+fn cards() {
+    tm_net_host::set_cards(tm_net_host::Cards {
+        take: nic_take,
+        give: nics_give,
+    });
+}
+
+/// The next frame card `k` sent.
+fn nic_take(k: usize) -> Option<Vec<u8>> {
     vm().smp.with_machine(|m| Front::nic_take(m, k))
 }
 
 /// Frames from the cards' networks, for the cards (by their numbers).
-pub(crate) fn nics_give(frames: &[(u32, &[u8])]) {
+fn nics_give(frames: &[(u32, &[u8])]) {
     vm().smp.with_machine(|m| {
         for (k, f) in frames {
             Front::nic_receive(m, *k as usize, f);

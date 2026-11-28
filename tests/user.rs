@@ -433,6 +433,113 @@ const WORKLOADS: [Workload; 4] = [
 /// The system product's test's password for the image's user (tests/browser/main.rs).
 const PASSWORD: &str = "tidemark-test-1";
 
+/// A machine from a fresh copy of `image` in `images` (`cp --reflink=auto`: instant on btrfs) in `dir`, named `name`,
+/// with a cloud-init seed as the system product makes it (the image's user renamed alice, with the password):
+/// the copy, its size, and the seed's files as the boot runner takes them.
+fn cloud_machine(
+    images: &Path,
+    image: &str,
+    dir: &Path,
+    name: &str,
+) -> (PathBuf, u64, serde_json::Value) {
+    std::fs::create_dir_all(dir).unwrap();
+    let copy = dir.join(image);
+    let copied = Command::new("cp")
+        .args(["--reflink=auto", "-f"])
+        .arg(images.join(image))
+        .arg(&copy)
+        .status()
+        .unwrap();
+    assert!(copied.success(), "{name}: copying {image}");
+    let bytes = std::fs::metadata(&copy).unwrap().len();
+    // the password as cloud-init takes it (SHA-512 crypt, as the page hashes it)
+    let hash = Command::new("openssl")
+        .args(["passwd", "-6", PASSWORD])
+        .output()
+        .expect("run openssl (`nix develop` has it)");
+    let hash = String::from_utf8(hash.stdout).unwrap().trim().to_string();
+    let seed = dir.join(format!("seed-{name}"));
+    std::fs::create_dir_all(&seed).unwrap();
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        seed.join("meta-data"),
+        format!("instance-id: \"user-{name}-{id}\"\n"),
+    )
+    .unwrap();
+    // (as the system product's page makes it: packages/runtime/src/config.ts, madeCloudInitFiles)
+    std::fs::write(
+        seed.join("user-data"),
+        format!(
+            "#cloud-config\nhostname: workload-{name}\nmanage_etc_hosts: true\nfqdn: workload-{name}\nuser: \"alice\"\n\
+             password: \"{hash}\"\nchpasswd:\n  expire: False\nusers:\n  - default\n"
+        ),
+    )
+    .unwrap();
+    let file = |f: &str| seed.join(f).display().to_string();
+    let files = serde_json::json!([
+        { "name": "meta-data", "file": file("meta-data") },
+        { "name": "user-data", "file": file("user-data") },
+    ]);
+    (copy, bytes, files)
+}
+
+/// The relay the guests' internet goes through (`TM_USER_RELAY`, default ws://127.0.0.1:8765/: the system product's
+/// tests' default, `tm-relay`).
+fn relay() -> String {
+    std::env::var("TM_USER_RELAY").unwrap_or("ws://127.0.0.1:8765/".into())
+}
+
+/// A network card on a network Tidemark serves (DHCP, DNS, the gateway at 10.0.2.1) that goes out to the internet
+/// through the relay, as the system product's default network.
+fn with_network(machine: &mut serde_json::Value) {
+    machine["nics"] = serde_json::json!([{ "mac": "52:54:00:12:34:56", "network": "user-test" }]);
+    machine["networks"] = serde_json::json!([{
+        "id": "user-test", "base": 0x0a00_0200u32, "prefix": 24, "services": true, "internet": true
+    }]);
+    machine["relay"] = serde_json::json!({ "url": relay(), "user": "", "password": "" });
+}
+
+/// Debian (the Python workload's image) on 4 CPUs with a network card: it boots with systemd to its login prompt;
+/// alice logs in and becomes root; the guest has 4 CPUs, which run 4 jobs at once; its card got an address from
+/// Tidemark's DHCP, and a file comes from the internet through the relay (DNS and HTTP).
+#[test]
+#[ignore = "needs the workloads' images (TM_WORKLOADS), the relay (TM_USER_RELAY), the kernels and the modules built"]
+fn debian_on_four_cpus_with_the_network() {
+    let images =
+        PathBuf::from(std::env::var("TM_WORKLOADS").expect("TM_WORKLOADS: the workloads' images"));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debian");
+    let (image, bytes, seed) = cloud_machine(&images, "wl-py.raw", &dir, "debian");
+    let mut machine = serde_json::json!({
+        "mib": 2000,
+        "cpus": 4,
+        "commandLine": "console=hvc0 root=/dev/vda1 ro",
+        "disks": [{ "file": image.display().to_string(), "bytes": bytes }],
+        "seed": seed,
+        "script": [
+            { "wait": "cloud-init.target", "type": "" },
+            { "wait": "login:", "type": "alice\n" },
+            { "wait": "Password:", "type": format!("{PASSWORD}\n") },
+            { "wait": "$ ", "type": "sudo -i\n" },
+            { "wait": "# ", "type": "echo CPUS $(nproc); for i in 1 2 3 4; do ( s=0; for j in $(seq 1 20000); do \
+                s=$((s+j)); done; echo JOB $s ) & done; wait; ip -c=never -4 -br addr show enp0s2; curl -s -o /dev/null -w \
+                'HTTP %{http_code}\\n' http://deb.debian.org/debian/dists/trixie/Release; echo NET''DONE\n" },
+        ],
+        "until": "NETDONE",
+    });
+    with_network(&mut machine);
+    let (console, _) = boot_machine(machine);
+    std::fs::write(dir.join("debian.log"), &console).unwrap();
+    let _ = std::fs::remove_file(&image);
+    has(&console, "SMP: 4 CPUs online");
+    has(&console, "CPUS 4");
+    assert_eq!(console.matches("JOB 200010000").count(), 4, "{console}");
+    has(&console, "10.0.2.2/24");
+    has(&console, "HTTP 200");
+}
+
 /// The four workloads, each on a machine of its own from a fresh copy of its image (`TM_WORKLOADS`: the directory of
 /// wl-py.raw, wl-rust.raw, wl-node.raw and wl-go.raw; `TM_WORKLOADS_ONLY` chooses some, as `python,go`), 2,000 MiB,
 /// with a cloud-init seed as the system product makes it (the image's user renamed alice, with the password): log in,
@@ -447,48 +554,12 @@ fn four_workloads() {
     let only = std::env::var("TM_WORKLOADS_ONLY").unwrap_or("python,rust,node,go".into());
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("workloads");
     std::fs::create_dir_all(&dir).unwrap();
-    // the password as cloud-init takes it (SHA-512 crypt, as the page hashes it)
-    let hash = Command::new("openssl")
-        .args(["passwd", "-6", PASSWORD])
-        .output()
-        .expect("run openssl (`nix develop` has it)");
-    let hash = String::from_utf8(hash.stdout).unwrap().trim().to_string();
     let mut failed = Vec::new();
     for w in WORKLOADS
         .iter()
         .filter(|w| only.split(',').any(|o| o.trim() == w.name))
     {
-        let image = dir.join(w.image);
-        let copied = Command::new("cp")
-            .args(["--reflink=auto", "-f"])
-            .arg(images.join(w.image))
-            .arg(&image)
-            .status()
-            .unwrap();
-        assert!(copied.success(), "{}: copying its image", w.name);
-        let bytes = std::fs::metadata(&image).unwrap().len();
-        let seed = dir.join(format!("seed-{}", w.name));
-        std::fs::create_dir_all(&seed).unwrap();
-        let id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        std::fs::write(
-            seed.join("meta-data"),
-            format!("instance-id: \"user-{}-{id}\"\n", w.name),
-        )
-        .unwrap();
-        // (as the system product's page makes it: packages/runtime/src/config.ts, madeCloudInitFiles)
-        std::fs::write(
-            seed.join("user-data"),
-            format!(
-                "#cloud-config\nhostname: workload-{n}\nmanage_etc_hosts: true\nfqdn: workload-{n}\nuser: \"alice\"\n\
-                 password: \"{hash}\"\nchpasswd:\n  expire: False\nusers:\n  - default\n",
-                n = w.name
-            ),
-        )
-        .unwrap();
-        let file = |name: &str| seed.join(name).display().to_string();
+        let (image, bytes, seed) = cloud_machine(&images, w.image, &dir, w.name);
         let script = serde_json::json!([
             // (cloud-init sets the password in its last stages, after the login prompt may show)
             { "wait": "cloud-init.target", "type": "" },
@@ -503,17 +574,17 @@ fn four_workloads() {
                  1000000 ))\"\n", w.run) },
             { "wait": "RESULT rc=", "type": format!("{}; echo CHECK''DONE\n", w.check) },
         ]);
-        let (console, took) = boot_machine(serde_json::json!({
+        let mut machine = serde_json::json!({
             "mib": 2000,
+            "cpus": w.cpus,
             "commandLine": "console=hvc0 root=/dev/vda1 ro",
             "disks": [{ "file": image.display().to_string(), "bytes": bytes }],
-            "seed": [
-                { "name": "meta-data", "file": file("meta-data") },
-                { "name": "user-data", "file": file("user-data") },
-            ],
+            "seed": seed,
             "script": script,
             "until": "CHECKDONE",
-        }));
+        });
+        with_network(&mut machine);
+        let (console, took) = boot_machine(machine);
         std::fs::write(dir.join(format!("{}.log", w.name)), &console).unwrap();
         // (the line may start with the terminal's control codes: bash's bracketed paste mode)
         let result = console
@@ -524,7 +595,7 @@ fn four_workloads() {
         let rc_ok = if w.name == "python" { "rc=1 " } else { "rc=0 " };
         let ok = result.contains(rc_ok) && console.contains(w.want);
         println!(
-            "{}: 1 processor (the goal: {}); {result}; {:.0} s in all; the output is the native one: {ok}",
+            "{}: {} processors; {result}; {:.0} s in all; the output is the native one: {ok}",
             w.name,
             w.cpus,
             took.as_secs_f64()

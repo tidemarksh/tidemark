@@ -31,6 +31,9 @@ importers:
       '@tidemarksh/engine':
         specifier: workspace:*
         version: link:../engine
+      '@tidemarksh/runtime':
+        specifier: workspace:*
+        version: link:../runtime
 
   packages/webui:
     dependencies:

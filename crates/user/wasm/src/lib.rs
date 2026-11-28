@@ -5,7 +5,8 @@
 //! arch/wasm/kernel/msi.c); a thread of its own serves the disks.
 //!
 //! Every thread that reaches the devices has an instance on this module's memory: a CPU's thread (the kernel reads and
-//! writes the devices' registers: `tm_u_mmio_read`, `tm_u_mmio_write`) and the disk's (`tm_u_run_disk`). The devices
+//! writes the devices' registers: `tm_u_mmio_read`, `tm_u_mmio_write`), the disk's (`tm_u_run_disk`) and the
+//! network's (the network cards' frames, their networks' services, the relay: `tm_net_host`'s exports). The devices
 //! reach the guest's RAM through their port on it (`PhysMem`), which tells the engine of what they write there (it may
 //! be a program's code).
 #![cfg(target_family = "wasm")]
@@ -18,7 +19,7 @@ use std::time::Duration;
 
 use tm_devices::pci::{Bus, Function};
 use tm_devices::qcow2::{Qcow2, Storage};
-use tm_devices::virtio::{self, VirtioBlk};
+use tm_devices::virtio::{self, VirtioBlk, VirtioNet};
 use tm_devices::{Disk, Msi, RawDisk, ReadOnlyDisk, Signal, ecam, fdt::Fdt};
 use tm_engine_api::{PhysMem, Region, WriteObserver};
 use tm_memory::guest;
@@ -77,6 +78,7 @@ struct Machine {
 
 static MACHINE: OnceLock<Machine> = OnceLock::new();
 static DISKS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static NICS: Mutex<Vec<[u8; 6]>> = Mutex::new(Vec::new());
 static SEED: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
 fn machine() -> &'static Machine {
@@ -140,6 +142,32 @@ fn or32(at: u64, bits: u64) {
     }
 }
 
+/// A network card with the MAC address of the 6 bytes at `mac` in this module's memory (before `tm_u_make`; in their
+/// order: card 0, 1, ...). Its frames go through the network thread (packages/runtime's `net-thread.ts` on this
+/// module's `tm_net_*`, `tm_services_*`, `tm_gw_*` and `tm_relay_*`: `tm_net_host`), as the system product's.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_nic(mac: *const u8) {
+    let mac: [u8; 6] = unsafe { std::slice::from_raw_parts(mac, 6) }.try_into().unwrap();
+    NICS.lock().unwrap().push(mac);
+}
+
+/// The next frame card `k` sent.
+fn nic_take(k: usize) -> Option<Vec<u8>> {
+    let mut bus = machine().bus.lock().unwrap();
+    bus.nets_mut().nth(k).and_then(|n| n.take())
+}
+
+/// Frames from the cards' networks, for the cards (by their numbers).
+fn nics_give(frames: &[(u32, &[u8])]) {
+    let m = machine();
+    let mut bus = m.bus.lock().unwrap();
+    for (k, f) in frames {
+        if let Some(n) = bus.nets_mut().nth(*k as usize) {
+            n.receive(f, &m.mem, &mut ToCpus);
+        }
+    }
+}
+
 /// A disk of `bytes` bytes, storage `k`'s image (before `tm_u_make`; in their order).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_u_disk(bytes: u64) {
@@ -178,7 +206,8 @@ pub extern "C" fn tm_u_seed(packed: *const u8, len: usize) -> u32 {
 }
 
 /// Make the machine's devices for `cpus` CPUs and a RAM of `ram` bytes at 0 in the guest's memory: a virtio disk for
-/// each disk given (device 1 on), its BAR in the window above the ECAM's.
+/// each disk given (device 1 on), the seed's, then a virtio network card for each card given, each's BAR in the
+/// window above the ECAM's.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_u_make(ram: u64, cpus: u32) {
     let mem = PhysMem::in_guest_memory(
@@ -199,13 +228,25 @@ pub extern "C" fn tm_u_make(ram: u64, cpus: u32) {
         .iter()
         .map(|&b| (b, false))
         .chain(seed.iter().map(|v| (v.len() as u64, true)));
-    for (k, (bytes, read_only)) in sizes.enumerate() {
+    let mut k = 0;
+    for (bytes, read_only) in sizes {
         let bar = MMIO + k as u64 * virtio::BAR_SIZE;
         bus.add(
             k as u8 + 1,
             Function::Blk(VirtioBlk::new(bytes, signal.clone(), bar, read_only)),
         );
+        k += 1;
     }
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(tm_net_host::wake);
+    for mac in std::mem::take(&mut *NICS.lock().unwrap()) {
+        let bar = MMIO + k as u64 * virtio::BAR_SIZE;
+        bus.add(k as u8 + 1, Function::Net(VirtioNet::new(mac, bar, wake.clone())));
+        k += 1;
+    }
+    tm_net_host::set_cards(tm_net_host::Cards {
+        take: nic_take,
+        give: nics_give,
+    });
     let made = Machine {
         mem,
         bus: Mutex::new(bus),

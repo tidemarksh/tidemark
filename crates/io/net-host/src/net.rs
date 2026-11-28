@@ -1,5 +1,6 @@
 //! The machine's network, for the tab's network thread: frames out of and into the cards,
-//! and the services of the networks this tab serves.
+//! and the services of the networks this tab serves. The cards are the module's: it says how to reach them
+//! ([`set_cards`]).
 //!
 //! The network thread is a thread of this module that never blocks: it waits for the word at `tm_net_word` with
 //! `Atomics.waitAsync`, takes what the cards sent (`tm_net_take`), carries it on the networks' channels, and gives the
@@ -11,6 +12,26 @@ use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
 use tm_netstack::{Config, Services, decode_leases, encode_leases, gateway_mac};
 
 use crate::log;
+
+/// How the network reaches the module's cards: the next frame card `k` sent, and frames from their networks for
+/// them (by their numbers).
+pub struct Cards {
+    pub take: fn(usize) -> Option<Vec<u8>>,
+    pub give: fn(&[(u32, &[u8])]),
+}
+
+static CARDS: std::sync::OnceLock<Cards> = std::sync::OnceLock::new();
+
+/// The module's cards (once, before the network thread starts).
+pub fn set_cards(cards: Cards) {
+    let _ = CARDS.set(cards);
+}
+
+pub(crate) fn give(frames: &[(u32, &[u8])]) {
+    if let Some(c) = CARDS.get() {
+        (c.give)(frames)
+    }
+}
 
 /// Counts the frames the guest sent: the network thread waits on it.
 static WORD: AtomicI32 = AtomicI32::new(0);
@@ -39,7 +60,7 @@ pub extern "C" fn tm_net_word() -> *const i32 {
 /// `buf` and `cap` must be memory of this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tm_net_take(k: u32, buf: *mut u8, cap: usize) -> i32 {
-    let frame = crate::entry::nic_take(k as usize);
+    let frame = CARDS.get().and_then(|c| (c.take)(k as usize));
     match frame {
         Some(f) if f.len() <= cap => {
             unsafe { std::ptr::copy_nonoverlapping(f.as_ptr(), buf, f.len()) };
@@ -58,7 +79,7 @@ pub unsafe extern "C" fn tm_net_take(k: u32, buf: *mut u8, cap: usize) -> i32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tm_net_give(k: u32, ptr: *const u8, len: usize) {
     let frame = unsafe { std::slice::from_raw_parts(ptr, len) };
-    crate::entry::nics_give(&[(k, frame)]);
+    give(&[(k, frame)]);
 }
 
 /// The services this tab runs, by the network's number in this tab.
