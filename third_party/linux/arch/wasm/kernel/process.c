@@ -203,7 +203,7 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	p->cpus_ptr = &p->cpus_mask;
 	p->nr_cpus_allowed = cpumask_weight(&p->cpus_mask);
 	if (args->fn)
-		memset(regs, 0, sizeof(*regs));
+		*regs = (struct pt_regs) WASM_KERNEL_REGS;
 	else
 		wasm_isa_copy_thread(p, regs, current_pt_regs(), args);
 	/* the new task's C stack starts below its user registers */

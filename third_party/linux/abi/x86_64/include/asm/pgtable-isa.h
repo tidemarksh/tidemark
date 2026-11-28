@@ -91,6 +91,23 @@ static inline pte_t pte_modify(pte_t pte, pgprot_t prot)
 		     (pgprot_val(prot) & ~_PAGE_CHG_MASK));
 }
 
+/*
+ * The kernel's access to a user page through `ptep` (arch/wasm/mm/uaccess.c),
+ * as the program's would pass: present, the user's, writable for a write; the
+ * accessed and dirty bits set, as the processor sets them.
+ */
+static inline bool wasm_user_pte_access(pte_t *ptep, pte_t pte, bool write)
+{
+	u64 bits = _PAGE_ACCESSED | (write ? _PAGE_DIRTY : 0);
+
+	if (!(pte_val(pte) & _PAGE_PRESENT) || !(pte_val(pte) & _PAGE_USER) ||
+	    (write && !pte_write(pte)))
+		return false;
+	if ((pte_val(pte) & bits) != bits)
+		__atomic_fetch_or(&pte_val(*ptep), bits, __ATOMIC_SEQ_CST);
+	return true;
+}
+
 /* an upper level's entry for the next table, at physical address pa */
 static inline u64 wasm_table_entry(phys_addr_t pa)
 {

@@ -14,8 +14,10 @@
 
 #include <asm/user-regs.h>
 
-/* as x86's: the privilege of the code segment (the kernel's regs: asm/irq.h) */
-#define user_mode(regs)			(((regs)->cs & 3) == 3)
+/*
+ * (user_mode(regs): the instruction set's, asm/user-regs.h, which also gives
+ * WASM_KERNEL_REGS, the registers of the kernel's interrupts and threads)
+ */
 #define current_pt_regs()		task_pt_regs(current)
 #define profile_pc(regs)		instruction_pointer(regs)
 

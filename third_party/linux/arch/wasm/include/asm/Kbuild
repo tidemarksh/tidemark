@@ -8,5 +8,8 @@ generic-y += spinlock.h
 generic-y += spinlock_types.h
 generic-y += qrwlock.h
 generic-y += qrwlock_types.h
+# (32-bit x86 programs' table: kernel/Makefile.syscalls)
+ifeq ($(WASM_USER_ISA),x86_64)
 syscall-y += syscall_table_ia32.h
 syscall-y += unistd_32_ia32.h
+endif

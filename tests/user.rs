@@ -16,17 +16,27 @@ fn root() -> &'static Path {
 }
 
 fn kernels() -> PathBuf {
-    let dir = root().join("target/third_party/linux/x86_64");
+    kernels_of("x86_64")
+}
+
+/// The kernels of instruction set `isa` (`cargo xtask linux <isa>`).
+fn kernels_of(isa: &str) -> PathBuf {
+    let dir = root().join(format!("target/third_party/linux/{isa}"));
     assert!(
         dir.join("vmlinux.wasm").exists() && dir.join("vmlinux-64.wasm").exists(),
-        "{}: build the kernels with `cargo xtask linux x86_64`",
+        "{}: build the kernels with `cargo xtask linux {isa}`",
         dir.display()
     );
     dir
 }
 
 fn engines() -> PathBuf {
-    let dir = root().join("packages/webui/public/engine/x86_64");
+    engines_of("x86_64")
+}
+
+/// The engine's modules for instruction set `isa`.
+fn engines_of(isa: &str) -> PathBuf {
+    let dir = root().join(format!("packages/webui/public/engine/{isa}"));
     assert!(
         dir.join("engine.wasm").exists() && dir.join("engine-64.wasm").exists(),
         "{}: build the engine's modules with `cargo xtask wasm engine`",
@@ -128,8 +138,10 @@ fn devices() -> PathBuf {
 /// Boot a machine in Node.js (tests/user/boot.mjs) as `machine` describes it, with the kernels and the modules: its
 /// console, and how long it ran.
 fn boot_machine(mut machine: serde_json::Value) -> (String, Duration) {
-    machine["kernels"] = kernels().display().to_string().into();
-    machine["engines"] = engines().display().to_string().into();
+    // (the programs' instruction set: "isa", x86-64's by default)
+    let isa = machine["isa"].as_str().unwrap_or("x86_64").to_string();
+    machine["kernels"] = kernels_of(&isa).display().to_string().into();
+    machine["engines"] = engines_of(&isa).display().to_string().into();
     machine["devices"] = devices().display().to_string().into();
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "machine-{}-{:?}.json",
@@ -322,6 +334,66 @@ fn runs_a_32_bit_program() {
     has(
         &console,
         "tls 12 32343, signal 10 code 0 fpu kept, child 7, fstat64 0 mode 2\r\n",
+    );
+    has(&console, "Attempted to kill init! exitcode=0x00002a00");
+}
+
+/// An initramfs with /dev/console and tests/user/hello64a.c, a static AArch64 program, as /init.
+fn aarch64_initramfs() -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("user-aarch64");
+    std::fs::create_dir_all(&dir).unwrap();
+    let init = dir.join("init");
+    let cc = std::env::var("CC_wasm32_wasip1").unwrap_or_else(|_| "clang".into());
+    let out = Command::new(cc)
+        .args([
+            "--target=aarch64-linux-gnu",
+            "-O2",
+            "-ffreestanding",
+            "-fno-stack-protector",
+        ])
+        .args([
+            "-nostdlib",
+            "-static",
+            "-fuse-ld=lld",
+            "-Wl,-e,_start",
+            "-o",
+        ])
+        .arg(&init)
+        .arg(root().join("tests/user/hello64a.c"))
+        .output()
+        .expect("run clang (`nix develop` has it)");
+    assert!(
+        out.status.success(),
+        "hello64a.c: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let elf = std::fs::read(&init).unwrap();
+    let image = dir.join("initramfs.cpio");
+    let files = [
+        Entry("dev", 0o040755, &[], (0, 0)),
+        Entry("dev/console", 0o020600, &[], (5, 1)),
+        Entry("init", 0o100755, &elf, (0, 0)),
+    ];
+    std::fs::write(&image, cpio(&files)).unwrap();
+    image
+}
+
+/// An AArch64 program as the first process, on 2 CPUs (the kernel and the engine for AArch64): its system calls
+/// through SVC, its TLS (TPIDR_EL0), a signal on a handler with SA_SIGINFO and no restorer (it returns through the
+/// kernel's [sigpage]) with a V register kept across it, the generic timer's counter, fork and wait4; it exits with 42.
+#[test]
+#[ignore = "needs the kernels and the engine built: cargo xtask linux aarch64, cargo xtask wasm user"]
+fn runs_an_aarch64_program() {
+    let (console, _) = boot_machine(serde_json::json!({
+        "isa": "aarch64",
+        "mib": 256,
+        "cpus": 2,
+        "initramfs": aarch64_initramfs().display().to_string(),
+        "commandLine": "console=hvc0 panic=-1",
+    }));
+    has(
+        &console,
+        "tls 32343, signal 10 code 0 fpu kept, counter on, child 7\r\n",
     );
     has(&console, "Attempted to kill init! exitcode=0x00002a00");
 }
@@ -599,6 +671,58 @@ fn debian_on_four_cpus_with_the_network() {
     assert_eq!(console.matches("JOB 200010000").count(), 4, "{console}");
     has(&console, "10.0.2.2/24");
     has(&console, "HTTP 200");
+    has(&console, "systemd-shutdown[1]: Powering off.");
+    has(&console, "the machine stopped: the kernel powered off");
+}
+
+/// Debian's own arm64 cloud image (TM_DEBIAN_ARM64: debian-13-genericcloud-arm64 as a raw image, `qemu-img convert
+/// -O raw`), unchanged, on 4 CPUs of the AArch64 kernel with a network card: it boots with systemd to its login prompt
+/// with nothing failed; alice logs in and becomes root; 4 jobs run at once; its card got an address from Tidemark's
+/// DHCP and a file comes from the internet through the relay; Python runs; the power button powers it off in order.
+#[test]
+#[ignore = "needs Debian's arm64 image (TM_DEBIAN_ARM64), the relay (TM_USER_RELAY), the kernels and the modules built"]
+fn debian_arm64_on_four_cpus_with_the_network() {
+    let image = PathBuf::from(
+        std::env::var("TM_DEBIAN_ARM64").expect("TM_DEBIAN_ARM64: Debian's arm64 cloud image, raw"),
+    );
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debian-arm64");
+    let (image, bytes, seed) = cloud_machine(
+        image.parent().unwrap(),
+        image.file_name().unwrap().to_str().unwrap(),
+        &dir,
+        "arm64",
+    );
+    let mut machine = serde_json::json!({
+        "isa": "aarch64",
+        "mib": 2000,
+        "cpus": 4,
+        "commandLine": "console=hvc0 root=/dev/vda1 ro",
+        "disks": [{ "file": image.display().to_string(), "bytes": bytes }],
+        "seed": seed,
+        "script": [
+            { "wait": "cloud-init.target", "type": "" },
+            { "wait": "login:", "type": "alice\n" },
+            { "wait": "Password:", "type": format!("{PASSWORD}\n") },
+            { "wait": "$ ", "type": "sudo -i\n" },
+            { "wait": "# ", "type": "echo MACHINE $(uname -m) CPUS $(nproc); for i in 1 2 3 4; do ( s=0; for j in \
+                $(seq 1 20000); do s=$((s+j)); done; echo JOB $s ) & done; wait; ip -c=never -4 -br addr show enp0s3; \
+                curl -s -o /dev/null -w 'HTTP %{http_code}\\n' http://deb.debian.org/debian/dists/trixie/Release; \
+                python3 -c 'import math; print(\"PY\", math.factorial(20))'; echo STATE $(systemctl is-system-running); \
+                echo NET''DONE\n" },
+            { "wait": "NETDONE", "button": "power" },
+        ],
+    });
+    with_network(&mut machine);
+    let (console, _) = boot_machine(machine);
+    std::fs::write(dir.join("debian.log"), &console).unwrap();
+    let _ = std::fs::remove_file(&image);
+    has(&console, "SMP: 4 CPUs online");
+    has(&console, "MACHINE aarch64 CPUS 4");
+    assert_eq!(console.matches("JOB 200010000").count(), 4, "{console}");
+    has(&console, "10.0.2.2/24");
+    has(&console, "HTTP 200");
+    has(&console, "PY 2432902008176640000");
+    has(&console, "STATE running");
     has(&console, "systemd-shutdown[1]: Powering off.");
     has(&console, "the machine stopped: the kernel powered off");
 }

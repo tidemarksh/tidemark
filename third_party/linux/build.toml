@@ -13,6 +13,8 @@ isas = ["x86_64"]
 # (the kernel loads none), with arch/wasm/configs/<isa>_defconfig over it.
 [base]
 x86_64 = "arch/wasm/configs/debian-13-cloud-amd64.config"
+# (the arm64 one: the Debian 13 genericcloud arm64 image's /boot/config-6.12.118+deb13-cloud-arm64)
+aarch64 = "arch/wasm/configs/debian-13-cloud-arm64.config"
 
 [source]
 name = "linux"

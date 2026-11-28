@@ -32,6 +32,11 @@ struct pt_regs {
 	unsigned long ss;
 };
 
+/* as x86's: the privilege of the code segment */
+#define user_mode(regs)			(((regs)->cs & 3) == 3)
+/* the kernel's: empty (CS 0, not user mode: arch/wasm/kernel/irq.c, process.c) */
+#define WASM_KERNEL_REGS		{ }
+
 /* (functions, as x86's: Linux passes them a void * too, as audit does) */
 static inline unsigned long instruction_pointer(struct pt_regs *regs)
 {

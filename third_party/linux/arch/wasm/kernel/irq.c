@@ -29,8 +29,10 @@ static inline struct wasm_cpu_area *this_area(void)
 	return &wasm_cpu_areas[wasm_get_cpu()];
 }
 
-/* the registers of an interrupt taken in the kernel: not user mode (asm/ptrace.h) */
-static struct pt_regs wasm_kernel_regs[NR_CPUS];
+/* the registers of an interrupt taken in the kernel: not user mode (asm/user-regs.h) */
+static struct pt_regs wasm_kernel_regs[NR_CPUS] = {
+	[0 ... NR_CPUS - 1] = WASM_KERNEL_REGS,
+};
 
 /*
  * Take the interrupts that wait, as an architecture's interrupt entry does

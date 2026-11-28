@@ -4,7 +4,8 @@
  * (the instruction set's format) to the physical page, a place in linear
  * memory. A page that is not there, or not writable for a write, is faulted in
  * as a processor's access would fault it in, and the walk is made again. Like
- * the processor, the walk sets the entry's accessed and dirty bits.
+ * the processor, the walk sets the entry's accessed and dirty bits, or faults
+ * where it has none to set (wasm_user_pte_access: the instruction set's).
  */
 #include <linux/mm.h>
 #include <linux/mmap_lock.h>
@@ -20,7 +21,6 @@ static void *wasm_user_page(unsigned long addr, bool write)
 	pud_t *pud;
 	pmd_t *pmd;
 	pte_t *ptep, pte;
-	u64 bits;
 
 	if (!mm || addr >= TASK_SIZE)
 		return NULL;
@@ -36,12 +36,9 @@ static void *wasm_user_page(unsigned long addr, bool write)
 		return NULL;
 	ptep = pte_offset_kernel(pmd, addr);
 	pte = READ_ONCE(*ptep);
-	if (!(pte_val(pte) & _PAGE_PRESENT) || !(pte_val(pte) & _PAGE_USER) ||
-	    (write && !pte_write(pte)))
+	/* (what the program's access would pass: the instruction set's, asm/pgtable-isa.h) */
+	if (!wasm_user_pte_access(ptep, pte, write))
 		return NULL;
-	bits = _PAGE_ACCESSED | (write ? _PAGE_DIRTY : 0);
-	if ((pte_val(pte) & bits) != bits)
-		__atomic_fetch_or(&pte_val(*ptep), bits, __ATOMIC_SEQ_CST);
 	return __va(PFN_PHYS(pte_pfn(pte))) + offset_in_page(addr);
 }
 

@@ -49,6 +49,8 @@ config WASM
 	select ARCH_USE_QUEUED_RWLOCKS
 	# a task's wasm stack is its first CPU's worker's: it stays there, let go on its way to user mode
 	select ARCH_TASKS_STAY_ON_CPU
+	# (AArch64's clone takes the TLS before the child's TID, as arm64's)
+	select CLONE_BACKWARDS if WASM_USER_AARCH64
 
 config 64BIT
 	def_bool y
