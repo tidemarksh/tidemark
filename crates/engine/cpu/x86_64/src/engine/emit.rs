@@ -1967,6 +1967,17 @@ impl<'u, 'a> Body<'u, 'a> {
                         self.em.attention_check(target);
                         self.to_entry(k);
                     }
+                    // code of this function that had not run when it was translated: the dispatcher learns the place
+                    // (as an indirect jump's target), and the block interpreter runs it
+                    None if self.unit.cold.contains(&target) => {
+                        self.em.ctx_addr();
+                        self.em.e(W::I32Const(self.slot as i32 + 1));
+                        self.em.e(W::I32Store(ma(ctx::JSLOT, 2)));
+                        self.em.ctx_addr();
+                        self.em.e(W::LocalGet(L_DELTA));
+                        self.em.e(W::I64Store(ma(ctx::DELTA, 3)));
+                        self.em.exit(TV::A(target), EXITED, why::INDIRECT_JUMP);
+                    }
                     // a jump out of the function: a tail call
                     None => match (self.em.slot_for)(target) {
                         Some((slot, orig)) => self.tail_call(target, slot, orig),

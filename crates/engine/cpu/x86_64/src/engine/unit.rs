@@ -29,6 +29,9 @@ pub struct Unit {
     pub hi: u64,
     pub insns: usize,
     pub has_indirect_jump: bool,
+    /// Places in the function its code goes to that have not run: the unit leaves there, and the dispatcher learns
+    /// them (as the targets of indirect jumps), so that the unit is translated again with them once they run often.
+    pub cold: BTreeSet<u64>,
 }
 
 impl Unit {
@@ -55,6 +58,7 @@ impl Unit {
             hi: self.hi,
             insns: self.insns,
             has_indirect_jump: self.has_indirect_jump,
+            cold: self.cold.clone(),
         }
     }
     pub fn add_entry(&mut self, a: u64) -> bool {
@@ -72,6 +76,8 @@ impl Unit {
 /// `leaves(t)`: a direct jump to `t` leaves this function (a tail call): its target is not followed.
 /// `read32(va)`: four bytes of guest memory (the jump tables of `switch` statements are read: their targets are
 /// entries from the start, instead of being learned one execution at a time).
+/// `ran(va)`: the instruction there has run. A branch's target, the way on after a conditional branch, and the place a
+/// call returns to are followed only if they have (or are among `more`): the others are `Unit::cold`.
 pub fn discover(
     entry: u64,
     more: &[u64],
@@ -79,8 +85,11 @@ pub fn discover(
     is_terminal: &dyn Fn(&Instruction) -> bool,
     leaves: &dyn Fn(u64) -> bool,
     read32: &mut dyn FnMut(u64) -> Option<u32>,
+    ran: &dyn Fn(u64) -> bool,
 ) -> Option<Unit> {
     let mut insns: BTreeMap<u64, Instruction> = BTreeMap::new();
+    let mut cold: BTreeSet<u64> = BTreeSet::new();
+    let follow = |t: u64| ran(t) || more.contains(&t);
     let mut leaders: BTreeSet<u64> = BTreeSet::new();
     let mut entries = vec![entry];
     let mut work = vec![entry];
@@ -125,6 +134,10 @@ pub fn discover(
             match i.flow_control() {
                 FlowControl::Next => a = next,
                 FlowControl::Call | FlowControl::IndirectCall => {
+                    if !follow(next) {
+                        cold.insert(next);
+                        break;
+                    }
                     leaders.insert(next);
                     entries.push(next);
                     a = next;
@@ -134,16 +147,28 @@ pub fn discover(
                     if leaves(t) {
                         break;
                     }
+                    if !follow(t) {
+                        cold.insert(t);
+                        break;
+                    }
                     leaders.insert(t);
                     a = t;
                 }
                 FlowControl::ConditionalBranch => {
                     let t = i.near_branch_target();
-                    leaders.insert(next);
                     if !leaves(t) {
-                        leaders.insert(t);
-                        work.push(t);
+                        if follow(t) {
+                            leaders.insert(t);
+                            work.push(t);
+                        } else {
+                            cold.insert(t);
+                        }
                     }
+                    if !follow(next) {
+                        cold.insert(next);
+                        break;
+                    }
+                    leaders.insert(next);
                     a = next;
                 }
                 FlowControl::IndirectBranch => {
@@ -201,8 +226,16 @@ pub fn discover(
             entries.push(m);
         }
     }
-    let lo = *insns.keys().next().unwrap();
-    let hi = insns.values().map(|i| i.next_ip()).max().unwrap();
+    // (code that has run after all, through another way)
+    cold.retain(|t| !index.contains_key(t));
+    // (the unit's range holds the places it leaves for: the dispatcher learns only places inside it)
+    let lo = (*insns.keys().next().unwrap()).min(cold.first().copied().unwrap_or(u64::MAX));
+    let hi = insns
+        .values()
+        .map(|i| i.next_ip())
+        .max()
+        .unwrap()
+        .max(cold.last().map_or(0, |t| t + 1));
     Some(Unit {
         entry,
         blocks,
@@ -212,6 +245,7 @@ pub fn discover(
         hi,
         insns: insns.len(),
         has_indirect_jump,
+        cold,
     })
 }
 
