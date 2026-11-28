@@ -22,7 +22,6 @@ WASM_ENGINE(tm_cpu_user_state) u32 tm_cpu_user_state(u32 k);
 static u8 wasm_user_template[WASM_ISA_STATE_BYTES];
 static u32 wasm_state_len;
 static u32 at_rax, at_rip, at_rflags, at_fs, at_gs, at_cr3;
-static bool wasm_vcpu_made[NR_CPUS];
 
 static u32 get32(const u8 *p)
 {

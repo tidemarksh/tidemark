@@ -22,6 +22,11 @@ WASM_ENGINE(tm_vcpu_state) u32 tm_vcpu_state(void);
 WASM_ENGINE(tm_vcpu_set_state) u32 tm_vcpu_set_state(u32 len);
 /* nonzero: the page has things for this thread, which it can hand over only outside the modules */
 WASM_ENGINE(tm_vcpu_inbox) u32 tm_vcpu_inbox(void);
+/* the page tables changed: 0 every translation, 1 all but global pages', 2 the page of addr */
+WASM_ENGINE(tm_vcpu_flush) void tm_vcpu_flush(u32 kind, u64 addr);
+#define TM_FLUSH_ALL		0
+#define TM_FLUSH_NONGLOBAL	1
+#define TM_FLUSH_PAGE		2
 /* the kernel wrote guest-physical addr..addr + len (translated code there is no longer what it was) */
 WASM_ENGINE(tm_engine_written) void tm_engine_written(u64 addr, u64 len);
 
@@ -46,5 +51,7 @@ WASM_ENGINE(tm_engine_written) void tm_engine_written(u64 addr, u64 len);
 
 /* processor `cpu`'s bytes of the shared place */
 u8 *wasm_engine_shared(unsigned int cpu);
+/* whether this CPU's thread has its processor yet (made at its first program) */
+extern bool wasm_vcpu_made[];
 
 #endif

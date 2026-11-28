@@ -7,6 +7,7 @@
 #include <asm/engine.h>
 
 unsigned long wasm_engine_shared_at;
+bool wasm_vcpu_made[NR_CPUS];
 
 u8 *wasm_engine_shared(unsigned int cpu)
 {
