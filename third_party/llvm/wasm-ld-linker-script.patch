@@ -1,0 +1,1870 @@
+wasm-ld: read GNU ld linker scripts (--script, -T) for the data in linear memory
+
+Linux places its data with a linker script: it gathers sections from every
+object (the initcalls by level, the boot parameters, the per-CPU data), sorts
+some of them (SORT, SORT_BY_ALIGNMENT) and marks where they start and end.
+wasm-ld had no linker scripts. With this change an output section of the script
+becomes one output data segment holding the input data segments it matches, in
+the script's order, and the location counter, the symbol assignments and the
+assertions are evaluated as GNU ld does. Functions are not in linear memory, so
+code patterns match nothing. What the change understands, and what it refuses,
+is listed at the top of wasm/LinkerScript.h; anything else is an error.
+
+Also --orphan-handling (place, warn, error), for the data segments no
+description matches. Without --script the output is unchanged.
+
+Against LLVM 21.1.8, relative to lld/ (as nixpkgs' lld applies its patches).
+
+diff --git a/wasm/CMakeLists.txt b/wasm/CMakeLists.txt
+index 05b12d7..07e1ac7 100644
+--- a/wasm/CMakeLists.txt
++++ b/wasm/CMakeLists.txt
+@@ -6,6 +6,7 @@ add_lld_library(lldWasm
+   Driver.cpp
+   InputChunks.cpp
+   InputFiles.cpp
++  LinkerScript.cpp
+   LTO.cpp
+   MapFile.cpp
+   MarkLive.cpp
+diff --git a/wasm/Config.h b/wasm/Config.h
+index 9d903e0..c17246b 100644
+--- a/wasm/Config.h
++++ b/wasm/Config.h
+@@ -23,6 +23,8 @@ enum class CodeGenOptLevel;
+ 
+ namespace lld::wasm {
+ 
++class LinkerScript;
++
+ class InputFile;
+ class StubFile;
+ class ObjFile;
+@@ -41,6 +43,10 @@ class TableSymbol;
+ // For --unresolved-symbols.
+ enum class UnresolvedPolicy { ReportError, Warn, Ignore, ImportDynamic };
+ 
++// What to do with an input data segment no description of the linker script
++// matches.
++enum class OrphanHandling { Place, Warn, Error };
++
+ // For --build-id.
+ enum class BuildIdKind { None, Fast, Sha1, Hexstring, Uuid };
+ 
+@@ -106,6 +112,7 @@ struct Config {
+   unsigned optimize;
+   bool ltoDebugPassManager;
+   UnresolvedPolicy unresolvedSymbols;
++  OrphanHandling orphanHandling = OrphanHandling::Place;
+   BuildIdKind buildId = BuildIdKind::None;
+ 
+   llvm::StringRef entry;
+@@ -137,6 +144,9 @@ struct Config {
+ struct Ctx {
+   Config arg;
+ 
++  // The linker script (--script), if one was given.
++  LinkerScript *script = nullptr;
++
+   llvm::SmallVector<ObjFile *, 0> objectFiles;
+   llvm::SmallVector<StubFile *, 0> stubFiles;
+   llvm::SmallVector<SharedFile *, 0> sharedFiles;
+diff --git a/wasm/Driver.cpp b/wasm/Driver.cpp
+index 1c5d21c..2b180f2 100644
+--- a/wasm/Driver.cpp
++++ b/wasm/Driver.cpp
+@@ -10,6 +10,7 @@
+ #include "Config.h"
+ #include "InputChunks.h"
+ #include "InputElement.h"
++#include "LinkerScript.h"
+ #include "MarkLive.h"
+ #include "SymbolTable.h"
+ #include "Writer.h"
+@@ -597,6 +598,17 @@ static void readConfigs(opt::InputArgList &args) {
+   ctx.arg.stripAll = args.hasArg(OPT_strip_all);
+   ctx.arg.stripDebug = args.hasArg(OPT_strip_debug);
+   ctx.arg.stackFirst = args.hasArg(OPT_stack_first);
++  if (auto *arg = args.getLastArg(OPT_orphan_handling)) {
++    StringRef s = arg->getValue();
++    if (s == "place")
++      ctx.arg.orphanHandling = OrphanHandling::Place;
++    else if (s == "warn")
++      ctx.arg.orphanHandling = OrphanHandling::Warn;
++    else if (s == "error")
++      ctx.arg.orphanHandling = OrphanHandling::Error;
++    else
++      error("unknown --orphan-handling mode: " + s);
++  }
+   ctx.arg.trace = args.hasArg(OPT_trace);
+   ctx.arg.thinLTOCacheDir = args.getLastArgValue(OPT_thinlto_cache_dir);
+   ctx.arg.thinLTOCachePolicy = CHECK(
+@@ -1331,6 +1343,20 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+   if (auto *arg = args.getLastArg(OPT_allow_undefined_file))
+     readImportFile(arg->getValue());
+ 
++  for (auto *arg : args.filtered(OPT_script)) {
++    if (ctx.arg.relocatable) {
++      error("--script is not supported with -r");
++      break;
++    }
++    if (std::optional<MemoryBufferRef> mb = readFile(arg->getValue())) {
++      if (!ctx.script)
++        ctx.script = make<LinkerScript>();
++      ctx.script->read(*mb);
++    }
++  }
++  if (errorCount())
++    return;
++
+   // Fail early if the output file or map file is not writable. If a user has a
+   // long link, e.g. due to a large LTO link, they do not wish to run it and
+   // find that it failed because there was a mistake in their command-line.
+@@ -1452,6 +1478,11 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+ 
+   createOptionalSymbols();
+ 
++  // The symbols the linker script assigns are defined before anything asks
++  // whether a symbol is.
++  if (ctx.script)
++    ctx.script->defineSymbols();
++
+   // Resolve any variant symbols that were created due to signature
+   // mismatchs.
+   symtab->handleSymbolVariants();
+@@ -1487,9 +1518,18 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+   // Any remaining lazy symbols should be demoted to Undefined
+   demoteLazySymbols();
+ 
++  // Each data segment goes to the linker script's first description that
++  // matches it: what KEEP retains are roots of the garbage collection, what
++  // /DISCARD/ takes is left out after it.
++  if (ctx.script)
++    ctx.script->assignSegments();
++
+   // Do size optimizations: garbage collection
+   markLive();
+ 
++  if (ctx.script)
++    ctx.script->discardSegments();
++
+   // Provide the indirect function table if needed.
+   ctx.sym.indirectFunctionTable =
+       symtab->resolveIndirectFunctionTable(/*required =*/false);
+diff --git a/wasm/LinkerScript.cpp b/wasm/LinkerScript.cpp
+new file mode 100644
+index 0000000..3f9ccd8
+--- /dev/null
++++ b/wasm/LinkerScript.cpp
+@@ -0,0 +1,1422 @@
++//===- LinkerScript.cpp ---------------------------------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "LinkerScript.h"
++#include "Config.h"
++#include "InputChunks.h"
++#include "InputFiles.h"
++#include "OutputSegment.h"
++#include "SymbolTable.h"
++#include "Symbols.h"
++#include "lld/Common/ErrorHandler.h"
++#include "lld/Common/CommonLinkerContext.h"
++#include "llvm/ADT/CachedHashString.h"
++#include "llvm/ADT/STLExtras.h"
++#include "llvm/ADT/StringExtras.h"
++#include "llvm/ADT/StringSwitch.h"
++#include "llvm/Support/MathExtras.h"
++
++using namespace llvm;
++using namespace llvm::wasm;
++
++namespace lld::wasm {
++namespace script {
++
++struct Expr {
++  enum Kind { Number, Dot, Sym, Unary, Binary, Ternary, Call } kind;
++  uint64_t value = 0;
++  std::string name; // the symbol, the function, or the operator
++  std::vector<Expr *> args;
++  std::string location;
++};
++
++enum class CmdKind { Assign, Assert, OutSection, Input };
++
++struct Command {
++  explicit Command(CmdKind k) : kind(k) {}
++  virtual ~Command() = default;
++  CmdKind kind;
++  std::string location;
++};
++
++struct Assign : Command {
++  Assign() : Command(CmdKind::Assign) {}
++  static bool classof(const Command *c) { return c->kind == CmdKind::Assign; }
++  std::string name;
++  std::string op; // "=", "+=", ...
++  Expr *expr = nullptr;
++  bool provide = false;
++  DefinedData *sym = nullptr;
++};
++
++struct Assert : Command {
++  Assert() : Command(CmdKind::Assert) {}
++  static bool classof(const Command *c) { return c->kind == CmdKind::Assert; }
++  Expr *expr = nullptr;
++  std::string message;
++};
++
++enum class Sort { None, Name, Alignment };
++
++struct Pattern {
++  std::string text;
++  GlobPattern glob;
++  bool any = false; // "*"
++};
++
++struct PatternGroup {
++  std::vector<Pattern> patterns;
++  Sort outer = Sort::None;
++  Sort inner = Sort::None;
++};
++
++struct InputDesc : Command {
++  InputDesc() : Command(CmdKind::Input) {}
++  static bool classof(const Command *c) { return c->kind == CmdKind::Input; }
++  Pattern file;
++  std::vector<PatternGroup> groups;
++  bool keep = false;
++  OutSection *parent = nullptr;
++  // the segments assigned to this description, in input order; after the
++  // output segments are made, the live ones in their final order
++  std::vector<InputChunk *> chunks;
++};
++
++struct OutSection : Command {
++  OutSection() : Command(CmdKind::OutSection) {}
++  static bool classof(const Command *c) { return c->kind == CmdKind::OutSection; }
++  std::string name;
++  Expr *addr = nullptr;
++  Expr *align = nullptr;
++  Expr *subalign = nullptr;
++  bool noload = false;
++  bool info = false;
++  bool discard = false;
++  std::vector<Command *> commands;
++  OutputSegment *segment = nullptr;
++  uint64_t va = 0;
++  uint64_t size = 0;
++  uint32_t alignLog2 = 0;
++};
++
++} // namespace script
++
++using namespace script;
++
++namespace {
++
++//===----------------------------------------------------------------------===//
++// Lexer
++//===----------------------------------------------------------------------===//
++
++// What the parser expects next decides where a token ends: a word (a section
++// name, a pattern, a symbol at the start of a command) may contain characters
++// that are operators in an expression.
++enum class Mode { Word, Expr };
++
++struct Token {
++  std::string text;
++  size_t line = 0;
++  bool isString = false;
++  bool atEnd = false;
++};
++
++class Lexer {
++public:
++  Lexer(StringRef buf, std::string file) : buf(buf), file(std::move(file)) {}
++
++  struct State {
++    size_t pos, line;
++  };
++  State save() const { return {pos, line}; }
++  void restore(State s) {
++    pos = s.pos;
++    line = s.line;
++  }
++
++  Token next(Mode m) { return lex(m); }
++  Token peek(Mode m) {
++    State s = save();
++    Token t = lex(m);
++    restore(s);
++    return t;
++  }
++
++  std::string where(size_t l) const { return file + ":" + std::to_string(l); }
++  size_t currentLine() {
++    State s = save();
++    skipSpace();
++    size_t l = line;
++    restore(s);
++    return l;
++  }
++
++private:
++  void skipSpace() {
++    bool lineStart = pos == 0 || buf[pos - 1] == '\n';
++    while (pos < buf.size()) {
++      char c = buf[pos];
++      if (c == '\n') {
++        ++line;
++        ++pos;
++        lineStart = true;
++      } else if (isSpace(c)) {
++        ++pos;
++      } else if (c == '/' && pos + 1 < buf.size() && buf[pos + 1] == '*') {
++        size_t e = buf.find("*/", pos + 2);
++        size_t end = e == StringRef::npos ? buf.size() : e + 2;
++        line += buf.slice(pos, end).count('\n');
++        pos = end;
++      } else if (c == '#' && lineStart) {
++        // a line marker left by the preprocessor
++        size_t e = buf.find('\n', pos);
++        pos = e == StringRef::npos ? buf.size() : e;
++      } else {
++        return;
++      }
++    }
++  }
++
++  static bool isSpace(char c) {
++    return c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v';
++  }
++
++  // characters that end a word
++  static bool endsWord(char c) {
++    return isSpace(c) || c == '\n' || StringRef("(){};,:=\"<>&|").contains(c);
++  }
++
++  Token lex(Mode m) {
++    skipSpace();
++    Token t;
++    t.line = line;
++    if (pos >= buf.size()) {
++      t.atEnd = true;
++      return t;
++    }
++    char c = buf[pos];
++    if (c == '"') {
++      size_t e = buf.find('"', pos + 1);
++      size_t end = e == StringRef::npos ? buf.size() : e;
++      t.text = buf.slice(pos + 1, end).str();
++      t.isString = true;
++      pos = end == buf.size() ? end : end + 1;
++      return t;
++    }
++    if (m == Mode::Word) {
++      if (endsWord(c)) {
++        t.text = std::string(1, c);
++        ++pos;
++        return t;
++      }
++      size_t start = pos;
++      while (pos < buf.size() && !endsWord(buf[pos])) {
++        // stop before a compound assignment ("x+=1")
++        if (pos + 1 < buf.size() && buf[pos + 1] == '=' &&
++            StringRef("+-*/").contains(buf[pos]) && pos > start)
++          break;
++        if (buf[pos] == '/' && pos + 1 < buf.size() && buf[pos + 1] == '*')
++          break;
++        ++pos;
++      }
++      t.text = buf.slice(start, pos).str();
++      return t;
++    }
++    // an expression
++    if (isAlnum(c) || c == '_' || c == '.' || c == '$') {
++      size_t start = pos;
++      while (pos < buf.size() &&
++             (isAlnum(buf[pos]) || buf[pos] == '_' || buf[pos] == '.' ||
++              buf[pos] == '$'))
++        ++pos;
++      t.text = buf.slice(start, pos).str();
++      return t;
++    }
++    static const char *ops[] = {"<<=", ">>=", "<=", ">=", "==", "!=", "&&",
++                                "||",  "<<",  ">>", "+=", "-=", "*=", "/=",
++                                "&=",  "|="};
++    for (const char *op : ops) {
++      if (buf.substr(pos).starts_with(op)) {
++        t.text = op;
++        pos += strlen(op);
++        return t;
++      }
++    }
++    t.text = std::string(1, c);
++    ++pos;
++    return t;
++  }
++
++  StringRef buf;
++  std::string file;
++  size_t pos = 0;
++  size_t line = 1;
++};
++
++//===----------------------------------------------------------------------===//
++// Parser
++//===----------------------------------------------------------------------===//
++
++bool isAssignOp(StringRef s) {
++  return StringSwitch<bool>(s)
++      .Cases("=", "+=", "-=", "*=", "/=", "<<=", ">>=", "&=", "|=", true)
++      .Default(false);
++}
++
++class Parser {
++public:
++  Parser(LinkerScript &ls, StringRef buf, std::string file)
++      : ls(ls), lex(buf, std::move(file)) {}
++
++  void run() {
++    while (!failed) {
++      Token t = lex.next(Mode::Word);
++      if (t.atEnd)
++        return;
++      if (t.text == ";")
++        continue;
++      if (t.text == "SECTIONS") {
++        ls.hasSections = true;
++        if (!expect("{"))
++          return;
++        sections();
++      } else if (t.text == "ENTRY" || t.text == "OUTPUT_ARCH" ||
++                 t.text == "OUTPUT_FORMAT") {
++        // the entry is given on the command line; a wasm module has one format
++        skipBalanced("(", ")");
++      } else if (t.text == "PHDRS") {
++        // a wasm module has no program headers
++        skipBalanced("{", "}");
++      } else if (Command *c = statement(t)) {
++        ls.topCommands.push_back(c);
++      } else {
++        return;
++      }
++    }
++  }
++
++  bool failed = false;
++
++private:
++  void fail(size_t line, const Twine &msg) {
++    if (!failed)
++      error(lex.where(line) + ": " + msg);
++    failed = true;
++  }
++
++  bool expect(StringRef s, Mode m = Mode::Word) {
++    Token t = lex.next(m);
++    if (t.text != s || t.isString) {
++      fail(t.line, "expected '" + s + "', found '" +
++                       (t.atEnd ? std::string("end of file") : t.text) + "'");
++      return false;
++    }
++    return true;
++  }
++
++  void skipBalanced(StringRef open, StringRef close) {
++    if (!expect(open))
++      return;
++    int depth = 1;
++    while (depth > 0) {
++      Token t = lex.next(Mode::Word);
++      if (t.atEnd) {
++        fail(t.line, "unbalanced '" + open + "'");
++        return;
++      }
++      if (t.isString)
++        continue;
++      if (t.text == open)
++        ++depth;
++      else if (t.text == close)
++        --depth;
++    }
++  }
++
++  template <typename T> T *make() {
++    auto p = std::make_unique<T>();
++    T *r = p.get();
++    ls.owned.push_back(std::move(p));
++    return r;
++  }
++
++  Expr *newExpr(Expr::Kind k, size_t line) {
++    auto p = std::make_unique<Expr>();
++    p->kind = k;
++    p->location = lex.where(line);
++    Expr *r = p.get();
++    ls.ownedExprs.push_back(std::move(p));
++    return r;
++  }
++
++  // A command that is not an output section: an assignment, PROVIDE, ASSERT.
++  // `t` is its first word.
++  Command *statement(const Token &t) {
++    if (t.text == "PROVIDE" || t.text == "PROVIDE_HIDDEN") {
++      if (!expect("("))
++        return nullptr;
++      Token name = lex.next(Mode::Word);
++      Assign *a = assignment(name);
++      if (!a || !expect(")") || !expect(";"))
++        return nullptr;
++      a->provide = true;
++      return a;
++    }
++    if (t.text == "ASSERT") {
++      Assert *a = assertion(t.line);
++      if (a && lex.peek(Mode::Word).text == ";")
++        lex.next(Mode::Word);
++      return a;
++    }
++    Assign *a = assignment(t);
++    if (!a || !expect(";"))
++      return nullptr;
++    return a;
++  }
++
++  Assert *assertion(size_t line) {
++    if (!expect("("))
++      return nullptr;
++    Assert *a = make<Assert>();
++    a->location = lex.where(line);
++    a->expr = expr();
++    if (failed || !expect(",", Mode::Expr))
++      return nullptr;
++    Token msg = lex.next(Mode::Word);
++    if (!msg.isString) {
++      fail(msg.line, "expected the message of ASSERT");
++      return nullptr;
++    }
++    a->message = msg.text;
++    if (!expect(")"))
++      return nullptr;
++    return a;
++  }
++
++  Assign *assignment(const Token &name) {
++    Token op = lex.next(Mode::Expr);
++    if (!isAssignOp(op.text)) {
++      fail(op.line, "unknown command '" + name.text + "'");
++      return nullptr;
++    }
++    if (name.text.empty() || name.isString) {
++      fail(name.line, "expected a symbol");
++      return nullptr;
++    }
++    Assign *a = make<Assign>();
++    a->location = lex.where(name.line);
++    a->name = name.text;
++    a->op = op.text;
++    a->expr = expr();
++    return failed ? nullptr : a;
++  }
++
++  void sections() {
++    while (!failed) {
++      Token t = lex.next(Mode::Word);
++      if (t.atEnd) {
++        fail(t.line, "SECTIONS is not closed");
++        return;
++      }
++      if (t.text == "}")
++        return;
++      if (t.text == ";")
++        continue;
++      if (t.text == "PROVIDE" || t.text == "PROVIDE_HIDDEN" ||
++          t.text == "ASSERT") {
++        if (Command *c = statement(t))
++          ls.sectionCommands.push_back(c);
++        continue;
++      }
++      if (isAssignOp(lex.peek(Mode::Expr).text)) {
++        if (Command *c = statement(t))
++          ls.sectionCommands.push_back(c);
++        continue;
++      }
++      static const char *unsupported[] = {"OVERLAY", "INCLUDE", "INSERT",
++                                          "MEMORY"};
++      for (const char *u : unsupported)
++        if (t.text == u) {
++          fail(t.line, Twine(u) + " is not supported in a wasm linker script");
++          return;
++        }
++      if (OutSection *os = outputSection(t))
++        ls.sectionCommands.push_back(os);
++    }
++  }
++
++  bool sectionType(OutSection *os) {
++    // after '(': NOLOAD, INFO (and the other ELF types, which do not apply)
++    Token ty = lex.next(Mode::Word);
++    if (ty.text == "NOLOAD")
++      os->noload = true;
++    else if (ty.text == "INFO" || ty.text == "COPY" || ty.text == "DSECT" ||
++             ty.text == "OVERLAY")
++      os->info = true;
++    else {
++      fail(ty.line, "unknown output section type '" + ty.text + "'");
++      return false;
++    }
++    return expect(")");
++  }
++
++  bool isSectionType(const Token &t) {
++    return t.text == "NOLOAD" || t.text == "INFO" || t.text == "COPY" ||
++           t.text == "DSECT" || t.text == "OVERLAY";
++  }
++
++  OutSection *outputSection(const Token &name) {
++    OutSection *os = make<OutSection>();
++    os->location = lex.where(name.line);
++    os->name = name.text;
++    os->discard = name.text == "/DISCARD/";
++    // [address] [(type)] :
++    if (lex.peek(Mode::Expr).text != ":") {
++      Lexer::State s = lex.save();
++      bool typed = false;
++      if (lex.next(Mode::Expr).text == "(" && isSectionType(lex.peek(Mode::Word)))
++        typed = true;
++      lex.restore(s);
++      if (!typed) {
++        os->addr = expr();
++        if (failed)
++          return nullptr;
++      }
++      if (lex.peek(Mode::Expr).text == "(") {
++        lex.next(Mode::Expr);
++        if (!sectionType(os))
++          return nullptr;
++      }
++    }
++    if (!expect(":", Mode::Expr))
++      return nullptr;
++    for (;;) {
++      Token t = lex.peek(Mode::Word);
++      if (t.text == "AT") {
++        lex.next(Mode::Word);
++        // the load address: a wasm module is loaded where it runs
++        if (!expect("(") || !expr() || !expect(")", Mode::Expr))
++          return nullptr;
++      } else if (t.text == "ALIGN" || t.text == "SUBALIGN") {
++        lex.next(Mode::Word);
++        if (!expect("("))
++          return nullptr;
++        Expr *e = expr();
++        if (!e || !expect(")", Mode::Expr))
++          return nullptr;
++        (t.text == "ALIGN" ? os->align : os->subalign) = e;
++      } else if (t.text == "{") {
++        break;
++      } else {
++        fail(t.line, "unexpected '" + t.text + "' in the output section " +
++                         os->name);
++        return nullptr;
++      }
++    }
++    if (!expect("{"))
++      return nullptr;
++    while (!failed) {
++      Token t = lex.next(Mode::Word);
++      if (t.atEnd) {
++        fail(t.line, "the output section " + os->name + " is not closed");
++        return nullptr;
++      }
++      if (t.text == "}")
++        break;
++      if (t.text == ";")
++        continue;
++      if (t.text == "CONSTRUCTORS")
++        continue; // nothing to do: there are no a.out constructors
++      if (t.text == "PROVIDE" || t.text == "PROVIDE_HIDDEN" ||
++          t.text == "ASSERT") {
++        if (Command *c = statement(t))
++          os->commands.push_back(c);
++        continue;
++      }
++      static const char *unsupported[] = {
++          "BYTE", "SHORT", "LONG", "QUAD", "SQUAD", "FILL",
++          "CREATE_OBJECT_SYMBOLS", "INPUT_SECTION_FLAGS", "EXCLUDE_FILE",
++          "INCLUDE"};
++      bool bad = false;
++      for (const char *u : unsupported)
++        if (t.text == u) {
++          fail(t.line, Twine(u) + " is not supported in a wasm linker script");
++          bad = true;
++        }
++      if (bad)
++        return nullptr;
++      if (t.text == "KEEP") {
++        if (!expect("("))
++          return nullptr;
++        InputDesc *d = inputDesc(lex.next(Mode::Word), os);
++        if (!d || !expect(")"))
++          return nullptr;
++        d->keep = true;
++        os->commands.push_back(d);
++        continue;
++      }
++      if (isAssignOp(lex.peek(Mode::Expr).text)) {
++        if (Command *c = statement(t))
++          os->commands.push_back(c);
++        continue;
++      }
++      if (InputDesc *d = inputDesc(t, os))
++        os->commands.push_back(d);
++    }
++    // what may follow: memory regions, program headers (accepted, they do not
++    // apply to a wasm module), a fill (not supported)
++    for (;;) {
++      Lexer::State s = lex.save();
++      Token t = lex.next(Mode::Word);
++      if (t.text == ">") {
++        lex.next(Mode::Word);
++      } else if (t.text == "AT" && lex.peek(Mode::Word).text == ">") {
++        lex.next(Mode::Word);
++        lex.next(Mode::Word);
++      } else if (t.text == ":") {
++        lex.next(Mode::Word);
++      } else if (t.text == "=") {
++        fail(t.line, "a fill is not supported in a wasm linker script");
++        return nullptr;
++      } else if (t.text == ",") {
++        return failed ? nullptr : os;
++      } else {
++        lex.restore(s);
++        return failed ? nullptr : os;
++      }
++    }
++  }
++
++  bool pattern(const Token &t, Pattern &p) {
++    p.text = t.text;
++    p.any = t.text == "*";
++    // (the pattern refers to its text: it must live as long as the link)
++    Expected<GlobPattern> g = GlobPattern::create(saver().save(t.text));
++    if (!g) {
++      fail(t.line, "bad pattern '" + t.text + "': " + toString(g.takeError()));
++      return false;
++    }
++    p.glob = std::move(*g);
++    return true;
++  }
++
++  Sort sortOf(StringRef s) {
++    return StringSwitch<Sort>(s)
++        .Cases("SORT", "SORT_BY_NAME", Sort::Name)
++        .Case("SORT_BY_ALIGNMENT", Sort::Alignment)
++        .Default(Sort::None);
++  }
++
++  bool isSortWord(StringRef s) {
++    return s == "SORT" || s == "SORT_BY_NAME" || s == "SORT_BY_ALIGNMENT" ||
++           s == "SORT_NONE";
++  }
++
++  // patterns up to ')', for a group
++  bool patterns(PatternGroup &g) {
++    for (;;) {
++      Token t = lex.next(Mode::Word);
++      if (t.text == ")")
++        return true;
++      if (t.atEnd || t.isString || t.text == "(" || isSortWord(t.text)) {
++        fail(t.line, "bad section pattern '" + t.text + "'");
++        return false;
++      }
++      Pattern p;
++      if (!pattern(t, p))
++        return false;
++      g.patterns.push_back(std::move(p));
++    }
++  }
++
++  InputDesc *inputDesc(const Token &file, OutSection *os) {
++    if (file.atEnd || file.isString || StringRef("(){};,:").contains(file.text)) {
++      fail(file.line, "expected an input section description, found '" +
++                          file.text + "'");
++      return nullptr;
++    }
++    InputDesc *d = make<InputDesc>();
++    d->location = lex.where(file.line);
++    d->parent = os;
++    if (!pattern(file, d->file))
++      return nullptr;
++    if (lex.peek(Mode::Word).text != "(") {
++      // every section of the matching files
++      PatternGroup g;
++      Pattern p;
++      Token all = file;
++      all.text = "*";
++      if (!pattern(all, p))
++        return nullptr;
++      g.patterns.push_back(std::move(p));
++      d->groups.push_back(std::move(g));
++      return d;
++    }
++    lex.next(Mode::Word);
++    PatternGroup plain;
++    for (;;) {
++      Token t = lex.next(Mode::Word);
++      if (t.text == ")")
++        break;
++      if (t.atEnd) {
++        fail(t.line, "the input section description is not closed");
++        return nullptr;
++      }
++      if (isSortWord(t.text)) {
++        PatternGroup g;
++        g.outer = sortOf(t.text);
++        if (!expect("("))
++          return nullptr;
++        Token inner = lex.peek(Mode::Word);
++        if (isSortWord(inner.text)) {
++          lex.next(Mode::Word);
++          g.inner = sortOf(inner.text);
++          if (!expect("(") || !patterns(g) || !expect(")"))
++            return nullptr;
++        } else if (!patterns(g)) {
++          return nullptr;
++        }
++        d->groups.push_back(std::move(g));
++        continue;
++      }
++      if (t.text == "EXCLUDE_FILE") {
++        fail(t.line, "EXCLUDE_FILE is not supported in a wasm linker script");
++        return nullptr;
++      }
++      Pattern p;
++      if (!pattern(t, p))
++        return nullptr;
++      plain.patterns.push_back(std::move(p));
++    }
++    if (!plain.patterns.empty())
++      d->groups.insert(d->groups.begin(), std::move(plain));
++    if (d->groups.size() > 1 &&
++        llvm::any_of(d->groups, [](const PatternGroup &g) {
++          return g.outer != Sort::None;
++        })) {
++      fail(file.line, "sorted and other section patterns in one input section "
++                      "description are not supported");
++      return nullptr;
++    }
++    return d;
++  }
++
++  // Expressions, by precedence (C's).
++  Expr *expr() { return ternary(); }
++
++  Expr *ternary() {
++    Expr *c = binary(1);
++    if (!c)
++      return nullptr;
++    if (lex.peek(Mode::Expr).text != "?")
++      return c;
++    size_t line = lex.next(Mode::Expr).line;
++    Expr *a = ternary();
++    if (!a || !expect(":", Mode::Expr))
++      return nullptr;
++    Expr *b = ternary();
++    if (!b)
++      return nullptr;
++    Expr *e = newExpr(Expr::Ternary, line);
++    e->args = {c, a, b};
++    return e;
++  }
++
++  static int precedence(StringRef op) {
++    return StringSwitch<int>(op)
++        .Case("||", 1)
++        .Case("&&", 2)
++        .Case("|", 3)
++        .Case("^", 4)
++        .Case("&", 5)
++        .Cases("==", "!=", 6)
++        .Cases("<", "<=", ">", ">=", 7)
++        .Cases("<<", ">>", 8)
++        .Cases("+", "-", 9)
++        .Cases("*", "/", "%", 10)
++        .Default(-1);
++  }
++
++  Expr *binary(int minPrec) {
++    Expr *l = unary();
++    while (l) {
++      Token op = lex.peek(Mode::Expr);
++      int p = precedence(op.text);
++      if (p < 0 || p < minPrec)
++        return l;
++      lex.next(Mode::Expr);
++      Expr *r = binary(p + 1);
++      if (!r)
++        return nullptr;
++      Expr *e = newExpr(Expr::Binary, op.line);
++      e->name = op.text;
++      e->args = {l, r};
++      l = e;
++    }
++    return l;
++  }
++
++  Expr *unary() {
++    Token t = lex.peek(Mode::Expr);
++    if (t.text == "-" || t.text == "!" || t.text == "~" || t.text == "+") {
++      lex.next(Mode::Expr);
++      Expr *a = unary();
++      if (!a)
++        return nullptr;
++      Expr *e = newExpr(Expr::Unary, t.line);
++      e->name = t.text;
++      e->args = {a};
++      return e;
++    }
++    return primary();
++  }
++
++  Expr *primary() {
++    Token t = lex.next(Mode::Expr);
++    if (t.atEnd || t.isString) {
++      fail(t.line, "expected an expression");
++      return nullptr;
++    }
++    if (t.text == "(") {
++      Expr *e = expr();
++      if (!e || !expect(")", Mode::Expr))
++        return nullptr;
++      return e;
++    }
++    if (t.text == ".") {
++      return newExpr(Expr::Dot, t.line);
++    }
++    if (isDigit(t.text[0])) {
++      Expr *e = newExpr(Expr::Number, t.line);
++      if (!number(t.text, e->value)) {
++        fail(t.line, "bad number '" + t.text + "'");
++        return nullptr;
++      }
++      return e;
++    }
++    if (!(isAlpha(t.text[0]) || t.text[0] == '_' || t.text[0] == '.' ||
++          t.text[0] == '$')) {
++      fail(t.line, "unexpected '" + t.text + "' in an expression");
++      return nullptr;
++    }
++    static const char *functions[] = {"ALIGN",   "ADDR",    "LOADADDR",
++                                      "SIZEOF",  "ALIGNOF", "ABSOLUTE",
++                                      "DEFINED", "MAX",     "MIN",
++                                      "ASSERT"};
++    bool isFunction = llvm::is_contained(functions, t.text);
++    if (isFunction && lex.peek(Mode::Expr).text == "(") {
++      lex.next(Mode::Expr);
++      Expr *e = newExpr(Expr::Call, t.line);
++      e->name = t.text;
++      if (t.text == "ADDR" || t.text == "LOADADDR" || t.text == "SIZEOF" ||
++          t.text == "ALIGNOF" || t.text == "DEFINED") {
++        Token arg = lex.next(Mode::Word);
++        Expr *a = newExpr(Expr::Sym, arg.line);
++        a->name = arg.text;
++        e->args.push_back(a);
++      } else if (t.text == "ASSERT") {
++        Expr *c = expr();
++        if (!c || !expect(",", Mode::Expr))
++          return nullptr;
++        Token msg = lex.next(Mode::Word);
++        if (!msg.isString) {
++          fail(msg.line, "expected the message of ASSERT");
++          return nullptr;
++        }
++        Expr *m = newExpr(Expr::Sym, msg.line);
++        m->name = msg.text;
++        e->args = {c, m};
++      } else {
++        for (;;) {
++          Expr *a = expr();
++          if (!a)
++            return nullptr;
++          e->args.push_back(a);
++          if (lex.peek(Mode::Expr).text != ",")
++            break;
++          lex.next(Mode::Expr);
++        }
++      }
++      if (!expect(")", Mode::Expr))
++        return nullptr;
++      size_t want = StringSwitch<size_t>(e->name)
++                        .Cases("ALIGN", "ABSOLUTE", "ADDR", "LOADADDR", 1)
++                        .Cases("SIZEOF", "ALIGNOF", "DEFINED", 1)
++                        .Default(2);
++      bool ok = e->args.size() == want ||
++                (e->name == "ALIGN" && e->args.size() == 2);
++      if (!ok) {
++        fail(t.line, "wrong number of arguments to " + e->name);
++        return nullptr;
++      }
++      return e;
++    }
++    Expr *e = newExpr(Expr::Sym, t.line);
++    e->name = t.text;
++    return e;
++  }
++
++  static bool number(StringRef s, uint64_t &v) {
++    uint64_t mul = 1;
++    if (s.ends_with_insensitive("k") && !s.starts_with_insensitive("0x")) {
++      mul = 1024;
++      s = s.drop_back();
++    } else if (s.ends_with_insensitive("m") &&
++               !s.starts_with_insensitive("0x")) {
++      mul = 1024 * 1024;
++      s = s.drop_back();
++    }
++    unsigned radix = 10;
++    if (s.starts_with_insensitive("0x")) {
++      radix = 16;
++      s = s.drop_front(2);
++    } else if (s.size() > 1 && s[0] == '0') {
++      radix = 8;
++    }
++    if (s.getAsInteger(radix, v))
++      return false;
++    v *= mul;
++    return true;
++  }
++
++  LinkerScript &ls;
++  Lexer lex;
++};
++
++//===----------------------------------------------------------------------===//
++// Evaluation
++//===----------------------------------------------------------------------===//
++
++struct Eval {
++  LinkerScript &ls;
++  uint64_t dot = 0;
++  bool dotValid = false;
++  bool checkAsserts = false;
++  bool failed = false;
++
++  void fail(const Expr *e, const Twine &msg) {
++    if (!failed)
++      error(e->location + ": " + msg);
++    failed = true;
++  }
++
++  OutSection *section(const Expr *e, StringRef name) {
++    for (Command *c : ls.sectionCommands)
++      if (auto *os = dyn_cast_or_null<OutSection>(c))
++        if (os->name == name)
++          return os;
++    fail(e, "no output section " + name);
++    return nullptr;
++  }
++
++  uint64_t symbol(const Expr *e) {
++    Symbol *s = symtab->find(e->name);
++    if (auto *d = dyn_cast_or_null<DefinedData>(s))
++      return d->getVA(/*absolute=*/true);
++    if (s && s->isDefined())
++      fail(e, "the symbol " + e->name +
++                  " is not in linear memory, so it has no address here");
++    else
++      fail(e, "undefined symbol " + e->name + " in an expression");
++    return 0;
++  }
++
++  uint64_t operator()(const Expr *e) {
++    if (failed)
++      return 0;
++    switch (e->kind) {
++    case Expr::Number:
++      return e->value;
++    case Expr::Dot:
++      if (!dotValid)
++        fail(e, "the location counter is used outside SECTIONS");
++      return dot;
++    case Expr::Sym:
++      return symbol(e);
++    case Expr::Unary: {
++      uint64_t a = (*this)(e->args[0]);
++      if (e->name == "-")
++        return -a;
++      if (e->name == "!")
++        return !a;
++      if (e->name == "~")
++        return ~a;
++      return a;
++    }
++    case Expr::Ternary:
++      return (*this)(e->args[0]) ? (*this)(e->args[1]) : (*this)(e->args[2]);
++    case Expr::Binary: {
++      const std::string &op = e->name;
++      if (op == "&&")
++        return (*this)(e->args[0]) && (*this)(e->args[1]);
++      if (op == "||")
++        return (*this)(e->args[0]) || (*this)(e->args[1]);
++      uint64_t a = (*this)(e->args[0]);
++      uint64_t b = (*this)(e->args[1]);
++      return binop(e, op, a, b);
++    }
++    case Expr::Call:
++      return call(e);
++    }
++    return 0;
++  }
++
++  uint64_t binop(const Expr *e, StringRef op, uint64_t a, uint64_t b) {
++    if (op == "+" || op == "+=")
++      return a + b;
++    if (op == "-" || op == "-=")
++      return a - b;
++    if (op == "*" || op == "*=")
++      return a * b;
++    if (op == "/" || op == "/=" || op == "%") {
++      if (b == 0) {
++        fail(e, "division by zero");
++        return 0;
++      }
++      return op == "%" ? a % b : a / b;
++    }
++    if (op == "<<" || op == "<<=")
++      return b >= 64 ? 0 : a << b;
++    if (op == ">>" || op == ">>=")
++      return b >= 64 ? 0 : a >> b;
++    if (op == "&" || op == "&=")
++      return a & b;
++    if (op == "|" || op == "|=")
++      return a | b;
++    if (op == "^")
++      return a ^ b;
++    if (op == "==")
++      return a == b;
++    if (op == "!=")
++      return a != b;
++    if (op == "<")
++      return a < b;
++    if (op == "<=")
++      return a <= b;
++    if (op == ">")
++      return a > b;
++    if (op == ">=")
++      return a >= b;
++    fail(e, "unknown operator " + op);
++    return 0;
++  }
++
++  uint64_t call(const Expr *e) {
++    StringRef f = e->name;
++    if (f == "ALIGN") {
++      uint64_t a, n;
++      if (e->args.size() == 1) {
++        if (!dotValid)
++          fail(e, "ALIGN with one argument is used outside SECTIONS");
++        a = dot;
++        n = (*this)(e->args[0]);
++      } else {
++        a = (*this)(e->args[0]);
++        n = (*this)(e->args[1]);
++      }
++      if (n == 0)
++        return a;
++      return alignTo(a, n);
++    }
++    if (f == "ABSOLUTE")
++      return (*this)(e->args[0]);
++    if (f == "MAX")
++      return std::max((*this)(e->args[0]), (*this)(e->args[1]));
++    if (f == "MIN")
++      return std::min((*this)(e->args[0]), (*this)(e->args[1]));
++    if (f == "DEFINED") {
++      Symbol *s = symtab->find(e->args[0]->name);
++      return s && s->isDefined();
++    }
++    if (f == "ASSERT") {
++      uint64_t c = (*this)(e->args[0]);
++      if (checkAsserts && !c && !failed)
++        error(e->location + ": " + e->args[1]->name);
++      return dot;
++    }
++    OutSection *os = section(e, e->args[0]->name);
++    if (!os)
++      return 0;
++    if (f == "ADDR" || f == "LOADADDR")
++      return os->va;
++    if (f == "SIZEOF")
++      return os->size;
++    if (f == "ALIGNOF")
++      return uint64_t(1) << os->alignLog2;
++    fail(e, "unknown function " + f);
++    return 0;
++  }
++};
++
++bool matches(const InputDesc *d, const ObjFile *file, const InputChunk *seg) {
++  if (!d->file.any && !d->file.glob.match(file->getName()))
++    return false;
++  for (const PatternGroup &g : d->groups)
++    for (const Pattern &p : g.patterns)
++      if (p.any || p.glob.match(seg->name))
++        return true;
++  return false;
++}
++
++} // namespace
++
++//===----------------------------------------------------------------------===//
++// LinkerScript
++//===----------------------------------------------------------------------===//
++
++LinkerScript::LinkerScript() = default;
++LinkerScript::~LinkerScript() = default;
++
++void LinkerScript::read(MemoryBufferRef mb) {
++  fileNames.push_back(mb.getBufferIdentifier().str());
++  Parser p(*this, mb.getBuffer(), fileNames.back());
++  p.run();
++}
++
++static void forEachAssign(const std::vector<Command *> &cmds,
++                          function_ref<void(Assign *)> f) {
++  for (Command *c : cmds) {
++    if (auto *a = dyn_cast<Assign>(c))
++      f(a);
++    else if (auto *os = dyn_cast<OutSection>(c))
++      forEachAssign(os->commands, f);
++  }
++}
++
++void LinkerScript::defineSymbols() {
++  auto define = [&](Assign *a) {
++    if (a->name == ".")
++      return;
++    Symbol *s = symtab->find(a->name);
++    if (auto *d = dyn_cast_or_null<DefinedData>(s); d && !d->getFile()) {
++      // defined by this script already (or by the linker)
++      a->sym = d;
++      return;
++    }
++    if (a->provide && (!s || s->isDefined()))
++      return;
++    if (s && s->isDefined()) {
++      error(a->location + ": the symbol " + a->name +
++            " is defined both by the linker script and by " +
++            toString(s->getFile()));
++      return;
++    }
++    if (s && s->isUndefined() && !isa<UndefinedData>(s)) {
++      // a script assigns addresses in linear memory: a function, a global or a
++      // table cannot be one
++      error(a->location + ": the linker script assigns an address to " +
++            a->name + ", which " + toString(s->getFile()) +
++            " uses as something that is not data");
++      return;
++    }
++    uint32_t flags = WASM_SYMBOL_VISIBILITY_HIDDEN | WASM_SYMBOL_ABSOLUTE;
++    StringRef name = saver().save(a->name);
++    DefinedData *d = s ? replaceSymbol<DefinedData>(s, name, flags)
++                       : symtab->addSyntheticDataSymbol(name, flags);
++    d->referenced = true;
++    a->sym = d;
++  };
++  forEachAssign(sectionCommands, define);
++  forEachAssign(topCommands, define);
++}
++
++std::vector<OutSection *> LinkerScript::outputSections() {
++  std::vector<OutSection *> v;
++  for (Command *c : sectionCommands)
++    if (auto *os = dyn_cast<OutSection>(c))
++      v.push_back(os);
++  return v;
++}
++
++void LinkerScript::assignSegments() {
++  std::vector<InputDesc *> descs;
++  for (OutSection *os : outputSections())
++    for (Command *c : os->commands)
++      if (auto *d = dyn_cast<InputDesc>(c))
++        descs.push_back(d);
++  bool anyFile = llvm::all_of(descs, [](InputDesc *d) { return d->file.any; });
++  // (most descriptions match any file: the first match of a name is then the
++  // same in every file)
++  DenseMap<CachedHashStringRef, InputDesc *> byName;
++  for (ObjFile *file : ctx.objectFiles) {
++    for (InputChunk *seg : file->segments) {
++      if (seg->discarded)
++        continue;
++      InputDesc *found = nullptr;
++      auto it = anyFile ? byName.find(CachedHashStringRef(seg->name))
++                        : byName.end();
++      if (anyFile && it != byName.end()) {
++        found = it->second;
++      } else {
++        for (InputDesc *d : descs)
++          if (matches(d, file, seg)) {
++            found = d;
++            break;
++          }
++        if (anyFile)
++          byName[CachedHashStringRef(seg->name)] = found;
++      }
++      if (!found)
++        continue;
++      descOf[seg] = found;
++      found->chunks.push_back(seg);
++    }
++  }
++}
++
++std::vector<InputChunk *> LinkerScript::keptSegments() const {
++  std::vector<InputChunk *> v;
++  for (auto &kv : descOf)
++    if (kv.second->keep && !kv.second->parent->discard)
++      v.push_back(const_cast<InputChunk *>(kv.first));
++  return v;
++}
++
++void LinkerScript::discardSegments() {
++  for (auto &kv : descOf) {
++    if (!kv.second->parent->discard)
++      continue;
++    auto *c = const_cast<InputChunk *>(kv.first);
++    if (!c->live)
++      continue;
++    c->live = false;
++    c->discarded = true;
++    discarded.insert(c);
++  }
++}
++
++std::vector<OutputSegment *> LinkerScript::createOutputSegments(
++    function_ref<OutputSegment *(StringRef name)> make,
++    std::vector<InputChunk *> &orphans) {
++  std::vector<OutputSegment *> made;
++  for (OutSection *os : outputSections()) {
++    if (os->discard)
++      continue;
++    std::vector<InputChunk *> all;
++    for (Command *c : os->commands) {
++      auto *d = dyn_cast<InputDesc>(c);
++      if (!d)
++        continue;
++      std::vector<InputChunk *> live;
++      for (InputChunk *seg : d->chunks)
++        if (seg->live && !seg->discarded)
++          live.push_back(seg);
++      if (!d->groups.empty() && d->groups[0].outer != Sort::None) {
++        Sort outer = d->groups[0].outer, inner = d->groups[0].inner;
++        auto less = [](Sort s, const InputChunk *a, const InputChunk *b) {
++          if (s == Sort::Name)
++            return a->name < b->name;
++          if (s == Sort::Alignment)
++            return a->alignment > b->alignment;
++          return false;
++        };
++        llvm::stable_sort(live, [&](const InputChunk *a, const InputChunk *b) {
++          if (less(outer, a, b))
++            return true;
++          if (less(outer, b, a))
++            return false;
++          return less(inner, a, b);
++        });
++      }
++      d->chunks = live;
++      all.insert(all.end(), live.begin(), live.end());
++    }
++    if (os->info || all.empty())
++      continue;
++    for (InputChunk *c : all)
++      if (c->isTLS())
++        error(os->location + ": thread-local data (" + c->name + " in " +
++              toString(c->file) + ") is not supported in a linker script");
++    OutputSegment *s = make(os->name);
++    // zeros need not be in the binary: a section of zero-initialized data only
++    // (whatever its name), or NOLOAD
++    s->isBss = os->noload || llvm::all_of(all, [](const InputChunk *c) {
++      return c->name.starts_with(".bss") || c->name.starts_with(".sbss");
++    });
++    for (InputChunk *c : all)
++      s->addInputSegment(c);
++    os->segment = s;
++    made.push_back(s);
++  }
++  for (ObjFile *file : ctx.objectFiles)
++    for (InputChunk *seg : file->segments)
++      if (seg->live && !seg->discarded && !descOf.count(seg))
++        orphans.push_back(seg);
++  return made;
++}
++
++uint64_t LinkerScript::layout(const std::vector<OutputSegment *> &segments,
++                              uint64_t start) {
++  DenseSet<const OutputSegment *> scripted;
++  for (OutSection *os : outputSections())
++    if (os->segment)
++      scripted.insert(os->segment);
++
++  auto assign = [&](Eval &ev, Assign *a) {
++    uint64_t v = ev(a->expr);
++    if (ev.failed)
++      return;
++    if (a->name == ".") {
++      if (!ev.dotValid) {
++        ev.fail(a->expr, "the location counter is assigned outside SECTIONS");
++        return;
++      }
++      ev.dot = a->op == "=" ? v : ev.binop(a->expr, a->op, ev.dot, v);
++      return;
++    }
++    if (!a->sym)
++      return; // PROVIDE of a symbol nobody needs
++    uint64_t cur = a->op == "=" ? 0 : a->sym->getVA(/*absolute=*/true);
++    a->sym->setVA(a->op == "=" ? v : ev.binop(a->expr, a->op, cur, v));
++  };
++
++  auto check = [&](Eval &ev, Assert *a) {
++    uint64_t c = ev(a->expr);
++    if (ev.checkAsserts && !ev.failed && !c)
++      error(a->location + ": " + a->message);
++  };
++
++  auto pass = [&](bool final) -> std::pair<uint64_t, bool> {
++    Eval ev{*this};
++    ev.checkAsserts = final;
++    ev.dot = start;
++    ev.dotValid = true;
++    bool changed = false;
++    for (Command *c : sectionCommands) {
++      if (auto *a = dyn_cast<Assign>(c)) {
++        assign(ev, a);
++        continue;
++      }
++      if (auto *a = dyn_cast<Assert>(c)) {
++        check(ev, a);
++        continue;
++      }
++      auto *os = cast<OutSection>(c);
++      if (os->discard)
++        continue;
++      uint64_t oldVa = os->va, oldSize = os->size;
++      uint32_t al = 0;
++      for (Command *ic : os->commands)
++        if (auto *d = dyn_cast<InputDesc>(ic))
++          for (InputChunk *ch : d->chunks)
++            al = std::max(al, ch->alignment);
++      if (os->align) {
++        uint64_t a = ev(os->align);
++        if (a && !isPowerOf2_64(a))
++          ev.fail(os->align, "the alignment is not a power of two");
++        else if (a)
++          al = std::max(al, (uint32_t)Log2_64(a));
++      }
++      os->alignLog2 = al;
++      // a section with an address and nothing in it (debugging information,
++      // notes of other formats) takes no memory: the location counter stays
++      bool empty = !os->segment;
++      uint64_t outer = ev.dot;
++      if (os->addr)
++        ev.dot = ev(os->addr);
++      else
++        ev.dot = alignTo(ev.dot, uint64_t(1) << al);
++      os->va = ev.dot;
++      DenseSet<const InputChunk *> placed;
++      for (Command *ic : os->commands) {
++        if (auto *a = dyn_cast<Assign>(ic)) {
++          uint64_t before = ev.dot;
++          assign(ev, a);
++          if (a->name == "." && ev.dot < before && !ev.failed)
++            ev.fail(a->expr, "the location counter moves backward in " +
++                                 os->name);
++          continue;
++        }
++        if (auto *a = dyn_cast<Assert>(ic)) {
++          check(ev, a);
++          continue;
++        }
++        auto *d = cast<InputDesc>(ic);
++        for (InputChunk *ch : d->chunks) {
++          InputChunk *out = ch;
++          if (auto *m = dyn_cast<MergeInputChunk>(ch); m && m->parent)
++            out = m->parent;
++          if (!placed.insert(out).second)
++            continue;
++          uint64_t a = uint64_t(1) << out->alignment;
++          if (os->subalign)
++            a = std::max<uint64_t>(1, ev(os->subalign));
++          ev.dot = alignTo(ev.dot, a);
++          out->outputSegmentOffset = ev.dot - os->va;
++          ev.dot += out->getSize();
++        }
++      }
++      os->size = ev.dot - os->va;
++      if (os->segment) {
++        os->segment->startVA = os->va;
++        os->segment->size = os->size;
++        os->segment->alignment = al;
++      }
++      if (os->addr && empty)
++        ev.dot = outer;
++      changed |= os->va != oldVa || os->size != oldSize;
++    }
++    // the orphans, after the script's sections
++    for (OutputSegment *seg : segments) {
++      if (scripted.count(seg))
++        continue;
++      ev.dot = alignTo(ev.dot, uint64_t(1) << seg->alignment);
++      changed |= seg->startVA != ev.dot;
++      seg->startVA = ev.dot;
++      ev.dot += seg->size;
++    }
++    uint64_t end = ev.dot;
++    ev.dotValid = false;
++    for (Command *c : topCommands) {
++      if (auto *a = dyn_cast<Assign>(c))
++        assign(ev, a);
++      else if (auto *a = dyn_cast<Assert>(c))
++        check(ev, a);
++    }
++    return {end, changed && !ev.failed};
++  };
++
++  // Symbols may be used before the sections that place them: repeat until the
++  // addresses stand still, then once more checking the assertions.
++  for (int i = 0; i < 8; ++i) {
++    auto [end, changed] = pass(false);
++    (void)end;
++    if (errorCount())
++      return start;
++    if (!changed && i > 0)
++      return pass(true).first;
++  }
++  error("the addresses of the linker script do not settle");
++  return start;
++}
++
++void LinkerScript::checkDiscardedReferences() {
++  if (discarded.empty())
++    return;
++  for (ObjFile *file : ctx.objectFiles) {
++    auto check = [&](InputChunk *c) {
++      if (!c->live || c->discarded)
++        return;
++      for (const WasmRelocation &r : c->getRelocations()) {
++        if (r.Type == R_WASM_TYPE_INDEX_LEB)
++          continue;
++        auto *d = dyn_cast_or_null<DefinedData>(file->getSymbol(r.Index));
++        if (d && d->segment && discarded.count(d->segment))
++          error(toString(c) + " refers to " + d->getName() + ", which is in " +
++                d->segment->name + " of " + toString(d->segment->file) +
++                ", taken out by /DISCARD/");
++      }
++    };
++    for (InputChunk *c : file->segments)
++      check(c);
++    for (InputFunction *f : file->functions)
++      check(f);
++  }
++}
++
++} // namespace lld::wasm
+diff --git a/wasm/LinkerScript.h b/wasm/LinkerScript.h
+new file mode 100644
+index 0000000..ec568ba
+--- /dev/null
++++ b/wasm/LinkerScript.h
+@@ -0,0 +1,110 @@
++//===- LinkerScript.h -------------------------------------------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++// GNU ld linker scripts for WebAssembly, as far as they apply to a wasm module:
++// they place data segments in linear memory. An output section of the script
++// becomes one output data segment holding the input data segments its input
++// section descriptions match (in the script's order, sorted where the script
++// says), with the location counter and symbol assignments evaluated as GNU ld
++// does. Functions are not in linear memory, so patterns that would match code
++// match nothing; symbols assigned around them still get an address.
++//
++// What is understood: SECTIONS with output section descriptions (an address,
++// the types NOLOAD and INFO, AT, ALIGN and SUBALIGN, and memory regions and
++// program headers, which are accepted and ignored), input section descriptions
++// with file and section patterns, KEEP, SORT, SORT_BY_NAME, SORT_BY_ALIGNMENT
++// and SORT_NONE, /DISCARD/, symbol assignments (=, +=, -=, *=, /=, <<=, >>=,
++// &=, |=), PROVIDE and PROVIDE_HIDDEN, ASSERT, CONSTRUCTORS (nothing to do),
++// and ENTRY, OUTPUT_ARCH, OUTPUT_FORMAT and PHDRS, which are accepted and
++// ignored (the entry is given on the command line). Expressions have the C
++// operators and ALIGN, ADDR, LOADADDR, SIZEOF, ALIGNOF, ABSOLUTE, DEFINED, MAX,
++// MIN and ASSERT. Anything else is an error, never silently ignored.
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLD_WASM_LINKER_SCRIPT_H
++#define LLD_WASM_LINKER_SCRIPT_H
++
++#include "llvm/ADT/DenseMap.h"
++#include "llvm/ADT/DenseSet.h"
++#include "llvm/ADT/STLFunctionalExtras.h"
++#include "llvm/ADT/StringRef.h"
++#include "llvm/Support/GlobPattern.h"
++#include "llvm/Support/MemoryBufferRef.h"
++#include <memory>
++#include <string>
++#include <vector>
++
++namespace lld::wasm {
++
++class InputChunk;
++class OutputSegment;
++
++namespace script {
++struct Expr;
++struct OutSection;
++struct InputDesc;
++struct Command;
++} // namespace script
++
++class LinkerScript {
++public:
++  LinkerScript();
++  ~LinkerScript();
++
++  // Reads and parses a script; errors are reported with error().
++  void read(llvm::MemoryBufferRef mb);
++
++  // Defines the symbols the script assigns (before references are resolved).
++  void defineSymbols();
++
++  // Assigns every input data segment to the first input section description
++  // that matches it (after the segments have been split, before GC).
++  void assignSegments();
++
++  // The segments KEEP retains: roots of garbage collection.
++  std::vector<InputChunk *> keptSegments() const;
++
++  // Takes the live segments of /DISCARD/ out of the output.
++  void discardSegments();
++
++  // The output segments in the script's order, then the orphans (segments no
++  // description matched) as the linker places them without a script. Called
++  // instead of the linker's own grouping.
++  std::vector<OutputSegment *>
++  createOutputSegments(llvm::function_ref<OutputSegment *(llvm::StringRef)> make,
++                       std::vector<InputChunk *> &orphans);
++
++  // Places the output segments, starting at `start`: the location counter, the
++  // symbol assignments and the assertions, then the orphan segments. Returns
++  // where the placed data ends.
++  uint64_t layout(const std::vector<OutputSegment *> &segments,
++                  uint64_t start);
++
++  // Errors for references from what is kept to what /DISCARD/ took out.
++  void checkDiscardedReferences();
++
++  bool isDiscarded(const InputChunk *c) const { return discarded.count(c); }
++
++  // Parsed contents (owned here).
++  std::vector<script::Command *> sectionCommands;
++  std::vector<script::Command *> topCommands;
++  std::vector<std::unique_ptr<script::Command>> owned;
++  std::vector<std::unique_ptr<script::Expr>> ownedExprs;
++  std::vector<std::string> fileNames;
++  bool hasSections = false;
++
++private:
++  llvm::DenseMap<const InputChunk *, script::InputDesc *> descOf;
++  llvm::DenseSet<const InputChunk *> discarded;
++  std::vector<script::OutSection *> outputSections();
++};
++
++} // namespace lld::wasm
++
++#endif // LLD_WASM_LINKER_SCRIPT_H
+diff --git a/wasm/MarkLive.cpp b/wasm/MarkLive.cpp
+index 2b2cf19..2bf5277 100644
+--- a/wasm/MarkLive.cpp
++++ b/wasm/MarkLive.cpp
+@@ -22,6 +22,7 @@
+ #include "Config.h"
+ #include "InputChunks.h"
+ #include "InputElement.h"
++#include "LinkerScript.h"
+ #include "SymbolTable.h"
+ #include "Symbols.h"
+ 
+@@ -126,6 +127,11 @@ void MarkLive::run() {
+       enqueueRetainedSegments(obj);
+     }
+ 
++  // The data segments the linker script keeps (KEEP).
++  if (ctx.script)
++    for (InputChunk *chunk : ctx.script->keptSegments())
++      enqueue(chunk);
++
+   mark();
+ 
+   // If we have any non-discarded init functions, mark `__wasm_call_ctors` as
+diff --git a/wasm/Options.td b/wasm/Options.td
+index 2f699e2..d65f5d3 100644
+--- a/wasm/Options.td
++++ b/wasm/Options.td
+@@ -109,6 +109,12 @@ defm mllvm: Eq<"mllvm", "Additional arguments to forward to LLVM's option proces
+ 
+ defm Map: Eq<"Map", "Print a link map to the specified file">;
+ 
++defm script: Eq<"script", "Read a linker script: it places the data segments in linear memory">;
++def: JoinedOrSeparate<["-"], "T">, Alias<script>, HelpText<"Alias for --script">;
++
++defm orphan_handling:
++  Eq<"orphan-handling", "Control how data segments no description of the linker script matches are handled (place, warn, error)">;
++
+ def noinhibit_exec: F<"noinhibit-exec">,
+   HelpText<"Retain the executable output file whenever it is still usable">;
+ 
+diff --git a/wasm/Writer.cpp b/wasm/Writer.cpp
+index b704677..0222ef3 100644
+--- a/wasm/Writer.cpp
++++ b/wasm/Writer.cpp
+@@ -10,6 +10,7 @@
+ #include "Config.h"
+ #include "InputChunks.h"
+ #include "InputElement.h"
++#include "LinkerScript.h"
+ #include "MapFile.h"
+ #include "OutputSections.h"
+ #include "OutputSegment.h"
+@@ -379,7 +380,14 @@ void Writer::layoutMemory() {
+     ctx.sym.dsoHandle->setVA(dataStart);
+ 
+   out.dylinkSec->memAlign = 0;
+-  for (OutputSegment *seg : segments) {
++  if (ctx.script) {
++    memoryPtr = ctx.script->layout(segments, memoryPtr);
++    for (OutputSegment *seg : segments)
++      out.dylinkSec->memAlign =
++          std::max(out.dylinkSec->memAlign, seg->alignment);
++  }
++  for (OutputSegment *seg : ctx.script ? std::vector<OutputSegment *>{}
++                                       : segments) {
+     out.dylinkSec->memAlign = std::max(out.dylinkSec->memAlign, seg->alignment);
+     memoryPtr = alignTo(memoryPtr, 1ULL << seg->alignment);
+     seg->startVA = memoryPtr;
+@@ -1024,28 +1032,58 @@ OutputSegment *Writer::createOutputSegment(StringRef name) {
+ }
+ 
+ void Writer::createOutputSegments() {
+-  for (ObjFile *file : ctx.objectFiles) {
+-    for (InputChunk *segment : file->segments) {
+-      if (!segment->live)
+-        continue;
++  // With a linker script, its output sections come first, in its order; the
++  // segments it does not describe (orphans) follow, grouped as without one.
++  size_t scripted = 0;
++  if (ctx.script) {
++    std::vector<InputChunk *> orphans;
++    scripted = ctx.script
++                   ->createOutputSegments(
++                       [&](StringRef name) { return createOutputSegment(name); },
++                       orphans)
++                   .size();
++    for (InputChunk *segment : orphans) {
+       StringRef name = getOutputDataSegmentName(*segment);
+-      OutputSegment *s = nullptr;
+-      // When running in relocatable mode we can't merge segments that are part
+-      // of comdat groups since the ultimate linker needs to be able exclude or
+-      // include them individually.
+-      if (ctx.arg.relocatable && !segment->getComdatName().empty()) {
+-        s = createOutputSegment(name);
+-      } else {
+-        if (segmentMap.count(name) == 0)
+-          segmentMap[name] = createOutputSegment(name);
+-        s = segmentMap[name];
++      if (segment->isTLS())
++        error(toString(segment->file) + ":(" + segment->name.str() +
++              "): thread-local data is not supported with a linker script");
++      if (ctx.arg.orphanHandling != OrphanHandling::Place) {
++        std::string msg = toString(segment->file) + ":(" +
++                          segment->name.str() + ") is being placed in '" +
++                          name.str() + "'";
++        if (ctx.arg.orphanHandling == OrphanHandling::Error)
++          error(msg);
++        else
++          warn(msg);
++      }
++      if (segmentMap.count(name) == 0)
++        segmentMap[name] = createOutputSegment(name);
++      segmentMap[name]->addInputSegment(segment);
++    }
++  } else {
++    for (ObjFile *file : ctx.objectFiles) {
++      for (InputChunk *segment : file->segments) {
++        if (!segment->live)
++          continue;
++        StringRef name = getOutputDataSegmentName(*segment);
++        OutputSegment *s = nullptr;
++        // When running in relocatable mode we can't merge segments that are
++        // part of comdat groups since the ultimate linker needs to be able
++        // exclude or include them individually.
++        if (ctx.arg.relocatable && !segment->getComdatName().empty()) {
++          s = createOutputSegment(name);
++        } else {
++          if (segmentMap.count(name) == 0)
++            segmentMap[name] = createOutputSegment(name);
++          s = segmentMap[name];
++        }
++        s->addInputSegment(segment);
+       }
+-      s->addInputSegment(segment);
+     }
+   }
+ 
+-  // Sort segments by type, placing .bss last
+-  llvm::stable_sort(segments,
++  // Sort segments by type, placing .bss last (a linker script orders its own)
++  std::stable_sort(segments.begin() + scripted, segments.end(),
+                     [](const OutputSegment *a, const OutputSegment *b) {
+                       auto order = [](StringRef name) {
+                         return StringSwitch<int>(name)
+@@ -1058,6 +1096,16 @@ void Writer::createOutputSegments() {
+                       return order(a->name) < order(b->name);
+                     });
+ 
++  // The segments that are not written (zeros) are numbered after the others,
++  // which are numbered in the order they are written. Without a script, the
++  // sort above puts them last; a script places them anywhere in memory, and
++  // their place in memory does not depend on this order.
++  if (ctx.script)
++    std::stable_partition(segments.begin(), segments.end(),
++                          [](const OutputSegment *s) {
++                            return s->requiredInBinary();
++                          });
++
+   for (size_t i = 0; i < segments.size(); ++i)
+     segments[i]->index = i;
+ 
+@@ -1716,6 +1764,10 @@ void Writer::run() {
+   createSyntheticSections();
+   log("-- layoutMemory");
+   layoutMemory();
++  if (ctx.script)
++    ctx.script->checkDiscardedReferences();
++  if (errorCount())
++    return;
+ 
+   if (!ctx.arg.relocatable) {
+     // Create linker synthesized __start_SECNAME/__stop_SECNAME symbols

@@ -23,6 +23,12 @@
       # Rust as rust-toolchain.toml names it (one place for its version, for rustup too)
       rust = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
 
+      # nixpkgs' lld with our change to wasm-ld (third_party/llvm): it reads the GNU ld linker scripts the Linux kernel
+      # places its data with (third_party/linux)
+      lld = pkgs.lld.overrideAttrs (old: {
+        patches = (old.patches or [ ]) ++ [ ./third_party/llvm/wasm-ld-linker-script.patch ];
+      });
+
       # Emscripten as its own project releases it (the binaries emsdk installs: LLVM, Binaryen and Emscripten built
       # together), not nixpkgs' build of it (another version, with another LLVM)
       emscripten =
@@ -87,6 +93,11 @@
         pkgs.qemu-user
         pkgs.clang
         pkgs.llvm
+        # the Linux kernel for wasm (third_party/linux): wasm-ld that reads linker scripts, Binaryen, which turns the
+        # kernel built for a 64-bit memory into one for a 32-bit memory, and what Linux's build calls (bc)
+        lld
+        pkgs.binaryen
+        pkgs.bc
       ];
     in
     {
