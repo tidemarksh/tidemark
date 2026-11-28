@@ -107,7 +107,7 @@ const STARTS = [
     id: "light",
     icon: LightMachineIcon,
     title: "Linux, light",
-    text: "A Linux cloud image on Tidemark's own Linux kernel, with no PC emulated: it starts about 3 times as fast. Text terminal only.",
+    text: "A Linux cloud image or disk on Tidemark's own Linux kernel, with no PC emulated: it starts about 3 times as fast.",
     heading: "Create a light Linux machine",
   },
 ] as const;
@@ -170,6 +170,8 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
   const [step, setStep] = createSignal<"start" | "details">(props.initial ? "details" : "start");
   const [start, setStart] = createSignal<Start>(props.initial?.start ?? "iso");
   const [advanced, setAdvanced] = createSignal(false);
+  /** what a light machine starts from */
+  const [lightFrom, setLightFrom] = createSignal<"cloud" | "disk">("cloud");
   const [ownFiles, setOwnFiles] = createSignal(false);
   const [sources, setSources] = createStore<Record<PickedStart, SourceState>>({
     iso: newSourceState(props.initial?.start === "iso" ? props.initial.file : null),
@@ -219,20 +221,21 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
 
   const editSource = (which: PickedStart, change: Partial<SourceState>) =>
     setSources((all) => void Object.assign(all[which], change));
-  /** (a light machine starts from a cloud image) */
-  const picked = (): PickedStart | undefined =>
-    start() === "empty" ? undefined : start() === "light" ? "cloud" : (start() as PickedStart);
+  /** where the machine comes from: the start's own, or the one a light machine's start chose */
+  const origin = (): Exclude<Start, "light"> =>
+    (start() === "light" ? lightFrom() : start()) as Exclude<Start, "light">;
+  const picked = (): PickedStart | undefined => (origin() === "empty" ? undefined : (origin() as PickedStart));
   const sourceState = (which: PickedStart) => resolveSource(sources[which], kept[which]());
   const source = (): Source | null => {
     const which = picked();
     return which === undefined ? null : chosenSource(sourceState(which));
   };
   const light = () => start() === "light";
-  const cloud = () => start() === "cloud" || light();
+  const cloud = () => origin() === "cloud";
   const kind = () => machineKind(draft.machine);
   /** the firmware, when the kind has only one */
   const onlyFirmware = () => (kind().firmware.length === 1 ? kind().firmware[0] : null);
-  const newDisk = () => cloud() || ((start() === "iso" || start() === "empty") && draft.newDisk);
+  const newDisk = () => cloud() || ((origin() === "iso" || origin() === "empty") && draft.newDisk);
 
   const suggestedName = createMemo(() => {
     const which = picked();
@@ -267,8 +270,8 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
   /** The configuration the draft describes, with stand-ins for the disk and ISO still to be made. */
   const preview = createMemo((): VmConfig => {
     const chosen = source();
-    const isoId = start() !== "iso" || chosen === null ? null : chosen.type === "kept" ? chosen.id : PENDING_ISO;
-    const diskId = start() === "disk" && chosen?.type === "kept" ? chosen.id : PENDING_DISK;
+    const isoId = origin() !== "iso" || chosen === null ? null : chosen.type === "kept" ? chosen.id : PENDING_ISO;
+    const diskId = origin() === "disk" && chosen?.type === "kept" ? chosen.id : PENDING_DISK;
     return {
       ...newVmConfig("preview", name(), kind()),
       machine: draft.machine,
@@ -279,7 +282,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
       cdroms: light() ? [] : [isoId],
       cpu: { model: draft.cpuModel, features: [...draft.features], count: draft.cpuCount },
       memoryMib: draft.memoryMib,
-      disks: newDisk() || (start() === "disk" && chosen !== null) ? [diskId] : [],
+      disks: newDisk() || (origin() === "disk" && chosen !== null) ? [diskId] : [],
       nics: nics().map((nic) => ({ ...nic })),
       display: draft.display,
       screenDevice: draft.screenDevice,
@@ -369,6 +372,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
   const create = async () => {
     const chosen = snapshot(draft) as Draft;
     const kind = start();
+    const src = origin();
     const from = source();
     const urlCheck = (() => {
       const which = picked();
@@ -412,11 +416,11 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
         let iso: string | null = null;
         const diskIds: string[] = [];
         let cloudInit: VmConfig["cloudInit"] = null;
-        if (kind === "iso") iso = await keep("iso", "ISO");
-        if ((kind === "iso" || kind === "empty") && chosen.newDisk) {
+        if (src === "iso") iso = await keep("iso", "ISO");
+        if ((src === "iso" || src === "empty") && chosen.newDisk) {
           diskIds.push((await createDisk(store, wasmUrl(), `${machineName} disk`, chosen.diskSizeGib * GIB)).id);
         }
-        if (kind === "cloud" || kind === "light") {
+        if (src === "cloud") {
           // the image is kept as it came; the machine's disk is its own copy, as large as the size's disk (the guest
           // grows its partition)
           const image = await keep("cloud", "Cloud image");
@@ -432,7 +436,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
             custom: { ...chosen.custom },
           };
         }
-        if (kind === "disk" && from !== null) {
+        if (src === "disk" && from !== null) {
           // a file becomes the machine's disk (converted); a disk in the storage is used as it is
           if (from.type === "kept") diskIds.push(from.id);
           else if (from.type === "file") {
@@ -544,6 +548,31 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
 
         <Show when={step() === "details"}>
           <section class="dialog-body">
+            <Show when={light()}>
+              <fieldset class="field">
+                <legend>Start from</legend>
+                <div class="inline-options">
+                  <label>
+                    <input
+                      type="radio"
+                      name="light-from"
+                      checked={lightFrom() === "cloud"}
+                      onChange={() => setLightFrom("cloud")}
+                    />
+                    A cloud image
+                  </label>
+                  <label>
+                    <input
+                      type="radio"
+                      name="light-from"
+                      checked={lightFrom() === "disk"}
+                      onChange={() => setLightFrom("disk")}
+                    />
+                    A disk image
+                  </label>
+                </div>
+              </fieldset>
+            </Show>
             <Show when={picked()}>
               {(which) => (
                 <div class="field">
@@ -655,7 +684,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
                         <span class="choice-title">{size.label}</span>
                         <span class="hint">
                           {size.cpus} vCPU, {size.memoryMib / 1024} GiB memory
-                          {start() === "disk" ? "" : `, ${size.diskGib} GiB disk`}
+                          {origin() === "disk" ? "" : `, ${size.diskGib} GiB disk`}
                         </span>
                       </span>
                     </label>
@@ -747,7 +776,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
                   memory.
                 </span>
 
-                <Show when={start() !== "disk"}>
+                <Show when={origin() !== "disk"}>
                   <fieldset class="field">
                     <legend>Disk</legend>
                     <Show

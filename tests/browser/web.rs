@@ -69,7 +69,8 @@ pub async fn js(page: &Page, body: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// A machine to create: the start card (`card`: "From a cloud image", "Install from an ISO") and an image on this
+/// A machine to create: the start card (`card`: "From a cloud image", "Install from an ISO"; with its choice of where
+/// the machine comes from after a colon, "Linux, light: A disk image") and an image on this
 /// computer; its name, machine kind and display; for a cloud image, the user `alice` with `password`; one of the
 /// dialog's sizes ("Small", "Medium", "Large"), or else 2 vCPUs and 2000 MiB.
 #[derive(Clone, Copy)]
@@ -232,12 +233,17 @@ impl Web {
         js(
             &self.page,
             &format!(
-                "const CARD = {card:?};\n{}",
+                "const [CARD, FROM] = {card:?}.split(\": \");\n{}",
                 r#"tm.click("button", "Create VM");
                await new Promise((f) => setTimeout(f, 300));
                tm.click("button.start-card", CARD);
                await new Promise((f) => setTimeout(f, 300));
                const d = document.querySelector("dialog.form-dialog");
+               // (a card's choice of where the machine comes from: "Linux, light: A disk image")
+               if (FROM) {
+                 tm.byText("label", FROM, d).querySelector("input").click();
+                 await new Promise((f) => setTimeout(f, 300));
+               }
                const tab = tm.byText(".segmented button", "This device", d);
                if (tab) tab.click();"#
             ),

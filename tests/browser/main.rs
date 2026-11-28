@@ -179,6 +179,35 @@ async fn a_light_machine_works() {
     }
 }
 
+/// A light machine from an existing disk (Debian's x86-64 cloud image, imported as a disk: no cloud-init seed): it
+/// boots as it is to its login prompt.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the images (TM_IMAGES), the dev server, the light kernels built"]
+async fn a_light_machine_boots_an_existing_disk() {
+    let (_, image, _) = machine("x86_64-q35");
+    let (web, dir) = browser("light-disk", "x86_64-light").await;
+    let id = web
+        .create(&NewMachine {
+            card: "Linux, light: A disk image",
+            image: &images().join(image),
+            name: "light-disk",
+            kind: "x86_64-light",
+            display: "",
+            password: None,
+            size: None,
+            cpus: None,
+            user_data: None,
+        })
+        .await;
+    let m = web.open_machine(&id, &dir).await;
+    m.start().await;
+    m.wait_line("the login prompt", Duration::from_secs(1800), |l| {
+        l.contains(" login:")
+    })
+    .await;
+    std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES), the dev server and the relay, and takes long"]
 async fn a_cloud_machine_works() {
