@@ -3,10 +3,10 @@
 //! how configuration space is reached (ports, an ECAM window: [`crate::ecam`]) and how interrupts are signalled
 //! (MSI to its interrupt controller, or INTx lines: [`crate::intx`]).
 
-use tm_devices::Msi;
-use tm_devices::vga::StdVga;
-use tm_devices::virtio::scsi::VirtioScsi;
-use tm_devices::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioInput, VirtioNet};
+use crate::Msi;
+use crate::vga::StdVga;
+use crate::virtio::scsi::VirtioScsi;
+use crate::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioInput, VirtioNet};
 use tm_memory::PhysMem;
 
 /// A function on the bus.

@@ -7,14 +7,18 @@ use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 pub mod ahci;
+pub mod ecam;
 pub mod fat;
+pub mod fdt;
 pub mod flash;
 pub mod fw_cfg;
+pub mod intx;
 pub mod mc146818;
 pub mod mmc;
 pub mod ns16550;
 pub mod pl011;
 pub mod pl031;
+pub mod pci;
 pub mod pl061;
 pub mod qcow2;
 pub mod vga;

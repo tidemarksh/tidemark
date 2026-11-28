@@ -1,6 +1,6 @@
 [package]
 name = "tm-devices"
-description = "Devices: 16550A serial port, CMOS RTC, virtio block. They reach guest RAM only through PhysMem."
+description = "Devices: serial ports, RTCs, virtio block and the others, the PCI bus with its ECAM window and INTx lines, the device tree; the parts every product with devices shares. They reach guest RAM only through PhysMem."
 edition.workspace = true
 license.workspace = true
 version.workspace = true

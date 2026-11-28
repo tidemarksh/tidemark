@@ -4,11 +4,9 @@
 //! machine's files ([`Files`]).
 
 pub mod config;
-pub mod ecam;
-pub mod fdt;
+// (the PCI bus, its ECAM window, the INTx lines and the device tree are the devices' common parts: tm-devices)
+pub use tm_devices::{ecam, fdt, intx, pci};
 pub mod info;
-pub mod intx;
-pub mod pci;
 pub mod smbios;
 pub mod state;
 
