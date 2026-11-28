@@ -239,30 +239,52 @@ pub extern "C" fn tm_vcpu_set_state(len: u32) -> u32 {
 /// Run this thread's vCPU (a processor whose operating system is outside it: `tm_engine_user_only`) on a program's
 /// registers, in two blocks in the guest's memory that the run reads and writes in place (`pt` and `ext`: their
 /// layout is `tm_cpu_x86_64::user::regs`), until it exits (`Exit::code`, its details as `tm_vcpu_run` gives them).
-/// Its page tables and control registers are those it ran with (`tm_vcpu_set_pgd` changes the page tables), and what
-/// it knows of the mapping stays.
+/// The FPU's state is taken from `ext`'s image only if `load_fpu` is 1; otherwise it is the one the vCPU has, which
+/// it writes there when asked (`tm_vcpu_store_fpu`). Its page tables and control registers are those it ran with
+/// (`tm_vcpu_set_pgd` changes the page tables), and what it knows of the mapping stays.
 #[cfg(feature = "x86_64")]
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_vcpu_run_regs(pt: u64, ext: u64) -> u32 {
+pub extern "C" fn tm_vcpu_run_regs(pt: u64, ext: u64, load_fpu: u32) -> u32 {
     use tm_cpu_x86_64::user::{self, regs};
     let mut p = [0u8; regs::PT_REGS_BYTES];
-    let mut e = [0u8; regs::EXT_BYTES];
+    let mut seg = [0u8; regs::SEGMENT_BYTES];
     guest::tm_guest_copy_out(p.as_mut_ptr(), pt, p.len());
-    guest::tm_guest_copy_out(e.as_mut_ptr(), ext, e.len());
+    guest::tm_guest_copy_out(seg.as_mut_ptr(), ext, seg.len());
     VCPU.with(|v| {
         let mut v = v.borrow_mut();
         let (_, vcpu) = v.as_mut().expect("tm_vcpu_make has not run on this thread");
-        user::load(vcpu.state_in_place(), &p, &e);
+        let st = vcpu.state_in_place();
+        user::load_regs(st, &p, &seg);
+        if load_fpu == 1 {
+            let mut image = [0u8; 512];
+            guest::tm_guest_copy_out(image.as_mut_ptr(), ext + regs::FXSAVE as u64, 512);
+            user::load_fpu(st, &image);
+        }
     });
     let code = tm_vcpu_run();
     VCPU.with(|v| {
         let mut v = v.borrow_mut();
         let (_, vcpu) = v.as_mut().expect("tm_vcpu_make has not run on this thread");
-        user::store(vcpu.state_in_place(), &mut p, &mut e);
+        user::store_regs(vcpu.state_in_place(), &mut p, &mut seg);
     });
     guest::tm_guest_copy_in(pt, p.as_ptr(), p.len());
-    guest::tm_guest_copy_in(ext, e.as_ptr(), e.len());
+    guest::tm_guest_copy_in(ext, seg.as_ptr(), seg.len());
     code
+}
+
+/// Write this thread's vCPU's FPU and SSE state as FXSAVE does into the second block at `ext` (its image: between
+/// runs; the task whose state it is leaves the CPU, or the system reads it).
+#[cfg(feature = "x86_64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_vcpu_store_fpu(ext: u64) {
+    use tm_cpu_x86_64::user::{self, regs};
+    let mut image = [0u8; 512];
+    VCPU.with(|v| {
+        let mut v = v.borrow_mut();
+        let (_, vcpu) = v.as_mut().expect("tm_vcpu_make has not run on this thread");
+        user::store_fpu(vcpu.state_in_place(), &mut image);
+    });
+    guest::tm_guest_copy_in(ext + regs::FXSAVE as u64, image.as_ptr(), 512);
 }
 
 /// This thread's vCPU's GDT (between runs): `limit + 1` bytes at linear `base`, which its programs' segment loads read

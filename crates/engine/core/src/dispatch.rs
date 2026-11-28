@@ -116,6 +116,12 @@ pub trait Arch: Sized + Send + Sync + 'static {
     /// A unit left in front of an instruction that changes privilege (`layout::step::SYSCALL`, `SYSRET`): run it on
     /// the context block and the system state, as the short path goes on. False: not here (it faults, an interrupt
     /// may be waiting, ...): the reference runs it.
+    /// A unit left in front of an instruction that hands the processor to its operating system, which is outside it
+    /// (`Platform::user_only`: x86's SYSCALL): its effects on the context block, and the exit it stops with, as
+    /// the reference stops for it. None: the reference runs it.
+    fn stop_for_system(_v: &mut TranslatingVcpu<Self>, _step: u32) -> Option<Exit> {
+        None
+    }
     fn switch_level(_v: &mut TranslatingVcpu<Self>, _step: u32) -> bool {
         false
     }
@@ -2616,9 +2622,9 @@ impl<A: Arch> TranslatingVcpu<A> {
     }
 
     /// The state, between runs, to read or change in place: its registers (what it assumed about the mapping stays:
-    /// the remembered translations of guest pages, its units' checks). For a caller that tells it of every change
-    /// of the mapping ([`Self::flush`]), as an operating system outside the processor does, which gives a program's
-    /// registers at each entry. (`set_state` drops all that: it may be any state.)
+    /// the remembered translations of guest pages, its units' checks, the page it last ran code in). For a caller
+    /// that tells it of every change of the mapping ([`Self::flush`]), as an operating system outside the processor
+    /// does, which gives a program's registers at each entry. (`set_state` drops all that: it may be any state.)
     pub fn state_in_place(&mut self) -> &mut State<A> {
         A::forget_pages(self);
         A::state_mut(&mut self.rt)
@@ -2898,6 +2904,7 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                 A::to_ctx(self);
                 A::enter(self, machine);
                 let mut cpl = A::level(A::state(&self.rt));
+                let mut stopped = None;
                 loop {
                     unsafe {
                         *self.rt.ctx32(ctx::ENTRY) = idx;
@@ -2917,6 +2924,16 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                     // Each went through a full turn of the dispatcher and the reference's decoding of the
                     // instruction: a getppid() took 2.4 us in Chromium, QEMU's TCG 0.68 us.
                     let step = unsafe { *self.rt.ctx32(ctx::STEP) };
+                    // (2026-11-28) The program product: a system call is the operating system's, outside the
+                    // processor. It went through the reference's decoding of the instruction and a walk to it:
+                    // a getppid() took 0.84 us, a quarter of it there.
+                    if step != 0 && unsafe { *self.rt.ctx32(ctx::ATTN) | *self.rt.ctx32(ctx::EXC) } == 0 {
+                        stopped = A::stop_for_system(self, step);
+                        if stopped.is_some() {
+                            unsafe { *self.rt.ctx32(ctx::STEP) = 0 };
+                            break;
+                        }
+                    }
                     let switched = matches!(step, layout::step::SYSCALL | layout::step::SYSRET)
                         && unsafe { *self.rt.ctx32(ctx::ATTN) | *self.rt.ctx32(ctx::EXC) } == 0
                         && A::switch_level(self, step);
@@ -3009,6 +3026,9 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                 self.inside.store(u64::MAX, Ordering::SeqCst);
                 A::from_ctx(self);
                 self.no_heat = false;
+                if let Some(e) = stopped {
+                    return e;
+                }
                 if unsafe { *self.rt.ctx32(ctx::WHY) } == layout::why::INDIRECT_JUMP {
                     let jslot = unsafe { *self.rt.ctx32(ctx::JSLOT) };
                     // (the unit that jumped left its delta)

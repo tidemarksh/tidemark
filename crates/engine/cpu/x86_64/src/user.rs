@@ -79,17 +79,20 @@ pub fn exit_of(stop: UserStop) -> Exit {
 /// The first is x86's `struct pt_regs` (the order of ptrace's `user_regs_struct` up to SS), 21 u64: R15 R14 R13
 /// R12 RBP RBX R11 R10 R9 R8 RAX RCX RDX RSI RDI, the system call's number (not read or written), RIP, CS, RFLAGS,
 /// RSP, SS. CS says the mode: 32-bit code (compatibility mode) if it is [`USER32_CS`], 64-bit code otherwise; SS's
-/// selector is kept. The second: the FS base, the GS base, from byte 16 the FPU's and SSE's state as FXSAVE writes it
-/// (512 bytes), then the selectors of DS, ES, FS and GS (u16 each): what x86's thread_struct keeps of them (a
-/// segment's base is the one given, the rest flat data; a null selector of FS or GS keeps its base, as in 64-bit
-/// mode).
+/// selector is kept. The second: the FS base, the GS base, the selectors of DS, ES, FS and GS (u16 each: what x86's
+/// thread_struct keeps of them; a segment's base is the one given, the rest flat data; a null selector of FS or GS
+/// keeps its base, as in 64-bit mode), then from byte 32 the FPU's and SSE's state as FXSAVE writes it (512 bytes),
+/// which a run takes only when asked, and writes back only when asked ([`load_fpu`], [`store_fpu`]): the FPU stays in
+/// the processor between runs of the same task, as Linux on x86 leaves it in the CPU's registers.
 pub mod regs {
     pub const PT_REGS_BYTES: usize = 21 * 8;
     pub const FS_BASE: usize = 0;
     pub const GS_BASE: usize = 8;
-    pub const FXSAVE: usize = 16;
-    pub const SELECTORS: usize = FXSAVE + 512;
-    pub const EXT_BYTES: usize = SELECTORS + 8;
+    pub const SELECTORS: usize = 16;
+    /// (what a run reads and writes of the second block every time)
+    pub const SEGMENT_BYTES: usize = SELECTORS + 8;
+    pub const FXSAVE: usize = 32;
+    pub const EXT_BYTES: usize = FXSAVE + 512;
 }
 
 /// pt_regs's words 0..15, as general registers (in encoding order); RSP is word 19, RIP 16, RFLAGS 18.
@@ -99,8 +102,32 @@ const PT_GPR: [usize; 15] = [15, 14, 13, 12, 5, 3, 11, 10, 9, 8, 0, 1, 2, 6, 7];
 /// interrupts on). The rest is the processor's.
 const USER_FLAGS: u64 = rflags::ARITH | rflags::TF | rflags::DF | rflags::RF | rflags::AC | rflags::ID;
 
-/// Take a program's registers from its blocks (`pt` and `ext`: [`regs`]).
+/// Take a program's registers from its blocks (`pt` and `ext`: [`regs`]; the FPU's too).
 pub fn load(st: &mut ArchState, pt: &[u8; regs::PT_REGS_BYTES], ext: &[u8; regs::EXT_BYTES]) {
+    load_regs(st, pt, ext[..regs::SEGMENT_BYTES].try_into().unwrap());
+    load_fpu(st, ext[regs::FXSAVE..].try_into().unwrap());
+}
+
+/// Put a program's registers into its blocks, as [`load`] takes them (the FPU's too).
+pub fn store(st: &ArchState, pt: &mut [u8; regs::PT_REGS_BYTES], ext: &mut [u8; regs::EXT_BYTES]) {
+    store_regs(st, pt, (&mut ext[..regs::SEGMENT_BYTES]).try_into().unwrap());
+    store_fpu(st, (&mut ext[regs::FXSAVE..]).try_into().unwrap());
+}
+
+/// The FPU's and SSE's state from an FXSAVE image.
+pub fn load_fpu(st: &mut ArchState, image: &[u8; 512]) {
+    crate::x87::fxrstor_image(&mut st.fpu, image);
+}
+
+/// The FPU's and SSE's state as FXSAVE writes it.
+pub fn store_fpu(st: &ArchState, image: &mut [u8; 512]) {
+    image.copy_from_slice(&crate::x87::fxsave_image(&st.fpu));
+}
+
+/// Take a program's registers but the FPU's: pt_regs, and the second block's segments (`seg`: its first
+/// [`regs::SEGMENT_BYTES`]).
+pub fn load_regs(st: &mut ArchState, pt: &[u8; regs::PT_REGS_BYTES], seg_bytes: &[u8; regs::SEGMENT_BYTES]) {
+    let ext = seg_bytes;
     let w = |k: usize| u64::from_le_bytes(pt[8 * k..8 * k + 8].try_into().unwrap());
     for (k, &r) in PT_GPR.iter().enumerate() {
         st.gpr[r] = w(k);
@@ -133,11 +160,12 @@ pub fn load(st: &mut ArchState, pt: &[u8; regs::PT_REGS_BYTES], ext: &[u8; regs:
     }
     st.seg[seg::FS].base = e(regs::FS_BASE);
     st.seg[seg::GS].base = e(regs::GS_BASE);
-    crate::x87::fxrstor_image(&mut st.fpu, ext[regs::FXSAVE..regs::SELECTORS].try_into().unwrap());
 }
 
-/// Put a program's registers into its blocks, as [`load`] takes them (the words a run does not write keep theirs).
-pub fn store(st: &ArchState, pt: &mut [u8; regs::PT_REGS_BYTES], ext: &mut [u8; regs::EXT_BYTES]) {
+/// Put a program's registers but the FPU's into its blocks, as [`load_regs`] takes them (the words a run does not
+/// write keep theirs).
+pub fn store_regs(st: &ArchState, pt: &mut [u8; regs::PT_REGS_BYTES], seg_bytes: &mut [u8; regs::SEGMENT_BYTES]) {
+    let ext = seg_bytes;
     let mut put = |k: usize, v: u64| pt[8 * k..8 * k + 8].copy_from_slice(&v.to_le_bytes());
     for (k, &r) in PT_GPR.iter().enumerate() {
         put(k, st.gpr[r]);
@@ -152,7 +180,6 @@ pub fn store(st: &ArchState, pt: &mut [u8; regs::PT_REGS_BYTES], ext: &mut [u8; 
     }
     ext[regs::FS_BASE..regs::FS_BASE + 8].copy_from_slice(&st.seg[seg::FS].base.to_le_bytes());
     ext[regs::GS_BASE..regs::GS_BASE + 8].copy_from_slice(&st.seg[seg::GS].base.to_le_bytes());
-    ext[regs::FXSAVE..regs::SELECTORS].copy_from_slice(&crate::x87::fxsave_image(&st.fpu));
 }
 
 #[cfg(test)]

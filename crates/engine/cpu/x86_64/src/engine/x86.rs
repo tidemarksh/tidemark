@@ -294,6 +294,41 @@ fn switch_level(v: &mut V, step: u32) -> bool {
     true
 }
 
+/// A SYSCALL of 64-bit code when the processor's operating system is outside it (`user_only`): what the reference
+/// does for it (`step.rs`: RCX the next instruction, R11 the flags, RIP past it), on the context block, and the stop.
+/// Not with the trap flag, nor in 32-bit code (the reference has them).
+fn stop_for_system(v: &mut V, step: u32) -> Option<Exit> {
+    let rt = &mut *v.rt;
+    // SAFETY: translated code runs, so the machine is the run's (`enter`)
+    if step != tm_engine::layout::step::SYSCALL || !unsafe { &*rt.machine }.user_only() {
+        return None;
+    }
+    // (L: 64-bit code)
+    if rt.st.seg[crate::arch::seg::CS].attr & 0x2000 == 0 {
+        return None;
+    }
+    // SAFETY: the context block is the vCPU's, in the linear memory
+    unsafe {
+        let arith = materialize(
+            *rt.ctx32(ctx::FK),
+            *rt.ctx32(ctx::FSZ),
+            *rt.ctx64(ctx::FA),
+            *rt.ctx64(ctx::FB),
+            *rt.ctx64(ctx::FR),
+            *rt.ctx64(ctx::FX),
+        );
+        let flags = (*rt.ctx64(ctx::RFLAGS_OTHER) & !rflags::ARITH) | (arith & rflags::ARITH);
+        if flags & rflags::TF != 0 {
+            return None;
+        }
+        let next = (*rt.ctx64(ctx::RIP)).wrapping_add(2);
+        *rt.ctx64(ctx::GPR + 8) = next;
+        *rt.ctx64(ctx::GPR + 8 * 11) = flags & !rflags::RF;
+        *rt.ctx64(ctx::RIP) = next;
+    }
+    Some(Exit::Syscall)
+}
+
 /// One instruction by the reference (what neither translated code nor the block interpreter runs).
 fn reference(v: &mut V, machine: &mut dyn Machine) -> Result<(), Exit> {
     let mem = v.mem();
@@ -878,6 +913,9 @@ impl Arch for X86 {
     }
     fn reference(v: &mut V, machine: &mut (dyn Machine + '_)) -> Result<(), Exit> {
         reference(v, machine)
+    }
+    fn stop_for_system(v: &mut V, step: u32) -> Option<Exit> {
+        stop_for_system(v, step)
     }
     fn switch_level(v: &mut V, step: u32) -> bool {
         switch_level(v, step)
