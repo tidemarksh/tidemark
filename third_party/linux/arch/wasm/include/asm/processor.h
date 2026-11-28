@@ -11,8 +11,14 @@
 struct task_struct;
 
 /* the user address space: the instruction set's (asm/user-regs.h) */
+/* (a 32-bit program's ends at 4 GiB, as x86's: TIF_ADDR32) */
+#ifdef TASK_SIZE_32
+#define TASK_SIZE		(test_thread_flag(TIF_ADDR32) ? TASK_SIZE_32 : TASK_SIZE_MAX)
+#define TASK_SIZE_OF(tsk)	(test_tsk_thread_flag(tsk, TIF_ADDR32) ? TASK_SIZE_32 : TASK_SIZE_MAX)
+#else
 #define TASK_SIZE		TASK_SIZE_MAX
 #define TASK_SIZE_OF(tsk)	TASK_SIZE
+#endif
 #define STACK_TOP		TASK_SIZE
 #define STACK_TOP_MAX		TASK_SIZE
 #define TASK_UNMAPPED_BASE	PAGE_ALIGN(TASK_SIZE / 3)

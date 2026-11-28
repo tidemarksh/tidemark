@@ -143,4 +143,16 @@ static inline pte_t pte_swp_clear_exclusive(pte_t pte)
 
 #endif /* !__ASSEMBLY__ */
 
+/*
+ * The processors' GDTs (kernel/engine.c), mapped for the kernel only in every
+ * address space at WASM_GDT_AREA, as x86 maps its own: a 32-bit program's
+ * segment loads read them.
+ */
+#define WASM_GDT_AREA	0xfffffe0000000000UL
+#ifdef CONFIG_IA32_EMULATION
+void wasm_isa_pgd_init(pgd_t *pgd);
+#else
+static inline void wasm_isa_pgd_init(pgd_t *pgd) { }
+#endif
+
 #endif

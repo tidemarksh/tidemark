@@ -146,6 +146,9 @@ static int setup_rt_frame(struct ksignal *ksig, struct pt_regs *regs)
 	return 0;
 }
 
+int wasm_ia32_setup_frame(struct ksignal *ksig, struct pt_regs *regs);
+int wasm_ia32_setup_rt_frame(struct ksignal *ksig, struct pt_regs *regs);
+
 static void handle_signal(struct ksignal *ksig, struct pt_regs *regs)
 {
 	bool failed;
@@ -165,17 +168,33 @@ static void handle_signal(struct ksignal *ksig, struct pt_regs *regs)
 			fallthrough;
 		case -ERESTARTNOINTR:
 			regs->ax = regs->orig_ax;
-			/* (back to the SYSCALL instruction) */
+			/* (back to the SYSCALL instruction, or int 0x80: both 2 bytes) */
 			regs->ip -= 2;
 			break;
 		}
 	}
+#ifdef CONFIG_IA32_EMULATION
+	/* a handler a 32-bit program set: its frame (kernel/ia32.c) */
+	if (ksig->ka.sa.sa_flags & SA_IA32_ABI)
+		failed = (ksig->ka.sa.sa_flags & SA_SIGINFO ?
+			  wasm_ia32_setup_rt_frame(ksig, regs) :
+			  wasm_ia32_setup_frame(ksig, regs)) < 0;
+	else
+#endif
 	failed = setup_rt_frame(ksig, regs) < 0;
 	if (!failed) {
 		regs->flags &= ~(X86_FLAGS_DF | X86_FLAGS_RF | X86_FLAGS_TF);
 		wasm_isa_fpu_init(current);
 	}
 	signal_setup_done(failed, ksig, false);
+}
+
+/* the restart system call's number in the program's table (x86's get_nr_restart_syscall) */
+static long nr_restart_syscall(void)
+{
+	if (IS_ENABLED(CONFIG_IA32_EMULATION) && (current->restart_block.arch_data & 0x0002))
+		return 0;	/* (__NR_ia32_restart_syscall) */
+	return __NR_restart_syscall;
 }
 
 void arch_do_signal_or_restart(struct pt_regs *regs)
@@ -197,7 +216,7 @@ void arch_do_signal_or_restart(struct pt_regs *regs)
 			regs->ip -= 2;
 			break;
 		case -ERESTART_RESTARTBLOCK:
-			regs->ax = __NR_restart_syscall;
+			regs->ax = nr_restart_syscall();
 			regs->ip -= 2;
 			break;
 		}

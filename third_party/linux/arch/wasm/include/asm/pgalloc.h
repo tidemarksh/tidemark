@@ -32,10 +32,18 @@ static inline void p4d_populate(struct mm_struct *mm, p4d_t *p4d, pud_t *pud)
 	set_p4d(p4d, __p4d(wasm_table_entry(__pa(pud))));
 }
 
-/* a new address space's top table is empty: the kernel maps nothing in it */
+/*
+ * A new address space's top table maps none of the kernel's memory; the
+ * instruction set may map tables of the processors there (x86-64's GDT:
+ * wasm_isa_pgd_init).
+ */
 static inline pgd_t *pgd_alloc(struct mm_struct *mm)
 {
-	return __pgd_alloc(mm, 0);
+	pgd_t *pgd = __pgd_alloc(mm, 0);
+
+	if (pgd)
+		wasm_isa_pgd_init(pgd);
+	return pgd;
 }
 
 #define __pte_free_tlb(tlb, pte, addr)	tlb_remove_ptdesc((tlb), page_ptdesc(pte))

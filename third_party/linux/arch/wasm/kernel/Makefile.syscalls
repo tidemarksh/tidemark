@@ -9,3 +9,19 @@ endif
 ifeq ($(WASM_USER_ISA),aarch64)
 syscall_abis_64 += renameat rlimit memfd_secret
 endif
+
+# 32-bit x86 programs' table (x86's syscall_32.tbl, its i386 ABI): the system
+# calls kernel/ia32.c of abi/x86_64 calls, and their numbers (__NR_ia32_*)
+ifeq ($(WASM_USER_ISA),x86_64)
+syscalltbl_ia32 := $(srctree)/arch/x86/entry/syscalls/syscall_32.tbl
+
+quiet_cmd_systbl_ia32 = SYSTBL  $@
+      cmd_systbl_ia32 = $(CONFIG_SHELL) $(systbl) --abis i386 $< $@
+quiet_cmd_syshdr_ia32 = SYSHDR  $@
+      cmd_syshdr_ia32 = $(CONFIG_SHELL) $(syshdr) --abis i386 --emit-nr --prefix ia32_ $< $@
+
+$(obj)/syscall_table_ia32.h: $(syscalltbl_ia32) $(systbl) FORCE
+	$(call if_changed,systbl_ia32)
+$(obj)/unistd_32_ia32.h: $(syscalltbl_ia32) $(syshdr) FORCE
+	$(call if_changed,syshdr_ia32)
+endif

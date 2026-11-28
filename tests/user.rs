@@ -267,6 +267,65 @@ fn smp_initramfs() -> PathBuf {
     image
 }
 
+/// An initramfs with /dev/console and tests/user/hello32.c, a static 32-bit x86 program, as /init.
+fn ia32_initramfs() -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("user-ia32");
+    std::fs::create_dir_all(&dir).unwrap();
+    let init = dir.join("init");
+    let cc = std::env::var("CC_wasm32_wasip1").unwrap_or_else(|_| "clang".into());
+    let out = Command::new(cc)
+        .args([
+            "--target=i386-linux-gnu",
+            "-O2",
+            "-ffreestanding",
+            "-fno-stack-protector",
+        ])
+        .args([
+            "-nostdlib",
+            "-static",
+            "-fuse-ld=lld",
+            "-Wl,-e,_start",
+            "-o",
+        ])
+        .arg(&init)
+        .arg(root().join("tests/user/hello32.c"))
+        .output()
+        .expect("run clang (`nix develop` has it)");
+    assert!(
+        out.status.success(),
+        "hello32.c: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let elf = std::fs::read(&init).unwrap();
+    let image = dir.join("initramfs.cpio");
+    let files = [
+        Entry("dev", 0o040755, &[], (0, 0)),
+        Entry("dev/console", 0o020600, &[], (5, 1)),
+        Entry("init", 0o100755, &elf, (0, 0)),
+    ];
+    std::fs::write(&image, cpio(&files)).unwrap();
+    image
+}
+
+/// A 32-bit x86 program (IA32_EMULATION) as the first process, on 2 CPUs: its system calls through int 0x80, its TLS
+/// in the GDT (set_thread_area, GS loaded with it), a signal on a handler with SA_SIGINFO (its 32-bit frame, its
+/// siginfo, the x87's state kept across it), fork and waitpid, fstat64; it exits with 42.
+#[test]
+#[ignore = "needs the kernels and the engine built: cargo xtask linux x86_64, cargo xtask wasm user"]
+fn runs_a_32_bit_program() {
+    let (console, _) = boot_machine(serde_json::json!({
+        "mib": 256,
+        "cpus": 2,
+        "initramfs": ia32_initramfs().display().to_string(),
+        "commandLine": "console=hvc0 panic=-1",
+    }));
+    has(
+        &console,
+        "tls 12 32343, signal 10 code 0 fpu kept, child 7, fstat64 0 mode 2\r\n",
+    );
+    has(&console, "Attempted to kill init! exitcode=0x00002a00");
+}
+
 /// Several CPUs (each a worker of its own): the kernel brings them up; a process for each, each moved to its own CPU
 /// (sched_setaffinity, which moves a task when it is next on its way to user mode), add to a counter they share
 /// with atomic adds, all at once; the counter is right and each ran on its CPU (getcpu).

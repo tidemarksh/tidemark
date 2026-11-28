@@ -8,3 +8,5 @@ generic-y += spinlock.h
 generic-y += spinlock_types.h
 generic-y += qrwlock.h
 generic-y += qrwlock_types.h
+syscall-y += syscall_table_ia32.h
+syscall-y += unistd_32_ia32.h

@@ -132,10 +132,14 @@ SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 	case ARCH_SET_FS:
 		if (unlikely(arg2 >= TASK_SIZE_MAX))
 			return -EPERM;
-		if (option == ARCH_SET_FS)
+		/* (its selector is null, as x86's: the base is the base) */
+		if (option == ARCH_SET_FS) {
 			t->fs_base = arg2;
-		else
+			t->fsindex = 0;
+		} else {
 			t->gs_base = arg2;
+			t->gsindex = 0;
+		}
 		return 0;
 	case ARCH_GET_FS:
 		return put_user(t->fs_base, (unsigned long __user *)arg2);

@@ -4,6 +4,11 @@
 #include <linux/sched.h>
 #include <linux/sched/task.h>
 #include <asm/processor.h>
+#include <asm/compat.h>
+#include <asm/ldt.h>
+
+int wasm_ia32_set_tls(struct task_struct *p, int idx,
+		      struct user_desc __user *u_info, int can_allocate);
 
 /* a forked process or thread: the parent's registers, 0 for its fork's result */
 void wasm_isa_copy_thread(struct task_struct *p, struct pt_regs *regs,
@@ -15,8 +20,17 @@ void wasm_isa_copy_thread(struct task_struct *p, struct pt_regs *regs,
 	if (args->stack)
 		regs->sp = args->stack;
 	p->thread.isa = current->thread.isa;
-	if (args->flags & CLONE_SETTLS)
+	if (args->flags & CLONE_SETTLS) {
+#ifdef CONFIG_IA32_EMULATION
+		/* a 32-bit program's: a user_desc for its TLS (as x86's do_set_thread_area) */
+		if (task_thread_info(current)->status & TS_COMPAT) {
+			wasm_ia32_set_tls(p, -1, (struct user_desc __user *)args->tls, 0);
+			return;
+		}
+#endif
 		p->thread.isa.fs_base = args->tls;
+		p->thread.isa.fsindex = 0;
+	}
 }
 
 /* a new program (exec): its processor as just started, no FS or GS base */
@@ -24,6 +38,9 @@ void wasm_isa_flush_thread(struct task_struct *p)
 {
 	p->thread.isa.fs_base = 0;
 	p->thread.isa.gs_base = 0;
+	p->thread.isa.ds = p->thread.isa.es = 0;
+	p->thread.isa.fsindex = p->thread.isa.gsindex = 0;
+	memset(p->thread.isa.tls_array, 0, sizeof(p->thread.isa.tls_array));
 	wasm_isa_new_state(p);
 }
 

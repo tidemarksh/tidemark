@@ -10,6 +10,7 @@
 #include <linux/sched/signal.h>
 #include <linux/signal.h>
 #include <asm/fault.h>
+#include <asm/syscall.h>
 #include <asm/traps-isa.h>
 
 /* the error code of a page fault (Intel SDM vol. 3, 4.7) */
@@ -54,7 +55,16 @@ void wasm_isa_exception(struct pt_regs *regs, int vector, long error_code,
 			unsigned long addr)
 {
 	void __user *ip = (void __user *)regs->ip;
-	irqentry_state_t state = irqentry_enter(regs);
+	irqentry_state_t state;
+
+#ifdef CONFIG_IA32_EMULATION
+	/* int 0x80: a 32-bit system call (from any program, as on x86-64), after the instruction */
+	if (((unsigned long)error_code & WASM_SOFT_INT) && vector == 0x80) {
+		wasm_isa_ia32_syscall(regs);
+		return;
+	}
+#endif
+	state = irqentry_enter(regs);
 
 	/*
 	 * A software interrupt: as x86's IDT, where user mode may use the gates

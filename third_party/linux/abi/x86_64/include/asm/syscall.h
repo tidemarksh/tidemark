@@ -29,10 +29,21 @@ static inline void syscall_rollback(struct task_struct *task,
 	regs->ax = regs->orig_ax;
 }
 
+/* (a 32-bit program's are 32 bits: x86's TS_COMPAT) */
+static inline bool wasm_ia32_task(struct task_struct *task)
+{
+	return IS_ENABLED(CONFIG_IA32_EMULATION) &&
+	       (task_thread_info(task)->status & 0x0002);
+}
+
 static inline long syscall_get_error(struct task_struct *task,
 				     struct pt_regs *regs)
 {
-	return IS_ERR_VALUE(regs->ax) ? regs->ax : 0;
+	long error = regs->ax;
+
+	if (wasm_ia32_task(task))
+		error = (long)(int)error;
+	return IS_ERR_VALUE(error) ? error : 0;
 }
 
 static inline long syscall_get_return_value(struct task_struct *task,
@@ -52,6 +63,15 @@ static inline void syscall_get_arguments(struct task_struct *task,
 					 struct pt_regs *regs,
 					 unsigned long *args)
 {
+	if (wasm_ia32_task(task)) {
+		args[0] = (u32)regs->bx;
+		args[1] = (u32)regs->cx;
+		args[2] = (u32)regs->dx;
+		args[3] = (u32)regs->si;
+		args[4] = (u32)regs->di;
+		args[5] = (u32)regs->bp;
+		return;
+	}
 	args[0] = regs->di;
 	args[1] = regs->si;
 	args[2] = regs->dx;
@@ -64,6 +84,15 @@ static inline void syscall_set_arguments(struct task_struct *task,
 					 struct pt_regs *regs,
 					 const unsigned long *args)
 {
+	if (wasm_ia32_task(task)) {
+		regs->bx = args[0];
+		regs->cx = args[1];
+		regs->dx = args[2];
+		regs->si = args[3];
+		regs->di = args[4];
+		regs->bp = args[5];
+		return;
+	}
 	regs->di = args[0];
 	regs->si = args[1];
 	regs->dx = args[2];
@@ -74,7 +103,10 @@ static inline void syscall_set_arguments(struct task_struct *task,
 
 static inline int syscall_get_arch(struct task_struct *task)
 {
-	return AUDIT_ARCH_X86_64;
+	return wasm_ia32_task(task) ? AUDIT_ARCH_I386 : AUDIT_ARCH_X86_64;
 }
+
+/* a 32-bit program's system call (int 0x80: kernel/ia32.c) */
+void wasm_isa_ia32_syscall(struct pt_regs *regs);
 
 #endif

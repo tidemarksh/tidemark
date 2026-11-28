@@ -1,0 +1,79 @@
+compat: i386's alignment of 64-bit members by COMPAT_FOR_U64_ALIGNMENT, not by x86-64
+
+32-bit x86 programs align 64-bit members to 4 bytes, so a few of their
+structures differ from a 64-bit kernel's: fs/ioctl.c's space_resv_32,
+blktrace's setup, ethtool's rxnfc. Their compat code was for CONFIG_X86_64
+(the one architecture that ran such programs); it is for
+COMPAT_FOR_U64_ALIGNMENT, which says exactly that and which x86-64 has when
+it has compat. The wasm architecture (arch/wasm, the Tidemark project's)
+runs 32-bit x86 programs too, without being x86-64. On x86 nothing changes.
+diff --git a/fs/ioctl.c b/fs/ioctl.c
+index 1c152c2b1..22a6e9490 100644
+--- a/fs/ioctl.c
++++ b/fs/ioctl.c
+@@ -291,7 +291,7 @@ static int ioctl_preallocate(struct file *filp, int mode, void __user *argp)
+ }
+ 
+ /* on ia32 l_start is on a 32-bit boundary */
+-#if defined CONFIG_COMPAT && defined(CONFIG_X86_64)
++#if defined(CONFIG_COMPAT_FOR_U64_ALIGNMENT)
+ /* just account for different alignment */
+ static int compat_ioctl_preallocate(struct file *file, int mode,
+ 				    struct space_resv_32 __user *argp)
+@@ -654,7 +654,7 @@ COMPAT_SYSCALL_DEFINE3(ioctl, unsigned int, fd, unsigned int, cmd,
+ 		error = ioctl_file_clone(fd_file(f), arg, 0, 0, 0);
+ 		break;
+ 
+-#if defined(CONFIG_X86_64)
++#if defined(CONFIG_COMPAT_FOR_U64_ALIGNMENT)
+ 	/* these get messy on amd64 due to alignment differences */
+ 	case FS_IOC_RESVSP_32:
+ 	case FS_IOC_RESVSP64_32:
+diff --git a/include/linux/falloc.h b/include/linux/falloc.h
+index 7c38c6b76..d4b991f6f 100644
+--- a/include/linux/falloc.h
++++ b/include/linux/falloc.h
+@@ -40,7 +40,7 @@ struct space_resv {
+ 				 FALLOC_FL_WRITE_ZEROES)
+ 
+ /* on ia32 l_start is on a 32-bit boundary */
+-#if defined(CONFIG_X86_64)
++#if defined(CONFIG_COMPAT_FOR_U64_ALIGNMENT)
+ struct space_resv_32 {
+ 	__s16		l_type;
+ 	__s16		l_whence;
+diff --git a/kernel/trace/blktrace.c b/kernel/trace/blktrace.c
+index 8cd2520b4..02db2983e 100644
+--- a/kernel/trace/blktrace.c
++++ b/kernel/trace/blktrace.c
+@@ -837,7 +837,7 @@ static int blk_trace_setup2(struct request_queue *q, char *name, dev_t dev,
+ 	return 0;
+ }
+ 
+-#if defined(CONFIG_COMPAT) && defined(CONFIG_X86_64)
++#if defined(CONFIG_COMPAT_FOR_U64_ALIGNMENT)
+ static int compat_blk_trace_setup(struct request_queue *q, char *name,
+ 				  dev_t dev, struct block_device *bdev,
+ 				  char __user *arg)
+@@ -936,7 +936,7 @@ int blk_trace_ioctl(struct block_device *bdev, unsigned cmd, char __user *arg)
+ 		snprintf(b, sizeof(b), "%pg", bdev);
+ 		ret = blk_trace_setup(q, b, bdev->bd_dev, bdev, arg);
+ 		break;
+-#if defined(CONFIG_COMPAT) && defined(CONFIG_X86_64)
++#if defined(CONFIG_COMPAT_FOR_U64_ALIGNMENT)
+ 	case BLKTRACESETUP32:
+ 		snprintf(b, sizeof(b), "%pg", bdev);
+ 		ret = compat_blk_trace_setup(q, b, bdev->bd_dev, bdev, arg);
+diff --git a/net/ethtool/ioctl.c b/net/ethtool/ioctl.c
+index b2820f02c..bf5d61d1e 100644
+--- a/net/ethtool/ioctl.c
++++ b/net/ethtool/ioctl.c
+@@ -860,7 +860,7 @@ ethtool_rxnfc_copy_from_compat(struct ethtool_rxnfc *rxnfc,
+ 	 * fs.ring_cookie and at the end of fs, but nowhere else.
+ 	 * On non-x86, no conversion should be needed.
+ 	 */
+-	BUILD_BUG_ON(!IS_ENABLED(CONFIG_X86_64) &&
++	BUILD_BUG_ON(!IS_ENABLED(CONFIG_COMPAT_FOR_U64_ALIGNMENT) &&
+ 		     sizeof(struct compat_ethtool_rxnfc) !=
+ 		     sizeof(struct ethtool_rxnfc));
+ 	BUILD_BUG_ON(offsetof(struct compat_ethtool_rxnfc, fs.m_ext) +

@@ -69,5 +69,9 @@ static inline void start_thread(struct pt_regs *regs, unsigned long ip,
 
 /* x86-64's user address space: 47 bits, the last page left out (as x86) */
 #define TASK_SIZE_MAX	((1UL << 47) - 4096)
+#ifdef CONFIG_IA32_EMULATION
+/* a 32-bit program's (x86's IA32_PAGE_OFFSET) */
+#define TASK_SIZE_32	0xffffe000UL
+#endif
 
 #endif

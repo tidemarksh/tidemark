@@ -2,8 +2,9 @@
 /*
  * x86-64's system calls. For the kernel, what arch/x86/include/asm/unistd.h
  * gives a 64-bit kernel: the numbers (asm/unistd_64.h, made from x86's table:
- * arch/wasm/kernel/Makefile.syscalls) and the old calls x86-64 has. Not yet
- * the 32-bit ones (ia32).
+ * arch/wasm/kernel/Makefile.syscalls), the old calls x86-64 has, and with
+ * 32-bit programs (IA32_EMULATION) their numbers (asm/unistd_32_ia32.h) and
+ * the compat calls x86-64 has for them.
  */
 #ifndef _ASM_WASM_X86_64_UNISTD_H
 #define _ASM_WASM_X86_64_UNISTD_H
@@ -15,6 +16,16 @@
 #include <asm/unistd_64.h>
 
 #define NR_syscalls (__NR_syscalls)
+
+#ifdef CONFIG_IA32_EMULATION
+#include <asm/unistd_32_ia32.h>
+#define IA32_NR_syscalls (__NR_ia32_syscalls)
+#define __ARCH_WANT_COMPAT_STAT
+#define __ARCH_WANT_COMPAT_SYS_PREADV64
+#define __ARCH_WANT_COMPAT_SYS_PWRITEV64
+#define __ARCH_WANT_COMPAT_SYS_PREADV64V2
+#define __ARCH_WANT_COMPAT_SYS_PWRITEV64V2
+#endif
 
 #define __ARCH_WANT_SYS_TIME
 #define __ARCH_WANT_SYS_UTIME

@@ -29,7 +29,34 @@ typedef struct user_i387_struct elf_fpregset_t;
 extern unsigned int wasm_elf_hwcap;
 #define ELF_HWCAP		(wasm_elf_hwcap)
 
-#define SET_PERSONALITY(ex)	set_personality(PER_LINUX)
+#define SET_PERSONALITY(ex)						\
+do {									\
+	clear_thread_flag(TIF_ADDR32);					\
+	current_thread_info()->status &= ~0x0002;			\
+	set_personality(PER_LINUX);					\
+} while (0)
+
+#ifdef CONFIG_IA32_EMULATION
+/*
+ * 32-bit programs (kernel/ia32.c, as x86's asm/elf.h): their start, their
+ * address space (TIF_ADDR32), no vDSO. A core dump's registers have the
+ * 64-bit layout (without regsets, the compat core dump shares its type).
+ */
+#define compat_elf_check_arch(x)					\
+	((x)->e_machine == EM_386 || (x)->e_machine == EM_486)
+void wasm_ia32_start_thread(struct pt_regs *regs, u32 new_ip, u32 new_sp);
+#define COMPAT_START_THREAD(ex, regs, new_ip, new_sp)			\
+	wasm_ia32_start_thread(regs, new_ip, new_sp)
+void wasm_ia32_set_personality(void);
+#define COMPAT_SET_PERSONALITY(ex)	wasm_ia32_set_personality()
+#define COMPAT_ELF_PLATFORM	("i686")
+#define COMPAT_ELF_HWCAP	(wasm_elf_hwcap)
+#define COMPAT_ELF_ET_DYN_BASE	(TASK_UNMAPPED_BASE + 0x1000000)
+unsigned long wasm_ia32_sigframe_size(void);
+#define COMPAT_ARCH_DLINFO	NEW_AUX_ENT(AT_MINSIGSTKSZ, wasm_ia32_sigframe_size())
+typedef elf_gregset_t compat_elf_gregset_t;
+#define compat_elf_gregset_t	compat_elf_gregset_t
+#endif
 
 /*
  * A core dump's registers: pt_regs is in user_regs_struct's order up to SS
