@@ -32,8 +32,13 @@ struct vm_fault;
 
 extern pgd_t swapper_pg_dir[PTRS_PER_PGD];
 
+/* a page that a program may run becomes its code: the engine forgets what the kernel wrote over (mm/cacheflush.c) */
+void wasm_sync_code(pte_t pte);
+
 static inline void set_pte(pte_t *ptep, pte_t pte)
 {
+	if (pte_present(pte) && pte_exec(pte) && !pte_special(pte))
+		wasm_sync_code(pte);
 	WRITE_ONCE(*ptep, pte);
 }
 #define set_pte set_pte

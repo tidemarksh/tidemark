@@ -9,6 +9,7 @@
 #include <linux/initrd.h>
 #include <linux/of_fdt.h>
 #include <linux/memblock.h>
+#include <linux/netdevice.h>
 #include <linux/mm.h>
 #include <linux/pfn.h>
 #include <linux/sched/task.h>
@@ -68,3 +69,19 @@ void __init setup_arch(char **cmdline_p)
 	paging_init();
 	unflatten_device_tree();
 }
+
+#ifdef CONFIG_NET
+/*
+ * Debian's modules are built in, and run at boot (the kernel loads none);
+ * natively they run when asked. The tunnels' make a fallback device in each
+ * network namespace when they start (gre0, sit0, ...), which a machine that
+ * did not load them has not: none are made (net.core's
+ * fb_tunnels_only_for_init_net = 2).
+ */
+static int __init wasm_no_fallback_tunnels(void)
+{
+	sysctl_fb_tunnels_only_for_init_net = 2;
+	return 0;
+}
+core_initcall(wasm_no_fallback_tunnels);
+#endif
