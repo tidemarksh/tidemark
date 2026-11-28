@@ -20,6 +20,11 @@ WASM_ENGINE(tm_vcpu_run) u32 tm_vcpu_run(void);
 /* its state, as bytes at its shared place (their number); give it the state of `len` bytes there */
 WASM_ENGINE(tm_vcpu_state) u32 tm_vcpu_state(void);
 WASM_ENGINE(tm_vcpu_set_state) u32 tm_vcpu_set_state(u32 len);
+/*
+ * Only its registers: its mapping is the one it runs with, and what it
+ * assumed about it stays (the kernel tells it of every change: tm_vcpu_flush)
+ */
+WASM_ENGINE(tm_vcpu_set_registers) u32 tm_vcpu_set_registers(u32 len);
 /* nonzero: the page has things for this thread, which it can hand over only outside the modules */
 WASM_ENGINE(tm_vcpu_inbox) u32 tm_vcpu_inbox(void);
 /* the page tables changed: 0 every translation, 1 all but global pages', 2 the page of addr */

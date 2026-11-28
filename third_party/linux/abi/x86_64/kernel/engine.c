@@ -28,6 +28,8 @@ WASM_ENGINE(tm_cpu_fpu_load) u32 tm_cpu_fpu_load(u64 state, u32 len, u64 image);
 static u8 wasm_user_template[WASM_ISA_STATE_BYTES];
 static u32 wasm_state_len;
 static u32 at_rax, at_rip, at_rflags, at_fs, at_gs, at_cr3;
+/* the page tables each CPU's processor ran with last (0: none yet) */
+static unsigned long wasm_last_cr3[NR_CPUS];
 
 static u32 get32(const u8 *p)
 {
@@ -131,6 +133,7 @@ void wasm_isa_enter_user(struct pt_regs *regs, struct wasm_user_event *event)
 	struct wasm_isa_thread *t = &current->thread.isa;
 	unsigned long *gpr[16] = WASM_GPRS(regs);
 	u8 *sh, *st = t->state;
+	unsigned long cr3;
 	u32 code, n;
 	int i;
 
@@ -148,10 +151,20 @@ void wasm_isa_enter_user(struct pt_regs *regs, struct wasm_user_event *event)
 	put64(st + at_rflags, regs->flags);
 	put64(st + at_fs, t->fs_base);
 	put64(st + at_gs, t->gs_base);
-	put64(st + at_cr3, __pa(current->mm->pgd));
+	cr3 = __pa(current->mm->pgd);
+	put64(st + at_cr3, cr3);
 	memcpy(sh + TM_SHARED_STATE, st, wasm_state_len);
-	if (!tm_vcpu_set_state(wasm_state_len))
+	/*
+	 * The same page tables as at the last entry: only the registers, and the
+	 * engine keeps what it knows of the mapping (the kernel told it of each
+	 * change: mm/tlb.c; page tables freed and made again at the same place
+	 * were flushed when they went). Another address space: a whole state,
+	 * which drops it, as a write of CR3 does.
+	 */
+	if (cr3 == wasm_last_cr3[cpu] ? !tm_vcpu_set_registers(wasm_state_len) :
+					!tm_vcpu_set_state(wasm_state_len))
 		panic("wasm: the engine refused a task's state");
+	wasm_last_cr3[cpu] = cr3;
 
 	code = tm_vcpu_run();
 
