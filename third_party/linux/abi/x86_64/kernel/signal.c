@@ -14,6 +14,7 @@
 #include <linux/signal.h>
 #include <linux/syscalls.h>
 #include <linux/uaccess.h>
+#include <linux/unaligned.h>
 #include <asm/sigcontext.h>
 #include <asm/syscall.h>
 #include <asm/ucontext.h>
@@ -56,9 +57,7 @@ struct rt_sigframe {
 #define __USER_CS	0x33
 #define __USER_DS	0x2b
 
-/* the FPU's state of the task as FXSAVE writes it, and back (kernel/engine.c) */
-void wasm_isa_fpu_save(struct task_struct *t, u8 *image);
-bool wasm_isa_fpu_load(struct task_struct *t, const u8 *image);
+/* the FPU as after FNINIT (kernel/engine.c) */
 void wasm_isa_fpu_init(struct task_struct *t);
 
 /* the frame's size at most, with the FPU's state and the alignments: AT_MINSIGSTKSZ */
@@ -74,8 +73,6 @@ static void __user *get_sigframe(struct ksignal *ksig, struct pt_regs *regs,
 	bool nested = on_sig_stack(regs->sp), entering = false;
 	/* (the red zone) */
 	unsigned long sp = regs->sp - 128;
-	u8 image[FXSAVE_BYTES];
-
 	if ((ksig->ka.sa.sa_flags & SA_ONSTACK) && sas_ss_flags(sp) == 0) {
 		sp = current->sas_ss_sp + current->sas_ss_size;
 		entering = true;
@@ -88,8 +85,8 @@ static void __user *get_sigframe(struct ksignal *ksig, struct pt_regs *regs,
 				    current->comm, task_pid_nr(current));
 		return (void __user *)-1L;
 	}
-	wasm_isa_fpu_save(current, image);
-	if (copy_to_user(*fpstate, image, FXSAVE_BYTES))
+	/* (the task's FXSAVE image: struct wasm_isa_thread) */
+	if (copy_to_user(*fpstate, current->thread.isa.fxsave, FXSAVE_BYTES))
 		return (void __user *)-1L;
 	return (void __user *)sp;
 }
@@ -246,7 +243,11 @@ static bool restore_sigcontext(struct pt_regs *regs,
 	}
 	if (copy_from_user(image, (void __user *)sc.fpstate, FXSAVE_BYTES))
 		return false;
-	return wasm_isa_fpu_load(current, image);
+	/* (an MXCSR with reserved bits: FXRSTOR's #GP, a bad frame) */
+	if (get_unaligned_le32(image + 24) & ~0xffffU)
+		return false;
+	memcpy(current->thread.isa.fxsave, image, FXSAVE_BYTES);
+	return true;
 }
 
 SYSCALL_DEFINE0(rt_sigreturn)
@@ -278,6 +279,6 @@ badframe:
 /* a core dump's FPU registers: the FXSAVE image (x86's user_i387_struct) */
 int elf_core_copy_task_fpregs(struct task_struct *t, elf_fpregset_t *fpu)
 {
-	wasm_isa_fpu_save(t, (u8 *)fpu);
+	memcpy(fpu, t->thread.isa.fxsave, sizeof(*fpu));
 	return 1;
 }
