@@ -80,7 +80,7 @@ pub extern "C" fn tm_engine_make(cpus: u32, backing: u64) -> u64 {
     let shared_at = (STORE_AT + backing).next_multiple_of(shared::BYTES);
     let engine = TranslatingEngine::make(
         Box::new(move |ram| {
-            let arena = leak(code::ARENA);
+            let arena = fresh(code::ARENA);
             // the store and the shared place in the guest's memory, grown to hold them (the page made it with one
             // page; new pages are zero)
             let end = shared_at.max(STORE_AT + ram) + shared::bytes(cpus as usize);
@@ -246,16 +246,13 @@ fn read_state(k: u32, len: u32) -> Option<State> {
     shared::state_from(&bytes)
 }
 
-/// Zeroed memory that is never freed, starting at a multiple of 64 KiB.
-fn leak(bytes: u64) -> u64 {
-    let layout =
-        std::alloc::Layout::from_size_align(bytes.max(1) as usize, 65536).expect("a layout");
-    // SAFETY: a layout of non-zero size
-    let p = unsafe { std::alloc::alloc_zeroed(layout) };
-    if p.is_null() {
-        std::alloc::handle_alloc_error(layout);
-    }
-    p as u64
+/// Zeroed memory that is never freed, starting at a multiple of 64 KiB: pages the module's memory grows by, which are
+/// zero and take no memory of the host until they are written. (The allocator's zeroed memory is zeroed by writing it:
+/// its allocations are never pages of their own on wasm.)
+fn fresh(bytes: u64) -> u64 {
+    let at = core::arch::wasm32::memory_grow(0, bytes.div_ceil(1 << 16) as usize);
+    assert_ne!(at, usize::MAX, "the engine's memory cannot grow by {bytes} bytes");
+    (at as u64) << 16
 }
 
 /// Memory for the page to give a thread as its stack and its thread-local block in this module.
