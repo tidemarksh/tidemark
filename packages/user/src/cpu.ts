@@ -41,9 +41,8 @@ interface Kernel {
 
 // (the engine's exports the page calls to make it: crates/engine/wasm)
 interface EngineMake {
-  tm_engine_user_only: () => void;
   tm_engine_region: (guest: bigint, len: bigint, offset: bigint) => void;
-  tm_engine_make: (cpus: number, backing: bigint) => bigint;
+  tm_engine_make: (cpus: number, backing: bigint, userOnly: number) => bigint;
 }
 
 /** The machine stops: the kernel asked for it. */
@@ -83,9 +82,9 @@ async function start(s: CpuStart) {
   }
   const engine = new EngineThread(s.engine.module, engineMemory(), memory, s.engine.shared, null, s.mods, log);
   const make = engine.exports as unknown as EngineMake;
-  make.tm_engine_user_only();
   make.tm_engine_region(0n, BigInt(s.ram), 0n);
-  const sharedAt = make.tm_engine_make(s.cpus, BigInt(s.ram));
+  // (the operating system, the kernel, is outside the processors)
+  const sharedAt = make.tm_engine_make(s.cpus, BigInt(s.ram), 1);
 
   // The devices, and the device tree: below the initramfs (or at the top of the RAM), on pages of its own.
   const devices = devicesInstance(s.devices, memory, engine.exports, null, [], log);

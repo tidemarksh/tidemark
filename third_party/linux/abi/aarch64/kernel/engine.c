@@ -11,6 +11,7 @@
 #include <linux/mm.h>
 #include <linux/printk.h>
 #include <linux/sched.h>
+#include <linux/sched/task_stack.h>
 #include <linux/stddef.h>
 #include <linux/string.h>
 #include <asm/engine.h>
@@ -18,19 +19,47 @@
 #include <asm/traps-isa.h>
 #include <asm/wasm.h>
 
-/* AArch64's: a processor at EL0, a run on a task's register blocks, the FPU's write-back, another address space */
-WASM_ENGINE(tm_cpu_user_state) u32 tm_cpu_user_state(u32 k);
-WASM_ENGINE(tm_vcpu_run_regs) u32 tm_vcpu_run_regs(u64 pt, u64 ext, u32 load_fpu);
-WASM_ENGINE(tm_vcpu_store_fpu) void tm_vcpu_store_fpu(u64 ext);
+/*
+ * The engine's (crates/engine/wasm): a processor for an operating system
+ * outside it, a run on a task's registers where the kernel keeps them, its
+ * FPU's registers given back, another address space
+ */
+WASM_ENGINE(tm_vcpu_make_user) u32 tm_vcpu_make_user(u32 k, u64 controls, u64 places);
+WASM_ENGINE(tm_vcpu_run_regs) u32 tm_vcpu_run_regs(u64 first, u64 second, u32 load_fpu);
+WASM_ENGINE(tm_vcpu_store_fpu) void tm_vcpu_store_fpu(u64 first, u64 second);
 WASM_ENGINE(tm_vcpu_set_pgd) void tm_vcpu_set_pgd(u64 ttbr0);
 
-/* (the engine's layout of the blocks: user_pt_regs, 34 words, and the second) */
-static_assert(offsetof(struct pt_regs, pstate) == 33 * 8);
-static_assert(offsetof(struct wasm_isa_thread, tpidr) == 0);
-static_assert(offsetof(struct wasm_isa_thread, tpidrro) == 8);
-static_assert(offsetof(struct wasm_isa_thread, fpsr) == 16);
-static_assert(offsetof(struct wasm_isa_thread, fpcr) == 20);
-static_assert(offsetof(struct wasm_isa_thread, vregs) == 32);
+/*
+ * Where a task's registers are, in the engine's order of AArch64's registers
+ * (tm_cpu_aarch64::user::reg): X0..X30, SP, PC, PSTATE, TPIDR_EL0,
+ * TPIDRRO_EL0, FPSR, FPCR, V0..V31. The first block is the task's pt_regs,
+ * the second (bit 31) its struct wasm_isa_thread.
+ */
+#define WASM_REGS	39
+#define ISA(f)	((u32)offsetof(struct wasm_isa_thread, f) | 1U << 31)
+static u32 wasm_places[WASM_REGS];
+
+static int __init wasm_places_make(void)
+{
+	int i;
+
+	for (i = 0; i < 31; i++)
+		wasm_places[i] = offsetof(struct pt_regs, regs[i]);
+	wasm_places[31] = offsetof(struct pt_regs, sp);
+	wasm_places[32] = offsetof(struct pt_regs, pc);
+	wasm_places[33] = offsetof(struct pt_regs, pstate);
+	wasm_places[34] = ISA(tpidr);
+	wasm_places[35] = ISA(tpidrro);
+	wasm_places[36] = ISA(fpsr);
+	wasm_places[37] = ISA(fpcr);
+	wasm_places[38] = ISA(vregs);
+	return 0;
+}
+early_initcall(wasm_places_make);
+#undef ISA
+
+/* both of task t's blocks (its pt_regs, its struct wasm_isa_thread), for the engine */
+#define WASM_BLOCKS(t)	__pa(task_pt_regs(t)), __pa(&(t)->thread.isa)
 
 /* the task whose FPU each CPU's processor has (NULL: none's; the task's block is the truth) */
 static struct task_struct *wasm_fpu_owner[NR_CPUS];
@@ -41,7 +70,7 @@ void wasm_fpu_sync(struct task_struct *t)
 	unsigned int cpu = wasm_get_cpu();
 
 	if (t == current && wasm_fpu_owner[cpu] == t && !t->thread.isa.fpu_changed)
-		tm_vcpu_store_fpu(__pa(&t->thread.isa));
+		tm_vcpu_store_fpu(WASM_BLOCKS(t));
 }
 
 /* the kernel wrote task t's FPU state: its program gets it at its next run */
@@ -58,7 +87,7 @@ void wasm_isa_switch_out(struct task_struct *prev)
 	if (wasm_fpu_owner[cpu] != prev)
 		return;
 	if (!prev->thread.isa.fpu_changed)
-		tm_vcpu_store_fpu(__pa(&prev->thread.isa));
+		tm_vcpu_store_fpu(WASM_BLOCKS(prev));
 	wasm_fpu_owner[cpu] = NULL;
 }
 
@@ -94,10 +123,48 @@ static u64 get64(const u8 *p)
 	return v;
 }
 
+/*
+ * The system registers Linux sets on arm64 for EL0 (the Armv8.0 ones):
+ * SCTLR_EL1 as INIT_SCTLR_EL1_MMU_ON (the MMU and caches on, the stack's
+ * alignment checked, EL0's cache maintenance, DC ZVA and CTR_EL0 allowed),
+ * TCR_EL1 with 48-bit addresses through TTBR0_EL1 and 4 KiB pages (TTBR1's
+ * walks off: the kernel's own addresses are not the processor's), the
+ * processor's 40-bit physical addresses (its ID_AA64MMFR0_EL1), the top byte
+ * of an EL0 address ignored; MAIR_EL1's memory types (asm/memory.h's MT_*),
+ * the FPU on (CPACR_EL1.FPEN), the virtual counter at EL0 (CNTKCTL_EL1).
+ */
+#define SCTLR_RES1	0x30d00800UL
+#define SCTLR_M		(1UL << 0)
+#define SCTLR_C		(1UL << 2)
+#define SCTLR_SA	(1UL << 3)
+#define SCTLR_SA0	(1UL << 4)
+#define SCTLR_I		(1UL << 12)
+#define SCTLR_DZE	(1UL << 14)
+#define SCTLR_UCT	(1UL << 15)
+#define SCTLR_UCI	(1UL << 26)
+#define TCR_T0SZ_48	16UL
+#define TCR_IRGN0_WBWA	(1UL << 8)
+#define TCR_ORGN0_WBWA	(1UL << 10)
+#define TCR_SH0_INNER	(3UL << 12)
+#define TCR_T1SZ_48	(16UL << 16)
+#define TCR_EPD1	(1UL << 23)
+#define TCR_IPS_40	(2UL << 32)
+#define TCR_TBI0	(1UL << 37)
+
 /* this CPU's processor, made on its thread at its first program, at EL0 */
 static void wasm_vcpu_make(unsigned int cpu)
 {
-	if (!tm_vcpu_make(cpu, tm_cpu_user_state(cpu)))
+	u64 controls[] = {
+		SCTLR_RES1 | SCTLR_M | SCTLR_C | SCTLR_SA | SCTLR_SA0 | SCTLR_I |
+			SCTLR_DZE | SCTLR_UCT | SCTLR_UCI,
+		TCR_T0SZ_48 | TCR_IRGN0_WBWA | TCR_ORGN0_WBWA | TCR_SH0_INNER |
+			TCR_T1SZ_48 | TCR_EPD1 | TCR_IPS_40 | TCR_TBI0,
+		0xffUL | 0xf0UL << 8 | 0x44UL << 16 | 0x00UL << 24 | 0x04UL << 32,
+		3UL << 20,
+		1UL << 1,
+	};
+
+	if (!tm_vcpu_make_user(cpu, __pa(controls), __pa(wasm_places)))
 		panic("wasm: the engine took no processor %u", cpu);
 	wasm_vcpu_made[cpu] = true;
 }
@@ -144,7 +211,7 @@ void wasm_isa_enter_user(struct pt_regs *regs, struct wasm_user_event *event)
 	load_fpu = wasm_fpu_owner[cpu] != current || current->thread.isa.fpu_changed;
 	wasm_fpu_owner[cpu] = current;
 	current->thread.isa.fpu_changed = false;
-	code = tm_vcpu_run_regs(__pa(regs), __pa(&current->thread.isa), load_fpu);
+	code = tm_vcpu_run_regs(WASM_BLOCKS(current), load_fpu);
 
 	*event = (struct wasm_user_event) { .kind = WASM_USER_INTERRUPT };
 	switch (code) {

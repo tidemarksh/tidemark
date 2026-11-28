@@ -10,6 +10,7 @@
 #include <linux/mm.h>
 #include <linux/printk.h>
 #include <linux/sched.h>
+#include <linux/sched/task_stack.h>
 #include <linux/sched/signal.h>
 #include <linux/stddef.h>
 #include <linux/string.h>
@@ -21,23 +22,54 @@
 #include <asm/wasm.h>
 
 /*
- * x86's: the CPU's own CPUID leaves, a processor in 64-bit user mode, a run
- * on a task's register blocks, another address space (crates/engine/wasm)
+ * The engine's (crates/engine/wasm): the CPU's own CPUID leaves, a processor
+ * for an operating system outside it, a run on a task's registers where the
+ * kernel keeps them, its FPU's registers given back, another address space
  */
 WASM_ENGINE(tm_cpu_cpuid) void tm_cpu_cpuid(u32 leaf, u32 subleaf, u64 at);
-WASM_ENGINE(tm_cpu_user_state) u32 tm_cpu_user_state(u32 k);
-WASM_ENGINE(tm_vcpu_run_regs) u32 tm_vcpu_run_regs(u64 pt, u64 ext, u32 load_fpu);
-WASM_ENGINE(tm_vcpu_store_fpu) void tm_vcpu_store_fpu(u64 ext);
+WASM_ENGINE(tm_vcpu_make_user) u32 tm_vcpu_make_user(u32 k, u64 controls, u64 places);
+WASM_ENGINE(tm_vcpu_run_regs) u32 tm_vcpu_run_regs(u64 first, u64 second, u32 load_fpu);
+WASM_ENGINE(tm_vcpu_store_fpu) void tm_vcpu_store_fpu(u64 first, u64 second);
 WASM_ENGINE(tm_vcpu_set_pgd) void tm_vcpu_set_pgd(u64 cr3);
-WASM_ENGINE(tm_vcpu_set_gdt) void tm_vcpu_set_gdt(u64 base, u32 limit);
 
-/* (the engine's layout of the blocks: x86's pt_regs, 21 words, and the second) */
-static_assert(sizeof(struct pt_regs) == 21 * 8);
-static_assert(offsetof(struct wasm_isa_thread, fs_base) == 0);
-static_assert(offsetof(struct wasm_isa_thread, gs_base) == 8);
-static_assert(offsetof(struct wasm_isa_thread, ds) == 16);
-static_assert(offsetof(struct wasm_isa_thread, gsindex) == 22);
-static_assert(offsetof(struct wasm_isa_thread, fxsave) == 32);
+/*
+ * Where a task's registers are, in the engine's order of x86-64's registers
+ * (tm_cpu_x86_64::user::reg): RAX..R15 in encoding order, RIP, RFLAGS, the
+ * selectors of CS, SS, DS, ES, FS and GS, FS's and GS's bases, the FXSAVE
+ * image. The first block is the task's pt_regs, the second (bit 31) its
+ * struct wasm_isa_thread.
+ */
+#define PT(f)	((u32)offsetof(struct pt_regs, f))
+#define ISA(f)	((u32)offsetof(struct wasm_isa_thread, f) | 1U << 31)
+static const u32 wasm_places[] = {
+	PT(ax), PT(cx), PT(dx), PT(bx), PT(sp), PT(bp), PT(si), PT(di),
+	PT(r8), PT(r9), PT(r10), PT(r11), PT(r12), PT(r13), PT(r14), PT(r15),
+	PT(ip), PT(flags), PT(cs), PT(ss),
+	ISA(ds), ISA(es), ISA(fsindex), ISA(gsindex),
+	ISA(fs_base), ISA(gs_base), ISA(fxsave),
+};
+#undef PT
+#undef ISA
+
+/* x86's control registers' bits, as arch/x86/include/uapi/asm/processor-flags.h and msr-index.h name them */
+#define X86_CR0_PE		(1UL << 0)
+#define X86_CR0_MP		(1UL << 1)
+#define X86_CR0_ET		(1UL << 4)
+#define X86_CR0_NE		(1UL << 5)
+#define X86_CR0_WP		(1UL << 16)
+#define X86_CR0_AM		(1UL << 18)
+#define X86_CR0_PG		(1UL << 31)
+#define X86_CR4_PAE		(1UL << 5)
+#define X86_CR4_PGE		(1UL << 7)
+#define X86_CR4_OSFXSR		(1UL << 9)
+#define X86_CR4_OSXMMEXCPT	(1UL << 10)
+#define EFER_SCE		(1UL << 0)
+#define EFER_LME		(1UL << 8)
+#define EFER_LMA		(1UL << 10)
+#define EFER_NX			(1UL << 11)
+
+/* both of task t's blocks (its pt_regs, its struct wasm_isa_thread), for the engine */
+#define WASM_BLOCKS(t)	__pa(task_pt_regs(t)), __pa(&(t)->thread.isa)
 
 /* the task whose FPU each CPU's processor has (NULL: none's; fxsave is the truth) */
 static struct task_struct *wasm_fpu_owner[NR_CPUS];
@@ -48,7 +80,7 @@ void wasm_fpu_sync(struct task_struct *t)
 	unsigned int cpu = wasm_get_cpu();
 
 	if (t == current && wasm_fpu_owner[cpu] == t && !t->thread.isa.fpu_changed)
-		tm_vcpu_store_fpu(__pa(&t->thread.isa));
+		tm_vcpu_store_fpu(WASM_BLOCKS(t));
 }
 
 /* the kernel wrote task t's fxsave: its program gets it at its next run */
@@ -65,7 +97,7 @@ void wasm_isa_switch_out(struct task_struct *prev)
 	if (wasm_fpu_owner[cpu] != prev)
 		return;
 	if (!prev->thread.isa.fpu_changed)
-		tm_vcpu_store_fpu(__pa(&prev->thread.isa));
+		tm_vcpu_store_fpu(WASM_BLOCKS(prev));
 	wasm_fpu_owner[cpu] = NULL;
 }
 
@@ -101,7 +133,6 @@ static u64 get64(const u8 *p)
 	return v;
 }
 
-#ifdef CONFIG_IA32_EMULATION
 /*
  * Each CPU's GDT, as Linux's on x86-64 (arch/x86/kernel/cpu/common.c's
  * gdt_page): its user segments, the TLS of the task it runs (as load_TLS),
@@ -149,6 +180,7 @@ void wasm_isa_pgd_init(pgd_t *pgd)
 	pgd[pgd_index(WASM_GDT_AREA)] = swapper_pg_dir[pgd_index(WASM_GDT_AREA)];
 }
 
+#ifdef CONFIG_IA32_EMULATION
 /* a selector of the task's TLS: its descriptor (0: another) */
 static u64 wasm_tls_of(struct wasm_isa_thread *t, u16 sel)
 {
@@ -178,14 +210,29 @@ static void wasm_load_tls(unsigned int cpu, struct wasm_isa_thread *t)
 }
 #endif
 
-/* this CPU's processor, made on its thread at its first program, in 64-bit user mode */
+/*
+ * This CPU's processor, made on its thread at its first program, in 64-bit
+ * user mode, with the control registers Linux sets on x86-64 that the model
+ * allows (protection, paging, write protection, alignment checks; PAE,
+ * global pages, FXSAVE and SSE's exceptions; system calls, long mode,
+ * no-execute), STAR as syscall_init writes it (user code's selectors:
+ * __USER32_CS, and from it __USER_DS and __USER_CS, as SYSRET makes them),
+ * this CPU's GDT, and where the tasks' registers are (wasm_places).
+ */
 static void wasm_vcpu_make(unsigned int cpu)
 {
-	if (!tm_vcpu_make(cpu, tm_cpu_user_state(cpu)))
+	u64 controls[] = {
+		X86_CR0_PE | X86_CR0_MP | X86_CR0_ET | X86_CR0_NE | X86_CR0_WP |
+			X86_CR0_AM | X86_CR0_PG,
+		X86_CR4_PAE | X86_CR4_PGE | X86_CR4_OSFXSR | X86_CR4_OSXMMEXCPT,
+		EFER_SCE | EFER_LME | EFER_LMA | EFER_NX,
+		(u64)__USER32_CS << 48 | (u64)(GDT_ENTRY_KERNEL_CS * 8) << 32,
+		WASM_GDT_AREA + cpu * PAGE_SIZE,
+		GDT_ENTRIES * 8 - 1,
+	};
+
+	if (!tm_vcpu_make_user(cpu, __pa(controls), __pa(wasm_places)))
 		panic("wasm: the engine took no processor %u", cpu);
-#ifdef CONFIG_IA32_EMULATION
-	tm_vcpu_set_gdt(WASM_GDT_AREA + cpu * PAGE_SIZE, GDT_ENTRIES * 8 - 1);
-#endif
 	wasm_vcpu_made[cpu] = true;
 }
 
@@ -239,7 +286,7 @@ void wasm_isa_enter_user(struct pt_regs *regs, struct wasm_user_event *event)
 	load_fpu = wasm_fpu_owner[cpu] != current || current->thread.isa.fpu_changed;
 	wasm_fpu_owner[cpu] = current;
 	current->thread.isa.fpu_changed = false;
-	code = tm_vcpu_run_regs(__pa(regs), __pa(&current->thread.isa), load_fpu);
+	code = tm_vcpu_run_regs(WASM_BLOCKS(current), load_fpu);
 
 	*event = (struct wasm_user_event) { .kind = WASM_USER_INTERRUPT };
 	switch (code) {
