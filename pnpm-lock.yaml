@@ -26,6 +26,8 @@ importers:
         specifier: workspace:*
         version: link:../engine
 
+  packages/user: {}
+
   packages/webui:
     dependencies:
       '@lucide/solid':

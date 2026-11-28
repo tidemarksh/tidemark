@@ -13,6 +13,8 @@ config WASM
 	select ARCH_NO_PREEMPT
 	# wasm objects: no modpost (and no modules)
 	select ARCH_OBJECTS_NOT_ELF
+	# the kernel's own addresses are not translated: vmalloc is contiguous memory
+	select FLAT_VMALLOC
 	select ARCH_HAS_PTE_SPECIAL
 	select ARCH_USE_BUILTIN_BSWAP
 	select ARCH_WANT_LD_ORPHAN_WARN

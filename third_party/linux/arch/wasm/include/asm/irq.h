@@ -1,0 +1,34 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef _ASM_WASM_IRQ_H
+#define _ASM_WASM_IRQ_H
+
+#define NR_IRQS	64
+
+#ifndef __ASSEMBLY__
+
+#include <linux/types.h>
+#include <asm/cache.h>
+
+/*
+ * What one CPU shares with the page: the interrupts that wait for it (a bit
+ * each), and when its timer is due. The page's watcher sets a CPU's timer
+ * bit when its deadline comes, and wakes the CPU if it waits.
+ */
+struct wasm_cpu_area {
+	u32 pending;
+	u32 unused;
+	/* nanoseconds of the page's clock; U64_MAX: none */
+	u64 deadline;
+} __aligned(L1_CACHE_BYTES);
+
+#define WASM_IRQ_TIMER	(1U << 0)
+
+extern struct wasm_cpu_area wasm_cpu_areas[];
+/* what the watcher waits on: the kernel adds 1 when a deadline changes */
+extern u32 wasm_timer_changed;
+
+void wasm_do_interrupts(void);
+
+#endif /* !__ASSEMBLY__ */
+
+#endif

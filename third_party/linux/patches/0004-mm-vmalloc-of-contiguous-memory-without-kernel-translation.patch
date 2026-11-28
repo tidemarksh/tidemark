@@ -1,0 +1,273 @@
+mm: vmalloc of contiguous memory for an architecture that does not translate the kernel's addresses
+
+The wasm architecture (arch/wasm, the Tidemark project's) translates the
+addresses of user programs with page tables, but not the kernel's own: the
+kernel reaches all of memory at its physical address, and has no other kernel
+address space. vmalloc's area cannot be backed there. With FLAT_VMALLOC,
+mm/vmalloc-flat.c takes mm/vmalloc.c's place: vmalloc hands out physically
+contiguous memory at its direct-mapped address (as mm/nommu.c does without an
+MMU, vfree() is kfree()), vmap() maps contiguous pages at their direct-mapped
+address and fails for others, and vmalloc's memory is mapped to users page by
+page.
+
+diff --git a/mm/Kconfig b/mm/Kconfig
+index 604c58199..99cf7bbbe 100644
+--- a/mm/Kconfig
++++ b/mm/Kconfig
+@@ -1326,6 +1326,17 @@ config DMAPOOL_TEST
+ 	  provide a consistent way to measure how changes to the
+ 	  dma_pool_alloc/free routines affect performance.
+ 
++config FLAT_VMALLOC
++	bool
++	depends on MMU
++	help
++	  The architecture does not translate the kernel's own addresses
++	  (WebAssembly's: the kernel reaches all of memory at its physical
++	  address). vmalloc hands out physically contiguous memory at its
++	  direct-mapped address (mm/vmalloc-flat.c), as without an MMU, and
++	  vmap() maps only contiguous pages. User address spaces are
++	  translated as on any MMU kernel.
++
+ config ARCH_HAS_PTE_SPECIAL
+ 	bool
+ 
+diff --git a/mm/Makefile b/mm/Makefile
+index e7245cb88..433a5767d 100644
+--- a/mm/Makefile
++++ b/mm/Makefile
+@@ -37,7 +37,8 @@ mmu-y			:= nommu.o
+ mmu-$(CONFIG_MMU)	:= highmem.o memory.o mincore.o \
+ 			   mlock.o mmap.o mmu_gather.o mprotect.o mremap.o \
+ 			   msync.o page_vma_mapped.o pagewalk.o \
+-			   pgtable-generic.o rmap.o vmalloc.o vma.o vma_exec.o
++			   pgtable-generic.o rmap.o vma.o vma_exec.o
++mmu-$(CONFIG_MMU)	+= $(if $(CONFIG_FLAT_VMALLOC),vmalloc-flat.o,vmalloc.o)
+ 
+ 
+ ifdef CONFIG_CROSS_MEMORY_ATTACH
+diff --git a/mm/vmalloc-flat.c b/mm/vmalloc-flat.c
+new file mode 100644
+index 000000000..771264379
+--- /dev/null
++++ b/mm/vmalloc-flat.c
+@@ -0,0 +1,219 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * vmalloc for an architecture that does not translate the kernel's own
++ * addresses (FLAT_VMALLOC: WebAssembly's, whose kernel reaches all of memory at
++ * physical addresses and has no other kernel address space). What vmalloc
++ * hands out is physically contiguous, at its direct-mapped address, as on a
++ * kernel without an MMU (mm/nommu.c): vfree() is kfree(). The user address
++ * spaces are translated as on any MMU kernel; only the kernel's are not.
++ *
++ * vmap() of pages that are not contiguous cannot be made: it fails (NULL), and
++ * says so once. Of contiguous pages, it is their direct-mapped address.
++ */
++#include <linux/export.h>
++#include <linux/highmem.h>
++#include <linux/mm.h>
++#include <linux/mmap_lock.h>
++#include <linux/slab.h>
++#include <linux/uio.h>
++#include <linux/vmalloc.h>
++
++void vfree(const void *addr)
++{
++	kfree(addr);
++}
++EXPORT_SYMBOL(vfree);
++
++void vfree_atomic(const void *addr)
++{
++	kfree(addr);
++}
++
++void *__vmalloc_noprof(unsigned long size, gfp_t gfp_mask)
++{
++	/* (kmalloc's memory is the direct map's: no __GFP_HIGHMEM) */
++	return kmalloc_noprof(size, (gfp_mask | __GFP_COMP) & ~__GFP_HIGHMEM);
++}
++EXPORT_SYMBOL(__vmalloc_noprof);
++
++void *vrealloc_node_align_noprof(const void *p, size_t size, unsigned long align,
++				 gfp_t flags, int node)
++{
++	return krealloc_noprof(p, size, (flags | __GFP_COMP) & ~__GFP_HIGHMEM);
++}
++
++void *__vmalloc_node_range_noprof(unsigned long size, unsigned long align,
++		unsigned long start, unsigned long end, gfp_t gfp_mask,
++		pgprot_t prot, unsigned long vm_flags, int node,
++		const void *caller)
++{
++	return __vmalloc_noprof(size, gfp_mask);
++}
++
++void *__vmalloc_node_noprof(unsigned long size, unsigned long align,
++			    gfp_t gfp_mask, int node, const void *caller)
++{
++	return __vmalloc_noprof(size, gfp_mask);
++}
++
++void *vmalloc_user_noprof(unsigned long size)
++{
++	return __vmalloc_noprof(size, GFP_KERNEL | __GFP_ZERO);
++}
++EXPORT_SYMBOL(vmalloc_user_noprof);
++
++struct page *vmalloc_to_page(const void *addr)
++{
++	return virt_to_page(addr);
++}
++EXPORT_SYMBOL(vmalloc_to_page);
++
++unsigned long vmalloc_to_pfn(const void *addr)
++{
++	return page_to_pfn(virt_to_page(addr));
++}
++EXPORT_SYMBOL(vmalloc_to_pfn);
++
++long vread_iter(struct iov_iter *iter, const char *addr, size_t count)
++{
++	/* Don't allow overflow */
++	if ((unsigned long) addr + count < count)
++		count = -(unsigned long) addr;
++
++	return copy_to_iter(addr, count, iter);
++}
++
++void *vmalloc_noprof(unsigned long size)
++{
++	return __vmalloc_noprof(size, GFP_KERNEL);
++}
++EXPORT_SYMBOL(vmalloc_noprof);
++
++void *vmalloc_huge_node_noprof(unsigned long size, gfp_t gfp_mask, int node)
++{
++	return __vmalloc_noprof(size, gfp_mask);
++}
++
++void *vzalloc_noprof(unsigned long size)
++{
++	return __vmalloc_noprof(size, GFP_KERNEL | __GFP_ZERO);
++}
++EXPORT_SYMBOL(vzalloc_noprof);
++
++void *vmalloc_node_noprof(unsigned long size, int node)
++{
++	return vmalloc_noprof(size);
++}
++EXPORT_SYMBOL(vmalloc_node_noprof);
++
++void *vzalloc_node_noprof(unsigned long size, int node)
++{
++	return vzalloc_noprof(size);
++}
++EXPORT_SYMBOL(vzalloc_node_noprof);
++
++void *vmalloc_32_noprof(unsigned long size)
++{
++	return __vmalloc_noprof(size, GFP_KERNEL);
++}
++EXPORT_SYMBOL(vmalloc_32_noprof);
++
++void *vmalloc_32_user_noprof(unsigned long size)
++{
++	return vmalloc_user_noprof(size);
++}
++EXPORT_SYMBOL(vmalloc_32_user_noprof);
++
++/* contiguous pages: their direct-mapped address; otherwise none can be made */
++void *vmap(struct page **pages, unsigned int count, unsigned long flags,
++	   pgprot_t prot)
++{
++	unsigned int i;
++
++	for (i = 1; i < count; i++) {
++		if (page_to_pfn(pages[i]) != page_to_pfn(pages[0]) + i) {
++			pr_warn_once("vmap: %u pages that are not contiguous cannot be mapped (FLAT_VMALLOC)\n",
++				     count);
++			return NULL;
++		}
++	}
++	return count ? page_address(pages[0]) : NULL;
++}
++EXPORT_SYMBOL(vmap);
++
++void vunmap(const void *addr)
++{
++}
++EXPORT_SYMBOL(vunmap);
++
++void *vm_map_ram(struct page **pages, unsigned int count, int node)
++{
++	return vmap(pages, count, 0, PAGE_KERNEL);
++}
++EXPORT_SYMBOL(vm_map_ram);
++
++void vm_unmap_ram(const void *mem, unsigned int count)
++{
++}
++EXPORT_SYMBOL(vm_unmap_ram);
++
++void vm_unmap_aliases(void)
++{
++}
++EXPORT_SYMBOL_GPL(vm_unmap_aliases);
++
++void __init vmalloc_init(void)
++{
++}
++
++unsigned long vmalloc_nr_pages(void)
++{
++	return 0;
++}
++
++/* user mappings of vmalloc's memory: its pages, one by one */
++int remap_vmalloc_range_partial(struct vm_area_struct *vma, unsigned long uaddr,
++				void *kaddr, unsigned long pgoff,
++				unsigned long size)
++{
++	kaddr += pgoff << PAGE_SHIFT;
++	while (size) {
++		int ret = vm_insert_page(vma, uaddr, virt_to_page(kaddr));
++
++		if (ret)
++			return ret;
++		uaddr += PAGE_SIZE;
++		kaddr += PAGE_SIZE;
++		size = size > PAGE_SIZE ? size - PAGE_SIZE : 0;
++	}
++	vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP);
++	return 0;
++}
++
++int remap_vmalloc_range(struct vm_area_struct *vma, void *addr,
++			unsigned long pgoff)
++{
++	return remap_vmalloc_range_partial(vma, vma->vm_start, addr, pgoff,
++					   vma->vm_end - vma->vm_start);
++}
++EXPORT_SYMBOL(remap_vmalloc_range);
++
++/*
++ * No address is vmalloc's: its memory is kmalloc's (kvfree() is kfree()), and
++ * there are no modules.
++ */
++bool is_vmalloc_addr(const void *x)
++{
++	return false;
++}
++EXPORT_SYMBOL(is_vmalloc_addr);
++
++int is_vmalloc_or_module_addr(const void *x)
++{
++	return 0;
++}
++
++bool vmalloc_dump_obj(void *object)
++{
++	return false;
++}

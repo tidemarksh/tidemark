@@ -26,9 +26,17 @@ WASM_HOST(stack_trace) void wasm_host_stack_trace(void);
  */
 WASM_HOST(switch_task) struct task_struct *wasm_host_switch_task(
 	struct task_struct *prev, struct task_struct *next);
+/*
+ * The task goes to user mode with these registers: the engine runs it from
+ * here (not yet: the page stops the machine and shows the registers)
+ */
+WASM_HOST(enter_user) void wasm_host_enter_user(struct pt_regs *regs);
 
-/* the size of the guest's memory, before start_kernel (kernel/setup.c) */
-void wasm_set_memory_size(u64 bytes);
+/*
+ * The size of the guest's memory and where the initramfs is in it, before
+ * start_kernel (kernel/setup.c)
+ */
+void wasm_set_boot(u64 memory, u64 initrd_at, u64 initrd_size);
 
 /* kernel/cpu.S */
 struct task_struct *wasm_get_current(void);

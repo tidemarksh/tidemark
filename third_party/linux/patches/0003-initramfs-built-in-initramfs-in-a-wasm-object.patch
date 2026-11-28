@@ -1,0 +1,42 @@
+initramfs: the built-in initramfs in a wasm object
+
+usr/initramfs_data.S names its sections with ELF's flags ("a"), which a wasm
+object's assembler does not take (its sections are named with "",@), and its
+data symbols have no sizes, which a wasm object's need. The wasm architecture
+(arch/wasm, the Tidemark project's) builds wasm objects.
+
+diff --git a/usr/initramfs_data.S b/usr/initramfs_data.S
+index e92fb59b3..bf30c58b7 100644
+--- a/usr/initramfs_data.S
++++ b/usr/initramfs_data.S
+@@ -22,15 +22,28 @@
+   in the ELF header, as required by certain architectures.
+ */
+ 
+-.section .init.ramfs,"a"
++/* a wasm object's sections take no ELF flags, and its data symbols need sizes */
++#ifdef __wasm__
++#define IRF_SECTION(name) .section name,"",@
++#define IRF_SIZE(sym, len) .size sym, len
++#else
++#define IRF_SECTION(name) .section name,"a"
++#define IRF_SIZE(sym, len)
++#endif
++
++IRF_SECTION(.init.ramfs)
+ __irf_start:
+ .incbin "usr/initramfs_inc_data"
+ __irf_end:
+-.section .init.ramfs.info,"a"
++IRF_SIZE(__irf_start, __irf_end - __irf_start)
++IRF_SIZE(__irf_end, 0)
++IRF_SECTION(.init.ramfs.info)
+ .globl __initramfs_size
+ __initramfs_size:
+ #ifdef CONFIG_64BIT
+ 	.quad __irf_end - __irf_start
++IRF_SIZE(__initramfs_size, 8)
+ #else
+ 	.long __irf_end - __irf_start
++IRF_SIZE(__initramfs_size, 4)
+ #endif

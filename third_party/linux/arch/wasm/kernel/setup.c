@@ -5,6 +5,7 @@
  */
 #include <linux/console.h>
 #include <linux/init.h>
+#include <linux/initrd.h>
 #include <linux/memblock.h>
 #include <linux/mm.h>
 #include <linux/pfn.h>
@@ -18,10 +19,13 @@
 extern char __heap_base[];
 
 static u64 wasm_memory_size __initdata;
+static u64 wasm_initrd_at __initdata, wasm_initrd_size __initdata;
 
-void __init wasm_set_memory_size(u64 bytes)
+void __init wasm_set_boot(u64 memory, u64 initrd_at, u64 initrd_size)
 {
-	wasm_memory_size = bytes;
+	wasm_memory_size = memory;
+	wasm_initrd_at = initrd_at;
+	wasm_initrd_size = initrd_size;
 }
 
 static void wasm_boot_console_write(struct console *con, const char *s,
@@ -48,6 +52,15 @@ void __init setup_arch(char **cmdline_p)
 	memblock_add(0, wasm_memory_size);
 	/* page 0 (where a null pointer points), and the module's own */
 	memblock_reserve(0, PAGE_ALIGN((unsigned long)__heap_base));
+
+#ifdef CONFIG_BLK_DEV_INITRD
+	/* the initramfs the page put in the guest's memory */
+	if (wasm_initrd_size) {
+		memblock_reserve(wasm_initrd_at, wasm_initrd_size);
+		initrd_start = (unsigned long)__va(wasm_initrd_at);
+		initrd_end = initrd_start + wasm_initrd_size;
+	}
+#endif
 
 	min_low_pfn = PFN_UP(memblock_start_of_DRAM());
 	max_low_pfn = PFN_DOWN(memblock_end_of_DRAM());

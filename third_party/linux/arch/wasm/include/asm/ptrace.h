@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * A task's user registers (struct pt_regs, at the top of its kernel stack), in
- * the order of its instruction set (asm/user-regs.h). Only user code has
- * registers: the kernel's own code is wasm, which nothing interrupts, so every
- * pt_regs is one of user mode.
+ * the order of its instruction set (asm/user-regs.h). The kernel's own code is
+ * wasm and has no registers: an interrupt taken in the kernel has empty ones
+ * (kernel/irq.c), which user_mode() tells apart.
  */
 #ifndef _ASM_WASM_PTRACE_H
 #define _ASM_WASM_PTRACE_H
@@ -14,7 +14,8 @@
 
 #include <asm/user-regs.h>
 
-#define user_mode(regs)			(1)
+/* as x86's: the privilege of the code segment (the kernel's regs: asm/irq.h) */
+#define user_mode(regs)			(((regs)->cs & 3) == 3)
 #define current_pt_regs()		task_pt_regs(current)
 #define profile_pc(regs)		instruction_pointer(regs)
 

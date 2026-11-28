@@ -78,18 +78,21 @@ wasm_set_stack_pointer:
 
 /*
  * The page calls this on the first CPU's instance, with the size of the
- * guest's memory (all of it is the kernel's), after writing the command line
- * into boot_command_line. It does not return.
+ * guest's memory (all of it is the kernel's) and where in it the page put the
+ * initramfs (its physical address and size; 0 and 0: none), after writing the
+ * command line into boot_command_line. It does not return.
  */
 	.functype	start_kernel () -> ()
-	.functype	wasm_set_memory_size (i64) -> ()
+	.functype	wasm_set_boot (i64, i64, i64) -> ()
 	.globl	wasm_boot
 	.type	wasm_boot,@function
 	.export_name	wasm_boot, wasm_boot
 wasm_boot:
-	.functype	wasm_boot (i64) -> ()
+	.functype	wasm_boot (i64, i64, i64) -> ()
 	local.get	0
-	call	wasm_set_memory_size
+	local.get	1
+	local.get	2
+	call	wasm_set_boot
 	i64.const	init_task
 	global.set	wasm_current
 	i64.const	__end_init_stack
@@ -105,4 +108,43 @@ wasm_boot:
 wasm_command_line_export:
 	.functype	wasm_command_line_export () -> (i64)
 	i64.const	boot_command_line
+	end_function
+
+/*
+ * A task's first run, on a wasm stack of its own: the page calls this when
+ * this CPU switches to a task that has not run (kernel/process.c), with the
+ * task and the one this CPU ran before it.
+ */
+	.functype	wasm_task_stack (i64) -> (i64)
+	.functype	wasm_task_entry (i64) -> ()
+	.globl	wasm_task_start
+	.type	wasm_task_start,@function
+	.export_name	wasm_task_start, wasm_task_start
+wasm_task_start:
+	.functype	wasm_task_start (i64, i64) -> ()
+	local.get	0
+	global.set	wasm_current
+	local.get	0
+	call	wasm_task_stack
+	global.set	__stack_pointer
+	local.get	1
+	call	wasm_task_entry
+	end_function
+
+/* where the CPUs' areas are (kernel/irq.c), for the page */
+	.globl	wasm_cpu_areas_export
+	.type	wasm_cpu_areas_export,@function
+	.export_name	wasm_cpu_areas_export, wasm_cpu_areas
+wasm_cpu_areas_export:
+	.functype	wasm_cpu_areas_export () -> (i64)
+	i64.const	wasm_cpu_areas
+	end_function
+
+/* the word the page's watcher waits on (kernel/irq.c) */
+	.globl	wasm_timer_changed_export
+	.type	wasm_timer_changed_export,@function
+	.export_name	wasm_timer_changed_export, wasm_timer_changed
+wasm_timer_changed_export:
+	.functype	wasm_timer_changed_export () -> (i64)
+	i64.const	wasm_timer_changed
 	end_function

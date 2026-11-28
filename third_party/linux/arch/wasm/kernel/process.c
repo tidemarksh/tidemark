@@ -5,6 +5,7 @@
  * keeps the C stack pointer and asks the page to suspend this wasm stack and
  * go on with the next task's (JavaScript Promise Integration).
  */
+#include <linux/entry-common.h>
 #include <linux/printk.h>
 #include <linux/reboot.h>
 #include <linux/sched.h>
@@ -13,6 +14,7 @@
 #include <linux/sched/task_stack.h>
 #include <linux/string.h>
 #include <asm/switch_to.h>
+#include <asm/syscall.h>
 #include <asm/wasm.h>
 
 struct task_struct *__switch_to(struct task_struct *prev,
@@ -26,6 +28,32 @@ struct task_struct *__switch_to(struct task_struct *prev,
 	wasm_set_stack_pointer(prev->thread.sp);
 	wasm_set_current(prev);
 	return last;
+}
+
+/* where a task that has not run starts its C stack (kernel/cpu.S) */
+unsigned long wasm_task_stack(struct task_struct *p)
+{
+	return p->thread.sp;
+}
+
+/*
+ * A task's first run (kernel/cpu.S, on its own wasm stack): what the switch
+ * that came to it would have finished, then a kernel thread's function, which
+ * returns only when the thread has become a user process (kernel_execve), and
+ * then user mode, as a forked process goes there at once.
+ */
+void wasm_task_entry(struct task_struct *last)
+{
+	struct pt_regs *regs = current_pt_regs();
+
+	schedule_tail(last);
+	if (current->thread.fn) {
+		current->thread.fn(current->thread.fn_arg);
+		syscall_set_return_value(current, regs, 0, 0);
+	}
+	syscall_exit_to_user_mode(regs);
+	wasm_host_enter_user(regs);
+	BUG();
 }
 
 int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)

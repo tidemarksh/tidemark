@@ -5,3 +5,7 @@ CONFIG_EXPERT=y
 # CONFIG_KALLSYMS is not set
 # The release is Linux's own (uname -r: 7.3.6), not that of the checkout with our patches applied.
 # CONFIG_LOCALVERSION_AUTO is not set
+# The initramfs the page gives, the timer that does not tick when the CPU is idle, timers to the nanosecond.
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_NO_HZ_IDLE=y
+CONFIG_HIGH_RES_TIMERS=y

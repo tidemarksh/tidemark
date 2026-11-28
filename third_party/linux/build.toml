@@ -17,4 +17,6 @@ about = "7.3.6"
 patches = [
   "patches/0001-kbuild-clang-target-for-wasm.patch",
   "patches/0002-kbuild-no-modpost-without-elf-objects.patch",
+  "patches/0003-initramfs-built-in-initramfs-in-a-wasm-object.patch",
+  "patches/0004-mm-vmalloc-of-contiguous-memory-without-kernel-translation.patch",
 ]
