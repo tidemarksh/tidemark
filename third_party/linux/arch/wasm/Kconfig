@@ -16,6 +16,8 @@ config WASM
 	# the kernel's own addresses are not translated: vmalloc is contiguous memory
 	select FLAT_VMALLOC
 	select ARCH_HAS_PTE_SPECIAL
+	# a system call takes the user registers (each instruction set's asm/syscall_wrapper.h)
+	select ARCH_HAS_SYSCALL_WRAPPER
 	select ARCH_USE_BUILTIN_BSWAP
 	select ARCH_WANT_LD_ORPHAN_WARN
 	select GENERIC_CPU_DEVICES
@@ -28,6 +30,7 @@ config WASM
 	select HAVE_GENERIC_TIF_BITS
 	select HAVE_PAGE_SIZE_4KB
 	select HAVE_SYSCALL_TRACEPOINTS
+	select LOCK_MM_AND_FIND_VMA
 	select THREAD_INFO_IN_TASK
 
 config 64BIT

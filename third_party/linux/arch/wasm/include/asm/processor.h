@@ -54,6 +54,12 @@ void wasm_isa_copy_thread(struct task_struct *p, struct pt_regs *regs,
 			  const struct kernel_clone_args *args);
 void wasm_isa_flush_thread(struct task_struct *p);
 void wasm_isa_show_regs(struct pt_regs *regs);
+void wasm_isa_syscall(struct pt_regs *regs);
+void wasm_isa_exception(struct pt_regs *regs, int vector, long error_code,
+			unsigned long addr);
+
+/* the task's program, in user mode, from here on (kernel/entry.c) */
+void __noreturn wasm_user_loop(struct pt_regs *regs);
 
 /* the kernel runs on the task's stack only: there are no interrupt stacks */
 static inline bool on_thread_stack(void)

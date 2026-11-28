@@ -20,8 +20,6 @@ struct wasm_cpu_area wasm_cpu_areas[NR_CPUS] = {
 };
 u32 wasm_timer_changed;
 
-void wasm_timer_interrupt(void);
-
 static inline struct wasm_cpu_area *this_area(void)
 {
 	return &wasm_cpu_areas[wasm_get_cpu()];
@@ -39,12 +37,22 @@ static struct pt_regs wasm_kernel_regs[NR_CPUS];
  */
 void wasm_do_interrupts(void)
 {
-	struct pt_regs *regs = &wasm_kernel_regs[wasm_get_cpu()];
+	wasm_set_irq_flags(ARCH_IRQ_DISABLED);
+	wasm_take_interrupts(&wasm_kernel_regs[wasm_get_cpu()]);
+	wasm_set_irq_flags(ARCH_IRQ_ENABLED);
+}
+
+/*
+ * The same with the registers they came in on (with interrupts off): the
+ * kernel's empty ones, or a user program's, whose exit to user mode then
+ * delivers signals and schedules, and leaves interrupts off.
+ */
+void wasm_take_interrupts(struct pt_regs *regs)
+{
 	struct pt_regs *old;
 	irqentry_state_t state;
 	u32 pending;
 
-	wasm_set_irq_flags(ARCH_IRQ_DISABLED);
 	state = irqentry_enter(regs);
 	old = set_irq_regs(regs);
 	irq_enter_rcu();
@@ -54,7 +62,6 @@ void wasm_do_interrupts(void)
 	irq_exit_rcu();
 	set_irq_regs(old);
 	irqentry_exit(regs, state);
-	wasm_set_irq_flags(ARCH_IRQ_ENABLED);
 }
 
 unsigned long arch_local_save_flags(void)

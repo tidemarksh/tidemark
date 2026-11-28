@@ -28,6 +28,10 @@ extern struct wasm_cpu_area wasm_cpu_areas[];
 extern u32 wasm_timer_changed;
 
 void wasm_do_interrupts(void);
+/* the timer's interrupt (kernel/time.c) */
+void wasm_timer_interrupt(void);
+struct pt_regs;
+void wasm_take_interrupts(struct pt_regs *regs);
 
 #endif /* !__ASSEMBLY__ */
 

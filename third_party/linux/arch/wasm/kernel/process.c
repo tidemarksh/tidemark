@@ -52,8 +52,7 @@ void wasm_task_entry(struct task_struct *last)
 		syscall_set_return_value(current, regs, 0, 0);
 	}
 	syscall_exit_to_user_mode(regs);
-	wasm_host_enter_user(regs);
-	BUG();
+	wasm_user_loop(regs);
 }
 
 int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
