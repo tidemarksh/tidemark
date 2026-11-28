@@ -1,44 +1,57 @@
-//! A processor whose operating system is outside it ([`crate::Platform::user_only`]: the program product, whose
-//! Linux kernel is wasm): its state at EL0 with the MMU on, the stop when it takes an exception to EL1 (the system
-//! takes it, as its exception vector would: ESR_EL1, FAR_EL1), and a program's registers as the system keeps them.
+//! A processor whose operating system is outside it ([`crate::Platform::user_only`]): it runs EL0 only, with the
+//! system registers the system gives once ([`control`]), on a program's registers where the system keeps them
+//! ([`reg`], [`load`], [`store`]). An exception it would take to EL1 is not taken but stops the run
+//! ([`crate::step::Step::User`]), as the system's vector would find it: ESR_EL1 and FAR_EL1 in the exit ([`stop`]),
+//! the processor where the exception's ELR_EL1 and SPSR_EL1 would say.
 
 use tm_engine_api::Exit;
 
 use crate::arch::{ArchState, Pstate};
+use crate::exc::Exception;
 
-/// The bits of SCTLR_EL1 a program runs with, as Linux sets them at EL1 (INIT_SCTLR_EL1_MMU_ON, the Armv8.0 ones):
-/// the MMU and caches on, the stack's alignment checked at EL0, EL0's cache maintenance, DC ZVA and CTR_EL0 allowed.
-/// (WFI goes on, as Linux's trap of it does: `sys.rs`.)
-pub const SCTLR: u64 = 0x30d0_0800 // RES1
-    | 1 // M
-    | 1 << 2 // C
-    | 1 << 3 // SA
-    | 1 << 4 // SA0
-    | 1 << 12 // I
-    | 1 << 14 // DZE
-    | 1 << 15 // UCT
-    | 1 << 26; // UCI
+/// The system registers the system gives a processor once, when it is made (u64 each, in this order): SCTLR_EL1,
+/// TCR_EL1, MAIR_EL1, CPACR_EL1, CNTKCTL_EL1.
+pub mod control {
+    pub const SCTLR: usize = 0;
+    pub const TCR: usize = 1;
+    pub const MAIR: usize = 2;
+    pub const CPACR: usize = 3;
+    pub const CNTKCTL: usize = 4;
+    pub const COUNT: usize = 5;
+}
 
-/// TCR_EL1: 48-bit addresses with 4 KiB pages through TTBR0_EL1 (write-back caches, inner shareable), none through
-/// TTBR1_EL1 (EPD1: the system's own addresses are not the processor's), 40-bit physical addresses (the processor's:
-/// ID_AA64MMFR0_EL1), the top byte of
-/// an EL0 address ignored (TBI0, as Linux sets it).
-pub const TCR: u64 = 16 // T0SZ
-    | 1 << 8 // IRGN0
-    | 1 << 10 // ORGN0
-    | 3 << 12 // SH0
-    | 16 << 16 // T1SZ
-    | 1 << 23 // EPD1
-    | 2 << 32 // IPS
-    | 1 << 37; // TBI0
+/// A program's registers, in the order the system gives their places in (once, when the processor is made: where
+/// each is in the two blocks of its memory a run is given). X0..X30 are 0..31, then the ones named here; [`SIZES`]
+/// says each one's bytes. From [`reg::FPU`] on, the FPU's and SIMD's: a run takes them only when asked, and gives
+/// them back only when asked (they stay in the processor between runs of the same task).
+pub mod reg {
+    /// SP_EL0
+    pub const SP: usize = 31;
+    pub const PC: usize = 32;
+    /// PSTATE as an SPSR holds it (of which a program has the condition flags)
+    pub const PSTATE: usize = 33;
+    pub const TPIDR: usize = 34;
+    pub const TPIDRRO: usize = 35;
+    pub const FPSR: usize = 36;
+    pub const FPCR: usize = 37;
+    /// V0..V31, 16 bytes each
+    pub const V: usize = 38;
+    pub const COUNT: usize = 39;
+    pub const FPU: usize = FPSR;
+}
 
-/// MAIR_EL1 as Linux has it (asm/memory.h's MT_*): 0 normal, 1 normal tagged, 2 normal non-cacheable, 3
-/// device-nGnRnE, 4 device-nGnRE.
-pub const MAIR: u64 = 0xff | 0xf0 << 8 | 0x44 << 16 | 0x00 << 24 | 0x04 << 32;
+/// The bytes of each register's place ([`reg`]).
+pub const SIZES: [u32; reg::COUNT] = {
+    let mut s = [8; reg::COUNT];
+    s[reg::FPSR] = 4;
+    s[reg::FPCR] = 4;
+    s[reg::V] = 512;
+    s
+};
 
-/// A processor at EL0 with the MMU on (its page tables at TTBR0_EL1 0, which the system sets), the FPU and SIMD on
-/// (CPACR_EL1.FPEN), the virtual counter readable at EL0 (CNTKCTL_EL1.EL0VCTEN, as Linux allows it).
-pub fn user_mode() -> ArchState {
+/// A processor at EL0 with the system's registers (`c`: [`control`]) whose MPIDR_EL1 names processor `k`, its page
+/// tables at TTBR0_EL1 0 (which the system sets): what a program starts on, before the system gives its registers.
+pub fn user_mode(c: &[u64; control::COUNT], k: u32) -> ArchState {
     let mut st = ArchState::default();
     st.pstate = Pstate {
         nzcv: 0,
@@ -46,118 +59,71 @@ pub fn user_mode() -> ArchState {
         el: 0,
         spsel: false,
     };
-    st.sys.sctlr_el1 = SCTLR;
-    st.sys.tcr_el1 = TCR;
-    st.sys.mair_el1 = MAIR;
-    st.sys.cpacr_el1 = 3 << 20;
-    st.sys.cntkctl_el1 = 1 << 1;
+    st.sys.sctlr_el1 = c[control::SCTLR];
+    st.sys.tcr_el1 = c[control::TCR];
+    st.sys.mair_el1 = c[control::MAIR];
+    st.sys.cpacr_el1 = c[control::CPACR];
+    st.sys.cntkctl_el1 = c[control::CNTKCTL];
+    st.sys.mpidr_el1 = 1 << 31 | k as u64;
     st
 }
 
-/// The processor took an exception to EL1 (its operating system is outside it: [`crate::Platform::user_only`]): the
-/// run stops with it ([`Exit::Exception`]: vector 0, synchronous; the code is ESR_EL1, the address FAR_EL1), the
-/// processor back where the exception left the program (PC from ELR_EL1, PSTATE from SPSR_EL1), as the system's
-/// vector finds it. None: it is at EL0.
-pub fn stop(st: &mut ArchState) -> Option<Exit> {
-    if st.pstate.el == 0 {
-        return None;
-    }
-    let e = Exit::Exception {
+/// The exit an exception the processor would take to EL1 is to the system: vector 0 (synchronous), its syndrome
+/// (ESR_EL1) as the code, FAR_EL1 as the address (0 if it sets none).
+pub fn stop(e: &Exception) -> Exit {
+    Exit::Exception {
         vector: 0,
-        code: st.sys.esr_el1,
-        addr: st.sys.far_el1,
-    };
-    let spsr = st.sys.spsr_el1;
-    if st.set_from_spsr(spsr).is_none() || st.pstate.el != 0 {
-        st.pstate = Pstate {
-            nzcv: (spsr as u32) & 0xf000_0000,
-            daif: 0,
-            el: 0,
-            spsel: false,
-        };
+        code: crate::exc::syndrome(e),
+        addr: e.far.unwrap_or(0),
     }
-    st.pc = st.sys.elr_el1;
-    st.exclusive = None;
-    Some(e)
 }
 
-/// A program's registers, as the operating system outside the processor keeps them for each task: two blocks in its
-/// memory, which a run reads and writes in place.
-///
-/// The first is arm64's `struct user_pt_regs`: X0..X30, SP (SP_EL0), PC, PSTATE (34 u64: of PSTATE the condition
-/// flags; a program runs at EL0 with no interrupt masked). The second: TPIDR_EL0, TPIDRRO_EL0, then from byte 16 the
-/// FPU's and SIMD's state as arm64's `struct user_fpsimd_state` without its padding at the front: FPSR (u32), FPCR
-/// (u32) at 16 and 20, V0..V31 from 32 (512 bytes), which a run takes only when asked and writes back only when asked
-/// ([`load_fpu`], [`store_fpu`]): the FPU stays in the processor between runs of the same task.
-pub mod regs {
-    pub const PT_REGS_BYTES: usize = 34 * 8;
-    pub const TPIDR: usize = 0;
-    pub const TPIDRRO: usize = 8;
-    /// (what a run reads and writes of the second block every time)
-    pub const TLS_BYTES: usize = 16;
-    pub const FPSR: usize = 16;
-    pub const FPCR: usize = 20;
-    pub const VREGS: usize = 32;
-    pub const EXT_BYTES: usize = VREGS + 512;
-}
-
-fn word(b: &[u8], k: usize) -> u64 {
-    u64::from_le_bytes(b[8 * k..8 * k + 8].try_into().unwrap())
-}
-
-/// Take a program's registers but the FPU's: user_pt_regs, and the second block's TLS registers (its first
-/// [`regs::TLS_BYTES`]).
-pub fn load_regs(st: &mut ArchState, pt: &[u8; regs::PT_REGS_BYTES], tls: &[u8; regs::TLS_BYTES]) {
-    for r in 0..31 {
-        st.x[r] = word(pt, r);
+/// Take a program's registers but the FPU's (`get`: register [`reg`]'s value): at EL0 with no exception masked, the
+/// condition flags its PSTATE says.
+pub fn load(st: &mut ArchState, get: impl Fn(usize) -> u64) {
+    for (r, x) in st.x.iter_mut().enumerate() {
+        *x = get(r);
     }
-    st.sp_el0 = word(pt, 31);
-    st.pc = word(pt, 32);
+    st.sp_el0 = get(reg::SP);
+    st.pc = get(reg::PC);
     st.pstate = Pstate {
-        nzcv: (word(pt, 33) as u32) & 0xf000_0000,
+        nzcv: (get(reg::PSTATE) as u32) & 0xf000_0000,
         daif: 0,
         el: 0,
         spsel: false,
     };
-    st.sys.tpidr_el0 = word(tls, 0);
-    st.sys.tpidrro_el0 = word(tls, 1);
+    st.sys.tpidr_el0 = get(reg::TPIDR);
+    st.sys.tpidrro_el0 = get(reg::TPIDRRO);
+    st.exclusive = None;
 }
 
-/// Put a program's registers but the FPU's into its blocks, as [`load_regs`] takes them.
-pub fn store_regs(
-    st: &ArchState,
-    pt: &mut [u8; regs::PT_REGS_BYTES],
-    tls: &mut [u8; regs::TLS_BYTES],
-) {
-    let mut put =
-        |b: &mut [u8], k: usize, v: u64| b[8 * k..8 * k + 8].copy_from_slice(&v.to_le_bytes());
-    for r in 0..31 {
-        put(pt, r, st.x[r]);
+/// Give a program's registers but the FPU's, as [`load`] takes them (`put`: register [`reg`] and its value).
+pub fn store(st: &ArchState, mut put: impl FnMut(usize, u64)) {
+    for (r, &x) in st.x.iter().enumerate() {
+        put(r, x);
     }
-    put(pt, 31, st.sp_el0);
-    put(pt, 32, st.pc);
-    put(pt, 33, st.pstate.nzcv as u64);
-    put(tls, 0, st.sys.tpidr_el0);
-    put(tls, 1, st.sys.tpidrro_el0);
+    put(reg::SP, st.sp_el0);
+    put(reg::PC, st.pc);
+    put(reg::PSTATE, st.pstate.nzcv as u64);
+    put(reg::TPIDR, st.sys.tpidr_el0);
+    put(reg::TPIDRRO, st.sys.tpidrro_el0);
 }
 
-/// The FPU's and SIMD's state from the second block's bytes from FPSR on (FPSR, FPCR, padding, V0..V31).
-pub fn load_fpu(st: &mut ArchState, fpu: &[u8]) {
-    let at = |o: usize| o - regs::FPSR;
-    st.fpsr = u32::from_le_bytes(fpu[at(regs::FPSR)..][..4].try_into().unwrap());
-    st.fpcr = u32::from_le_bytes(fpu[at(regs::FPCR)..][..4].try_into().unwrap());
+/// Take the FPU's and SIMD's registers (from [`reg::FPU`] on, their bytes in order): FPSR, FPCR, V0..V31.
+pub fn load_fpu(st: &mut ArchState, bytes: &[u8]) {
+    st.fpsr = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    st.fpcr = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
     for (k, v) in st.v.iter_mut().enumerate() {
-        *v = u128::from_le_bytes(fpu[at(regs::VREGS) + 16 * k..][..16].try_into().unwrap());
+        *v = u128::from_le_bytes(bytes[8 + 16 * k..][..16].try_into().unwrap());
     }
 }
 
-/// The FPU's and SIMD's state into the second block's bytes from FPSR on, as [`load_fpu`] takes it.
-pub fn store_fpu(st: &ArchState, fpu: &mut [u8]) {
-    let at = |o: usize| o - regs::FPSR;
-    fpu[at(regs::FPSR)..][..4].copy_from_slice(&st.fpsr.to_le_bytes());
-    fpu[at(regs::FPCR)..][..4].copy_from_slice(&st.fpcr.to_le_bytes());
+/// Give the FPU's and SIMD's registers, as [`load_fpu`] takes them.
+pub fn store_fpu(st: &ArchState, bytes: &mut [u8]) {
+    bytes[0..4].copy_from_slice(&st.fpsr.to_le_bytes());
+    bytes[4..8].copy_from_slice(&st.fpcr.to_le_bytes());
     for (k, v) in st.v.iter().enumerate() {
-        fpu[at(regs::VREGS) + 16 * k..][..16].copy_from_slice(&v.to_le_bytes());
+        bytes[8 + 16 * k..][..16].copy_from_slice(&v.to_le_bytes());
     }
 }
 
@@ -165,9 +131,13 @@ pub fn store_fpu(st: &ArchState, fpu: &mut [u8]) {
 mod tests {
     use super::*;
 
+    /// System registers an operating system gives (the MMU on, 48-bit addresses through TTBR0, the FPU on).
+    const CONTROLS: [u64; control::COUNT] =
+        [0x34d5_d91d, 0x25_0080_3510, 0x0400_00ff_44f0_ff, 3 << 20, 2];
+
     #[test]
-    fn registers_go_through_their_blocks_unchanged() {
-        let mut st = user_mode();
+    fn registers_go_through_their_places_unchanged() {
+        let mut st = user_mode(&CONTROLS, 3);
         for r in 0..31 {
             st.x[r] = 0x100 * (r as u64 + 1);
         }
@@ -177,45 +147,34 @@ mod tests {
         st.sys.tpidr_el0 = 0x1234;
         st.v[7] = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10;
         st.fpcr = 0x0300_0000;
-        let mut pt = [0u8; regs::PT_REGS_BYTES];
-        let mut ext = [0u8; regs::EXT_BYTES];
-        store_regs(
-            &st,
-            &mut pt,
-            (&mut ext[..regs::TLS_BYTES]).try_into().unwrap(),
-        );
-        store_fpu(&st, &mut ext[regs::FPSR..]);
-        assert_eq!(word(&pt, 32), 0x40_0000);
-        let mut back = user_mode();
-        load_regs(&mut back, &pt, ext[..regs::TLS_BYTES].try_into().unwrap());
-        load_fpu(&mut back, &ext[regs::FPSR..]);
+        let mut m = std::collections::HashMap::new();
+        store(&st, |r, v| {
+            m.insert(r, v);
+        });
+        let mut fpu = [0u8; 8 + 512];
+        store_fpu(&st, &mut fpu);
+        assert_eq!(m[&reg::PC], 0x40_0000);
+        let mut back = user_mode(&CONTROLS, 3);
+        load(&mut back, |r| m[&r]);
+        load_fpu(&mut back, &fpu);
         assert_eq!(back, st);
+        assert_eq!(back.sys.mpidr_el1, 1 << 31 | 3);
     }
 
     #[test]
-    fn an_exception_to_el1_stops_where_the_program_was() {
-        let mut st = user_mode();
-        st.pc = 0x40_1000;
-        st.pstate.nzcv = 0x8000_0000;
-        let e = crate::exc::Exception {
+    fn an_svc_stops_after_itself_with_its_syndrome() {
+        let e = Exception {
             ec: crate::exc::ec::SVC64,
             iss: 0,
             far: None,
         };
-        crate::exc::take(&mut st, crate::exc::Kind::Sync, 0x40_1004, Some(e));
-        assert_eq!(st.pstate.el, 1);
-        let exit = stop(&mut st).unwrap();
         assert_eq!(
-            exit,
+            stop(&e),
             Exit::Exception {
                 vector: 0,
                 code: (0x15 << 26) | (1 << 25),
                 addr: 0
             }
-        );
-        assert_eq!(
-            (st.pc, st.pstate.el, st.pstate.nzcv),
-            (0x40_1004, 0, 0x8000_0000)
         );
     }
 }

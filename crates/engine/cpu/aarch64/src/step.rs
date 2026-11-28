@@ -39,6 +39,27 @@ pub enum Step {
     Off,
     /// Something the model does not have. The state is that before the instruction.
     Unsupported(String),
+    /// For an operating system outside the processor ([`crate::Platform::user_only`]): the exception it would take to
+    /// EL1, not taken. PC is where its ELR_EL1 would point (the faulting instruction, or the next for SVC), PSTATE
+    /// the program's ([`crate::user::stop`] makes the exit).
+    User(Exception),
+}
+
+/// A synchronous exception the instruction raises: taken to EL1, or (an operating system outside the processor) the
+/// stop, with PC `return_pc`, where ELR_EL1 would point.
+fn raise<M: Memory + ?Sized>(
+    st: &mut ArchState,
+    mem: &mut M,
+    return_pc: u64,
+    e: Exception,
+) -> Step {
+    if mem.platform().user_only() {
+        st.pc = return_pc;
+        st.exclusive = None;
+        return Step::User(e);
+    }
+    exc::take(st, Kind::Sync, return_pc, Some(e));
+    Step::Done
 }
 
 /// A branch target as the PC takes it (DDI 0487 AArch64.BranchAddr): with top-byte-ignore for the target's range,
@@ -80,24 +101,18 @@ pub fn step_checking<M: Memory + ?Sized>(
     }
     let pc = st.pc;
     if pc & 3 != 0 {
-        exc::take(
-            st,
-            Kind::Sync,
-            pc,
-            Some(Exception {
-                ec: exc::ec::PC_ALIGN,
-                iss: 0,
-                far: Some(pc),
-            }),
-        );
-        return Step::Done;
+        let e = Exception {
+            ec: exc::ec::PC_ALIGN,
+            iss: 0,
+            far: Some(pc),
+        };
+        return raise(st, mem, pc, e);
     }
     let i = match mem.fetch(st, pc) {
         Ok(i) => i,
         Err(f) => {
             let e = Exception::from_fault(f, st.pstate.el);
-            exc::take(st, Kind::Sync, pc, Some(e));
-            return Step::Done;
+            return raise(st, mem, pc, e);
         }
     };
     execute(st, mem, i, fx)
@@ -118,8 +133,7 @@ pub fn execute<M: Memory + ?Sized>(
         (flow, e.exc)
     };
     if let Some(e) = raised {
-        exc::take(st, Kind::Sync, pc, Some(e));
-        return Step::Done;
+        return raise(st, mem, pc, e);
     }
     st.pc = match flow {
         Flow::Next => next,
@@ -132,10 +146,7 @@ pub fn execute<M: Memory + ?Sized>(
             }
         }
         Flow::CallInd(t) | Flow::Jump(t) | Flow::Ret(t) => branch_addr(st, t),
-        Flow::Undefined => {
-            exc::take(st, Kind::Sync, pc, Some(Exception::undefined()));
-            return Step::Done;
-        }
+        Flow::Undefined => return raise(st, mem, pc, Exception::undefined()),
         Flow::Other => {
             let r = if is_fp_simd(i) {
                 crate::fp::exec(st, mem, i)
@@ -148,19 +159,13 @@ pub fn execute<M: Memory + ?Sized>(
                 Sys::Raise {
                     exc: e,
                     next: after,
-                } => {
-                    exc::take(st, Kind::Sync, if after { next } else { pc }, Some(e));
-                    return Step::Done;
-                }
+                } => return raise(st, mem, if after { next } else { pc }, e),
                 Sys::Wait => {
                     st.pc = next;
                     st.activity = Activity::WaitForInterrupt;
                     return Step::Waiting;
                 }
-                Sys::Undefined => {
-                    exc::take(st, Kind::Sync, pc, Some(Exception::undefined()));
-                    return Step::Done;
-                }
+                Sys::Undefined => return raise(st, mem, pc, Exception::undefined()),
                 Sys::Unsupported(what) => return Step::Unsupported(what),
             }
         }

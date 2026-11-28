@@ -72,8 +72,8 @@ pub enum Exit {
     /// (`pc`: where, as the instruction set's program counter)
     Unsupported { pc: u64, what: String },
     /// A system call, for an operating system outside the processor (a machine whose questions say
-    /// `user_only`: the program product's kernel). The processor's state is as the instruction leaves it for the
-    /// system: which call and its arguments are in its registers.
+    /// `user_only`). The processor's state is as the instruction leaves it for the system: which call and its
+    /// arguments are in its registers.
     Syscall,
     /// An exception, for an operating system outside the processor (as [`Exit::Syscall`]), instead of its
     /// delivery: `vector` its number in the instruction set, `code` its error code or syndrome (0: none), `addr` the

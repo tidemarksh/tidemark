@@ -187,6 +187,7 @@ impl Interpret for Interpreting {
                 Step::Done => {}
                 Step::Waiting | Step::Off => return Err(Exit::Halted),
                 Step::Unsupported(what) => return Err(Exit::Unsupported { pc: st.pc, what }),
+                Step::User(e) => return Err(crate::user::stop(&e)),
             }
             if !fx.is_empty() {
                 said(fx, slice.said());

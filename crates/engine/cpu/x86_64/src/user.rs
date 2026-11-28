@@ -1,58 +1,98 @@
-//! A processor whose operating system is outside it ([`crate::Platform::user_only`]: the program product, whose
-//! Linux kernel is wasm): its state in 64-bit user mode, and its stops ([`UserStop`]) as the exits the system takes.
+//! A processor whose operating system is outside it ([`crate::Platform::user_only`]): it runs user mode only, with
+//! the control registers the system gives once ([`control`]), on a program's registers where the system keeps them
+//! ([`reg`], [`load`], [`store`]), and it stops ([`UserStop`]) where it would enter the system, as the exits the
+//! system takes ([`exit_of`]).
 
 use tm_engine_api::Exit;
 
-use crate::arch::{ArchState, Segment, cr0, cr4, efer, rflags, seg};
+use crate::arch::{ArchState, Segment, rflags, seg};
 use crate::step::UserStop;
 use crate::sys::exc::{ATTR_CODE64_U, ATTR_DATA_U};
 
-/// The selectors of 64-bit user code and data, and of 32-bit user code, as Linux's GDT has them (`__USER_CS`,
-/// `__USER_DS`, `__USER32_CS`).
-pub const USER_CS: u16 = 0x33;
-pub const USER_DS: u16 = 0x2b;
-pub const USER32_CS: u16 = 0x23;
-
-/// 32-bit user code: present, DPL 3, execute/read, accessed; 4 KiB granularity, 32-bit (D).
+/// 32-bit user code: present, DPL 3, execute/read, accessed; 4 KiB granularity, 32-bit (D). (What SYSRET loads CS
+/// with for compatibility mode.)
 const ATTR_CODE32_U: u16 = 0xc0fb;
 
 /// An [`Exit::Exception`]'s code for a software interrupt (INT n, INT3, INTO: [`UserStop::SoftInt`]): this bit, and
 /// the instruction's length in the low byte.
 pub const SOFT_INT: u64 = 1 << 63;
 
-/// A processor in 64-bit user mode with paging (its page tables at CR3 0, which the system sets), the FPU as after
-/// FNINIT and SSE on, interrupts on: what a program starts on, before the system sets its registers. The control
-/// registers are those Linux sets on x86-64 that the model allows (protection, paging, write protection, alignment
-/// checks; PAE, global pages, FXSAVE and SSE's exceptions; system calls, long mode, no-execute).
-pub fn user_mode_64() -> ArchState {
+/// The control registers the system gives a processor once, when it is made (u64 each, in this order): CR0, CR4,
+/// EFER, STAR, and the GDT's base and limit (GDTR). User code's segments are those STAR names for SYSRET: 64-bit
+/// code its selector + 16, compatibility-mode code the selector itself, the stack its selector + 8 (RPL 3).
+pub mod control {
+    pub const CR0: usize = 0;
+    pub const CR4: usize = 1;
+    pub const EFER: usize = 2;
+    pub const STAR: usize = 3;
+    pub const GDTR_BASE: usize = 4;
+    pub const GDTR_LIMIT: usize = 5;
+    pub const COUNT: usize = 6;
+}
+
+/// A program's registers, in the order the system gives their places in (once, when the processor is made: where
+/// each is in the two blocks of its memory a run is given). RAX..R15 are 0..16 (in encoding order), then the ones
+/// named here; [`SIZES`] says each one's bytes (a selector is the two bytes at its place: the system may keep it in a
+/// wider word, little-endian). From [`reg::FPU`] on, the FPU's: a run takes them only when asked, and gives them back
+/// only when asked (they stay in the processor between runs of the same task).
+pub mod reg {
+    pub const RIP: usize = 16;
+    pub const RFLAGS: usize = 17;
+    pub const CS: usize = 18;
+    pub const SS: usize = 19;
+    pub const DS: usize = 20;
+    pub const ES: usize = 21;
+    pub const FS: usize = 22;
+    pub const GS: usize = 23;
+    pub const FS_BASE: usize = 24;
+    pub const GS_BASE: usize = 25;
+    /// the FPU's and SSE's state as FXSAVE writes it in 64-bit mode
+    pub const FXSAVE: usize = 26;
+    pub const COUNT: usize = 27;
+    pub const FPU: usize = FXSAVE;
+}
+
+/// The bytes of each register's place ([`reg`]).
+pub const SIZES: [u32; reg::COUNT] = [
+    8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, // RAX..R15
+    8, 8, // RIP, RFLAGS
+    2, 2, 2, 2, 2, 2, // CS, SS, DS, ES, FS, GS
+    8, 8,   // FS's and GS's bases
+    512, // FXSAVE's image
+];
+
+/// The STAR selector SYSRET's segments are made from (its bits 48..64), RPL 0.
+fn sysret_base(st: &ArchState) -> u16 {
+    ((st.sys.star >> 48) as u16) & !3
+}
+
+fn flat(selector: u16, attr: u16) -> Segment {
+    Segment {
+        selector,
+        attr,
+        limit: 0xffff_ffff,
+        base: 0,
+    }
+}
+
+/// A processor in 64-bit user mode with the system's control registers (`c`: [`control`]), its page tables at CR3 0
+/// (which the system sets), the FPU as after FNINIT, interrupts on: what a program starts on, before the system gives
+/// its registers.
+pub fn user_mode(c: &[u64; control::COUNT]) -> ArchState {
     let mut st = ArchState::default();
-    let code = Segment {
-        selector: USER_CS,
-        attr: ATTR_CODE64_U,
-        limit: 0xffff_ffff,
-        base: 0,
-    };
-    let data = Segment {
-        selector: USER_DS,
-        attr: ATTR_DATA_U,
-        limit: 0xffff_ffff,
-        base: 0,
-    };
-    let null = Segment {
-        selector: 0,
-        attr: 0,
-        limit: 0,
-        base: 0,
-    };
-    st.seg = [null; 6];
-    st.seg[seg::CS] = code;
-    st.seg[seg::SS] = data;
+    st.sys.cr0 = c[control::CR0];
+    st.sys.cr4 = c[control::CR4];
+    st.sys.efer = c[control::EFER];
+    st.sys.star = c[control::STAR];
+    st.sys.gdtr.base = c[control::GDTR_BASE];
+    st.sys.gdtr.limit = c[control::GDTR_LIMIT] as u16;
+    let base = sysret_base(&st);
+    st.seg = [Segment::default(); 6];
+    st.seg[seg::CS] = flat((base + 16) | 3, ATTR_CODE64_U);
+    st.seg[seg::SS] = flat((base + 8) | 3, ATTR_DATA_U);
     st.rip = 0;
     st.rflags = rflags::FIXED | rflags::IF;
     st.gpr = [0; 16];
-    st.sys.cr0 = cr0::PE | cr0::MP | cr0::ET | cr0::NE | cr0::WP | cr0::AM | cr0::PG;
-    st.sys.cr4 = cr4::PAE | cr4::PGE | cr4::OSFXSR | cr4::OSXMMEXCPT;
-    st.sys.efer = efer::SCE | efer::LME | efer::LMA | efer::NXE;
     st
 }
 
@@ -73,113 +113,73 @@ pub fn exit_of(stop: UserStop) -> Exit {
     }
 }
 
-/// A program's registers, as the operating system outside the processor keeps them for each task: two blocks in its
-/// memory, which a run reads and writes in place (the engine keeps no task's state between runs).
-///
-/// The first is x86's `struct pt_regs` (the order of ptrace's `user_regs_struct` up to SS), 21 u64: R15 R14 R13
-/// R12 RBP RBX R11 R10 R9 R8 RAX RCX RDX RSI RDI, the system call's number (not read or written), RIP, CS, RFLAGS,
-/// RSP, SS. CS says the mode: 32-bit code (compatibility mode) if it is [`USER32_CS`], 64-bit code otherwise; SS's
-/// selector is kept. The second: the FS base, the GS base, the selectors of DS, ES, FS and GS (u16 each: what x86's
-/// thread_struct keeps of them; a segment's base is the one given, the rest flat data; a null selector of FS or GS
-/// keeps its base, as in 64-bit mode), then from byte 32 the FPU's and SSE's state as FXSAVE writes it (512 bytes),
-/// which a run takes only when asked, and writes back only when asked ([`load_fpu`], [`store_fpu`]): the FPU stays in
-/// the processor between runs of the same task, as Linux on x86 leaves it in the CPU's registers.
-pub mod regs {
-    pub const PT_REGS_BYTES: usize = 21 * 8;
-    pub const FS_BASE: usize = 0;
-    pub const GS_BASE: usize = 8;
-    pub const SELECTORS: usize = 16;
-    /// (what a run reads and writes of the second block every time)
-    pub const SEGMENT_BYTES: usize = SELECTORS + 8;
-    pub const FXSAVE: usize = 32;
-    pub const EXT_BYTES: usize = FXSAVE + 512;
-}
-
-/// pt_regs's words 0..15, as general registers (in encoding order); RSP is word 19, RIP 16, RFLAGS 18.
-const PT_GPR: [usize; 15] = [15, 14, 13, 12, 5, 3, 11, 10, 9, 8, 0, 1, 2, 6, 7];
-
 /// The RFLAGS a program may have: what POPF can set in user mode with IOPL 0, and IF (a program runs with
 /// interrupts on). The rest is the processor's.
-const USER_FLAGS: u64 = rflags::ARITH | rflags::TF | rflags::DF | rflags::RF | rflags::AC | rflags::ID;
+const USER_FLAGS: u64 =
+    rflags::ARITH | rflags::TF | rflags::DF | rflags::RF | rflags::AC | rflags::ID;
 
-/// Take a program's registers from its blocks (`pt` and `ext`: [`regs`]; the FPU's too).
-pub fn load(st: &mut ArchState, pt: &[u8; regs::PT_REGS_BYTES], ext: &[u8; regs::EXT_BYTES]) {
-    load_regs(st, pt, ext[..regs::SEGMENT_BYTES].try_into().unwrap());
-    load_fpu(st, ext[regs::FXSAVE..].try_into().unwrap());
-}
-
-/// Put a program's registers into its blocks, as [`load`] takes them (the FPU's too).
-pub fn store(st: &ArchState, pt: &mut [u8; regs::PT_REGS_BYTES], ext: &mut [u8; regs::EXT_BYTES]) {
-    store_regs(st, pt, (&mut ext[..regs::SEGMENT_BYTES]).try_into().unwrap());
-    store_fpu(st, (&mut ext[regs::FXSAVE..]).try_into().unwrap());
-}
-
-/// The FPU's and SSE's state from an FXSAVE image.
-pub fn load_fpu(st: &mut ArchState, image: &[u8; 512]) {
-    crate::x87::fxrstor_image(&mut st.fpu, image);
-}
-
-/// The FPU's and SSE's state as FXSAVE writes it.
-pub fn store_fpu(st: &ArchState, image: &mut [u8; 512]) {
-    image.copy_from_slice(&crate::x87::fxsave_image(&st.fpu));
-}
-
-/// Take a program's registers but the FPU's: pt_regs, and the second block's segments (`seg`: its first
-/// [`regs::SEGMENT_BYTES`]).
-pub fn load_regs(st: &mut ArchState, pt: &[u8; regs::PT_REGS_BYTES], seg_bytes: &[u8; regs::SEGMENT_BYTES]) {
-    let ext = seg_bytes;
-    let w = |k: usize| u64::from_le_bytes(pt[8 * k..8 * k + 8].try_into().unwrap());
-    for (k, &r) in PT_GPR.iter().enumerate() {
-        st.gpr[r] = w(k);
+/// Take a program's registers but the FPU's (`get`: register [`reg`]'s value). CS says the mode, as SYSRET makes
+/// it: compatibility mode if it is STAR's selector for it, 64-bit code otherwise. The data segments are flat; FS's
+/// and GS's bases are the ones given (a null selector keeps its base, as in 64-bit mode).
+pub fn load(st: &mut ArchState, get: impl Fn(usize) -> u64) {
+    for (r, g) in st.gpr.iter_mut().enumerate() {
+        *g = get(r);
     }
-    st.gpr[crate::arch::gpr::RSP] = w(19);
-    st.rip = w(16);
-    st.rflags = (w(18) & USER_FLAGS) | rflags::FIXED | rflags::IF;
-    let e = |at: usize| u64::from_le_bytes(ext[at..at + 8].try_into().unwrap());
-    let selector = |k: usize| u16::from_le_bytes(ext[regs::SELECTORS + 2 * k..][..2].try_into().unwrap());
-    let flat = |selector: u16, attr: u16| Segment {
-        selector,
-        attr,
-        limit: 0xffff_ffff,
-        base: 0,
-    };
-    let cs = w(17) as u16;
-    st.seg[seg::CS] = if cs == USER32_CS {
-        flat(USER32_CS, ATTR_CODE32_U)
+    st.rip = get(reg::RIP);
+    st.rflags = (get(reg::RFLAGS) & USER_FLAGS) | rflags::FIXED | rflags::IF;
+    let base = sysret_base(st);
+    st.seg[seg::CS] = if get(reg::CS) as u16 == base | 3 {
+        flat(base | 3, ATTR_CODE32_U)
     } else {
-        flat(USER_CS, ATTR_CODE64_U)
+        flat((base + 16) | 3, ATTR_CODE64_U)
     };
-    st.seg[seg::SS] = flat(w(20) as u16, ATTR_DATA_U);
-    for (k, s) in [seg::DS, seg::ES, seg::FS, seg::GS].into_iter().enumerate() {
-        let sel = selector(k);
-        st.seg[s] = if sel == 0 {
+    st.seg[seg::SS] = flat(get(reg::SS) as u16, ATTR_DATA_U);
+    for (r, s) in [
+        (reg::DS, seg::DS),
+        (reg::ES, seg::ES),
+        (reg::FS, seg::FS),
+        (reg::GS, seg::GS),
+    ] {
+        let selector = get(r) as u16;
+        st.seg[s] = if selector == 0 {
             Segment::default()
         } else {
-            flat(sel, ATTR_DATA_U)
+            flat(selector, ATTR_DATA_U)
         };
     }
-    st.seg[seg::FS].base = e(regs::FS_BASE);
-    st.seg[seg::GS].base = e(regs::GS_BASE);
+    st.seg[seg::FS].base = get(reg::FS_BASE);
+    st.seg[seg::GS].base = get(reg::GS_BASE);
 }
 
-/// Put a program's registers but the FPU's into its blocks, as [`load_regs`] takes them (the words a run does not
-/// write keep theirs).
-pub fn store_regs(st: &ArchState, pt: &mut [u8; regs::PT_REGS_BYTES], seg_bytes: &mut [u8; regs::SEGMENT_BYTES]) {
-    let ext = seg_bytes;
-    let mut put = |k: usize, v: u64| pt[8 * k..8 * k + 8].copy_from_slice(&v.to_le_bytes());
-    for (k, &r) in PT_GPR.iter().enumerate() {
-        put(k, st.gpr[r]);
+/// Give a program's registers but the FPU's, as [`load`] takes them (`put`: register [`reg`] and its value).
+pub fn store(st: &ArchState, mut put: impl FnMut(usize, u64)) {
+    for (r, &g) in st.gpr.iter().enumerate() {
+        put(r, g);
     }
-    put(19, st.gpr[crate::arch::gpr::RSP]);
-    put(16, st.rip);
-    put(17, st.seg[seg::CS].selector as u64);
-    put(18, st.rflags);
-    put(20, st.seg[seg::SS].selector as u64);
-    for (k, s) in [seg::DS, seg::ES, seg::FS, seg::GS].into_iter().enumerate() {
-        ext[regs::SELECTORS + 2 * k..][..2].copy_from_slice(&st.seg[s].selector.to_le_bytes());
+    put(reg::RIP, st.rip);
+    put(reg::RFLAGS, st.rflags);
+    for (r, s) in [
+        (reg::CS, seg::CS),
+        (reg::SS, seg::SS),
+        (reg::DS, seg::DS),
+        (reg::ES, seg::ES),
+        (reg::FS, seg::FS),
+        (reg::GS, seg::GS),
+    ] {
+        put(r, st.seg[s].selector as u64);
     }
-    ext[regs::FS_BASE..regs::FS_BASE + 8].copy_from_slice(&st.seg[seg::FS].base.to_le_bytes());
-    ext[regs::GS_BASE..regs::GS_BASE + 8].copy_from_slice(&st.seg[seg::GS].base.to_le_bytes());
+    put(reg::FS_BASE, st.seg[seg::FS].base);
+    put(reg::GS_BASE, st.seg[seg::GS].base);
+}
+
+/// Take the FPU's registers (from [`reg::FPU`] on, their bytes in order): the FXSAVE image, as FXRSTOR takes it.
+pub fn load_fpu(st: &mut ArchState, bytes: &[u8]) {
+    crate::x87::fxrstor_image(&mut st.fpu, bytes[..512].try_into().unwrap());
+}
+
+/// Give the FPU's registers, as [`load_fpu`] takes them: the image FXSAVE writes.
+pub fn store_fpu(st: &ArchState, bytes: &mut [u8]) {
+    bytes[..512].copy_from_slice(&crate::x87::fxsave_image(&st.fpu));
 }
 
 #[cfg(test)]
@@ -191,6 +191,11 @@ mod tests {
     use crate::step::{Step, step};
     use iced_x86::code_asm::*;
     use tm_memory::PhysMem;
+
+    /// Control registers an operating system gives (paging, long mode, SSE; STAR's user selectors from 0x23, its
+    /// GDT nowhere).
+    const CONTROLS: [u64; control::COUNT] =
+        [0x8005_0033, 0x6a0, 0xd01, 0x23 << 48 | 0x10 << 32, 0, 0];
 
     /// A machine whose system is outside the processor: it answers nothing, and says `user_only`.
     struct Outside;
@@ -238,7 +243,9 @@ mod tests {
 
     /// Code at 0x40_0000 (a user page, executable, read-only) and a stack page below 0x80_0000 (user, writable,
     /// not executable), in x86-64's four-level tables at 0x1000; nothing else is mapped.
-    fn user_program(build: impl FnOnce(&mut CodeAssembler) -> Result<(), IcedError>) -> (PhysMem, ArchState) {
+    fn user_program(
+        build: impl FnOnce(&mut CodeAssembler) -> Result<(), IcedError>,
+    ) -> (PhysMem, ArchState) {
         const P: u64 = 1;
         const W: u64 = 2;
         const U: u64 = 4;
@@ -254,8 +261,9 @@ mod tests {
         put(0x5000 + 511 * 8, 0x11_0000 | P | W | U | NX);
         let mut a = CodeAssembler::new(64).unwrap();
         build(&mut a).unwrap();
-        mem.write(0x10_0000, &a.assemble(0x40_0000).unwrap()).unwrap();
-        let mut st = user_mode_64();
+        mem.write(0x10_0000, &a.assemble(0x40_0000).unwrap())
+            .unwrap();
+        let mut st = user_mode(&CONTROLS);
         st.sys.cr3 = 0x1000;
         st.rip = 0x40_0000;
         st.gpr[crate::arch::gpr::RSP] = 0x80_0000;
@@ -314,7 +322,9 @@ mod tests {
         );
         assert_eq!(st.rip, 0x40_000a, "at the faulting instruction");
         assert_eq!(st.sys.cr2, 0x123_4567);
-        let Step::User(stop) = stop else { unreachable!() };
+        let Step::User(stop) = stop else {
+            unreachable!()
+        };
         assert_eq!(
             exit_of(stop),
             Exit::Exception {
@@ -344,7 +354,10 @@ mod tests {
             a.int3()?;
             a.hlt()
         });
-        assert_eq!(run(&mem, &mut st), Step::User(UserStop::SoftInt { vector: 3, len: 1 }));
+        assert_eq!(
+            run(&mem, &mut st),
+            Step::User(UserStop::SoftInt { vector: 3, len: 1 })
+        );
         assert_eq!(st.rip, 0x40_0001);
         assert_eq!(
             exit_of(UserStop::SoftInt { vector: 3, len: 1 }),
@@ -362,26 +375,38 @@ mod tests {
         assert_eq!(st.rip, 0x40_0001);
     }
 
-    #[test]
-    fn a_32_bit_program_runs_in_compatibility_mode_with_its_segments() {
-        let mut st = user_mode_64();
-        let (mut pt, mut ext) = ([0u8; regs::PT_REGS_BYTES], [0u8; regs::EXT_BYTES]);
-        store(&st, &mut pt, &mut ext);
-        pt[136..144].copy_from_slice(&(USER32_CS as u64).to_le_bytes());
-        // GS: the TLS's selector (GDT entry 12, RPL 3) and its base
-        ext[regs::SELECTORS + 6..][..2].copy_from_slice(&0x63u16.to_le_bytes());
-        ext[regs::GS_BASE..][..8].copy_from_slice(&0x0804_c000u64.to_le_bytes());
-        load(&mut st, &pt, &ext);
-        assert_eq!(st.seg[seg::CS].attr, ATTR_CODE32_U);
-        assert_eq!((st.seg[seg::GS].selector, st.seg[seg::GS].base), (0x63, 0x0804_c000));
-        let (mut pt2, mut ext2) = ([0u8; regs::PT_REGS_BYTES], [0u8; regs::EXT_BYTES]);
-        store(&st, &mut pt2, &mut ext2);
-        assert_eq!((pt2, ext2), (pt, ext));
+    /// A program's registers kept as a map from [`reg`] to the value: what [`load`] and [`store`] go through.
+    fn through(st: &ArchState) -> std::collections::HashMap<usize, u64> {
+        let mut m = std::collections::HashMap::new();
+        store(st, |r, v| {
+            m.insert(r, v);
+        });
+        m
     }
 
     #[test]
-    fn registers_go_through_their_blocks_unchanged() {
-        let mut st = user_mode_64();
+    fn a_32_bit_program_runs_in_compatibility_mode_with_its_segments() {
+        let mut st = user_mode(&CONTROLS);
+        let mut m = through(&st);
+        // CS: STAR's selector for compatibility mode; GS: a TLS selector (GDT entry 12, RPL 3) and its base
+        m.insert(reg::CS, 0x23);
+        m.insert(reg::GS, 0x63);
+        m.insert(reg::GS_BASE, 0x0804_c000);
+        load(&mut st, |r| m[&r]);
+        assert_eq!(
+            (st.seg[seg::CS].selector, st.seg[seg::CS].attr),
+            (0x23, ATTR_CODE32_U)
+        );
+        assert_eq!(
+            (st.seg[seg::GS].selector, st.seg[seg::GS].base),
+            (0x63, 0x0804_c000)
+        );
+        assert_eq!(through(&st), m);
+    }
+
+    #[test]
+    fn registers_go_through_their_places_unchanged() {
+        let mut st = user_mode(&CONTROLS);
         for r in 0..16 {
             st.gpr[r] = 0x1111 * (r as u64 + 1);
         }
@@ -390,23 +415,22 @@ mod tests {
         st.seg[seg::FS].base = 0x7fff_0000;
         st.fpu.xmm[3] = [5, 6];
         st.fpu.mxcsr = 0x1f80 | 1;
-        let (mut pt, mut ext) = ([0u8; regs::PT_REGS_BYTES], [0u8; regs::EXT_BYTES]);
-        store(&st, &mut pt, &mut ext);
-        // (CS and SS as the processor has them: 64-bit user code)
-        assert_eq!(u64::from_le_bytes(pt[136..144].try_into().unwrap()), USER_CS as u64);
-        // RAX is pt_regs's word 10, RSP 19, RIP 16 (x86's order)
-        assert_eq!(u64::from_le_bytes(pt[80..88].try_into().unwrap()), 0x1111);
-        assert_eq!(u64::from_le_bytes(pt[152..160].try_into().unwrap()), 0x1111 * 5);
-        assert_eq!(u64::from_le_bytes(pt[128..136].try_into().unwrap()), 0x40_1234);
-        let mut back = user_mode_64();
-        load(&mut back, &pt, &ext);
+        let m = through(&st);
+        // (CS and SS from STAR: 64-bit user code)
+        assert_eq!((m[&reg::CS], m[&reg::SS]), (0x33, 0x2b));
+        let mut fpu = [0u8; 512];
+        store_fpu(&st, &mut fpu);
+        let mut back = user_mode(&CONTROLS);
+        load(&mut back, |r| m[&r]);
+        load_fpu(&mut back, &fpu);
         assert_eq!(back, st);
     }
 
     #[test]
     fn user_mode_is_cpl_3_in_long_mode() {
-        let st = user_mode_64();
+        let st = user_mode(&CONTROLS);
         assert_eq!(st.cpl(), 3);
-        assert_eq!(st.code_bits(), 64);
+        assert!(st.long_mode_code());
+        assert_eq!(st.seg[seg::SS].selector, 0x2b);
     }
 }

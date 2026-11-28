@@ -62,9 +62,9 @@ pub trait Platform {
     fn irq_pending(&mut self) -> bool;
     fn fiq_pending(&mut self) -> bool;
 
-    /// The operating system is outside the processor (the program product's kernel, in wasm): the processor runs
-    /// EL0 only; an exception it takes to EL1 is not run there but ends the run ([`crate::user`]). The answer does
-    /// not change while the processor exists.
+    /// The operating system is outside the processor: the processor runs EL0 only; an exception it would take to
+    /// EL1 is not taken but ends the run ([`crate::step::Step::User`]). The answer does not change while the
+    /// processor exists.
     fn user_only(&self) -> bool {
         false
     }

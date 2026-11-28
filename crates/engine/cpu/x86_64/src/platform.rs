@@ -28,8 +28,7 @@ pub trait Platform {
     fn pending_interrupt(&mut self) -> Option<u8>;
     /// The vCPU takes that interrupt.
     fn acknowledge_interrupt(&mut self, vector: u8);
-    /// The operating system is outside the processor (the program product's kernel, in wasm): the processor runs
-    /// user mode only, and its system calls and exceptions are not delivered but end the run
+    /// The operating system is outside the processor: the processor runs user mode only, and its system calls and exceptions are not delivered but end the run
     /// ([`crate::step::Step::User`]). The answer does not change while the processor exists.
     fn user_only(&self) -> bool {
         false

@@ -201,12 +201,6 @@ impl Arch for Arm {
         v.rt.forget_walks();
     }
     fn before(v: &mut V, machine: &mut (dyn Platform + '_), attn: u32) -> Before {
-        // (an operating system outside the processor: an exception taken to EL1 is its)
-        if machine.user_only()
-            && let Some(e) = crate::user::stop(&mut v.rt.st)
-        {
-            return Before::Exit(e);
-        }
         if attn & ATTN_CHECK != 0 {
             v.own.look = true;
         }
@@ -244,14 +238,14 @@ impl Arch for Arm {
     }
     fn deliver_pending(v: &mut V, machine: &mut (dyn Platform + '_)) -> Option<Result<(), Exit>> {
         let e = v.rt.pending.take()?;
+        // (an operating system outside the processor takes it: the run stops at the instruction)
+        if machine.user_only() {
+            v.rt.st.exclusive = None;
+            return Some(Err(crate::user::stop(&e)));
+        }
         let pc = v.rt.st.pc;
         exc::take(&mut v.rt.st, ExcKind::Sync, pc, Some(e));
         v.at_call = true;
-        if machine.user_only()
-            && let Some(e) = crate::user::stop(&mut v.rt.st)
-        {
-            return Some(Err(e));
-        }
         Some(Ok(()))
     }
     fn reference(v: &mut V, machine: &mut (dyn Platform + '_)) -> Result<(), Exit> {
@@ -259,9 +253,7 @@ impl Arch for Arm {
         let (rt, tlbi, tlbi_seen) = v.rt_and_tlbi();
         let mut effects = std::mem::take(&mut rt.fx);
         let attention = rt.ctx32(ctx::ATTN) as *const std::sync::atomic::AtomicU32;
-        let user_only = machine.user_only();
         let ((r, at_call, straight, steps), _) = rt.with_memory(machine, |m, st| {
-            let el = st.pstate.el;
             let mut n = 0u32;
             loop {
                 // (an invalidation another processor ran is seen before this one's next instruction)
@@ -278,13 +270,11 @@ impl Arch for Arm {
                 let straight = word.is_some_and(|i| !may_branch(i));
                 // SAFETY: the word is in the linear memory, which outlives every vCPU
                 let asked = unsafe { &*attention }.load(Ordering::Relaxed) != 0;
-                // (the level changed: an exception, which an operating system outside the processor takes)
                 let stop = !matches!(r, Step::Done)
                     || !straight
                     || !effects.is_empty()
                     || n >= BURST
-                    || asked
-                    || st.pstate.el != el;
+                    || asked;
                 if stop {
                     break (r, call, straight && effects.is_empty(), n);
                 }
@@ -299,11 +289,9 @@ impl Arch for Arm {
         v.at_call = at_call;
         v.straight = straight;
         v.stats.interpreted += steps as u64;
-        if user_only && let Some(e) = crate::user::stop(&mut v.rt.st) {
-            return Err(e);
-        }
         match r {
             Step::Done => Ok(()),
+            Step::User(e) => Err(crate::user::stop(&e)),
             Step::Waiting | Step::Off => Err(Exit::Halted),
             Step::Unsupported(what) => Err(Exit::Unsupported {
                 pc: v.rt.st.pc,

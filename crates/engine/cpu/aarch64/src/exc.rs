@@ -101,6 +101,12 @@ pub enum Kind {
     SError = 0x180,
 }
 
+/// An exception's syndrome as ESR_EL1 holds it: its class, IL (a 32-bit instruction: always, without AArch32), its
+/// ISS.
+pub fn syndrome(e: &Exception) -> u64 {
+    ((e.ec as u64) << 26) | (1 << 25) | e.iss as u64
+}
+
 /// Take an exception to EL1: the return state into ELR_EL1 and SPSR_EL1, the syndrome into ESR_EL1 (and FAR_EL1),
 /// every interrupt masked, SP_EL1, the vector. `return_pc` is where an ERET goes back to (the faulting
 /// instruction for an abort, the next one for SVC, HVC, SMC).
@@ -115,7 +121,7 @@ pub fn take(st: &mut ArchState, kind: Kind, return_pc: u64, exc: Option<Exceptio
     if let Some(e) = exc {
         // IL: a 32-bit instruction (always, without AArch32), except for the unknown class whose IL is that of
         // the instruction too
-        st.sys.esr_el1 = ((e.ec as u64) << 26) | (1 << 25) | e.iss as u64;
+        st.sys.esr_el1 = syndrome(&e);
         if let Some(far) = e.far {
             st.sys.far_el1 = far;
         }
