@@ -7,8 +7,8 @@ address space. vmalloc's area cannot be backed there. With FLAT_VMALLOC,
 mm/vmalloc-flat.c takes mm/vmalloc.c's place: vmalloc hands out physically
 contiguous memory at its direct-mapped address (as mm/nommu.c does without an
 MMU, vfree() is kfree()), vmap() maps contiguous pages at their direct-mapped
-address and fails for others, and vmalloc's memory is mapped to users page by
-page.
+address and fails for others, and vmalloc_user's memory is plain pages, which
+are mapped to users page by page.
 
 diff --git a/mm/Kconfig b/mm/Kconfig
 index 604c58199..99cf7bbbe 100644
@@ -48,10 +48,10 @@ index e7245cb88..433a5767d 100644
  ifdef CONFIG_CROSS_MEMORY_ATTACH
 diff --git a/mm/vmalloc-flat.c b/mm/vmalloc-flat.c
 new file mode 100644
-index 000000000..771264379
+index 000000000..6956af2fe
 --- /dev/null
 +++ b/mm/vmalloc-flat.c
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,243 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * vmalloc for an architecture that does not translate the kernel's own
@@ -63,6 +63,11 @@ index 000000000..771264379
 + *
 + * vmap() of pages that are not contiguous cannot be made: it fails (NULL), and
 + * says so once. Of contiguous pages, it is their direct-mapped address.
++ *
++ * Memory for users to map (vmalloc_user) is plain pages (alloc_pages_exact):
++ * kmalloc's pages are typed (slab, large kmalloc), and vm_insert_page() does
++ * not map typed pages. Its size is in its first page's private field, for
++ * vfree().
 + */
 +#include <linux/export.h>
 +#include <linux/highmem.h>
@@ -72,15 +77,28 @@ index 000000000..771264379
 +#include <linux/uio.h>
 +#include <linux/vmalloc.h>
 +
++#include "vmalloc.h"
++
++/* kmalloc's memory, or vmalloc_user's plain pages */
++static bool is_kmalloc_memory(const void *addr)
++{
++	struct page *page = virt_to_page(addr);
++
++	return PageSlab(page) || PageLargeKmalloc(page);
++}
++
 +void vfree(const void *addr)
 +{
-+	kfree(addr);
++	if (ZERO_OR_NULL_PTR(addr) || is_kmalloc_memory(addr))
++		kfree(addr);
++	else
++		free_pages_exact((void *)addr, page_private(virt_to_page(addr)));
 +}
 +EXPORT_SYMBOL(vfree);
 +
 +void vfree_atomic(const void *addr)
 +{
-+	kfree(addr);
++	vfree(addr);
 +}
 +
 +void *__vmalloc_noprof(unsigned long size, gfp_t gfp_mask)
@@ -93,6 +111,9 @@ index 000000000..771264379
 +void *vrealloc_node_align_noprof(const void *p, size_t size, unsigned long align,
 +				 gfp_t flags, int node)
 +{
++	/* (not of vmalloc_user's pages, which krealloc does not know) */
++	if (WARN_ON_ONCE(!ZERO_OR_NULL_PTR(p) && !is_kmalloc_memory(p)))
++		return NULL;
 +	return krealloc_noprof(p, size, (flags | __GFP_COMP) & ~__GFP_HIGHMEM);
 +}
 +
@@ -112,7 +133,15 @@ index 000000000..771264379
 +
 +void *vmalloc_user_noprof(unsigned long size)
 +{
-+	return __vmalloc_noprof(size, GFP_KERNEL | __GFP_ZERO);
++	void *p;
++
++	size = PAGE_ALIGN(size);
++	if (!size)
++		return NULL;
++	p = alloc_pages_exact(size, GFP_KERNEL | __GFP_ZERO);
++	if (p)
++		set_page_private(virt_to_page(p), size);
++	return p;
 +}
 +EXPORT_SYMBOL(vmalloc_user_noprof);
 +
@@ -218,11 +247,6 @@ index 000000000..771264379
 +
 +void __init vmalloc_init(void)
 +{
-+}
-+
-+unsigned long vmalloc_nr_pages(void)
-+{
-+	return 0;
 +}
 +
 +/* user mappings of vmalloc's memory: its pages, one by one */
