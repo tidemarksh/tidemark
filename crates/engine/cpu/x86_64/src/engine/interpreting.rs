@@ -21,6 +21,7 @@ fn exit_of(r: Step, st: &ArchState) -> Result<(), Exit> {
         Step::Done | Step::Halted => Ok(()),
         Step::Shutdown => Err(Exit::Shutdown),
         Step::Unsupported(what) => Err(Exit::Unsupported { pc: st.rip, what }),
+        Step::User(stop) => Err(crate::user::exit_of(stop)),
     }
 }
 

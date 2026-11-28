@@ -250,6 +250,11 @@ fn deliver_pending(v: &mut V, machine: &mut dyn Machine) -> Option<Result<(), Ex
 /// is delivered after the reference's), nor when the instruction faults: the reference runs it then.
 fn switch_level(v: &mut V, step: u32) -> bool {
     let rt = &mut *v.rt;
+    // (an operating system outside the processor takes its system calls: the reference stops for them)
+    // SAFETY: translated code runs, so the machine is the run's (`enter`)
+    if unsafe { &*rt.machine }.user_only() {
+        return false;
+    }
     // SAFETY: the context block is the vCPU's, in the linear memory
     unsafe {
         let arith = materialize(
@@ -329,6 +334,7 @@ fn step_result(v: &V, r: Step) -> Result<(), Exit> {
             pc: v.rt.st.rip,
             what,
         }),
+        Step::User(stop) => Err(crate::user::exit_of(stop)),
     }
 }
 /// The effects the reference and the interrupt delivery reported: what became of the address translation.

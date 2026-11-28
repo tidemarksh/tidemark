@@ -26,6 +26,49 @@ pub enum Step {
     Shutdown,
     /// Something the model does not have. The state is that before the instruction.
     Unsupported(String),
+    /// For an operating system outside the processor ([`crate::Platform::user_only`]): what it takes, which is not
+    /// delivered.
+    User(UserStop),
+}
+
+/// What a processor whose operating system is outside it stops for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UserStop {
+    /// SYSCALL, with the instruction's own effects: RCX the next instruction's address, R11 RFLAGS, RIP the next
+    /// instruction (as the system's entry finds them).
+    Syscall,
+    /// An exception, with RIP where its delivery would have saved it (the faulting instruction for a fault); a page
+    /// fault's address is also in CR2, as its delivery would have written it.
+    Exception(Exception),
+    /// INT n, INT3 or INTO (`vector`), with RIP after the instruction, whose length is `len`. Which of them a program
+    /// may use is the system's (on x86, the gates' privilege in its IDT): it may take one as #GP at the instruction.
+    SoftInt { vector: u8, len: u8 },
+}
+
+/// An instruction's software interrupt: delivered, or (an operating system outside the processor) the stop.
+fn soft_int<L: LinearMem>(
+    st: &mut ArchState,
+    mem: &mut L,
+    v: u8,
+    kind: Kind,
+    here: u64,
+    next: u64,
+    fx: &mut Vec<SysEffect>,
+) -> Step {
+    if mem.platform().user_only() {
+        st.rip = next;
+        return Step::User(UserStop::SoftInt {
+            vector: v,
+            len: next.wrapping_sub(here) as u8,
+        });
+    }
+    match exc::deliver(st, mem, v, None, next, kind) {
+        Ok(()) => {
+            fx.push(SysEffect::ModeChanged);
+            Step::Done
+        }
+        Err(e) => deliver_exception(st, mem, e, fx),
+    }
 }
 
 /// Decode the instruction at RIP (64-bit code).
@@ -103,6 +146,13 @@ fn deliver_event<L: LinearMem>(
             st.rip,
             e.cr2.unwrap_or(0)
         ));
+    }
+    if mem.platform().user_only() {
+        if let Some(a) = e.cr2 {
+            st.sys.cr2 = a;
+        }
+        st.rip = ret;
+        return Step::User(UserStop::Exception(e));
     }
     let class = |v: u8| match v {
         E::DE | E::TS | E::NP | E::SS | E::GP => 1,
@@ -215,6 +265,13 @@ fn run<L: LinearMem>(
     let if_before = st.rflags & rflags::IF;
 
     let result = if sys {
+        if i.mnemonic() == iced_x86::Mnemonic::Syscall && mem.platform().user_only() {
+            // (as the instruction does before it jumps to the system's entry: sys/exc.rs)
+            st.gpr[crate::arch::gpr::RCX] = next;
+            st.gpr[11] = st.rflags & !rflags::RF;
+            st.rip = next;
+            return Step::User(UserStop::Syscall);
+        }
         let mut it = Exec::new(st, mem);
         it.legacy_ea = ea;
         let flow = insn::exec(&mut it, &i);
@@ -233,15 +290,7 @@ fn run<L: LinearMem>(
                 Step::Halted
             }
             SysFlow::Fault(e) => return deliver_exception(st, mem, e, fx),
-            SysFlow::SoftInt(v, kind) => {
-                return match exc::deliver(st, mem, v, None, next, kind) {
-                    Ok(()) => {
-                        fx.push(SysEffect::ModeChanged);
-                        Step::Done
-                    }
-                    Err(e) => deliver_exception(st, mem, e, fx),
-                };
-            }
+            SysFlow::SoftInt(v, kind) => return soft_int(st, mem, v, kind, here, next, fx),
             SysFlow::Stop(what) => {
                 return Step::Unsupported(format!("{:#x}: {}: {}", here, i, what));
             }

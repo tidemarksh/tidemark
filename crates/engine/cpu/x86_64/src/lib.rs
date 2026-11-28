@@ -29,6 +29,7 @@ pub mod sem_mmx;
 pub mod sem_sse;
 pub mod step;
 pub mod sys;
+pub mod user;
 pub mod x87;
 
 #[cfg(all(test, target_arch = "x86_64", target_os = "linux"))]

@@ -71,6 +71,14 @@ pub enum Exit {
     /// The engine met something it does not implement. An honest stop, never a silent approximation.
     /// (`pc`: where, as the instruction set's program counter)
     Unsupported { pc: u64, what: String },
+    /// A system call, for an operating system outside the processor (a machine whose questions say
+    /// `user_only`: the program product's kernel). The processor's state is as the instruction leaves it for the
+    /// system: which call and its arguments are in its registers.
+    Syscall,
+    /// An exception, for an operating system outside the processor (as [`Exit::Syscall`]), instead of its
+    /// delivery: `vector` its number in the instruction set, `code` its error code or syndrome (0: none), `addr` the
+    /// address a page fault was for (0: none). The state is where the delivery would have taken it from.
+    Exception { vector: u32, code: u64, addr: u64 },
 }
 
 impl Exit {
@@ -82,14 +90,26 @@ impl Exit {
             Exit::Stopped => 1,
             Exit::Shutdown => 2,
             Exit::Unsupported { .. } => 3,
+            Exit::Syscall => 4,
+            Exit::Exception { .. } => 5,
         }
     }
-    /// The exit of `code` (`unsupported`: where and what, for code 3).
-    pub fn from_code(code: u32, unsupported: impl FnOnce() -> (u64, String)) -> Exit {
+    /// The exit of `code` (`unsupported`: where and what, for code 3; `exception`: its vector, code and address, for
+    /// code 5).
+    pub fn from_code(
+        code: u32,
+        unsupported: impl FnOnce() -> (u64, String),
+        exception: impl FnOnce() -> (u32, u64, u64),
+    ) -> Exit {
         match code {
             0 => Exit::Halted,
             1 => Exit::Stopped,
             2 => Exit::Shutdown,
+            4 => Exit::Syscall,
+            5 => {
+                let (vector, code, addr) = exception();
+                Exit::Exception { vector, code, addr }
+            }
             _ => {
                 let (pc, what) = unsupported();
                 Exit::Unsupported { pc, what }

@@ -162,14 +162,37 @@ pub extern "C" fn tm_vcpu_make(k: u32, len: u32) -> u32 {
     1
 }
 
+/// The operating system is outside the processors (the program product's kernel): they run user mode only, and
+/// their system calls and exceptions end their runs (`Exit::Syscall`, `Exit::Exception`). Before `tm_engine_make`.
+/// (x86-64's processors have it; AArch64's not yet.)
+#[cfg(feature = "x86_64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_engine_user_only() {
+    USER_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(feature = "x86_64")]
+static USER_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "x86_64")]
+pub(crate) fn user_only() -> bool {
+    USER_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Run this thread's vCPU until it exits (`Exit::code`; for what it does not implement, where and what are at its
-/// shared place).
+/// shared place; for an exception, its vector, code and address).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_vcpu_run() -> u32 {
     VCPU.with(|v| {
         let mut v = v.borrow_mut();
         let (k, vcpu) = v.as_mut().expect("tm_vcpu_make has not run on this thread");
         let exit = vcpu.run(&mut machine::Calls::new(*k));
+        if let Exit::Exception { vector, code, addr } = &exit {
+            let at = shared_of(*k);
+            guest::tm_guest_put32(at + shared::EXCEPTION_VECTOR, *vector as u64);
+            guest::tm_guest_put64(at + shared::EXCEPTION_CODE, *code);
+            guest::tm_guest_put64(at + shared::EXCEPTION_ADDR, *addr);
+        }
         if let Exit::Unsupported { pc, what } = &exit {
             let at = shared_of(*k);
             guest::tm_guest_put64(at + shared::PC, *pc);
@@ -262,4 +285,31 @@ pub extern "C" fn tm_alloc(len: usize) -> *mut u8 {
     let p = v.as_mut_ptr();
     std::mem::forget(v);
     p
+}
+
+/// The CPU's own CPUID (the leaves of the model, `tm_cpu_x86_64::model::cpuid`: what the engine implements), its four
+/// words at `at` in the guest's memory. A product that is the machine around the processors adds its own (the
+/// topology, the APIC IDs, the frequencies), as the system product's machine does.
+#[cfg(feature = "x86_64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_cpu_cpuid(leaf: u32, subleaf: u32, at: u64) {
+    for (i, w) in tm_cpu_x86_64::model::cpuid(leaf, subleaf).into_iter().enumerate() {
+        guest::tm_guest_put32(at + 4 * i as u64, w as u64);
+    }
+}
+
+/// A processor in 64-bit user mode (`tm_cpu_x86_64::user::user_mode_64`), as state bytes at processor `k`'s shared
+/// place (their number); and where its registers are in such bytes, six u32 at the call's bytes: RAX (the general
+/// registers in encoding order from there), RIP, RFLAGS, FS's base, GS's base, CR3.
+#[cfg(feature = "x86_64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_cpu_user_state(k: u32) -> u32 {
+    let at = shared_of(k);
+    let bytes = shared::state_bytes(&tm_cpu_x86_64::user::user_mode_64());
+    assert!(bytes.len() as u64 <= shared::STATE_MOST, "a state fits its place");
+    guest::tm_guest_copy_in(at + shared::STATE, bytes.as_ptr(), bytes.len());
+    for (i, off) in tm_cpu_x86_64::user::state_offsets().into_iter().enumerate() {
+        guest::tm_guest_put32(at + shared::CALL + 4 * i as u64, off as u64);
+    }
+    bytes.len() as u32
 }

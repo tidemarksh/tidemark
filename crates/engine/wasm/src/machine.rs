@@ -102,6 +102,9 @@ impl tm_cpu_x86_64::Platform for Calls {
     fn acknowledge_interrupt(&mut self, vector: u8) {
         slot!(12, fn(u32))(vector as u32)
     }
+    fn user_only(&self) -> bool {
+        crate::user_only()
+    }
 }
 
 #[cfg(feature = "aarch64")]
