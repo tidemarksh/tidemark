@@ -10,7 +10,7 @@ port.listen((m) => {
   const s = m as HelperStart;
   const log = (text: string) => port.post({ kind: "log", text });
   if (s.kind === "compiler") {
-    compileAhead({ n: s.n, memory: s.engineMemory, guest: s.guest, shared: s.engine.shared, mods: s.mods }, log);
+    void compileAhead({ n: s.n, memory: s.engineMemory, guest: s.guest, shared: s.engine.shared, mods: s.mods }, log);
   } else {
     const engine = new EngineThread(s.engine.module, s.engineMemory, s.guest, s.engine.shared, s.room, [], log);
     (engine.exports.tm_translate as () => void)();
