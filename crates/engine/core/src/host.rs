@@ -11,6 +11,17 @@ pub const RETURNED: u32 = 0;
 /// Status a unit returns: it left for the dispatcher (RIP in the context is where to continue).
 pub const EXITED: u32 = 1;
 
+/// Which module a place in the store holds, for the threads that keep the module compiled: a word in the engine's
+/// memory, which holds `generation << 8` while the module lives (0 once it is gone) plus, in its low 8 bits, how many
+/// processors' threads hold it compiled. A thread that holds it no longer needs its bytes: once every processor's
+/// thread does, its room in the store is freed while it lives. `word` 0: no mark (the module is made from its bytes
+/// wherever it is installed, and they stay as long as it lives).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Mark {
+    pub word: u32,
+    pub generation: u32,
+}
+
 /// A runtime function translated code imports (module "rt"): its name, its signature, and where it is in this
 /// process (for a native host, which hands it to the modules it compiles; in the browser the page does).
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +63,12 @@ pub trait Space: Send + Sync {
     fn store_put(&self, at: u64, wasm: &[u8]);
     /// The room at `at` is free again: whoever holds the module that was made of its bytes may let it go.
     fn store_freed(&self, _at: u64) {}
+    /// Nanoseconds since some fixed moment (for how long a module has been idle).
+    fn now_ns(&self) -> u64;
+    /// A line for the machine's log.
+    fn log(&self, line: &str) {
+        eprintln!("{line}");
+    }
 }
 
 /// Where the translated code of one vCPU is compiled and called: a function table of its thread.
@@ -66,16 +83,32 @@ pub trait CodeHost {
     fn reserve(&mut self, _slot: u32) {}
     /// The slot must be callable from now on; what it holds stays.
     fn reserve_once(&mut self, _slot: u32) {}
-    /// Compile the module of `len` bytes at `at` in the store and put its function into the table slot.
-    fn install(&mut self, slot: u32, at: u64, len: u64) -> Result<(), String>;
+    /// Compile the module of `len` bytes at `at` in the store (`mark`: which module it is) and put its function into
+    /// the table slot.
+    fn install(&mut self, slot: u32, at: u64, len: u64, mark: Mark) -> Result<(), String>;
     /// Compile the module of `len` bytes at `at` in the store (its functions are exported as `f0`, `f1`, ...) and
     /// put, for each (slot, k), its function `k` into the table slot (several units in one module).
-    fn install_fns(&mut self, fns: &[(u32, u32)], at: u64, len: u64) -> Result<(), String>;
+    fn install_fns(
+        &mut self,
+        fns: &[(u32, u32)],
+        at: u64,
+        len: u64,
+        mark: Mark,
+    ) -> Result<(), String>;
     /// Ask another thread to compile the module of `len` bytes at `at` in the store ahead of this one: it
     /// instantiates the module with `ctx` as its block (a block in which every unit returns at once), calls its
-    /// `fns` functions once each (the host's engine then has their first-tier code, for every thread), and stores 1
-    /// in the word at `flag`. False: the host has no such thread.
-    fn precompile(&mut self, _at: u64, _len: u64, _fns: u32, _flag: u32, _ctx: u32) -> bool {
+    /// `fns` functions once each (the host's engine then has their first-tier code, for every thread), hands it to
+    /// every processor's thread (which count themselves in its mark), and stores 1 in the word at `flag`. False:
+    /// the host has no such thread.
+    fn precompile(
+        &mut self,
+        _at: u64,
+        _len: u64,
+        _mark: Mark,
+        _fns: u32,
+        _flag: u32,
+        _ctx: u32,
+    ) -> bool {
         false
     }
     /// True: the host has compiled modules for this thread that it can hand over only once the vCPU's run has

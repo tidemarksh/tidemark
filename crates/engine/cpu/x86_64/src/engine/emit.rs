@@ -10,8 +10,8 @@ use wasm_encoder::{BlockType, Encode, Instruction as W, MemArg, ValType};
 
 use super::rt::RT_IMPORTS;
 use super::rt::{
-    CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELLS_OFF, GLUE_BASE, GLUE_REGS, Op, TLB_BYTES,
-    TLB_ENTRY_SHIFT, TLB_OFF, TLB_SIZE, ctx, step, why,
+    CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELL_USED, CELLS_OFF, GLUE_BASE, GLUE_REGS, Op,
+    TLB_BYTES, TLB_ENTRY_SHIFT, TLB_OFF, TLB_SIZE, ctx, step, why,
 };
 use super::unit::{Shape, Unit, shape, successors};
 use crate::arch::rflags;
@@ -3393,6 +3393,10 @@ pub fn emit(
     // Past the first check only this vCPU runs the unit (a thread that compiles ahead has left above,
     // with a block of its own): from here the block is reached through the constant
     em.konst = em.cbase != 0;
+    // the unit ran (the vCPU looks at the mark now and then: a module none of whose units ran for a while is let go)
+    em.ctx_addr();
+    em.e(W::I32Const(1));
+    em.e(W::I32Store8(ma(cell + CELL_USED, 0)));
     em.ctx_addr();
     em.ctx_load32(ctx::DEPTH);
     em.e(W::I32Const(1));

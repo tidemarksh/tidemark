@@ -876,6 +876,13 @@ impl Arch for X86 {
     fn switch_level(v: &mut V, step: u32) -> bool {
         switch_level(v, step)
     }
+    fn own_bytes(own: &Own) -> u64 {
+        let i = &own.interp;
+        (i.table.capacity() * std::mem::size_of::<blocks::Block>()
+            + i.ops.capacity() * std::mem::size_of::<blocks::Op>()
+            + i.insns.capacity() * std::mem::size_of::<Instruction>()
+            + i.raw.capacity()) as u64
+    }
     fn run_untranslated(
         v: &mut V,
         machine: &mut (dyn Machine + '_),

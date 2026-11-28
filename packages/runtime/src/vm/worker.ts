@@ -57,7 +57,10 @@ const VIRGL_BASE = 64 << 20;
 
 scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | CompilerStart>) => {
   const start = event.data;
-  if (start.role === "compiler") compileAhead(start, (text) => post({ type: "log", text }));
+  if (start.role === "compiler") {
+    void compileAhead(start, (text) => post({ type: "log", text }));
+    return;
+  }
   // the files thread holds the disk images (storage 0, 1, ...) and the firmware's variable store (the storage after
   // them)
   const files: SyncAccessHandle[] = [];

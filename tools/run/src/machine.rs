@@ -95,6 +95,9 @@ where
                 }),
                 a.hot.unwrap_or(T::HOT),
             );
+            if let Some(ns) = a.idle_after {
+                engine.set_idle(ns);
+            }
             go::<M, _>(engine, a, None, |v| {
                 eprintln!("[{}]", T::report(v));
                 T::steps(v)

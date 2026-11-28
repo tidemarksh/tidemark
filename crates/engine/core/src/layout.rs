@@ -109,8 +109,11 @@ pub const TLB_OFF: u64 = 1024;
 pub const CALLS_OFF: u64 = TLB_OFF + 2 * TLB_BYTES;
 pub const CELLS_OFF: u64 = CALLS_OFF + 2 * CALLS_BYTES;
 /// (epoch of the last verification: u32; translation count: u32; delta verified with: u64; offset of the unit's
-/// table of entries by address: u32)
+/// table of entries by address: u32; the unit ran since the vCPU last looked: u8, `CELL_USED`)
 pub const CELL_BYTES: u64 = 32;
+/// Where in a unit's cell its head marks that it ran (the vCPU clears the mark when it looks: `TranslatingVcpu`'s
+/// look at what its units' modules are used).
+pub const CELL_USED: u64 = 20;
 /// The most units there can be (a slot each).
 pub const MAX_SLOTS: u64 = 1 << 18;
 pub const BLOCK_BYTES: u64 = CELLS_OFF + MAX_SLOTS * CELL_BYTES;

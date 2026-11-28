@@ -327,7 +327,16 @@ fn initramfs_run(
     timeout: Duration,
 ) -> Vec<String> {
     let (deb, console) = debian(kind);
-    let out = Command::new(root().join("target/release/tm-run"))
+    // ("translate@N": the translating engine letting a module go once it went unused for N ms)
+    let (engine, idle) = match engine.split_once('@') {
+        Some((e, ms)) => (e, Some(ms)),
+        None => (engine, None),
+    };
+    let mut run = Command::new(root().join("target/release/tm-run"));
+    if let Some(ms) = idle {
+        run.args(["--idle-after", ms]);
+    }
+    let out = run
         .args(["--machine", kind, "--engine", engine])
         .arg("--kernel")
         .arg(images.join(format!("linux-{deb}")))
@@ -352,6 +361,20 @@ fn initramfs_run(
         )
     });
     let end = text.find("\nEND-CHECK").expect("the end of the output");
+    if let Some(ms) = idle {
+        // (each processor's report: "...; N units dropped as idle; ...")
+        let report = String::from_utf8_lossy(&out.stderr);
+        let idled: u64 = report
+            .split("; ")
+            .filter_map(|p| p.strip_suffix(" units dropped as idle"))
+            .filter_map(|n| n.parse::<u64>().ok())
+            .sum();
+        assert!(
+            idled > 0,
+            "{kind} {engine}@{ms}: no unit was dropped as idle:\n{report}"
+        );
+        eprintln!("{kind} {engine}@{ms}: {idled} units dropped as idle");
+    }
     text[begin + "BEGIN-CHECK\n".len()..end]
         .lines()
         .map(|l| l.trim().to_string())

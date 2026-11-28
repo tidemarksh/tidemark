@@ -11,7 +11,7 @@ pub use wasmtime;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use tm_engine::host::{CodeHost, EXITED, STORE_PIECE, Space};
+use tm_engine::host::{CodeHost, EXITED, Mark, STORE_PIECE, Space};
 use wasmtime::{
     Config, Engine, Extern, Func, Global, GlobalType, Instance, MemoryType, Module, Mutability,
     Ref, RefType, SharedMemory, Store, StoreLimits, StoreLimitsBuilder, Table, TableType,
@@ -88,6 +88,8 @@ pub struct WasmtimeSpace {
     /// here a module is compiled whole)
     compiled: Arc<Mutex<HashMap<u64, Module>>>,
     imports: Imports,
+    /// when the space was made (`Space::now_ns`)
+    start: std::time::Instant,
 }
 
 impl WasmtimeSpace {
@@ -140,6 +142,7 @@ impl WasmtimeSpace {
             modules: Default::default(),
             compiled: Default::default(),
             imports,
+            start: std::time::Instant::now(),
         }
     }
 }
@@ -198,6 +201,9 @@ impl Space for WasmtimeSpace {
             .insert(at, Arc::new(wasm.to_vec()));
         // (the room holds other bytes now)
         self.compiled.lock().unwrap().remove(&at);
+    }
+    fn now_ns(&self) -> u64 {
+        self.start.elapsed().as_nanos() as u64
     }
     fn code_host(&self) -> Box<dyn CodeHost> {
         // one instance per unit: far more than the default limit
@@ -283,7 +289,7 @@ impl CodeHost for WasmtimeHost {
         .expect("global")
         .into();
     }
-    fn install(&mut self, slot: u32, at: u64, len: u64) -> Result<(), String> {
+    fn install(&mut self, slot: u32, at: u64, len: u64, _mark: Mark) -> Result<(), String> {
         let wasm = self
             .modules
             .lock()
@@ -314,7 +320,13 @@ impl CodeHost for WasmtimeHost {
             .set(&mut self.store, slot as u64, Ref::Func(Some(f)))
             .map_err(|e| format!("{e:#}"))
     }
-    fn install_fns(&mut self, fns: &[(u32, u32)], at: u64, len: u64) -> Result<(), String> {
+    fn install_fns(
+        &mut self,
+        fns: &[(u32, u32)],
+        at: u64,
+        len: u64,
+        _mark: Mark,
+    ) -> Result<(), String> {
         let wasm = self
             .modules
             .lock()

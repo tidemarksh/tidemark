@@ -5,8 +5,8 @@
 //! vCPU takes the translation another vCPU made of the same code. What depends on the instruction set is behind
 //! [`Arch`].
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::host::{self, CodeHost, EXITED};
@@ -118,6 +118,10 @@ pub trait Arch: Sized + Send + Sync + 'static {
     /// may be waiting, ...): the reference runs it.
     fn switch_level(_v: &mut TranslatingVcpu<Self>, _step: u32) -> bool {
         false
+    }
+    /// About how many bytes what the instruction set keeps for a vCPU holds (for the log).
+    fn own_bytes(_own: &Self::Own) -> u64 {
+        0
     }
     /// the block interpreter, from the program counter on (`fresh`: the place is known not to be an entry): the
     /// instructions run, whether the last was a call, whether it went straight on, how it ended
@@ -355,6 +359,8 @@ pub struct Stats {
     pub turns: u64,
     /// system calls and returns from them run on the short path (`Arch::switch_level`)
     pub switched: u64,
+    /// units dropped because their module was idle (installed again from their recipes if they run again)
+    pub idled: u64,
 }
 
 /// A pointer to a vCPU's attention word (in the linear memory, which outlives every vCPU; only accessed atomically).
@@ -387,6 +393,22 @@ pub struct World<A: Arch> {
     next: Mutex<u64>,
     /// the store of built modules: the next free offset, and the freed places by their size
     store: Mutex<(u64, HashMap<u64, Vec<u64>>)>,
+    /// how long a module may go unused before it is dropped (`IDLE_NS` unless told), and when the modules were last
+    /// looked at for that
+    idle_ns: u64,
+    swept: AtomicU64,
+    /// when the world last said what it keeps, and the units dropped as idle on all vCPUs
+    said: AtomicU64,
+    idled: AtomicU64,
+    /// modules made and not dropped yet (whoever holds them)
+    alive: AtomicU64,
+    /// the machine's processors: the threads that hold a module compiled once its bytes are no longer needed
+    cpus: usize,
+    /// the modules' marks (`host::Mark`): where their words are, the free ones and the last generation of each
+    marks_at: u64,
+    marks: Mutex<(Vec<u32>, Vec<u32>)>,
+    /// modules handed to the threads that compile ahead whose bytes are still in the store
+    handed: Mutex<Vec<std::sync::Weak<Stored<A>>>>,
     /// bytes of the arena given to the vCPUs' blocks and to tables of entries
     arena_used: [AtomicU64; 2],
     /// per physical page: some vCPU has translated code from it, or is translating code from it
@@ -461,6 +483,7 @@ struct DoneJob<A: Arch> {
     flag: u64,
     at: u64,
     len: u64,
+    mark: host::Mark,
     handed: bool,
     units: Vec<(u32, Arc<Recipe<A>>, u64)>,
     more: Vec<(u32, Vec<u64>)>,
@@ -475,16 +498,46 @@ struct Stored<A: Arch> {
     world: std::sync::Weak<World<A>>,
     at: u64,
     len: u64,
+    /// which module it is for the threads that hold it compiled (`host::Mark`)
+    mark: host::Mark,
+    /// its bytes are still in the store: freed when it goes, or once every processor's thread holds it compiled
+    /// (`World::free_handed`)
+    kept: AtomicBool,
+    /// when a unit of it last ran on some vCPU, or it was installed (`World::now_ns`)
+    used: AtomicU64,
+    /// idle: its recipes are gone (its room in the store is freed when the last is), and the vCPUs drop their units
+    /// of it; a unit that runs again is translated again
+    idle: AtomicBool,
 }
+
+/// A module none of whose units ran for this long is dropped (`Stored::idle`). Each module cost about four times its
+/// bytes (the store's copy, the host's copy and its machine code), and every module was kept for as long as the
+/// machine ran: Rust at 8 processors in Chromium kept 1.27 GB of modules, a tab of 10 GiB of which 1.55 was the
+/// guest's; Omarchy's desktop 11-12 GiB, most of it code its boot ran once. (2026-11-28: modules let go after 60 s
+/// unused, Rust's first build took 221.7 s, 217.6 before: within the runs' spread.)
+pub const IDLE_NS: u64 = 60_000_000_000;
+/// How often a vCPU looks at what of its units ran, and the world at which modules are idle; how often the world says
+/// in the log what it keeps.
+const LOOK_NS: u64 = 1_000_000_000;
+const SWEEP_NS: u64 = 5_000_000_000;
+const SAY_NS: u64 = 60_000_000_000;
 
 impl<A: Arch> Drop for Stored<A> {
     fn drop(&mut self) {
-        // (nobody can install it any more: its room in the store is free)
+        // (nobody can install it any more: its room in the store is free, and the threads let it go)
         if let Some(w) = self.world.upgrade() {
-            w.store_free(self.at, self.len);
+            w.forget_mark(self.mark);
+            if self.kept.swap(false, Ordering::SeqCst) {
+                w.store_free(self.at, self.len);
+            }
+            w.alive.fetch_sub(1, Ordering::Relaxed);
         }
     }
 }
+
+/// How many modules can have a mark at once (`host::Mark`; the words are at the start of the arena). A module made
+/// when none is free has none.
+const MARKS: usize = 1 << 17;
 
 /// The marks a translation holds on the pages it reads, until the unit is installed (the unit then holds its own).
 struct Held<A: Arch>(Arc<World<A>>, Vec<u64>, usize);
@@ -523,6 +576,7 @@ struct PendingModule<A: Arch> {
     flag: u64,
     at: u64,
     len: u64,
+    mark: host::Mark,
     units: Vec<(u32, Arc<Recipe<A>>, u64)>,
 }
 
@@ -630,6 +684,68 @@ impl<A: Arch> World<A> {
         store.0 = at + room;
         at
     }
+    /// A module of `wasm`, in the store, with a mark if one is free.
+    fn store_module(self: &Arc<Self>, wasm: &[u8]) -> Arc<Stored<A>> {
+        let (at, len) = (self.store_alloc(wasm.len() as u64), wasm.len() as u64);
+        self.space.store_put(at, wasm);
+        let mark = {
+            let mut marks = self.marks.lock().unwrap();
+            let (free, gens) = &mut *marks;
+            free.pop().map_or(host::Mark::default(), |i| {
+                // (24 bits of generation, never 0)
+                let generation = gens[i as usize] % 0xff_ffff + 1;
+                gens[i as usize] = generation;
+                let word = (self.marks_at + 4 * i as u64) as u32;
+                self.mark_word(word)
+                    .store(generation << 8, Ordering::Release);
+                host::Mark { word, generation }
+            })
+        };
+        self.alive.fetch_add(1, Ordering::Relaxed);
+        Arc::new(Stored {
+            world: Arc::downgrade(self),
+            at,
+            len,
+            mark,
+            kept: AtomicBool::new(true),
+            used: AtomicU64::new(self.space.now_ns()),
+            idle: AtomicBool::new(false),
+        })
+    }
+
+    fn mark_word(&self, word: u32) -> &AtomicU32 {
+        // SAFETY: the marks' words are in the arena, in the linear memory, for as long as the world lives
+        unsafe { &*(self.space.base().wrapping_add(word as usize) as *const AtomicU32) }
+    }
+
+    /// The module of `mark` is gone: its word says so to the threads that hold it, and is free.
+    fn forget_mark(&self, mark: host::Mark) {
+        if mark.word == 0 {
+            return;
+        }
+        self.mark_word(mark.word).store(0, Ordering::Release);
+        let i = (mark.word as u64 - self.marks_at) / 4;
+        self.marks.lock().unwrap().0.push(i as u32);
+    }
+
+    /// The rooms of the handed modules that every processor's thread holds compiled are freed (their bytes are not
+    /// needed again: a thread installs such a module from what it holds).
+    fn free_handed(&self) {
+        self.handed.lock().unwrap().retain(|m| {
+            let Some(m) = m.upgrade() else {
+                return false;
+            };
+            let held = self.mark_word(m.mark.word).load(Ordering::Acquire) & 0xff;
+            if (held as usize) < self.cpus {
+                return true;
+            }
+            if m.kept.swap(false, Ordering::SeqCst) {
+                self.store_free(m.at, m.len);
+            }
+            false
+        });
+    }
+
     fn store_free(&self, at: u64, len: u64) {
         self.space.store_freed(at);
         self.store
@@ -639,6 +755,88 @@ impl<A: Arch> World<A> {
             .entry(Self::store_room(len))
             .or_default()
             .push(at);
+    }
+
+    /// Drop the modules none of whose units ran for `idle_ns`: their recipes go (at most once every `SWEEP_NS`, by
+    /// whichever vCPU comes first).
+    fn sweep(&self, now: u64) {
+        let last = self.swept.load(Ordering::Relaxed);
+        if now.saturating_sub(last) < SWEEP_NS
+            || self
+                .swept
+                .compare_exchange(last, now, Ordering::SeqCst, Ordering::Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        let said = self.said.load(Ordering::Relaxed);
+        let say = said == 0 || now.saturating_sub(said) >= SAY_NS;
+        // what is kept, for the log: the units' bytes of kernel and of user code, and of the idle modules
+        let (mut kernel, mut user, mut idle_bytes) = (0u64, 0u64, 0u64);
+        let (mut modules, mut idle_modules) = (HashSet::new(), HashSet::new());
+        let info = say.then(|| self.slot_info.lock().unwrap().clone());
+        let mut recipes = self.recipes.lock().unwrap();
+        // (what the recipes themselves hold, for the log: their copies of the guest's code, and their lists)
+        let held: u64 = if say {
+            recipes
+                .values()
+                .map(|r| {
+                    let v = |n: usize, each: usize| (n * each) as u64;
+                    std::mem::size_of::<Recipe<A>>() as u64
+                        + r.code.iter().map(|c| c.capacity() as u64 + 24).sum::<u64>()
+                        + v(r.more.capacity() + r.entries.capacity(), 8)
+                        + v(r.pages.capacity(), 24)
+                        + v(r.callees.capacity(), 4)
+                        + r.table.as_ref().map_or(0, |(_, c)| v(c.capacity(), 8))
+                })
+                .sum()
+        } else {
+            0
+        };
+        for (&slot, r) in recipes.iter() {
+            let m = &r.module;
+            if now.saturating_sub(m.used.load(Ordering::Relaxed)) > self.idle_ns {
+                m.idle.store(true, Ordering::SeqCst);
+            }
+            if let Some(info) = &info {
+                let is_user = info.get(slot as usize).is_some_and(|(k, _)| A::user(k.cpl));
+                if is_user {
+                    user += r.size;
+                } else {
+                    kernel += r.size;
+                }
+                // (by the module: a place in the store is used again while the module made there lives)
+                modules.insert(Arc::as_ptr(m));
+                if m.idle.load(Ordering::Relaxed) {
+                    idle_bytes += r.size;
+                    idle_modules.insert(Arc::as_ptr(m));
+                }
+            }
+        }
+        let recipes_len = recipes.len();
+        recipes.retain(|_, r| !r.module.idle.load(Ordering::Relaxed));
+        drop(recipes);
+        if say {
+            self.said.store(now, Ordering::Relaxed);
+            self.space.log(&format!(
+                "engine: kept {} modules, {} KiB of units (kernel {} KiB, user {} KiB); idle, dropped now: {} modules, \
+                 {} KiB; the store's end at {} MiB; {} units dropped as idle; {} recipes holding {} MiB; the arena's \
+                 blocks {} MiB, tables of entries {} MiB; {} modules alive",
+                modules.len(),
+                (kernel + user) >> 10,
+                kernel >> 10,
+                user >> 10,
+                idle_modules.len(),
+                idle_bytes >> 10,
+                self.store.lock().unwrap().0 >> 20,
+                self.idled.load(Ordering::Relaxed),
+                recipes_len,
+                held >> 20,
+                self.arena_used[0].load(Ordering::SeqCst) >> 20,
+                self.arena_used[1].load(Ordering::SeqCst) >> 20,
+                self.alive.load(Ordering::Relaxed)
+            ));
+        }
     }
 
     /// The slot of the unit with this key, and the address its code is translated at (`va`, if this makes the slot).
@@ -828,12 +1026,19 @@ pub struct TranslatingEngine<A: Arch> {
     /// the block interpreter's caches at their full size took 1.2 GiB of the VM's 1.4 GiB of heap, and the VM ran out
     /// of memory while the guest booted (2026-11-23).
     cpus: std::sync::atomic::AtomicUsize,
+    /// how long a module may go unused before it is dropped (`World::idle_ns`)
+    idle_ns: AtomicU64,
 }
 
 impl<A: Arch> TranslatingEngine<A> {
     /// Tell the engine how many processors the machine has (before the first is made).
     pub fn set_cpus(&self, cpus: usize) {
         self.cpus.store(cpus, Ordering::Relaxed);
+    }
+
+    /// How long a module may go unused before it is dropped (before the RAM is made; `IDLE_NS` unless told).
+    pub fn set_idle(&self, ns: u64) {
+        self.idle_ns.store(ns, Ordering::Relaxed);
     }
 
     /// `make_space(ram_bytes)` creates the linear memory (with room for the RAM and the engine's data). A unit is
@@ -870,6 +1075,7 @@ impl<A: Arch> TranslatingEngine<A> {
             make_space: Mutex::new(Some(make_space)),
             hot: hot.max(1),
             cpus: Default::default(),
+            idle_ns: AtomicU64::new(IDLE_NS),
         }
     }
 }
@@ -890,6 +1096,9 @@ impl<A: Arch> crate::translator::Translator for TranslatingEngine<A> {
     }
     fn set_cpus(&self, cpus: usize) {
         TranslatingEngine::set_cpus(self, cpus)
+    }
+    fn set_idle(&self, ns: u64) {
+        TranslatingEngine::set_idle(self, ns)
     }
     fn serve(&self) {
         TranslatingEngine::serve(self)
@@ -914,8 +1123,18 @@ impl<A: Arch> Engine for TranslatingEngine<A> {
         let space = make(bytes);
         let top = regions.iter().map(|r| r.guest + r.len).max().unwrap_or(0);
         let world = Arc::new(World {
-            next: Mutex::new(space.arena().0),
+            // (the marks' words first)
+            marks_at: space.arena().0,
+            marks: Mutex::new(((1..MARKS as u32).rev().collect(), vec![0; MARKS])),
+            next: Mutex::new(space.arena().0 + 4 * MARKS as u64),
+            cpus: self.cpus.load(Ordering::Relaxed).max(1),
+            handed: Default::default(),
             store: Mutex::new((0, HashMap::new())),
+            idle_ns: self.idle_ns.load(Ordering::Relaxed),
+            swept: AtomicU64::new(0),
+            said: AtomicU64::new(0),
+            idled: AtomicU64::new(0),
+            alive: AtomicU64::new(0),
             arena_used: Default::default(),
             code: (0..top.div_ceil(4096)).map(|_| AtomicU32::new(0)).collect(),
             generation: AtomicU64::new(0),
@@ -979,7 +1198,7 @@ impl<A: Arch> Engine for TranslatingEngine<A> {
                 }
             }
             for &(slot, at, len) in glue.iter() {
-                if let Err(e) = host.install(slot, at, len) {
+                if let Err(e) = host.install(slot, at, len, host::Mark::default()) {
                     panic!("the glue of slot {slot} was not accepted: {e}");
                 }
             }
@@ -1039,6 +1258,9 @@ impl<A: Arch> Engine for TranslatingEngine<A> {
         TranslatingVcpu {
             map_seen,
             placements_seen,
+            in_use: HashMap::new(),
+            looked: 0,
+            said: 0,
             id,
             hot,
             host,
@@ -1085,6 +1307,11 @@ pub struct TranslatingVcpu<A: Arch> {
     /// the guest-physical map's generation and the count of placements last seen (`PhysMem`)
     map_seen: u64,
     placements_seen: u64,
+    /// the modules of the units installed here, by slot, and when this vCPU last looked at which of them ran
+    in_use: HashMap<u32, std::sync::Weak<Stored<A>>>,
+    looked: u64,
+    /// when this vCPU last said what it holds
+    said: u64,
     id: VcpuId,
     hot: u32,
     /// compiles and calls this vCPU's translated code (it belongs to the vCPU's thread)
@@ -1290,6 +1517,7 @@ impl<A: Arch> TranslatingVcpu<A> {
         }
         u.translated = false;
         unsafe { *(self.rt.base.wrapping_add(u.cell as usize) as *mut u32) = 0 };
+        self.in_use.remove(&slot);
         for (_, pa, _, _) in std::mem::take(&mut u.pages) {
             self.world.release(self.me, pa);
             if let Some(v) = self.rt.code_pages.get_mut(&pa) {
@@ -1306,6 +1534,77 @@ impl<A: Arch> TranslatingVcpu<A> {
             }
         }
         self.host.clear(slot);
+    }
+
+    /// Now and then (every `LOOK_NS`): the modules of units that ran since the last look are in use; the units of
+    /// modules found idle (or gone) are dropped; and the world looks for idle modules.
+    fn look_at_use(&mut self) {
+        let now = self.world.space.now_ns();
+        if now.saturating_sub(self.looked) < LOOK_NS {
+            return;
+        }
+        self.looked = now;
+        let mut idle = Vec::new();
+        for (&slot, module) in &self.in_use {
+            let Some(module) = module.upgrade() else {
+                idle.push(slot);
+                continue;
+            };
+            let Some(u) = self.units[slot as usize].as_ref() else {
+                continue;
+            };
+            // SAFETY: the cell is in the vCPU's block, in the linear memory
+            let used = unsafe {
+                &*(self
+                    .rt
+                    .base
+                    .wrapping_add((u.cell + layout::CELL_USED) as usize)
+                    as *const AtomicU8)
+            };
+            if used.swap(0, Ordering::Relaxed) != 0 {
+                module.used.store(now, Ordering::Relaxed);
+            } else if module.idle.load(Ordering::Relaxed) {
+                idle.push(slot);
+            }
+        }
+        for slot in idle {
+            self.kill(slot);
+            self.stats.idled += 1;
+            self.world.idled.fetch_add(1, Ordering::Relaxed);
+        }
+        if now.saturating_sub(self.said) >= SAY_NS {
+            self.said = now;
+            self.world.space.log(&self.holdings());
+        }
+        self.world.free_handed();
+        self.world.sweep(now);
+    }
+
+    /// What this vCPU holds on the heap, approximately (for the log): its units' records, its maps, what the
+    /// instruction set keeps for it.
+    fn holdings(&self) -> String {
+        fn map<K, V, S>(m: &HashMap<K, V, S>) -> u64 {
+            (m.capacity() * (std::mem::size_of::<(K, V)>() + 1)) as u64
+        }
+        let (mut n, mut units) = (0u64, (self.units.capacity() * 8) as u64);
+        for u in self.units.iter().flatten() {
+            n += 1;
+            units += (std::mem::size_of::<UnitInfo>()
+                + u.pages.capacity() * 24
+                + (u.entries.capacity() + u.jump_targets.capacity()) * 8
+                + u.entry_keys.capacity() * std::mem::size_of::<Key>()) as u64;
+        }
+        format!(
+            "engine: a vCPU holds {n} units in {} MiB; maps: entries {} MiB, heat {} MiB, units by key {} MiB, known \
+             entries {} ({} MiB at 48 bytes each); its own {} MiB",
+            units >> 20,
+            map(&self.entry_of) >> 20,
+            map(&self.heat) >> 20,
+            map(&self.by_key) >> 20,
+            self.known_fn.len(),
+            (self.known_fn.len() * 48) >> 20,
+            A::own_bytes(&self.own) >> 20
+        )
     }
 
     /// Units whose code was written, by translated code or by anyone else, are dead.
@@ -1652,6 +1951,7 @@ impl<A: Arch> TranslatingVcpu<A> {
                 flag: d.flag,
                 at: d.at,
                 len: d.len,
+                mark: d.mark,
                 units: d.units,
             });
         }
@@ -1705,13 +2005,8 @@ impl<A: Arch> TranslatingVcpu<A> {
     /// are installed when it reports (`install_compiled`), and run by the block interpreter until then.
     fn finish(&mut self, all: Vec<Prepared<A>>, defer: bool) {
         let wasm = module_of(&all, self.world.memories());
-        let (at, len) = (self.world.store_alloc(wasm.len() as u64), wasm.len() as u64);
-        self.world.space.store_put(at, &wasm);
-        let module = Arc::new(Stored {
-            world: Arc::downgrade(&self.world),
-            at,
-            len,
-        });
+        let module = self.world.store_module(&wasm);
+        let (at, len, mark) = (module.at, module.len, module.mark);
         self.stats.modules += 1;
         let mut made: Vec<(u32, Arc<Recipe<A>>, u64)> = Vec::with_capacity(all.len());
         // (the marks on the pages are held until the units are installed here, or the module is handed over)
@@ -1782,13 +2077,19 @@ impl<A: Arch> TranslatingVcpu<A> {
             let block = self.world.compile_ctx();
             if self
                 .host
-                .precompile(at, len, made.len() as u32, flag as u32, block as u32)
+                .precompile(at, len, mark, made.len() as u32, flag as u32, block as u32)
             {
+                self.world
+                    .handed
+                    .lock()
+                    .unwrap()
+                    .push(Arc::downgrade(&module));
                 // (no page is kept marked for a recipe alone: the bytes are compared when the units are installed)
                 self.pending.push(PendingModule {
                     flag,
                     at,
                     len,
+                    mark,
                     units: made,
                 });
                 return;
@@ -1799,7 +2100,7 @@ impl<A: Arch> TranslatingVcpu<A> {
             self.install_books(*slot, recipe, *delta);
             fns.push((*slot, recipe.index));
         }
-        if let Err(e) = self.host.install_fns(&fns, at, len) {
+        if let Err(e) = self.host.install_fns(&fns, at, len, mark) {
             panic!("the module of {} units was rejected: {e}", fns.len());
         }
         // (the units hold their pages now: are the bytes the ones the recipes were made from?)
@@ -1866,7 +2167,7 @@ impl<A: Arch> TranslatingVcpu<A> {
             if fns.is_empty() {
                 continue;
             }
-            if let Err(e) = self.host.install_fns(&fns, p.at, p.len) {
+            if let Err(e) = self.host.install_fns(&fns, p.at, p.len, p.mark) {
                 panic!("the module of {} units was rejected: {e}", fns.len());
             }
             // (the pages are marked now, and what is written from now on is heard of: are the bytes the ones the
@@ -2088,7 +2389,10 @@ impl<A: Arch> TranslatingVcpu<A> {
     fn install(&mut self, slot: u32, r: &Recipe<A>, delta: u64) {
         self.install_books(slot, r, delta);
         let fns = vec![(slot, r.index)];
-        if let Err(e) = self.host.install_fns(&fns, r.module.at, r.module.len) {
+        if let Err(e) = self
+            .host
+            .install_fns(&fns, r.module.at, r.module.len, r.module.mark)
+        {
             panic!("the module of the unit in slot {slot} was rejected: {e}");
         }
     }
@@ -2169,6 +2473,12 @@ impl<A: Arch> TranslatingVcpu<A> {
             *self.cell(cell + 4) += 1;
             *self.cell64(cell + 8) = delta;
         }
+        // (installed: in use, and no longer idle if it was)
+        r.module
+            .used
+            .store(self.world.space.now_ns(), Ordering::Relaxed);
+        r.module.idle.store(false, Ordering::Relaxed);
+        self.in_use.insert(slot, Arc::downgrade(&r.module));
         self.note_valid(slot, delta, true);
         self.stats.units += 1;
         self.stats.wasm_bytes += r.size;
@@ -2382,6 +2692,9 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                 self.rt.tlb_flush();
             }
             self.drop_written();
+            if self.stats.turns & 1023 == 0 {
+                self.look_at_use();
+            }
             // Form U1
             if self.world.done_n.load(Ordering::Relaxed) != 0 {
                 self.take_done();
@@ -2759,7 +3072,7 @@ impl<A: Arch> TranslatingVcpu<A> {
             "the reference ran {} instructions; {} entries into translated code ({} on the short path, {} system \
              calls and returns there); {} units \
              ({} KiB of wasm, {} translated again, {} taken from another processor's recipe) in {} modules; {} turns \
-             of the dispatcher; back from translated code: {}",
+             of the dispatcher; {} units dropped as idle; back from translated code: {}",
             s.interpreted,
             s.entries,
             s.chained,
@@ -2770,6 +3083,7 @@ impl<A: Arch> TranslatingVcpu<A> {
             s.adopted,
             s.modules,
             s.turns,
+            s.idled,
             back.join(", ")
         )
     }
@@ -3041,6 +3355,7 @@ fn run_job<A: Arch>(world: &Arc<World<A>>, host: &mut dyn CodeHost, job: Job<A>)
         flag: 0,
         at: 0,
         len: 0,
+        mark: host::Mark::default(),
         handed: false,
         units: Vec::new(),
         more: Vec::new(),
@@ -3054,13 +3369,8 @@ fn run_job<A: Arch>(world: &Arc<World<A>>, host: &mut dyn CodeHost, job: Job<A>)
         return d;
     }
     let wasm = module_of(&all, world.memories());
-    let (at, len) = (world.store_alloc(wasm.len() as u64), wasm.len() as u64);
-    world.space.store_put(at, &wasm);
-    let module = Arc::new(Stored {
-        world: Arc::downgrade(world),
-        at,
-        len,
-    });
+    let module = world.store_module(&wasm);
+    let (at, len, mark) = (module.at, module.len, module.mark);
     for (k, (p, code)) in all.into_iter().zip(codes).enumerate() {
         let Prepared {
             slot,
@@ -3115,13 +3425,22 @@ fn run_job<A: Arch>(world: &Arc<World<A>>, host: &mut dyn CodeHost, job: Job<A>)
     let flag = world.alloc(4, 4);
     let block = world.compile_ctx();
     d.handed = A::COMPILE_AHEAD
-        && host.precompile(at, len, d.units.len() as u32, flag as u32, block as u32);
-    if !d.handed {
+        && host.precompile(
+            at,
+            len,
+            mark,
+            d.units.len() as u32,
+            flag as u32,
+            block as u32,
+        );
+    if d.handed {
+        world.handed.lock().unwrap().push(Arc::downgrade(&module));
+    } else {
         // (installed at once by the vCPU, as if compiled ahead)
         unsafe { &*(world.space.base().wrapping_add(flag as usize) as *const AtomicU32) }
             .store(1, Ordering::Release);
     }
-    (d.flag, d.at, d.len) = (flag, at, len);
+    (d.flag, d.at, d.len, d.mark) = (flag, at, len, mark);
     d
 }
 

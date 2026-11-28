@@ -11,7 +11,7 @@ use wasm_encoder::{
 };
 
 use crate::host::EXITED;
-use crate::layout::{CELL_BYTES, CELLS_OFF, TLB_ENTRY_SHIFT, TLB_SIZE, ctx, why};
+use crate::layout::{CELL_BYTES, CELL_USED, CELLS_OFF, TLB_ENTRY_SHIFT, TLB_SIZE, ctx, why};
 
 /// Deepest nesting of unit calls: beyond it a call goes through the dispatcher (which starts again at depth 0).
 pub const MAX_DEPTH: i32 = 200;
@@ -121,6 +121,10 @@ pub fn head(s: &mut impl Sink, l: HeadLocals, slot: u32, user: bool, pc_off: u64
     s.e(W::I32Const(EXITED as i32));
     s.e(W::Return);
     s.e(W::End);
+    // the unit ran (the vCPU looks at the mark now and then: a module none of whose units ran for a while is let go)
+    s.e(W::LocalGet(l.ctx));
+    s.e(W::I32Const(1));
+    s.e(W::I32Store8(ma(cell + CELL_USED, 0)));
     s.e(W::LocalGet(l.ctx));
     s.e(W::LocalGet(l.ctx));
     s.e(W::I32Load(ma(ctx::DEPTH, 2)));

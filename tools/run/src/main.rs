@@ -3,7 +3,7 @@
 //! processor, one that looks at the devices every millisecond, one that serves the files).
 //!
 //! ```text
-//! tm-run --machine x86_64-q35|aarch64-virt [--engine interp|translate] [--hot N]
+//! tm-run --machine x86_64-q35|aarch64-virt [--engine interp|translate] [--hot N] [--idle-after MS]
 //!        (--firmware CODE --vars VARS | --kernel KERNEL [--initrd INITRD] [--append ARGS])
 //!        [--disk FILE]... [--cd ISO]... [--seed DIR] [--nic] [--screen vga|virtio]
 //!        [--mem MiB] [--cpus N] [--seconds N] [--power-at N]
@@ -11,7 +11,7 @@
 //!
 //! - `--engine interp` (the default): the reference runs every instruction. `translate`: guest code is translated to wasm,
 //!   run by wasmtime (`tools/wasm-host`); `--hot` sets how often an entry is reached before its function is
-//!   translated.
+//!   translated, `--idle-after` how long a built module may go unused before it is dropped (60,000 ms).
 //! - `--disk`: a qcow2 or raw image, written in place. `--cd`: a CD/DVD image, booted before the disks. `--seed`: the
 //!   files of a directory as a cloud-init seed disk (read only). `--vars`: the firmware's variable store, written
 //!   back when the run ends.
@@ -54,6 +54,8 @@ pub enum Screen {
 pub struct Args {
     pub engine: EngineKind,
     pub hot: Option<u32>,
+    /// how long a built module may go unused before the translating engine drops it (ns; none: its own default)
+    pub idle_after: Option<u64>,
     pub firmware: Option<Vec<u8>>,
     /// the variable store's file and its bytes
     pub vars: Option<(String, Vec<u8>)>,
@@ -75,7 +77,7 @@ pub struct Args {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: tm-run --machine x86_64-q35|aarch64-virt [--engine interp|translate] [--hot N] \
+        "usage: tm-run --machine x86_64-q35|aarch64-virt [--engine interp|translate] [--hot N] [--idle-after MS] \
          (--firmware CODE --vars VARS | --kernel KERNEL [--initrd INITRD] [--append ARGS]) [--disk FILE]... \
          [--cd ISO]... [--seed DIR] [--nic] [--screen vga|virtio] [--mem MiB] [--cpus N] [--seconds N] \
          [--power-at N]"
@@ -92,6 +94,7 @@ fn main() {
     let mut a = Args {
         engine: EngineKind::Interp,
         hot: None,
+        idle_after: None,
         firmware: None,
         vars: None,
         kernel: None,
@@ -121,6 +124,9 @@ fn main() {
                 }
             }
             "--hot" => a.hot = Some(v().parse().unwrap_or_else(|_| usage())),
+            "--idle-after" => {
+                a.idle_after = Some(v().parse::<u64>().unwrap_or_else(|_| usage()) * 1_000_000)
+            }
             "--firmware" => a.firmware = Some(read(&v())),
             "--vars" => {
                 let p = v();

@@ -9,11 +9,19 @@ export const STORE_PIECE = 2 ** 30;
 
 /** The ring of requests to the threads that compile translated code ahead of the processors (an Int32Array on a
  *  SharedArrayBuffer, `EngineShared.compile`): the number of requests written, the number taken, a word the compiling
- *  threads sleep on; then the entries, 8 words each: a stamp (the request's number + 1, once it is written), the piece
- *  of the store and the offset in it, the module's length, how many functions it has, the offset in the engine's
- *  memory of the word to set when they are compiled, the offset of the block to give the module
- *  (`tm_engine::host::CodeHost::precompile`). */
-export const COMPILE = { WRITTEN: 0, TAKEN: 1, WAKE: 2, FIRST: 8, ENTRIES: 1024, WORDS: 8 + 1024 * 8 } as const;
+ *  threads sleep on; then the entries, `ENTRY` words each: a stamp (the request's number + 1, once it is written), the
+ *  piece of the store and the offset in it, the module's length, how many functions it has, the offset in the
+ *  engine's memory of the word to set when they are compiled, the offset of the block to give the module, the
+ *  module's mark (its word and generation: `tm_engine::host::Mark`) (`tm_engine::host::CodeHost::precompile`). */
+export const COMPILE = {
+  WRITTEN: 0,
+  TAKEN: 1,
+  WAKE: 2,
+  FIRST: 8,
+  ENTRIES: 1024,
+  ENTRY: 9,
+  WORDS: 8 + 1024 * 9,
+} as const;
 
 /** How many threads compile translated code ahead of the processors. */
 export const COMPILERS = 4;
@@ -22,15 +30,10 @@ export const COMPILERS = 4;
  *  sent the processors' threads, and per such thread (`COMPILERS` words) how many of its modules they took. */
 export const WORDS = { MODS: 0, ACKS: 1, COUNT: 1 + COMPILERS } as const;
 
-/** The ring of places in the store that became free (`EngineShared.freed`, an Int32Array: the count written, then the
- *  places / 256): a processor's thread lets go of the modules it was sent for them. */
-export const FREED_RING = 1 << 16;
-
 /** What every thread's engine shares: the store of built modules (outside the engine's memory), the rings, the words. */
 export interface EngineShared {
   store: SharedArrayBuffer[];
   compile: SharedArrayBuffer;
-  freed: SharedArrayBuffer;
   words: SharedArrayBuffer;
 }
 
@@ -39,7 +42,6 @@ export function engineShared(pieces: number): EngineShared {
   return {
     store: Array.from({ length: pieces }, () => new SharedArrayBuffer(STORE_PIECE)),
     compile: new SharedArrayBuffer(COMPILE.WORDS * 4),
-    freed: new SharedArrayBuffer((1 + FREED_RING) * 4),
     words: new SharedArrayBuffer(WORDS.COUNT * 4),
   };
 }
@@ -51,33 +53,81 @@ export function engineMemory(): WebAssembly.Memory {
 }
 
 /** A module a thread that compiles ahead made, sent to a processor's thread before its code is made: the compiling
- *  thread (`from`), the module's place and length in the store, and the fingerprint of its bytes. */
+ *  thread (`from`) and the module's mark (`tm_engine::host::Mark`). */
 export interface ModMessage {
   from: number;
-  at: number;
-  len: number;
-  a: number;
-  b: number;
+  word: number;
+  generation: number;
   mod: WebAssembly.Module;
 }
 
-/** Two 32-bit hashes of `len` bytes at `off` (a multiple of 4) of `buf`: whether a module was made of the bytes that
- *  are there now. */
-export function fingerprint(buf: ArrayBufferLike, off: number, len: number): [number, number] {
-  const w = new Uint32Array(buf, off, len >>> 2);
-  let a = 0x811c9dc5 | 0;
-  let b = 0x9e3779b9 | 0;
-  for (let i = 0; i < w.length; i++) {
-    const x = w[i];
-    a = Math.imul(a ^ x, 0x01000193);
-    b = (Math.imul(b, 31) + x + (b >>> 27)) | 0;
+/** Whether the module of a mark lives: its word holds its generation (above 8 bits that count the threads holding it). */
+function lives(memory: WebAssembly.Memory, word: number, generation: number): boolean {
+  return Atomics.load(new Int32Array(memory.buffer), word >>> 2) >>> 8 === generation;
+}
+
+/** Makes this thread's collector run while modules it let go have not been collected. V8 starts a collection only for
+ *  an allocation about as large as the memory outside its heap the thread already holds (unkernel found it: its
+ *  `js/core/jit.ts`), and a thread of a machine holds the guest's memory, the store of built modules and the engine's
+ *  memory, gigabytes: what it lets go stays, the bytes and the machine code. So it counts the modules collected (a
+ *  finalizer on each) and, while too many it let go are not, allocates a buffer on every compile and every letting go,
+ *  twice as large whenever a while passes without a collection, and detaches it at once (never touched: it costs
+ *  address space only for that moment). */
+class Collector {
+  private readonly finalizers = new FinalizationRegistry<number>(() => this.collected++);
+  private released = 0;
+  private collected = 0;
+  private prompts = 0;
+  private bytes = 64 * 2 ** 20;
+  private checkedAt = 0;
+  private checkedCollected = 0;
+  private saidAt = 0;
+
+  constructor(
+    private readonly who: string,
+    private readonly log: (text: string) => void,
+  ) {}
+
+  /** A module this thread holds. */
+  hold(mod: WebAssembly.Module): void {
+    this.finalizers.register(mod, 0);
   }
-  const tail = new Uint8Array(buf, off + (len & ~3), len & 3);
-  for (let i = 0; i < tail.length; i++) {
-    a = Math.imul(a ^ tail[i], 0x01000193);
-    b = (Math.imul(b, 31) + tail[i]) | 0;
+
+  /** This thread let go of `n` of them. */
+  letGo(n: number): void {
+    this.released += n;
   }
-  return [a, b];
+
+  /** Every minute, what this thread let go and what was collected (and `holds`: the modules it holds), for the
+   *  log. */
+  say(holds = 0): void {
+    const now = performance.now();
+    if (now - this.saidAt < 60000) return;
+    this.saidAt = now;
+    this.log(
+      `${new Date().toISOString().slice(11, 19)} engine: ${this.who} let go ${this.released} modules, ${this.collected} collected, ${this.prompts} prompts (now ${this.bytes / 2 ** 20} MiB), holds ${holds}`,
+    );
+  }
+
+  /** A collection is made to come while 256 or more let go are not collected. */
+  prompt(): void {
+    if (this.released - this.collected < 256) return;
+    const now = performance.now();
+    if (this.collected !== this.checkedCollected) {
+      this.checkedCollected = this.collected;
+      this.checkedAt = now;
+    } else if (now - this.checkedAt >= 250) {
+      if (this.checkedAt > 0 && this.bytes < 2 ** 34) this.bytes *= 2;
+      this.checkedAt = now;
+    }
+    try {
+      (new ArrayBuffer(this.bytes) as ArrayBuffer & { transfer?(length: number): ArrayBuffer }).transfer?.(0);
+      this.prompts++;
+    } catch {
+      // (no room for it: smaller next time)
+      if (this.bytes > 2 ** 20) this.bytes /= 2;
+    }
+  }
 }
 
 /** A stack and a thread-local block in a module's memory, for one more thread. */
@@ -126,16 +176,14 @@ export class EngineThread {
   private readonly table: WebAssembly.Table;
   private readonly unitImports: { env: WebAssembly.ModuleImports; rt: WebAssembly.ModuleImports };
   private readonly mods: MessagePort[];
-  private readonly given = new Map<number, ModMessage>();
+  private readonly given = new Map<number, { generation: number; mod: WebAssembly.Module }>();
   private readonly words: Int32Array;
-  private readonly freed: Int32Array;
+  private sweptAt = 0;
   private tableBase = 0;
   private received = 0;
   private modsSeen = 0;
   private lastTurn = 0;
-  private freedSeen = 0;
-  private dropped = 0;
-  private collectedAt = 0;
+  private readonly collector: Collector;
   private wake: (() => void) | null = null;
   private readonly own = new MessageChannel();
 
@@ -153,8 +201,8 @@ export class EngineThread {
     this.module = module;
     this.memory = memory;
     this.mods = mods;
+    this.collector = new Collector(mods.length !== 0 ? "a processor's thread" : "a thread", log);
     this.words = new Int32Array(shared.words);
-    this.freed = new Int32Array(shared.freed);
     const instance = new WebAssembly.Instance(module, {
       env: { memory, guest, tm_guest_unreplaced: guestUnreplaced },
       host: this.host(),
@@ -171,12 +219,13 @@ export class EngineThread {
         .map(([name, f]) => [name.slice(3), f as WebAssembly.ImportValue]),
     );
     this.unitImports = { env: { memory, guest, table: this.table }, rt };
-    // (a processor's thread: the modules the threads that compile ahead sent it, by their place in the store, kept
-    // until it installs one or the place is freed)
+    // (a processor's thread: the modules the threads that compile ahead sent it, by their marks, kept while they
+    // live)
     for (const port of mods) {
       port.onmessage = (event: MessageEvent<ModMessage>) => {
         this.received++;
-        this.given.set(event.data.at, event.data);
+        this.collector.hold(event.data.mod);
+        if (!this.keep(event.data.word, event.data.generation, event.data.mod)) this.collector.letGo(1);
         Atomics.add(this.words, WORDS.ACKS + event.data.from, 1);
         Atomics.notify(this.words, WORDS.ACKS + event.data.from);
       };
@@ -216,7 +265,7 @@ export class EngineThread {
 
   /** After a processor's run gave the thread back (modules were sent to it): turns of the event loop take the
    *  messages (a message to itself comes after those already queued; the ports are separate queues, and a turn need
-   *  not empty them: turns until all those sent by now have come, 20 ms at most), and the modules of freed places are
+   *  not empty them: turns until all those sent by now have come, 20 ms at most), and the modules that are gone are
    *  let go. */
   async takeSent(): Promise<void> {
     const sent = Atomics.load(this.words, WORDS.MODS);
@@ -227,7 +276,8 @@ export class EngineThread {
         this.own.port2.postMessage(0);
       });
     } while (this.received < sent && performance.now() < until);
-    this.dropFreed();
+    this.dropGone();
+    this.collector.say(this.given.size);
     this.modsSeen = sent;
     this.lastTurn = performance.now();
   }
@@ -237,42 +287,45 @@ export class EngineThread {
     this.own.port1.close();
   }
 
-  // Modules of places that became free are let go (the last 64 freed are left: their entries may not be written
-  // yet). Every 2,000 let go, the collector is made to run: a thread that is sent its modules before their code exists
-  // hardly ever collects by itself, and what it let go would stay, its bytes and its code.
-  private dropFreed(): void {
-    const end = Atomics.load(this.freed, 0) - 64;
-    if (end - this.freedSeen > FREED_RING - 64) {
-      this.given.clear();
-      this.freedSeen = end;
+  /** Hold the module of a mark compiled, counted in its word (once: false if this thread holds it already, or it is
+   *  gone). Every processor's thread counted there, the module's bytes are no longer kept in the store. */
+  private keep(word: number, generation: number, mod: WebAssembly.Module): boolean {
+    if (this.given.get(word)?.generation === generation) return false;
+    const words = new Int32Array(this.memory.buffer);
+    for (;;) {
+      const w = Atomics.load(words, word >>> 2);
+      if (w >>> 8 !== generation) return false;
+      if (Atomics.compareExchange(words, word >>> 2, w, w + 1) === w) break;
     }
-    for (; this.freedSeen < end; this.freedSeen++) {
-      if (this.given.delete(Atomics.load(this.freed, 1 + (this.freedSeen & (FREED_RING - 1))) * 256)) this.dropped++;
-    }
-    if (this.dropped - this.collectedAt >= 2000) {
-      this.collectedAt = this.dropped;
-      // (array buffers nobody uses, 512 MiB in all, never touched: no memory behind them)
-      for (let i = 0; i < 16; i++) new ArrayBuffer(32 * 2 ** 20);
-    }
+    if (this.given.has(word)) this.collector.letGo(1);
+    this.given.set(word, { generation, mod });
+    return true;
   }
 
-  /** The module of the `len` bytes at `at` in the store: the one this thread was sent or made before, if the bytes are
-   *  still those it was made of; else made here from a copy of the bytes (which cannot change under the compiler). */
-  private moduleAt(at: number, len: number): WebAssembly.Module {
-    const got = this.given.get(at);
-    if (got !== undefined) {
-      if (got.len === len) {
-        const [a, b] = fingerprint(this.shared.store[Math.floor(at / STORE_PIECE)], at % STORE_PIECE, len);
-        if (a === got.a && b === got.b) return got.mod;
+  // Every second at most: the modules that are gone are let go, and collected (`Collector`).
+  private dropGone(): void {
+    const now = performance.now();
+    if (now - this.sweptAt < 1000) return;
+    this.sweptAt = now;
+    for (const [word, held] of this.given) {
+      if (!lives(this.memory, word, held.generation)) {
+        this.given.delete(word);
+        this.collector.letGo(1);
       }
-      this.given.delete(at);
     }
-    const code = this.piece(at, len).slice();
-    const mod = new WebAssembly.Module(code);
-    if (this.mods.length !== 0) {
-      const [a, b] = fingerprint(code.buffer, 0, len);
-      this.given.set(at, { from: -1, at, len, a, b, mod });
-    }
+    this.collector.prompt();
+  }
+
+  /** The module of the `len` bytes at `at` in the store (`word`, `generation`: its mark): the one this thread holds,
+   *  else made here from a copy of the bytes (which cannot change under the compiler); a processor's thread then
+   *  holds it. */
+  private moduleAt(at: number, len: number, word: number, generation: number): WebAssembly.Module {
+    const got = this.given.get(word);
+    if (word !== 0 && got?.generation === generation) return got.mod;
+    const mod = new WebAssembly.Module(this.piece(at, len).slice());
+    this.collector.hold(mod);
+    this.collector.prompt();
+    if (word !== 0 && this.mods.length !== 0) this.keep(word, generation, mod);
     return mod;
   }
 
@@ -303,9 +356,9 @@ export class EngineThread {
       host_store_put: (at: number, ptr: number, len: number) => {
         this.piece(at, len).set(this.bytes(ptr, len));
       },
-      host_install: (index: number, at: number, len: number) => {
+      host_install: (index: number, at: number, len: number, word: number, generation: number) => {
         try {
-          const unit = new WebAssembly.Instance(this.moduleAt(at, len), this.unitImports);
+          const unit = new WebAssembly.Instance(this.moduleAt(at, len, word >>> 0, generation), this.unitImports);
           this.ensure(index);
           this.table.set(index, unit.exports.f);
           return 1;
@@ -315,9 +368,9 @@ export class EngineThread {
         }
       },
       // one module of several units: its functions f<k> go into the table indices of the pairs
-      host_install_fns: (pairs: number, count: number, at: number, len: number) => {
+      host_install_fns: (pairs: number, count: number, at: number, len: number, word: number, generation: number) => {
         try {
-          const unit = new WebAssembly.Instance(this.moduleAt(at, len), this.unitImports);
+          const unit = new WebAssembly.Instance(this.moduleAt(at, len, word >>> 0, generation), this.unitImports);
           const p = new Uint32Array(this.memory.buffer, pairs >>> 0, 2 * count);
           for (let i = 0; i < count; i++) {
             this.ensure(p[2 * i]);
@@ -330,17 +383,27 @@ export class EngineThread {
         }
       },
       // a module for the threads that compile ahead (0: the ring is full)
-      host_precompile: (at: number, len: number, fns: number, flag: number, ctx: number) => {
+      host_precompile: (
+        at: number,
+        len: number,
+        word: number,
+        generation: number,
+        fns: number,
+        flag: number,
+        ctx: number,
+      ) => {
         const r = ring();
         if (Atomics.load(r, COMPILE.WRITTEN) - Atomics.load(r, COMPILE.TAKEN) >= COMPILE.ENTRIES - 8) return 0;
         const seq = Atomics.add(r, COMPILE.WRITTEN, 1);
-        const e = COMPILE.FIRST + (seq % COMPILE.ENTRIES) * 8;
+        const e = COMPILE.FIRST + (seq % COMPILE.ENTRIES) * COMPILE.ENTRY;
         r[e + 1] = Math.floor(at / STORE_PIECE);
         r[e + 2] = at % STORE_PIECE;
         r[e + 3] = len;
         r[e + 4] = fns;
         r[e + 5] = flag;
         r[e + 6] = ctx;
+        r[e + 7] = word;
+        r[e + 8] = generation;
         Atomics.store(r, e, seq + 1);
         Atomics.add(r, COMPILE.WAKE, 1);
         Atomics.notify(r, COMPILE.WAKE, 1);
@@ -348,16 +411,19 @@ export class EngineThread {
       },
       // modules were sent to this thread since it last went back to its event loop (at most every 0.2 ms): the
       // processor's run returns, the messages are taken (`takeSent`), and it is called again
-      host_inbox: () =>
-        this.mods.length !== 0 &&
-        Atomics.load(this.words, WORDS.MODS) !== this.modsSeen &&
-        performance.now() - this.lastTurn >= 0.2
+      // (and modules gone meanwhile are let go here: a turn may not come for a long while)
+      host_inbox: () => {
+        this.dropGone();
+        this.collector.say(this.given.size);
+        return this.mods.length !== 0 &&
+          Atomics.load(this.words, WORDS.MODS) !== this.modsSeen &&
+          performance.now() - this.lastTurn >= 0.2
           ? 1
-          : 0,
-      host_store_freed: (at: number) => {
-        const n = Atomics.add(this.freed, 0, 1);
-        Atomics.store(this.freed, 1 + (n & (FREED_RING - 1)), at / 256);
+          : 0;
       },
+      host_now_ns: () => (performance.timeOrigin + performance.now()) * 1e6,
+      host_log: (ptr: number, len: number) =>
+        this.log(`${new Date().toISOString().slice(11, 19)} ${new TextDecoder().decode(this.bytes(ptr, len).slice())}`),
       host_ensure: (index: number) => this.ensure(index),
       host_clear: (index: number) => {
         this.ensure(index);
@@ -383,8 +449,24 @@ export interface CompilerStart {
  *  functions once with a block in which a unit returns at once (the block's attention word is set): the call makes the
  *  browser's engine compile the function's first-tier code, which it keeps for a module's bytes for every thread of
  *  the page. Then it sets the word the processor's thread looks at. */
-export function compileAhead(start: CompilerStart, log: (text: string) => void): never {
+export async function compileAhead(start: CompilerStart, log: (text: string) => void): Promise<never> {
   const ring = new Int32Array(start.shared.compile);
+  // (the finalizers that count the modules collected run between tasks: the thread waits on its event loop, and
+  // gives it a turn every 64 modules)
+  const collector = new Collector(`compiling thread ${start.n}`, log);
+  const own = new MessageChannel();
+  let wake: (() => void) | null = null;
+  own.port1.onmessage = () => {
+    const w = wake;
+    wake = null;
+    w?.();
+  };
+  const turn = () =>
+    new Promise<void>((resolve) => {
+      wake = resolve;
+      own.port2.postMessage(0);
+    });
+  let made = 0;
   const words = new Int32Array(start.shared.words);
   const table = new WebAssembly.Table({ element: "anyfunc", initial: 1 });
   // (the runtime functions a module imports are never called here: a unit returns at once, the block's attention
@@ -399,35 +481,48 @@ export function compileAhead(start: CompilerStart, log: (text: string) => void):
   // (the modules are kept a while: the browser keeps their code while some thread holds the module)
   const kept: WebAssembly.Module[] = [];
   for (;;) {
-    const wake = Atomics.load(ring, COMPILE.WAKE);
+    const woken = Atomics.load(ring, COMPILE.WAKE);
     const seq = Atomics.load(ring, COMPILE.TAKEN);
     if (seq === Atomics.load(ring, COMPILE.WRITTEN)) {
-      Atomics.wait(ring, COMPILE.WAKE, wake);
+      // (Atomics.waitAsync is in the browsers the product needs; the types here are ES2023's)
+      const waited = (
+        Atomics as unknown as {
+          waitAsync(a: Int32Array, i: number, v: number): { async: boolean; value: Promise<string> | string };
+        }
+      ).waitAsync(ring, COMPILE.WAKE, woken);
+      if (waited.async) await waited.value;
       continue;
     }
     if (Atomics.compareExchange(ring, COMPILE.TAKEN, seq, seq + 1) !== seq) continue;
-    const e = COMPILE.FIRST + (seq % COMPILE.ENTRIES) * 8;
+    const e = COMPILE.FIRST + (seq % COMPILE.ENTRIES) * COMPILE.ENTRY;
     while (Atomics.load(ring, e) !== seq + 1) {
       // (the writer is between taking the number and writing the entry)
     }
-    const [piece, off, len, fns, flag, ctx] = [
+    const [piece, off, len, fns, flag, ctx, word, generation] = [
       ring[e + 1],
       ring[e + 2],
       ring[e + 3],
       ring[e + 4],
       ring[e + 5] >>> 0,
       ring[e + 6],
+      ring[e + 7] >>> 0,
+      ring[e + 8],
     ];
+    // (a module gone already is not made: its room may hold another's bytes)
+    if (word !== 0 && !lives(start.memory, word, generation)) {
+      Atomics.store(new Int32Array(start.memory.buffer), flag >>> 2, 1);
+      continue;
+    }
     try {
       const code = new Uint8Array(start.shared.store[piece], off, len).slice();
       const mod = new WebAssembly.Module(code);
+      collector.hold(mod);
       // The module goes to every processor's thread before its code is made, and this thread waits (3 ms at most)
       // until they have taken it. The browser counts against a thread, as memory held outside its heap, the size of
       // the code a module has when the thread gets the module: made on each thread, or sent once compiled, that count
       // grows by the code of every module, and past about 8 GB in a thread its collector runs every few megabytes.
-      if (start.mods.length !== 0) {
-        const [a, b] = fingerprint(code.buffer, 0, len);
-        const message: ModMessage = { from: start.n, at: piece * STORE_PIECE + off, len, a, b, mod };
+      if (start.mods.length !== 0 && word !== 0) {
+        const message: ModMessage = { from: start.n, word, generation, mod };
         const before = Atomics.load(words, WORDS.ACKS + start.n);
         for (const port of start.mods) port.postMessage(message);
         Atomics.add(words, WORDS.MODS, 1);
@@ -451,7 +546,12 @@ export function compileAhead(start: CompilerStart, log: (text: string) => void):
       for (let k = 0; k < fns; k++) (unit.exports["f" + k] as () => number)();
       kept.push(mod);
       // (the processors' threads hold the modules sent to them)
-      if (kept.length > (start.mods.length !== 0 ? 64 : 2048)) kept.splice(0, kept.length >> 1);
+      if (kept.length > (start.mods.length !== 0 ? 64 : 2048)) collector.letGo(kept.splice(0, kept.length >> 1).length);
+      collector.prompt();
+      if (++made % 64 === 0) {
+        await turn();
+        collector.say();
+      }
     } catch (error) {
       log(`compiling ahead failed: ${String(error)}`);
     }

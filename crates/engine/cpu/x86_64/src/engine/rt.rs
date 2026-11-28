@@ -12,9 +12,9 @@ use crate::ops::Helper;
 use crate::paging::{self, PagingMode};
 
 pub use tm_engine::layout::{
-    ATTN_CHECK, ATTN_STOP, BLOCK_BYTES, CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELLS_OFF,
-    EMPTY, GLUE_BASE, GLUE_REGS, MAX_SLOTS, NO_PAGE, TLB_BYTES, TLB_ENTRY_SHIFT, TLB_OFF, TLB_SIZE,
-    TlbEntry, step, why,
+    ATTN_CHECK, ATTN_STOP, BLOCK_BYTES, CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELL_USED,
+    CELLS_OFF, EMPTY, GLUE_BASE, GLUE_REGS, MAX_SLOTS, NO_PAGE, TLB_BYTES, TLB_ENTRY_SHIFT,
+    TLB_OFF, TLB_SIZE, TlbEntry, step, why,
 };
 pub use tm_engine::rt::Core;
 
