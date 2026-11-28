@@ -1,9 +1,10 @@
 CONFIG_WASM_USER_AARCH64=y
 CONFIG_EXPERT=y
-# The kernel loads no modules (design: everything built in).
+# The kernel loads no modules: a module is a relocatable ELF object, which a kernel that is wasm cannot link while
+# it runs; what Debian builds as modules is built in.
 # CONFIG_MODULES is not set
 # The kernel's symbol table is made of the addresses of its functions, which
-# wasm code has not (design: no kallsyms).
+# wasm code has not (a function is an index in a table).
 # CONFIG_KALLSYMS is not set
 # The release is Linux's own (uname -r: 7.3.6), not that of the checkout with our patches applied.
 # CONFIG_LOCALVERSION_AUTO is not set

@@ -1,11 +1,13 @@
-//! The program product (packages/user): the Linux kernel for wasm (third_party/linux) on one CPU, which runs the user
-//! programs on the engine, booted in Node.js (tests/user/boot.mjs) and in browsers (tests/user/browser). It needs the
-//! kernels (`cargo xtask linux x86_64`, into target/third_party/linux/x86_64/) and the engine's modules (`cargo xtask
-//! wasm engine`, into packages/webui/public/engine/x86_64/): as for a machine, a guest's memory of at most 4 GiB is a
-//! 32-bit memory with vmlinux.wasm and engine.wasm, a larger one a 64-bit memory with vmlinux-64.wasm and
-//! engine-64.wasm. The last page of each processor's is the place the kernel and the engine share.
+//! The program product (packages/user): the Linux kernel for wasm (third_party/linux) on one or several CPUs (a worker
+//! each), which runs the user programs on the engine (x86-64's, 32-bit x86's, AArch64's), booted in Node.js
+//! (tests/user/boot.mjs) and in browsers (tests/user/browser). It needs the kernels (`cargo xtask linux`, into
+//! target/third_party/linux/<isa>/), the engine's and the devices' modules (`cargo xtask wasm user`, into
+//! packages/webui/public/): as for a machine, a guest's memory of at most 4 GiB is a 32-bit memory with vmlinux.wasm
+//! and engine.wasm, a larger one a 64-bit memory with vmlinux-64.wasm and engine-64.wasm.
 //!
-//! The first process is tests/user/init.c, a static x86-64 program, in an initramfs the test writes with /dev/console.
+//! The small tests' first process is a static program (tests/user/*.c) in an initramfs the test writes with
+//! /dev/console; the others boot Debian's own cloud images (TM_WORKLOADS, TM_DEBIAN_ARM64) with a disk, the
+//! cloud-init seed and a network card, through the relay (TM_USER_RELAY).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
