@@ -23,6 +23,11 @@
 //!   wl-go.raw; `TM_WORKLOADS_ONLY` chooses some, as `python,go`): Python's on 1 processor, Rust's on 8, Node's on 4,
 //!   Go's on 16, 2000 MiB each; the time each takes and that its output is the one it gives natively
 //!  . Measurement, not a check of the product: only this test needs `TM_WORKLOADS`.
+//! - `basic_operations`: the basic operations every use of a machine is made of (programs started for the first
+//!   time, system calls, page faults, fork and exec, pipes, sleeps, integer, floating-point and vector work, the disk),
+//!   timed in an x86 machine from Debian's cloud image by a program (`TM_BENCH`: a static build of
+//!   `tests/browser/tmbench.c`) that the user-data writes. Measurement, to compare with the same image under another
+//!   emulator.
 //!
 //! They need the images (`TM_IMAGES`: debian-13-genericcloud-amd64.qcow2, -arm64.qcow2,
 //! debian-13.8.0-amd64-netinst.iso, -arm64-netinst.iso) and take long, so they run only when asked:
@@ -117,6 +122,7 @@ async fn a_cloud_machine_works() {
                 password: Some(PASSWORD),
                 size: None,
                 cpus: None,
+                user_data: None,
             })
             .await;
         let m = web.open_machine(&id, &dir).await;
@@ -239,6 +245,7 @@ async fn an_iso_boots() {
                 password: None,
                 size: None,
                 cpus: None,
+                user_data: None,
             })
             .await;
         let m = web.open_machine(&id, &dir).await;
@@ -284,6 +291,7 @@ async fn sizes_boot() {
                     password: Some(PASSWORD),
                     size: Some(size),
                     cpus: None,
+                    user_data: None,
                 })
                 .await;
             let m = web.open_machine(&id, &dir).await;
@@ -383,6 +391,7 @@ async fn on_the_generic_kernel(
             password: Some(PASSWORD),
             size: None,
             cpus: None,
+            user_data: None,
         })
         .await;
     let m = web.open_machine_with(&id, &dir, parameters).await;
@@ -776,6 +785,80 @@ const WORKLOADS: [Workload; 4] = [
     },
 ];
 
+/// Base64 (RFC 4648, with padding) of `b`.
+fn base64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for c in b.chunks(3) {
+        let n = c
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &x)| n | (x as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            s.push(if i <= c.len() {
+                A[(n >> (18 - 6 * i)) as usize & 63] as char
+            } else {
+                '='
+            });
+        }
+    }
+    s
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the images (TM_IMAGES), the program (TM_BENCH) and the dev server"]
+async fn basic_operations() {
+    let program = std::fs::read(std::env::var("TM_BENCH").expect("TM_BENCH: the program")).unwrap();
+    let user_data = format!(
+        "#cloud-config\nusers:\n  - name: alice\n    sudo: \"ALL=(ALL) NOPASSWD:ALL\"\n    shell: /bin/bash\n    \
+         lock_passwd: false\n    plain_text_passwd: \"{PASSWORD}\"\nwrite_files:\n  - path: /usr/local/bin/tmbench\n    \
+         permissions: \"0755\"\n    encoding: b64\n    content: {}\n",
+        base64(&program)
+    );
+    let (web, dir) = browser("basic", "x86_64-q35").await;
+    let id = web
+        .create(&NewMachine {
+            card: "From a cloud image",
+            image: &images().join("debian-13-genericcloud-amd64.qcow2"),
+            name: "basic",
+            kind: "x86_64-q35",
+            display: "Serial terminal only",
+            password: Some(PASSWORD),
+            size: None,
+            cpus: None,
+            user_data: Some(&user_data),
+        })
+        .await;
+    let m = web.open_machine(&id, &dir).await;
+    let t = Instant::now();
+    m.start().await;
+    m.wait_line("the login prompt", Duration::from_secs(1800), |l| {
+        l.contains(" login:")
+    })
+    .await;
+    let booted = t.elapsed().as_secs();
+    m.login("alice", PASSWORD).await;
+    m.line("sudo -i").await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    // (the machine settles: cloud-init's last stage, the timers of the first boot)
+    let t = Instant::now();
+    let lines = m
+        .run(
+            1,
+            "sleep 60; /usr/local/bin/tmbench",
+            Duration::from_secs(3600),
+        )
+        .await;
+    let took = t.elapsed().as_secs() - 60;
+    std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
+    let results: Vec<&String> = lines.iter().filter(|l| l.starts_with("TMB ")).collect();
+    println!("login prompt after {booted} s; the program took {took} s");
+    for r in &results {
+        println!("{r}");
+    }
+    assert!(results.iter().any(|l| *l == "TMB done"), "{lines:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the workloads' disk images (TM_WORKLOADS) and the dev server, and takes long"]
 async fn four_workloads() {
@@ -799,6 +882,7 @@ async fn four_workloads() {
                 password: Some(PASSWORD),
                 size: None,
                 cpus: Some(w.cpus),
+                user_data: None,
             })
             .await;
         let imported = t.elapsed().as_secs();

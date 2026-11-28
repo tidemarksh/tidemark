@@ -106,6 +106,10 @@ impl WasmtimeSpace {
         if std::env::var("TM_WASM_OPT").as_deref() == Ok("none") {
             config.cranelift_opt_level(wasmtime::OptLevel::None);
         }
+        // (TM_PERFMAP: the compiled code's names in /tmp/perf-<pid>.map, for perf)
+        if std::env::var_os("TM_PERFMAP").is_some() {
+            config.profiler(wasmtime::ProfilingStrategy::PerfMap);
+        }
         let engine = Engine::new(&config).expect("wasmtime engine");
         let pages = (ARENA_AT + ARENA).div_ceil(65536) as u32;
         let memory =

@@ -83,6 +83,8 @@ pub struct NewMachine<'a> {
     pub size: Option<&'a str>,
     /// the processors, without a size (default 2; the memory is then 2000 MiB)
     pub cpus: Option<u32>,
+    /// the cloud image's user-data as written (instead of the one the fields make)
+    pub user_data: Option<&'a str>,
 }
 
 impl Web {
@@ -222,6 +224,7 @@ impl Web {
             password,
             size,
             cpus,
+            user_data,
         } = *new;
         js(&self.page, "location.hash = '#/';").await;
         self.wait_for("the machine list", "!!document.querySelector('table.grid')")
@@ -259,6 +262,7 @@ impl Web {
         let password_js = password.map_or("null".to_string(), |p| format!("{p:?}"));
         let size_js = size.map_or("null".to_string(), |z| format!("{z:?}"));
         let cpus = cpus.unwrap_or(2);
+        let user_data_js = user_data.map_or("null".to_string(), |u| format!("{u:?}"));
         js(
             &self.page,
             &format!(
@@ -268,6 +272,15 @@ impl Web {
                    if (password !== null) {{
                      tm.fill(tm.field(d, "User name"), "alice");
                      tm.fill(tm.field(d, "Password"), password);
+                   }}
+                   const userData = {user_data_js};
+                   if (userData !== null) {{
+                     tm.click("button.disclosure", "Write the cloud-init files yourself", d);
+                     await new Promise((f) => setTimeout(f, 300));
+                     const own = tm.byText("label", "My own user-data", d);
+                     own.querySelector("input").click();
+                     await new Promise((f) => setTimeout(f, 300));
+                     tm.fill(own.parentElement.querySelector("textarea"), userData);
                    }}
                    tm.fill(tm.field(d, "Name"), {name:?});
                    tm.click("button", "Advanced", d);
