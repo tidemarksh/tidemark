@@ -295,3 +295,168 @@ fn runs_a_program_in_chromium() {
 fn runs_a_program_in_firefox() {
     runs_a_program_in("firefox");
 }
+
+/// A workload of the performance goal, as the system product's test runs it (tests/browser/main.rs, `WORKLOADS`):
+/// its image, how many processors the goal gives it, its environment, what it runs, how its output is checked, and
+/// the output it gives natively.
+struct Workload {
+    name: &'static str,
+    image: &'static str,
+    cpus: u32,
+    env: &'static str,
+    run: &'static str,
+    check: &'static str,
+    want: &'static str,
+}
+
+const WORKLOADS: [Workload; 4] = [
+    Workload {
+        name: "python",
+        image: "wl-py.raw",
+        cpus: 1,
+        env: "PY=/root/w/venv-rich/bin/python JOBS=1",
+        run: "cd /root/w/src/rich && $PY -m pytest -q -p no:cacheprovider tests > /tmp/py.out",
+        check: "tail -1 /tmp/py.out",
+        want: "8 failed, 948 passed, 25 skipped",
+    },
+    Workload {
+        name: "rust",
+        image: "wl-rust.raw",
+        cpus: 8,
+        env: "JOBS=8",
+        run: "/root/w/workloads.sh rust run",
+        check: "echo \"RG $(/root/w/out/rg/debug/rg --version | head -1) COUNT $(/root/w/out/rg/debug/rg -c fn \
+                /root/w/src/ripgrep/crates/core/main.rs) SHA $(sha256sum /root/w/out/rg/debug/rg | cut -c1-16)\"",
+        want: "RG ripgrep 15.2.0 (rev e89fff89ac) COUNT 11 SHA 74acfefbd902de2b",
+    },
+    Workload {
+        name: "node",
+        image: "wl-node.raw",
+        cpus: 4,
+        env: "JOBS=4",
+        run: "/root/w/workloads.sh node run",
+        check: "cd /root/w/src/typescript && echo \"FILES $(find built -type f | wc -l) SUM $(find built -type f | sort \
+                | xargs sha256sum | sha256sum | cut -c1-16)\"; cd /root",
+        want: "FILES 162 SUM c1855961bed2a4b6",
+    },
+    Workload {
+        name: "go",
+        image: "wl-go.raw",
+        cpus: 16,
+        env: "JOBS=16",
+        run: "/root/w/workloads.sh go run",
+        check: "echo \"CADDY $(/root/w/out/caddy version | head -1 | cut -c1-40) SHA $(sha256sum /root/w/out/caddy \
+                | cut -c1-16)\"",
+        want: "CADDY 72dd0fb067f6d7826c7f79907670ba4a713bfe37 SHA edff8b4a02f420f7",
+    },
+];
+
+/// The system product's test's password for the image's user (tests/browser/main.rs).
+const PASSWORD: &str = "tidemark-test-1";
+
+/// The four workloads, each on a machine of its own from a fresh copy of its image (`TM_WORKLOADS`: the directory of
+/// wl-py.raw, wl-rust.raw, wl-node.raw and wl-go.raw; `TM_WORKLOADS_ONLY` chooses some, as `python,go`), 2,000 MiB,
+/// with a cloud-init seed as the system product makes it (the image's user renamed alice, with the password): log in,
+/// become root, prepare, run, check, as the system product's test does. On one processor for now (the goal's numbers
+/// of processors come with SMP). The copies are made with `cp --reflink=auto` (instant on btrfs), beside the test's
+/// temporary files. Measurement as well as a check: the time each takes is printed.
+#[test]
+#[ignore = "needs the workloads' images (TM_WORKLOADS), the kernels and the modules built, and takes long"]
+fn four_workloads() {
+    let images =
+        PathBuf::from(std::env::var("TM_WORKLOADS").expect("TM_WORKLOADS: the workloads' images"));
+    let only = std::env::var("TM_WORKLOADS_ONLY").unwrap_or("python,rust,node,go".into());
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("workloads");
+    std::fs::create_dir_all(&dir).unwrap();
+    // the password as cloud-init takes it (SHA-512 crypt, as the page hashes it)
+    let hash = Command::new("openssl")
+        .args(["passwd", "-6", PASSWORD])
+        .output()
+        .expect("run openssl (`nix develop` has it)");
+    let hash = String::from_utf8(hash.stdout).unwrap().trim().to_string();
+    let mut failed = Vec::new();
+    for w in WORKLOADS
+        .iter()
+        .filter(|w| only.split(',').any(|o| o.trim() == w.name))
+    {
+        let image = dir.join(w.image);
+        let copied = Command::new("cp")
+            .args(["--reflink=auto", "-f"])
+            .arg(images.join(w.image))
+            .arg(&image)
+            .status()
+            .unwrap();
+        assert!(copied.success(), "{}: copying its image", w.name);
+        let bytes = std::fs::metadata(&image).unwrap().len();
+        let seed = dir.join(format!("seed-{}", w.name));
+        std::fs::create_dir_all(&seed).unwrap();
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        std::fs::write(
+            seed.join("meta-data"),
+            format!("instance-id: \"user-{}-{id}\"\n", w.name),
+        )
+        .unwrap();
+        // (as the system product's page makes it: packages/runtime/src/config.ts, madeCloudInitFiles)
+        std::fs::write(
+            seed.join("user-data"),
+            format!(
+                "#cloud-config\nhostname: workload-{n}\nmanage_etc_hosts: true\nfqdn: workload-{n}\nuser: \"alice\"\n\
+                 password: \"{hash}\"\nchpasswd:\n  expire: False\nusers:\n  - default\n",
+                n = w.name
+            ),
+        )
+        .unwrap();
+        let file = |name: &str| seed.join(name).display().to_string();
+        let script = serde_json::json!([
+            // (cloud-init sets the password in its last stages, after the login prompt may show)
+            { "wait": "cloud-init.target", "type": "" },
+            { "wait": "login:", "type": "alice\n" },
+            { "wait": "Password:", "type": format!("{PASSWORD}\n") },
+            { "wait": "$ ", "type": "sudo -i\n" },
+            { "wait": "# ", "type": format!(
+                ". /root/.tmenv; export W=/root/w HOME=/root {}; /root/w/workloads.sh {} prepare; sync; \
+                 echo prep''ared $?\n", w.env, w.name) },
+            { "wait": "prepared ", "type": format!(
+                "s=$(date +%s%N); {}; rc=$?; e=$(date +%s%N); echo \"RES\"\"ULT rc=$rc wall_ms=$(( (e - s) / \
+                 1000000 ))\"\n", w.run) },
+            { "wait": "RESULT rc=", "type": format!("{}; echo CHECK''DONE\n", w.check) },
+        ]);
+        let (console, took) = boot_machine(serde_json::json!({
+            "mib": 2000,
+            "commandLine": "console=hvc0 root=/dev/vda1 ro",
+            "disks": [{ "file": image.display().to_string(), "bytes": bytes }],
+            "seed": [
+                { "name": "meta-data", "file": file("meta-data") },
+                { "name": "user-data", "file": file("user-data") },
+            ],
+            "script": script,
+            "until": "CHECKDONE",
+        }));
+        std::fs::write(dir.join(format!("{}.log", w.name)), &console).unwrap();
+        let result = console
+            .lines()
+            .find(|l| l.starts_with("RESULT "))
+            .unwrap_or("no result");
+        // (pytest ends with 1 when tests fail, as 8 do natively too)
+        let rc_ok = if w.name == "python" { "rc=1 " } else { "rc=0 " };
+        let ok = result.contains(rc_ok) && console.contains(w.want);
+        println!(
+            "{}: 1 processor (the goal: {}); {result}; {:.0} s in all; the output is the native one: {ok}",
+            w.name,
+            w.cpus,
+            took.as_secs_f64()
+        );
+        if !ok {
+            failed.push(w.name);
+        }
+        let _ = std::fs::remove_file(&image);
+    }
+    assert!(
+        failed.is_empty(),
+        "{failed:?}: see their logs in {}",
+        dir.display()
+    );
+}
