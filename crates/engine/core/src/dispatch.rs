@@ -113,15 +113,15 @@ pub trait Arch: Sized + Send + Sync + 'static {
         v: &mut TranslatingVcpu<Self>,
         machine: &mut Machine<'_, Self>,
     ) -> Result<(), Exit>;
-    /// A unit left in front of an instruction that changes privilege (`layout::step::SYSCALL`, `SYSRET`): run it on
-    /// the context block and the system state, as the short path goes on. False: not here (it faults, an interrupt
-    /// may be waiting, ...): the reference runs it.
     /// A unit left in front of an instruction that hands the processor to its operating system, which is outside it
     /// (`Platform::user_only`: x86's SYSCALL): its effects on the context block, and the exit it stops with, as
     /// the reference stops for it. None: the reference runs it.
     fn stop_for_system(_v: &mut TranslatingVcpu<Self>, _step: u32) -> Option<Exit> {
         None
     }
+    /// A unit left in front of an instruction that changes privilege (`layout::step::SYSCALL`, `SYSRET`): run it on
+    /// the context block and the system state, as the short path goes on. False: not here (it faults, an interrupt
+    /// may be waiting, ...): the reference runs it.
     fn switch_level(_v: &mut TranslatingVcpu<Self>, _step: u32) -> bool {
         false
     }
@@ -2924,9 +2924,9 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                     // Each went through a full turn of the dispatcher and the reference's decoding of the
                     // instruction: a getppid() took 2.4 us in Chromium, QEMU's TCG 0.68 us.
                     let step = unsafe { *self.rt.ctx32(ctx::STEP) };
-                    // (2026-11-28) The program product: a system call is the operating system's, outside the
-                    // processor. It went through the reference's decoding of the instruction and a walk to it:
-                    // a getppid() took 0.84 us, a quarter of it there.
+                    // (2026-11-28) An operating system outside the processor: the system call is its. It went
+                    // through the reference's decoding of the instruction and a walk to it: a getppid() took
+                    // 0.84 us, a quarter of it there.
                     if step != 0 && unsafe { *self.rt.ctx32(ctx::ATTN) | *self.rt.ctx32(ctx::EXC) } == 0 {
                         stopped = A::stop_for_system(self, step);
                         if stopped.is_some() {

@@ -325,12 +325,7 @@ pub fn step<L: LinearMem>(st: &mut ArchState, mem: &mut L, fx: &mut Vec<SysEffec
         Done::Generic(ea) => return crate::step::exec_with(st, mem, &i, fx, ea, ip_mask),
         Done::SoftInt(v, kind) => {
             if mem.platform().user_only() {
-                let here = st.rip;
-                st.rip = next;
-                return Step::User(crate::step::UserStop::SoftInt {
-                    vector: v,
-                    len: next.wrapping_sub(here) as u8,
-                });
+                return crate::step::soft_int_stop(st, v, st.rip, next);
             }
             return match deliver(st, mem, v, None, next, kind) {
                 Ok(()) => {

@@ -34,6 +34,7 @@ pub mod gpr {
     pub const RBP: usize = 5;
     pub const RSI: usize = 6;
     pub const RDI: usize = 7;
+    pub const R11: usize = 11;
 }
 
 /// Indices into [`ArchState::seg`], in instruction-encoding order.

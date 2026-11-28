@@ -2,6 +2,7 @@
 //! SYSCALL/SYSRET, segment register loads, far returns (to 64-bit code and to compatibility mode). Outside long mode:
 //! `legacy.rs`.
 
+use crate::arch::gpr;
 use crate::arch::rflags::{AC, IF, IOPL, NT, RF, TF, VM};
 use crate::arch::{Activity, ArchState, Segment, seg};
 use crate::effect::{Access, Exception};
@@ -326,13 +327,18 @@ pub fn iretq(cpu: &mut ArchState, mem: &mut dyn LinearMem) -> Result<(), Fault> 
 }
 
 /// SYSCALL in 64-bit mode; `next` is the RIP of the next instruction.
+/// What SYSCALL keeps of the program before it enters the system: RCX the next instruction's address (`next`), R11
+/// RFLAGS without RF.
+pub fn syscall_saves(rflags: u64, next: u64) -> (u64, u64) {
+    (next, rflags & !RF)
+}
+
 pub fn syscall(cpu: &mut ArchState, next: u64) -> Result<(), Fault> {
     if cpu.sys.efer & crate::arch::efer::SCE == 0 {
         return Err(Fault::ud());
     }
     let fl = cpu.rflags;
-    cpu.gpr[1] = next;
-    cpu.gpr[11] = fl & !RF;
+    (cpu.gpr[gpr::RCX], cpu.gpr[gpr::R11]) = syscall_saves(fl, next);
     let cs = ((cpu.sys.star >> 32) & 0xfffc) as u16;
     cpu.seg[seg::CS] = Segment {
         selector: cs,

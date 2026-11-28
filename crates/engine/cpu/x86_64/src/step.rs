@@ -45,6 +45,16 @@ pub enum UserStop {
     SoftInt { vector: u8, len: u8 },
 }
 
+/// A software interrupt (INT n, INT3, INTO: vector `v`, the instruction from `here` to `next`) when the operating
+/// system is outside the processor: the stop, after the instruction.
+pub(crate) fn soft_int_stop(st: &mut ArchState, v: u8, here: u64, next: u64) -> Step {
+    st.rip = next;
+    Step::User(UserStop::SoftInt {
+        vector: v,
+        len: next.wrapping_sub(here) as u8,
+    })
+}
+
 /// An instruction's software interrupt: delivered, or (an operating system outside the processor) the stop.
 fn soft_int<L: LinearMem>(
     st: &mut ArchState,
@@ -56,11 +66,7 @@ fn soft_int<L: LinearMem>(
     fx: &mut Vec<SysEffect>,
 ) -> Step {
     if mem.platform().user_only() {
-        st.rip = next;
-        return Step::User(UserStop::SoftInt {
-            vector: v,
-            len: next.wrapping_sub(here) as u8,
-        });
+        return soft_int_stop(st, v, here, next);
     }
     match exc::deliver(st, mem, v, None, next, kind) {
         Ok(()) => {
@@ -267,8 +273,8 @@ fn run<L: LinearMem>(
     let result = if sys {
         if i.mnemonic() == iced_x86::Mnemonic::Syscall && mem.platform().user_only() {
             // (as the instruction does before it jumps to the system's entry: sys/exc.rs)
-            st.gpr[crate::arch::gpr::RCX] = next;
-            st.gpr[11] = st.rflags & !rflags::RF;
+            (st.gpr[crate::arch::gpr::RCX], st.gpr[crate::arch::gpr::R11]) =
+                exc::syscall_saves(st.rflags, next);
             st.rip = next;
             return Step::User(UserStop::Syscall);
         }

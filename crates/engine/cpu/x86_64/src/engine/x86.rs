@@ -248,14 +248,11 @@ fn deliver_pending(v: &mut V, machine: &mut dyn Machine) -> Option<Result<(), Ex
 /// SYSCALL (two bytes) or SYSRET to 64-bit code at RIP, run on the context block and the system state (the short path
 /// goes on: `Arch::switch_level`). Not when the trap flag is set, nor at a SYSRET while an interrupt may be waiting (it
 /// is delivered after the reference's), nor when the instruction faults: the reference runs it then.
-fn switch_level(v: &mut V, step: u32) -> bool {
-    let rt = &mut *v.rt;
-    // (an operating system outside the processor takes its system calls: the reference stops for them)
-    // SAFETY: translated code runs, so the machine is the run's (`enter`)
-    if unsafe { &*rt.machine }.user_only() {
-        return false;
-    }
-    // SAFETY: the context block is the vCPU's, in the linear memory
+/// RFLAGS as the context block holds them: its arithmetic flags made from the last operation, the others as kept.
+///
+/// # Safety
+/// The context block is the vCPU's, in the linear memory.
+unsafe fn ctx_rflags(rt: &mut rt::Runtime) -> u64 {
     unsafe {
         let arith = materialize(
             *rt.ctx32(ctx::FK),
@@ -265,7 +262,20 @@ fn switch_level(v: &mut V, step: u32) -> bool {
             *rt.ctx64(ctx::FR),
             *rt.ctx64(ctx::FX),
         );
-        let flags = (*rt.ctx64(ctx::RFLAGS_OTHER) & !rflags::ARITH) | (arith & rflags::ARITH);
+        (*rt.ctx64(ctx::RFLAGS_OTHER) & !rflags::ARITH) | (arith & rflags::ARITH)
+    }
+}
+
+fn switch_level(v: &mut V, step: u32) -> bool {
+    let rt = &mut *v.rt;
+    // (an operating system outside the processor takes its system calls: the reference stops for them)
+    // SAFETY: translated code runs, so the machine is the run's (`enter`)
+    if unsafe { &*rt.machine }.user_only() {
+        return false;
+    }
+    // SAFETY: the context block is the vCPU's, in the linear memory
+    unsafe {
+        let flags = ctx_rflags(rt);
         if flags & rflags::TF != 0 {
             return false;
         }
@@ -303,27 +313,19 @@ fn stop_for_system(v: &mut V, step: u32) -> Option<Exit> {
     if step != tm_engine::layout::step::SYSCALL || !unsafe { &*rt.machine }.user_only() {
         return None;
     }
-    // (L: 64-bit code)
-    if rt.st.seg[crate::arch::seg::CS].attr & 0x2000 == 0 {
+    if !rt.st.long_mode_code() {
         return None;
     }
     // SAFETY: the context block is the vCPU's, in the linear memory
     unsafe {
-        let arith = materialize(
-            *rt.ctx32(ctx::FK),
-            *rt.ctx32(ctx::FSZ),
-            *rt.ctx64(ctx::FA),
-            *rt.ctx64(ctx::FB),
-            *rt.ctx64(ctx::FR),
-            *rt.ctx64(ctx::FX),
-        );
-        let flags = (*rt.ctx64(ctx::RFLAGS_OTHER) & !rflags::ARITH) | (arith & rflags::ARITH);
+        let flags = ctx_rflags(rt);
         if flags & rflags::TF != 0 {
             return None;
         }
         let next = (*rt.ctx64(ctx::RIP)).wrapping_add(2);
-        *rt.ctx64(ctx::GPR + 8) = next;
-        *rt.ctx64(ctx::GPR + 8 * 11) = flags & !rflags::RF;
+        let (rcx, r11) = crate::sys::exc::syscall_saves(flags, next);
+        *rt.ctx64(ctx::GPR + 8 * crate::arch::gpr::RCX as u64) = rcx;
+        *rt.ctx64(ctx::GPR + 8 * crate::arch::gpr::R11 as u64) = r11;
         *rt.ctx64(ctx::RIP) = next;
     }
     Some(Exit::Syscall)
