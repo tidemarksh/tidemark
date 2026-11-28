@@ -679,6 +679,49 @@ fn debian_on_four_cpus_with_the_network() {
     has(&console, "the machine stopped: the kernel powered off");
 }
 
+/// Docker on Debian (the Python workload's image) on 4 CPUs with a network card: Debian's docker.io installs from the
+/// internet through the relay, its daemon runs, and containers run: alpine (pulled through the relay), its network
+/// (NAT through the bridge to the internet) and its cgroup (v2), and nginx with a published port that answers.
+#[test]
+#[ignore = "needs the workloads' images (TM_WORKLOADS), the relay (TM_USER_RELAY), the kernels and the modules built"]
+fn docker_runs_containers() {
+    let images =
+        PathBuf::from(std::env::var("TM_WORKLOADS").expect("TM_WORKLOADS: the workloads' images"));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("docker");
+    let (image, bytes, seed) = cloud_machine(&images, "wl-py.raw", &dir, "docker");
+    let mut machine = serde_json::json!({
+        "mib": 4000,
+        "cpus": 4,
+        "commandLine": "console=hvc0 root=/dev/vda1 ro",
+        "disks": [{ "file": image.display().to_string(), "bytes": bytes }],
+        "seed": seed,
+        "script": [
+            { "wait": "cloud-init.target", "type": "" },
+            { "wait": "login:", "type": "alice\n" },
+            { "wait": "Password:", "type": format!("{PASSWORD}\n") },
+            { "wait": "$ ", "type": "sudo -i\n" },
+            { "wait": "# ", "type": "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null 2>&1; \
+                apt-get install -y -qq docker.io >/tmp/apt.log 2>&1; echo APT rc=$?; echo DOCKERD $(systemctl \
+                is-active docker); docker run --rm alpine echo HELLO-FROM-CONTAINER; docker run --rm alpine sh -c \
+                'wget -qO- http://deb.debian.org/debian/dists/trixie/Release | head -1; echo CG $(cat /proc/self/cgroup)'; \
+                docker run -d --name web -p 8080:80 nginx:alpine >/dev/null; sleep 3; curl -s -o /dev/null -w \
+                'NGINX %{http_code}\\n' http://127.0.0.1:8080/; docker rm -f web >/dev/null; echo DOCKER''DONE\n" },
+            { "wait": "DOCKERDONE", "button": "power" },
+        ],
+    });
+    with_network(&mut machine);
+    let (console, _) = boot_machine(machine);
+    std::fs::write(dir.join("docker.log"), &console).unwrap();
+    let _ = std::fs::remove_file(&image);
+    has(&console, "APT rc=0");
+    has(&console, "DOCKERD active");
+    has(&console, "HELLO-FROM-CONTAINER");
+    has(&console, "Origin: Debian");
+    has(&console, "CG 0::/");
+    has(&console, "NGINX 200");
+    has(&console, "the machine stopped: the kernel powered off");
+}
+
 /// Debian's own arm64 cloud image (TM_DEBIAN_ARM64: debian-13-genericcloud-arm64 as a raw image, `qemu-img convert
 /// -O raw`), unchanged, on 4 CPUs of the AArch64 kernel with a network card: it boots with systemd to its login prompt
 /// with nothing failed; alice logs in and becomes root; 4 jobs run at once; its card got an address from Tidemark's
