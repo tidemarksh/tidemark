@@ -139,7 +139,7 @@ async function start(s: CpuStart) {
     const len = dx.tm_u_save();
     if (len === 0) return -16;
     const devicesState = new Uint8Array(s.devices.memory.buffer, dx.tm_u_saved() >>> 0, len).slice();
-    const clockNs = clock(s.origin)();
+    const clockNs = clock(s.origin, s.stood)();
     const bytes = memory.buffer.byteLength;
     const f = await openFile(s.save.memory, true);
     f.truncate(bytes);
@@ -193,12 +193,18 @@ function run(task: Promise<unknown>) {
 
 /** This thread's instance of the kernel, with the page's functions, the engine's and the devices'. */
 function kernelOn(
-  s: { memory: WebAssembly.Memory; kernel: WebAssembly.Module; origin: number; input: SharedArrayBuffer },
+  s: {
+    memory: WebAssembly.Memory;
+    kernel: WebAssembly.Module;
+    origin: number;
+    stood: SharedArrayBuffer;
+    input: SharedArrayBuffer;
+  },
   engine: EngineThread,
   dx: Devices,
   snapshot: () => Promise<number>,
 ): Kernel {
-  const now = clock(s.origin);
+  const now = clock(s.origin, s.stood);
   const memory = s.memory;
   // (a copy: TextDecoder does not read shared memory)
   const bytes = (at: bigint, n: bigint) => new Uint8Array(memory.buffer, Number(at), Number(n)).slice();

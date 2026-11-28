@@ -24,6 +24,12 @@ import {
   IRQ_SUSPEND,
   INPUT_HEAD,
   INPUT_TAIL,
+  IRQ_PAUSE,
+  PAUSE_BYTES,
+  PAUSE_SINCE,
+  PAUSE_TOTAL,
+  AREA_PAUSED,
+  AREA_BYTES,
   MAX_32,
   STORE_PIECES,
   type Spawn,
@@ -87,6 +93,9 @@ export interface Machine {
   ctrlAltDel: () => void;
   /** stop at once, as a pulled power cord (`stopped` settles with "stopped") */
   stop: () => void;
+  /** Pause: every CPU holds where it is and the guest's clock stands still; and on again */
+  pause: () => void;
+  resume: () => void;
   /** save the machine's state and stop (`stopped` settles with "saved"); false: it could not, and goes on */
   suspend: () => Promise<{ ok: boolean; why: string }>;
 }
@@ -145,6 +154,8 @@ export function boot(o: BootOptions): Machine {
     o.restore === undefined
       ? performance.timeOrigin
       : performance.timeOrigin + performance.now() - Number(BigInt(unpackState(o.restore.state).header.clock)) / 1e6;
+  // (the clock's pauses: every thread's clock stands still while the machine is paused)
+  const stood = new SharedArrayBuffer(PAUSE_BYTES);
   const cpu = o.spawn(new URL("./cpu.ts", import.meta.url));
   const watcher = o.spawn(new URL("./watcher.ts", import.meta.url));
   // (the other CPUs' threads, started now: they load while the first boots)
@@ -165,6 +176,8 @@ export function boot(o: BootOptions): Machine {
   disk.onmessage = ({ data }) => log((data as { text: string }).text);
   threads.push(disk);
   let areas = 0;
+  /** the word the watcher sleeps on (the kernel's: it notifies it when it changes a deadline) */
+  let changed = 0;
   let saving: ((r: { ok: boolean; why: string }) => void) | undefined;
   let end: (why: string) => void = () => {};
   const stopped = new Promise<string>((resolve) => {
@@ -228,10 +241,12 @@ export function boot(o: BootOptions): Machine {
         done?.({ ok: m.ok, why: m.why });
       } else if (m.kind === "places") {
         areas = m.areas;
+        changed = m.changed;
         watcher.postMessage({
           kind: "start",
           memory,
           origin,
+          stood,
           areas: m.areas,
           changed: m.changed,
           cpus,
@@ -253,6 +268,7 @@ export function boot(o: BootOptions): Machine {
       devices,
       mods: fromCompilers[0],
       origin,
+      stood,
       ram,
       initrdAt,
       initrdSize,
@@ -286,6 +302,7 @@ export function boot(o: BootOptions): Machine {
         devicesRoom: cpuRooms[k - 1].devices,
         mods: fromCompilers[k],
         origin,
+        stood,
         input,
       } satisfies CpuSecondary,
       fromCompilers[k],
@@ -316,6 +333,53 @@ export function boot(o: BootOptions): Machine {
     stopped,
     type,
     write,
+    pause: () => {
+      if (areas === 0 || changed === 0) return;
+      const all = Array.from({ length: cpus }, (_, k) => k);
+      for (const k of all) {
+        Atomics.store(new Int32Array(memory.buffer, areas + k * AREA_BYTES + AREA_PAUSED, 1), 0, 1);
+        const pending = new Int32Array(memory.buffer, areas + k * AREA_BYTES + AREA_PENDING, 1);
+        Atomics.or(pending, 0, IRQ_PAUSE);
+        Atomics.notify(pending, 0);
+      }
+      // (the watcher stops the CPUs' programs)
+      Atomics.notify(new Int32Array(memory.buffer, changed, 1), 0);
+      // the clock stops once every CPU holds
+      void (async () => {
+        for (const k of all) {
+          const paused = new Int32Array(memory.buffer, areas + k * AREA_BYTES + AREA_PAUSED, 1);
+          for (;;) {
+            const v = Atomics.load(paused, 0);
+            if (v !== 1) break;
+            const w = (Atomics as unknown as { waitAsync: WaitAsync }).waitAsync(paused, 0, 1, Infinity);
+            if (w.async) await w.value;
+          }
+        }
+        if (Atomics.load(new Int32Array(memory.buffer, areas + AREA_PAUSED, 1), 0) !== 2) return;
+        const words = new BigInt64Array(stood);
+        Atomics.compareExchange(
+          words,
+          PAUSE_SINCE,
+          0n,
+          BigInt(Math.round((performance.timeOrigin - origin + performance.now()) * 1e6)),
+        );
+      })();
+    },
+    resume: () => {
+      if (areas === 0) return;
+      // the clock goes on, then the CPUs
+      const words = new BigInt64Array(stood);
+      const since = Atomics.exchange(words, PAUSE_SINCE, 0n);
+      if (since !== 0n) {
+        const real = BigInt(Math.round((performance.timeOrigin - origin + performance.now()) * 1e6));
+        Atomics.add(words, PAUSE_TOTAL, real - since);
+      }
+      for (let k = 0; k < cpus; k++) {
+        const paused = new Int32Array(memory.buffer, areas + k * AREA_BYTES + AREA_PAUSED, 1);
+        Atomics.store(paused, 0, 0);
+        Atomics.notify(paused, 0);
+      }
+    },
     powerButton: () => raise(IRQ_POWER),
     ctrlAltDel: () => raise(IRQ_CTRL_ALT_DEL),
     stop: () => end("stopped"),
@@ -327,6 +391,14 @@ export function boot(o: BootOptions): Machine {
       }),
   };
 }
+
+/** Atomics.waitAsync (ES2024; the page's types are ES2023's) */
+type WaitAsync = (
+  array: Int32Array,
+  index: number,
+  value: number,
+  timeout: number,
+) => { async: false; value: string } | { async: true; value: Promise<string> };
 
 /** Pieces one after another, each its length (32-bit little-endian) and bytes. */
 function pack(pieces: Uint8Array[]): Uint8Array {

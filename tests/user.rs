@@ -404,6 +404,63 @@ fn runs_an_aarch64_program() {
     }
 }
 
+/// Pause: a busybox shell (TM_BUSYBOX: a static x86-64 busybox) on 2 CPUs, one of them in a busy loop, is paused for
+/// 3 seconds while it sleeps 1: every CPU holds and the clock stands still, so the shell sees about 1 second pass
+/// (/proc/uptime), and the whole run takes the 3 seconds more.
+#[test]
+#[ignore = "needs a static x86-64 busybox (TM_BUSYBOX), the kernels and the modules built"]
+fn pause_holds_every_cpu_and_the_clock() {
+    let busybox =
+        std::fs::read(std::env::var("TM_BUSYBOX").expect("TM_BUSYBOX: a static x86-64 busybox"))
+            .unwrap();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("user-pause");
+    std::fs::create_dir_all(&dir).unwrap();
+    let image = dir.join("initramfs.cpio");
+    let files = [
+        Entry("dev", 0o040755, &[], (0, 0)),
+        Entry("dev/console", 0o020600, &[], (5, 1)),
+        Entry("dev/null", 0o020666, &[], (1, 3)),
+        Entry("bin", 0o040755, &[], (0, 0)),
+        Entry("bin/busybox", 0o100755, &busybox, (0, 0)),
+        Entry("bin/sh", 0o120777, b"busybox", (0, 0)),
+        Entry("proc", 0o040755, &[], (0, 0)),
+    ];
+    std::fs::write(&image, cpio(&files)).unwrap();
+    let (console, took) = boot_machine(serde_json::json!({
+        "mib": 512,
+        "cpus": 2,
+        "initramfs": image.display().to_string(),
+        "commandLine": "console=hvc0 rdinit=/bin/sh",
+        "script": [
+            { "wait": "# ", "type": "busybox mount -t proc p /proc; (while :; do :; done) & echo T0 $(busybox cut \
+                -d' ' -f1 /proc/uptime); busybox sleep 1; echo T1 $(busybox cut -d' ' -f1 /proc/uptime); \
+                echo PAUSE''DONE\n" },
+            { "wait": "T0 ", "pause": 3000 },
+        ],
+        "until": "PAUSEDONE",
+    }));
+    let at = |tag: &str| -> f64 {
+        console
+            .lines()
+            .flat_map(|l| l.split('\r'))
+            .find_map(|l| l.strip_prefix(tag).map(|n| n.trim().parse().unwrap()))
+            .unwrap_or_else(|| panic!("no {tag:?} in the console:\n{console}"))
+    };
+    let seen = at("T1 ") - at("T0 ");
+    assert!(
+        (0.9..1.6).contains(&seen),
+        "the guest saw {seen} s pass:\n{console}"
+    );
+    assert!(
+        took >= Duration::from_secs(3),
+        "the run took {took:?}: the machine did not pause"
+    );
+    assert!(
+        !console.contains("WARNING:") && !console.contains("BUG:"),
+        "{console}"
+    );
+}
+
 /// Several CPUs (each a worker of its own): the kernel brings them up; a process for each, each moved to its own CPU
 /// (sched_setaffinity, which moves a task when it is next on its way to user mode), add to a counter they share
 /// with atomic adds, all at once; the counter is right and each ran on its CPU (getcpu).

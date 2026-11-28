@@ -35,6 +35,23 @@ static struct pt_regs wasm_kernel_regs[NR_CPUS] = {
 };
 
 /*
+ * The page's Pause: this CPU holds where it is, in its interrupt, until the
+ * page lets it go. It says it holds (2), which the page waits for from every
+ * CPU before it stops the clock: the guest sees no time pass while all hold.
+ */
+static void wasm_pause(void)
+{
+	u32 *paused = &this_area()->paused;
+
+	if (__atomic_load_n(paused, __ATOMIC_SEQ_CST) != 1)
+		return;
+	__atomic_store_n(paused, 2, __ATOMIC_SEQ_CST);
+	__builtin_wasm_memory_atomic_notify((int *)paused, -1);
+	while (__atomic_load_n(paused, __ATOMIC_SEQ_CST) == 2)
+		__builtin_wasm_memory_atomic_wait32((int *)paused, 2, -1);
+}
+
+/*
  * Take the interrupts that wait, as an architecture's interrupt entry does
  * (x86's system vectors): the generic entry and exit (RCU's view of an idle
  * CPU, the deferred rearming of the timer: linux/irq-entry-common.h), and
@@ -74,6 +91,8 @@ void wasm_take_interrupts(struct pt_regs *regs)
 		ctrl_alt_del();
 	if (pending & WASM_IRQ_SUSPEND)
 		wasm_park_request();
+	if (pending & WASM_IRQ_PAUSE)
+		wasm_pause();
 	if (pending & WASM_IRQ_MSI) {
 		int w;
 
@@ -146,6 +165,12 @@ void __init init_IRQ(void)
  */
 void wasm_cpu_relax(void)
 {
+	/*
+	 * (the page's Pause holds a CPU that spins too, with interrupts off:
+	 * it may wait for one that holds)
+	 */
+	if (unlikely(__atomic_load_n(&this_area()->paused, __ATOMIC_RELAXED) == 1))
+		wasm_pause();
 	if (wasm_get_irq_flags() == ARCH_IRQ_ENABLED &&
 	    __atomic_load_n(&this_area()->pending, __ATOMIC_RELAXED))
 		wasm_do_interrupts();

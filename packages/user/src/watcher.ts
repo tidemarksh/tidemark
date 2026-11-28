@@ -1,9 +1,18 @@
 // The watcher: a thread that raises each CPU's timer interrupt when its deadline comes (the kernel writes the deadline
 // into the CPU's area: arch/wasm/kernel/time.c), wakes the CPU if it waits for one (arch/wasm/kernel/irq.c), and stops
 // the CPU's program if one runs (the engine's kick: the kernel then takes the interrupt). It sleeps until the nearest
-// deadline, or until the kernel changes one.
+// deadline, or until the kernel changes one; when the page pauses the machine, it stops every CPU's program.
 import { EngineThread } from "@tidemarksh/engine";
-import { AREA_BYTES, AREA_DEADLINE, AREA_PENDING, IRQ_TIMER, NO_DEADLINE, type WatcherStart, clock } from "./shared.ts";
+import {
+  AREA_BYTES,
+  AREA_DEADLINE,
+  AREA_PENDING,
+  IRQ_PAUSE,
+  IRQ_TIMER,
+  NO_DEADLINE,
+  type WatcherStart,
+  clock,
+} from "./shared.ts";
 import { parentPort } from "./port.ts";
 
 const port = await parentPort();
@@ -15,7 +24,7 @@ port.listen((m) => {
 const KICK_STOP = 1;
 
 function watch(s: WatcherStart) {
-  const now = clock(s.origin);
+  const now = clock(s.origin, s.stood);
   const buffer = s.memory.buffer;
   const engine = new EngineThread(s.engine.module, s.engineMemory, s.memory, s.engine.shared, s.room, [], (text) =>
     port.post({ kind: "log", text }),
@@ -31,6 +40,8 @@ function watch(s: WatcherStart) {
     const t = now();
     let next = NO_DEADLINE;
     for (const [k, cpu] of cpus.entries()) {
+      // (the page's Pause: the CPU's program stops now, not at its next timer, which a paused clock does not bring)
+      if (Atomics.load(cpu.pending, 0) & IRQ_PAUSE) kick(k, KICK_STOP);
       const due = Atomics.load(cpu.deadline, 0);
       if (due === NO_DEADLINE) continue;
       if (due <= t) {

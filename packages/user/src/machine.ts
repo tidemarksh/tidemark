@@ -239,15 +239,24 @@ export class UserMachine implements Machine {
     });
   }
 
+  /** Pause the running machine: its CPUs hold where they are and its clock stands still (the guest sees no time pass). */
   pause(): void {
-    this.logs.emit("Pausing is not there yet for this kind of machine.");
+    if (this.currentState !== "running" || this.running === undefined) return;
+    this.running.pause();
+    this.setState("paused");
   }
 
-  resume(): void {}
+  resume(): void {
+    if (this.currentState !== "paused" || this.running === undefined) return;
+    this.running.resume();
+    this.setState("running");
+  }
 
   /** Save the machine's state, then stop (it ends suspended: `start`'s wait for it to stop). */
   async suspend(): Promise<void> {
     const running = this.running;
+    // (a paused machine goes on for its save: its kernel stops everything itself)
+    if (this.currentState === "paused") this.resume();
     if (running === undefined || this.currentState !== "running") return;
     this.setState("suspending");
     const r = await running.suspend();

@@ -20,17 +20,33 @@ export const MAX_32 = 2 ** 32;
 export const STORE_PIECES = 3;
 
 /**
- * The clock every thread reads: nanoseconds since `origin` (the first thread's performance.timeOrigin). A thread's own
- * performance.now() starts at its own origin; the difference keeps the numbers small, and so precise.
+ * The clock every thread reads: nanoseconds since `origin` (the first thread's performance.timeOrigin), less the time
+ * the machine stood paused. A thread's own performance.now() starts at its own origin; the difference keeps the
+ * numbers small, and so precise. `stood` (a SharedArrayBuffer of two BigInt64 words, `PAUSE_*`): when the clock
+ * stopped (the page's nanoseconds since `origin`; 0: it runs), and how long it has stood in all.
  */
-export function clock(origin: number): () => bigint {
+export function clock(origin: number, stood: SharedArrayBuffer): () => bigint {
   const offset = performance.timeOrigin - origin;
-  return () => BigInt(Math.round((offset + performance.now()) * 1e6));
+  const words = new BigInt64Array(stood);
+  return () => {
+    const since = Atomics.load(words, PAUSE_SINCE);
+    const real = BigInt(Math.round((offset + performance.now()) * 1e6));
+    return (since !== 0n ? since : real) - Atomics.load(words, PAUSE_TOTAL);
+  };
 }
+
+/** The words of the clock's pauses (`clock`'s `stood`). */
+export const PAUSE_SINCE = 0;
+export const PAUSE_TOTAL = 1;
+export const PAUSE_BYTES = 16;
 
 /** A CPU's area (struct wasm_cpu_area): its pending interrupts (a bit each), then its timer's deadline. */
 export const AREA_BYTES = 64;
 export const AREA_PENDING = 0;
+/** the page's Pause: 1 asked, 2 the CPU holds, 0 it goes on (arch/wasm/include/asm/irq.h) */
+export const AREA_PAUSED = 4;
+/** hold where it is until the page lets it go (Pause) */
+export const IRQ_PAUSE = 1 << 9;
 export const AREA_DEADLINE = 8;
 /** the page's to CPU 0: the power button, Ctrl+Alt+Del (arch/wasm/include/asm/irq.h) */
 export const IRQ_POWER = 1 << 6;
@@ -79,6 +95,8 @@ export interface CpuStart {
   /** this processor's ports from the threads that compile ahead */
   mods: MessagePort[];
   origin: number;
+  /** the clock's pauses (`clock`) */
+  stood: SharedArrayBuffer;
   /** the guest's RAM from 0 (the place shared with the engine is after it), where the page put the initramfs in it
    *  and its size (0: none) */
   ram: number;
@@ -113,6 +131,8 @@ export interface CpuSecondary {
   devicesRoom: ThreadRoom;
   mods: MessagePort[];
   origin: number;
+  /** the clock's pauses (`clock`) */
+  stood: SharedArrayBuffer;
   input: SharedArrayBuffer;
 }
 
@@ -173,6 +193,8 @@ export interface WatcherStart {
   kind: "start";
   memory: WebAssembly.Memory;
   origin: number;
+  /** the clock's pauses (`clock`) */
+  stood: SharedArrayBuffer;
   areas: number;
   changed: number;
   cpus: number;

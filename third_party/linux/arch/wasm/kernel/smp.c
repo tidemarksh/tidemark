@@ -146,9 +146,11 @@ void wasm_ipi_interrupt(u32 pending)
 	if (pending & WASM_IRQ_IRQ_WORK)
 		irq_work_run();
 	if (pending & WASM_IRQ_STOP) {
+		/* (a word nothing writes or wakes: the CPU waits for good) */
+		static int never;
+
 		set_cpu_online(smp_processor_id(), false);
 		for (;;)
-			__builtin_wasm_memory_atomic_wait32(
-				(int *)&wasm_cpu_areas[smp_processor_id()].unused, 0, -1);
+			__builtin_wasm_memory_atomic_wait32(&never, 0, -1);
 	}
 }

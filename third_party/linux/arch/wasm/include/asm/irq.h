@@ -22,7 +22,11 @@
  */
 struct wasm_cpu_area {
 	u32 pending;
-	u32 unused;
+	/*
+	 * the page's Pause (WASM_IRQ_PAUSE): 1 asked, 2 this CPU holds (the
+	 * kernel's), 0 it goes on (the page's)
+	 */
+	u32 paused;
 	/* nanoseconds of the page's clock; U64_MAX: none */
 	u64 deadline;
 	/* the devices' messages (MSI-X) that wait: a bit for each number (kernel/msi.c) */
@@ -44,6 +48,8 @@ struct wasm_cpu_area {
 #define WASM_IRQ_CTRL_ALT_DEL	(1U << 7)
 /* save the machine (Suspend: kernel/park.c) */
 #define WASM_IRQ_SUSPEND	(1U << 8)
+/* the page's: hold this CPU where it is until the page lets it go (its Pause) */
+#define WASM_IRQ_PAUSE		(1U << 9)
 
 extern struct wasm_cpu_area wasm_cpu_areas[];
 /* what the watcher waits on: the kernel adds 1 when a deadline changes */
