@@ -26,7 +26,7 @@ mod x86_64 {
 
     /// With a 32-bit guest memory: (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED32: &[(&str, usize, u64)] = &[
-        ("addv", 6617, 0x3d5518a6c2b7fe33),
+        ("addv", 7027, 0x1b3cff24104441ea),
         ("bits", 3084, 0x2880d2d851ddb8a6),
         ("calls", 1624, 0xb64206efb441ef47),
         ("classify", 1210, 0x224e680151582e56),
@@ -34,13 +34,13 @@ mod x86_64 {
         ("dispatch", 6463, 0x8b045c440165d9b9),
         ("divide", 3068, 0x26be814b43696ca7),
         ("helper", 1124, 0xd30055789605ed2f),
-        ("poly", 3571, 0x51ba5581129b34ec),
+        ("poly", 3971, 0xae1cc850c9a1ca1c),
         ("strlen_", 1178, 0x4f005d0aa38f9936),
         ("sum", 3183, 0x4dfc9f843e31faf1),
     ];
     /// With a 64-bit guest memory
     const EXPECTED64: &[(&str, usize, u64)] = &[
-        ("addv", 6601, 0x1b981b1726e20e02),
+        ("addv", 7011, 0xb86b32f5d2b38c7c),
         ("bits", 3083, 0xf7677ca4d73625cf),
         ("calls", 1623, 0xd17362cccfcf0a10),
         ("classify", 1208, 0xf44615708bde9295),
@@ -48,7 +48,7 @@ mod x86_64 {
         ("dispatch", 6451, 0xdcbd40498d5bbbea),
         ("divide", 3067, 0x56046430a877f55e),
         ("helper", 1123, 0x37a3c5a7722edeec),
-        ("poly", 3564, 0xb009d7be9ee90ad5),
+        ("poly", 3964, 0xcc9aa378cd67ddcd),
         ("strlen_", 1176, 0x8af69586a60605f5),
         ("sum", 3178, 0xe3d647b3f63fa75d),
     ];

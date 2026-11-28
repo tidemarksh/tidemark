@@ -11,7 +11,7 @@ use wasm_encoder::{BlockType, Encode, Instruction as W, MemArg, ValType};
 use super::rt::RT_IMPORTS;
 use super::rt::{
     CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELLS_OFF, GLUE_BASE, GLUE_REGS, Op, TLB_BYTES,
-    TLB_ENTRY_SHIFT, TLB_OFF, TLB_SIZE, ctx, why,
+    TLB_ENTRY_SHIFT, TLB_OFF, TLB_SIZE, ctx, step, why,
 };
 use super::unit::{Shape, Unit, shape, successors};
 use crate::arch::rflags;
@@ -1611,6 +1611,15 @@ impl<'a> Ops for Emitter<'a> {
             self.e(W::LocalSet(t));
             return TX_(t);
         }
+        let mut seq = Vec::new();
+        if super::simd::vop_inline(op, a.0, b.0, &mut seq) {
+            for i in seq {
+                self.e(i);
+            }
+            let t = self.tx();
+            self.e(W::LocalSet(t));
+            return TX_(t);
+        }
         self.vector(Op::V(op), a, Some(b))
     }
     fn vimm(&mut self, op: VImm, a: TX_, imm: u8) -> TX_ {
@@ -1709,6 +1718,24 @@ impl<'a> Ops for Emitter<'a> {
         self.shuffle(a, Some(b), lanes)
     }
     fn fop(&mut self, op: FOp, a: TV, b: TV) -> TV {
+        // (the operands in locals: the inlined forms read them more than once)
+        let local = |em: &mut Self, v: TV| match v {
+            TV::L(l) => l,
+            v => {
+                em.push(v);
+                let TV::L(l) = em.set64() else { unreachable!() };
+                l
+            }
+        };
+        let (la, lb) = (local(self, a), local(self, b));
+        let mut seq = Vec::new();
+        if super::simd::fop_inline(op, la, lb, &mut seq) {
+            for i in seq {
+                self.e(i);
+            }
+            return self.set64();
+        }
+        let (a, b) = (TV::L(la), TV::L(lb));
         let k = (self.op_index)(Op::F(op));
         self.e(W::I32Const(k as i32));
         self.push(a);
@@ -2202,9 +2229,14 @@ impl<'u, 'a> Body<'u, 'a> {
 
     /// The instruction at RIP is run by the reference.
     fn interp_exit(&mut self, at: u64) {
+        self.interp_exit_for(at, step::REFERENCE);
+    }
+
+    /// The same, saying what the instruction is (the dispatcher may run it itself: `step::SYSCALL`, `SYSRET`).
+    fn interp_exit_for(&mut self, at: u64, kind: u32) {
         self.em.interp_exits += 1;
         self.em.ctx_addr();
-        self.em.e(W::I32Const(1));
+        self.em.e(W::I32Const(kind as i32));
         self.em.e(W::I32Store(ma(ctx::STEP, 2)));
         self.em.exit(TV::A(at), EXITED, why::REFERENCE);
     }
@@ -2368,7 +2400,14 @@ impl<'u, 'a> Body<'u, 'a> {
             let here = i.ip();
             let next = i.next_ip();
             if (self.is_terminal)(i) {
-                self.interp_exit(here);
+                // (a system call and its return change privilege: the dispatcher runs them itself)
+                match i.mnemonic() {
+                    iced_x86::Mnemonic::Syscall if i.len() == 2 => {
+                        self.interp_exit_for(here, step::SYSCALL)
+                    }
+                    iced_x86::Mnemonic::Sysretq => self.interp_exit_for(here, step::SYSRET),
+                    _ => self.interp_exit(here),
+                }
                 return None;
             }
             // The time-stamp counter is read through the runtime; the unit is not left

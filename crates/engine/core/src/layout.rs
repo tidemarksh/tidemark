@@ -11,7 +11,9 @@ pub mod ctx {
     pub const ATTN: u64 = 204;
     /// results of runtime functions, and the transfer area of 16-byte accesses
     pub const SCRATCH: u64 = 208;
-    /// 1: the instruction at RIP is to be run by the reference (the unit does not translate it)
+    /// not 0: the instruction at RIP is to be run by the reference (the unit does not translate it); `step::SYSCALL`
+    /// and `step::SYSRET` say it changes privilege, which the dispatcher may do itself (`Arch::switch_level`). (A word
+    /// of its own, not the reason a unit left: a callee's reason is replaced by its caller's.)
     pub const STEP: u64 = 240;
     /// depth of nested unit calls
     pub const DEPTH: u64 = 244;
@@ -65,6 +67,15 @@ pub mod why {
         "no unit for the target",
         "instruction for the reference",
     ];
+}
+
+/// What the context's STEP word says of the instruction at RIP.
+pub mod step {
+    /// the reference runs it
+    pub const REFERENCE: u32 = 1;
+    /// a system call, and a return from one (x86: SYSCALL, SYSRET to 64-bit code): `Arch::switch_level`
+    pub const SYSCALL: u32 = 2;
+    pub const SYSRET: u32 = 3;
 }
 
 pub const ATTN_STOP: u32 = 1;

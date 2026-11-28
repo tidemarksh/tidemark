@@ -110,8 +110,11 @@ pub fn discover(
             insns.insert(a, i);
             let next = i.next_ip();
             if is_terminal(&i) {
-                // run by the reference; if it falls through, the function goes on after it
-                if i.flow_control() == FlowControl::Next {
+                // run by the reference; if it falls through, the function goes on after it (a system call comes
+                // back after itself, as a call does)
+                if i.flow_control() == FlowControl::Next
+                    || i.mnemonic() == iced_x86::Mnemonic::Syscall
+                {
                     leaders.insert(next);
                     entries.push(next);
                     a = next;

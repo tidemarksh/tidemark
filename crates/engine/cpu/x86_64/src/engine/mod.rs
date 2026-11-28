@@ -7,6 +7,7 @@ pub mod blocks;
 pub mod emit;
 pub mod interpreting;
 pub mod rt;
+pub mod simd;
 pub mod unit;
 mod x86;
 

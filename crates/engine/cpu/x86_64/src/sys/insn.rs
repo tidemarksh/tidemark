@@ -226,11 +226,11 @@ pub fn exec<L: LinearMem>(it: &mut Exec<L>, i: &Instruction) -> SysFlow {
     }
     match i.mnemonic() {
         M::Syscall => {
-            tryf!(exc::syscall(it.st, it.mem, next));
+            tryf!(exc::syscall(it.st, next));
             SysFlow::Jump
         }
         M::Sysretq => {
-            tryf!(exc::sysretq(it.st, it.mem));
+            tryf!(exc::sysretq(it.st));
             SysFlow::Jump
         }
         M::Sysret => {

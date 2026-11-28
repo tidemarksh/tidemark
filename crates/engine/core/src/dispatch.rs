@@ -113,6 +113,12 @@ pub trait Arch: Sized + Send + Sync + 'static {
         v: &mut TranslatingVcpu<Self>,
         machine: &mut Machine<'_, Self>,
     ) -> Result<(), Exit>;
+    /// A unit left in front of an instruction that changes privilege (`layout::step::SYSCALL`, `SYSRET`): run it on
+    /// the context block and the system state, as the short path goes on. False: not here (it faults, an interrupt
+    /// may be waiting, ...): the reference runs it.
+    fn switch_level(_v: &mut TranslatingVcpu<Self>, _step: u32) -> bool {
+        false
+    }
     /// the block interpreter, from the program counter on (`fresh`: the place is known not to be an entry): the
     /// instructions run, whether the last was a call, whether it went straight on, how it ended
     fn run_untranslated(
@@ -347,6 +353,8 @@ pub struct Stats {
     pub chained: u64,
     /// turns of the dispatcher's loop, and times the remembered translations were all forgotten
     pub turns: u64,
+    /// system calls and returns from them run on the short path (`Arch::switch_level`)
+    pub switched: u64,
 }
 
 /// A pointer to a vCPU's attention word (in the linear memory, which outlives every vCPU; only accessed atomically).
@@ -2565,7 +2573,7 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                 self.take_note();
                 A::to_ctx(self);
                 A::enter(self, machine);
-                let cpl = A::level(A::state(&self.rt));
+                let mut cpl = A::level(A::state(&self.rt));
                 loop {
                     unsafe {
                         *self.rt.ctx32(ctx::ENTRY) = idx;
@@ -2581,16 +2589,29 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                         layout::why::RETURNED
                     };
                     self.stats.back[reason as usize] += 1;
+                    // (2026-11-28) A system call and its return: the privilege changes here, without the reference.
+                    // Each went through a full turn of the dispatcher and the reference's decoding of the
+                    // instruction: a getppid() took 2.4 us in Chromium, QEMU's TCG 0.68 us.
+                    let step = unsafe { *self.rt.ctx32(ctx::STEP) };
+                    let switched = matches!(step, layout::step::SYSCALL | layout::step::SYSRET)
+                        && unsafe { *self.rt.ctx32(ctx::ATTN) | *self.rt.ctx32(ctx::EXC) } == 0
+                        && A::switch_level(self, step);
+                    if switched {
+                        unsafe { *self.rt.ctx32(ctx::STEP) = 0 };
+                        cpl = A::level(A::state(&self.rt));
+                        self.stats.switched += 1;
+                    }
                     // The short path: the guest function returned (or went to another known entry), nothing asks
                     // for attention, and where it continues is an entry found recently that is still verified.
                     // The context block stays the truth; the architectural state is not rebuilt.
-                    let simple = matches!(
-                        reason,
-                        layout::why::RETURNED
-                            | layout::why::INDIRECT_JUMP
-                            | layout::why::CALLEE_LEFT
-                            | layout::why::NO_UNIT
-                    );
+                    let simple = switched
+                        || matches!(
+                            reason,
+                            layout::why::RETURNED
+                                | layout::why::INDIRECT_JUMP
+                                | layout::why::CALLEE_LEFT
+                                | layout::why::NO_UNIT
+                        );
                     if !simple
                         || unsafe {
                             *self.rt.ctx32(ctx::ATTN)
@@ -2735,12 +2756,14 @@ impl<A: Arch> TranslatingVcpu<A> {
             .map(|(n, k)| format!("{n} {k}"))
             .collect();
         format!(
-            "the reference ran {} instructions; {} entries into translated code ({} on the short path); {} units \
+            "the reference ran {} instructions; {} entries into translated code ({} on the short path, {} system \
+             calls and returns there); {} units \
              ({} KiB of wasm, {} translated again, {} taken from another processor's recipe) in {} modules; {} turns \
              of the dispatcher; back from translated code: {}",
             s.interpreted,
             s.entries,
             s.chained,
+            s.switched,
             s.units,
             s.wasm_bytes >> 10,
             s.retranslated,

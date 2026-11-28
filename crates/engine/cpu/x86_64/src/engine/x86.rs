@@ -67,6 +67,7 @@ pub(super) fn new_rt(core: Core<X86>, st: ArchState) -> Box<rt::Runtime> {
         pending: None,
         tlb_mode: None,
         last_leaf: None,
+        ops: Vec::new(),
     })
 }
 
@@ -242,6 +243,50 @@ fn deliver_pending(v: &mut V, machine: &mut dyn Machine) -> Option<Result<(), Ex
     apply_effects(v);
     v.at_call = true;
     Some(step_result(v, r))
+}
+
+/// SYSCALL (two bytes) or SYSRET to 64-bit code at RIP, run on the context block and the system state (the short path
+/// goes on: `Arch::switch_level`). Not when the trap flag is set, nor at a SYSRET while an interrupt may be waiting (it
+/// is delivered after the reference's), nor when the instruction faults: the reference runs it then.
+fn switch_level(v: &mut V, step: u32) -> bool {
+    let rt = &mut *v.rt;
+    // SAFETY: the context block is the vCPU's, in the linear memory
+    unsafe {
+        let arith = materialize(
+            *rt.ctx32(ctx::FK),
+            *rt.ctx32(ctx::FSZ),
+            *rt.ctx64(ctx::FA),
+            *rt.ctx64(ctx::FB),
+            *rt.ctx64(ctx::FR),
+            *rt.ctx64(ctx::FX),
+        );
+        let flags = (*rt.ctx64(ctx::RFLAGS_OTHER) & !rflags::ARITH) | (arith & rflags::ARITH);
+        if flags & rflags::TF != 0 {
+            return false;
+        }
+        // (what the instructions read and write of the state: RCX, R11, RIP, RFLAGS; the segments and the
+        // privilege level live in the system state only)
+        rt.st.rflags = flags;
+        rt.st.gpr[1] = *rt.ctx64(ctx::GPR + 8);
+        rt.st.gpr[11] = *rt.ctx64(ctx::GPR + 8 * 11);
+        let rip = *rt.ctx64(ctx::RIP);
+        let done = if step == tm_engine::layout::step::SYSCALL {
+            crate::sys::exc::syscall(&mut rt.st, rip.wrapping_add(2)).is_ok()
+        } else {
+            *rt.ctx32(ctx::DEFER) == 0 && crate::sys::exc::sysretq(&mut rt.st).is_ok()
+        };
+        if !done {
+            return false;
+        }
+        *rt.ctx64(ctx::GPR + 8) = rt.st.gpr[1];
+        *rt.ctx64(ctx::GPR + 8 * 11) = rt.st.gpr[11];
+        *rt.ctx64(ctx::RIP) = rt.st.rip;
+        *rt.ctx32(ctx::FK) = 0;
+        *rt.ctx32(ctx::FSZ) = 8;
+        *rt.ctx64(ctx::FR) = rt.st.rflags & rflags::ARITH;
+        *rt.ctx64(ctx::RFLAGS_OTHER) = rt.st.rflags & !rflags::ARITH;
+    }
+    true
 }
 
 /// One instruction by the reference (what neither translated code nor the block interpreter runs).
@@ -827,6 +872,9 @@ impl Arch for X86 {
     }
     fn reference(v: &mut V, machine: &mut (dyn Machine + '_)) -> Result<(), Exit> {
         reference(v, machine)
+    }
+    fn switch_level(v: &mut V, step: u32) -> bool {
+        switch_level(v, step)
     }
     fn run_untranslated(
         v: &mut V,

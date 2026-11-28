@@ -326,7 +326,7 @@ pub fn iretq(cpu: &mut ArchState, mem: &mut dyn LinearMem) -> Result<(), Fault> 
 }
 
 /// SYSCALL in 64-bit mode; `next` is the RIP of the next instruction.
-pub fn syscall(cpu: &mut ArchState, _mem: &mut dyn LinearMem, next: u64) -> Result<(), Fault> {
+pub fn syscall(cpu: &mut ArchState, next: u64) -> Result<(), Fault> {
     if cpu.sys.efer & crate::arch::efer::SCE == 0 {
         return Err(Fault::ud());
     }
@@ -354,7 +354,7 @@ pub fn syscall(cpu: &mut ArchState, _mem: &mut dyn LinearMem, next: u64) -> Resu
 }
 
 /// SYSRET with REX.W (return to 64-bit user code).
-pub fn sysretq(cpu: &mut ArchState, _mem: &mut dyn LinearMem) -> Result<(), Fault> {
+pub fn sysretq(cpu: &mut ArchState) -> Result<(), Fault> {
     if cpu.sys.efer & crate::arch::efer::SCE == 0 {
         return Err(Fault::ud());
     }

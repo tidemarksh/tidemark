@@ -24,12 +24,18 @@ path = "native.rs"
 name = "browser"
 path = "browser/main.rs"
 
+[[test]]
+name = "simd"
+path = "simd.rs"
+
 [dev-dependencies]
 tm-devices = { path = "../crates/io/devices" }
 tm-cpu-aarch64 = { path = "../crates/engine/cpu/aarch64" }
 tm-cpu-x86_64 = { path = "../crates/engine/cpu/x86_64" }
 tm-engine = { path = "../crates/engine/core" }
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "fast_fmt"] }
+wasm-encoder = "0.262"
+wasmtime = { version = "49", default-features = false, features = ["cranelift", "runtime", "std"] }
 chromiumoxide = "0.9.1"
 futures = "0.3.34"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }

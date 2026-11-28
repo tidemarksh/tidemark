@@ -14,7 +14,7 @@ use crate::paging::{self, PagingMode};
 pub use tm_engine::layout::{
     ATTN_CHECK, ATTN_STOP, BLOCK_BYTES, CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELLS_OFF,
     EMPTY, GLUE_BASE, GLUE_REGS, MAX_SLOTS, NO_PAGE, TLB_BYTES, TLB_ENTRY_SHIFT, TLB_OFF, TLB_SIZE,
-    TlbEntry, why,
+    TlbEntry, step, why,
 };
 pub use tm_engine::rt::Core;
 
@@ -119,6 +119,10 @@ pub struct Runtime {
     /// (2026-11-24) the walk of the last access that went the slow way (its page, privilege, paging mode, whether it
     /// was for a write, the result): `tlb_fill` after that access uses it instead of walking again; and how often
     pub last_leaf: Option<(u64, bool, PagingMode, bool, paging::Leaf)>,
+    /// This vCPU's copy of the operations translated code refers to by index (`World::ops`, which only grows): read
+    /// at every vector and floating-point operation that is not inlined, without the table's lock (2026-11-28,
+    /// Omarchy's desktop drawn by the CPU: 5% of the processors' time was spent waiting for the lock's word).
+    pub ops: Vec<Op>,
 }
 
 impl std::ops::Deref for Runtime {
@@ -233,9 +237,17 @@ impl Runtime {
         self.after_device();
     }
 
-    /// The operation with this index (counted).
+    /// The operation with this index (from the copy; a new index is taken from the table, under its lock).
     fn op(&mut self, index: u32) -> Op {
-        self.world.ops.read().unwrap()[index as usize]
+        if let Some(op) = self.ops.get(index as usize) {
+            return *op;
+        }
+        let world = self.world.clone();
+        let all = world.ops.read().unwrap();
+        let have = self.ops.len();
+        self.ops.extend_from_slice(&all[have..]);
+        drop(all);
+        self.ops[index as usize]
     }
 
     /// Remember the translation of the page of `va` after an access of `len` bytes inside it succeeded.
