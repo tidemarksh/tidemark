@@ -8,8 +8,7 @@ use crate::arch::{ArchState, Pstate};
 
 /// The bits of SCTLR_EL1 a program runs with, as Linux sets them at EL1 (INIT_SCTLR_EL1_MMU_ON, the Armv8.0 ones):
 /// the MMU and caches on, the stack's alignment checked at EL0, EL0's cache maintenance, DC ZVA and CTR_EL0 allowed.
-/// WFI and WFE trap (nTWI, nTWE clear): a program waits through the system, not in a processor that has no
-/// interrupts of its own.
+/// (WFI goes on, as Linux's trap of it does: `sys.rs`.)
 pub const SCTLR: u64 = 0x30d0_0800 // RES1
     | 1 // M
     | 1 << 2 // C
@@ -21,7 +20,8 @@ pub const SCTLR: u64 = 0x30d0_0800 // RES1
     | 1 << 26; // UCI
 
 /// TCR_EL1: 48-bit addresses with 4 KiB pages through TTBR0_EL1 (write-back caches, inner shareable), none through
-/// TTBR1_EL1 (EPD1: the system's own addresses are not the processor's), 48-bit physical addresses, the top byte of
+/// TTBR1_EL1 (EPD1: the system's own addresses are not the processor's), 40-bit physical addresses (the processor's:
+/// ID_AA64MMFR0_EL1), the top byte of
 /// an EL0 address ignored (TBI0, as Linux sets it).
 pub const TCR: u64 = 16 // T0SZ
     | 1 << 8 // IRGN0
@@ -29,7 +29,7 @@ pub const TCR: u64 = 16 // T0SZ
     | 3 << 12 // SH0
     | 16 << 16 // T1SZ
     | 1 << 23 // EPD1
-    | 5 << 32 // IPS
+    | 2 << 32 // IPS
     | 1 << 37; // TBI0
 
 /// MAIR_EL1 as Linux has it (asm/memory.h's MT_*): 0 normal, 1 normal tagged, 2 normal non-cacheable, 3
@@ -124,8 +124,13 @@ pub fn load_regs(st: &mut ArchState, pt: &[u8; regs::PT_REGS_BYTES], tls: &[u8; 
 }
 
 /// Put a program's registers but the FPU's into its blocks, as [`load_regs`] takes them.
-pub fn store_regs(st: &ArchState, pt: &mut [u8; regs::PT_REGS_BYTES], tls: &mut [u8; regs::TLS_BYTES]) {
-    let mut put = |b: &mut [u8], k: usize, v: u64| b[8 * k..8 * k + 8].copy_from_slice(&v.to_le_bytes());
+pub fn store_regs(
+    st: &ArchState,
+    pt: &mut [u8; regs::PT_REGS_BYTES],
+    tls: &mut [u8; regs::TLS_BYTES],
+) {
+    let mut put =
+        |b: &mut [u8], k: usize, v: u64| b[8 * k..8 * k + 8].copy_from_slice(&v.to_le_bytes());
     for r in 0..31 {
         put(pt, r, st.x[r]);
     }
@@ -174,7 +179,11 @@ mod tests {
         st.fpcr = 0x0300_0000;
         let mut pt = [0u8; regs::PT_REGS_BYTES];
         let mut ext = [0u8; regs::EXT_BYTES];
-        store_regs(&st, &mut pt, (&mut ext[..regs::TLS_BYTES]).try_into().unwrap());
+        store_regs(
+            &st,
+            &mut pt,
+            (&mut ext[..regs::TLS_BYTES]).try_into().unwrap(),
+        );
         store_fpu(&st, &mut ext[regs::FPSR..]);
         assert_eq!(word(&pt, 32), 0x40_0000);
         let mut back = user_mode();
@@ -204,6 +213,9 @@ mod tests {
                 addr: 0
             }
         );
-        assert_eq!((st.pc, st.pstate.el, st.pstate.nzcv), (0x40_1004, 0, 0x8000_0000));
+        assert_eq!(
+            (st.pc, st.pstate.el, st.pstate.nzcv),
+            (0x40_1004, 0, 0x8000_0000)
+        );
     }
 }

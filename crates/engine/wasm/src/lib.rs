@@ -401,7 +401,10 @@ pub extern "C" fn tm_cpu_user_state(k: u32) -> u32 {
     let mut st = tm_cpu_aarch64::user::user_mode();
     st.sys.mpidr_el1 = 1 << 31 | k as u64;
     let bytes = shared::state_bytes(&st);
-    assert!(bytes.len() as u64 <= shared::STATE_MOST, "a state fits its place");
+    assert!(
+        bytes.len() as u64 <= shared::STATE_MOST,
+        "a state fits its place"
+    );
     guest::tm_guest_copy_in(shared_of(k) + shared::STATE, bytes.as_ptr(), bytes.len());
     bytes.len() as u32
 }
@@ -477,8 +480,10 @@ pub extern "C" fn tm_cpu_cpuid(leaf: u32, subleaf: u32, at: u64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_cpu_user_state(k: u32) -> u32 {
     let bytes = shared::state_bytes(&tm_cpu_x86_64::user::user_mode_64());
-    assert!(bytes.len() as u64 <= shared::STATE_MOST, "a state fits its place");
+    assert!(
+        bytes.len() as u64 <= shared::STATE_MOST,
+        "a state fits its place"
+    );
     guest::tm_guest_copy_in(shared_of(k) + shared::STATE, bytes.as_ptr(), bytes.len());
     bytes.len() as u32
 }
-

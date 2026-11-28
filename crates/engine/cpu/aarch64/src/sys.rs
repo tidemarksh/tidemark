@@ -248,10 +248,12 @@ fn eret(st: &mut ArchState, fx: &mut Vec<SysEffect>) -> Sys {
 
 fn hint<M: Memory + ?Sized>(mem: &mut M, crm: u32, op2: u32) -> Sys {
     match (crm, op2) {
-        // WFI: waits unless an interrupt is pending (masked or not)
+        // WFI: waits unless an interrupt is pending (masked or not). A program's, when its operating system is outside
+        // the processor, goes on: arm64's Linux traps a program's WFI (SCTLR_EL1.nTWI clear) and skips it
+        // (wfi_handler); the system takes its interrupts when they stop the run.
         (0, 0b011) => {
             let p = mem.platform();
-            if p.irq_pending() || p.fiq_pending() {
+            if p.user_only() || p.irq_pending() || p.fiq_pending() {
                 Sys::Next
             } else {
                 Sys::Wait
