@@ -162,11 +162,22 @@ function Summary(props: { vm: VmSummary }) {
           <StateBadge state={state()} />
         </dd>
         <dt>CPU</dt>
-        <dd>
-          {props.vm.config.cpu.count} x {cpuModelOf(props.vm.config.machine, props.vm.config.cpu.model)}
-          {props.vm.config.cpu.features.length > 0 ? ` + ${props.vm.config.cpu.features.join(", ").toUpperCase()}` : ""}
-          {machineKinds().length > 1 ? ` (${machineKind(props.vm.config.machine).name})` : ""}
-        </dd>
+        <Show
+          when={!machineKind(props.vm.config.machine).light}
+          fallback={
+            <dd>
+              {props.vm.config.cpu.count} x {machineKind(props.vm.config.machine).name} (light: Tidemark's Linux kernel)
+            </dd>
+          }
+        >
+          <dd>
+            {props.vm.config.cpu.count} x {cpuModelOf(props.vm.config.machine, props.vm.config.cpu.model)}
+            {props.vm.config.cpu.features.length > 0
+              ? ` + ${props.vm.config.cpu.features.join(", ").toUpperCase()}`
+              : ""}
+            {machineKinds().length > 1 ? ` (${machineKind(props.vm.config.machine).name})` : ""}
+          </dd>
+        </Show>
         <dt>Memory</dt>
         <dd>{props.vm.config.memoryMib} MiB</dd>
         <dt>Disks</dt>
@@ -339,7 +350,7 @@ function Hardware(props: { vm: VmSummary }) {
     <SettingsEditor vm={props.vm}>
       {(editor) => (
         <fieldset class="form" disabled={editor.locked()}>
-          <label class="field">
+          <label class="field" hidden={machineKind(editor.draft.machine).light}>
             <span>CPU model</span>
             <select
               value={cpuModelOf(editor.draft.machine, editor.draft.cpu.model)}
@@ -386,7 +397,7 @@ function Hardware(props: { vm: VmSummary }) {
               onRemove={(index) => editor.change((d) => void d.nics.splice(index, 1))}
             />
           </fieldset>
-          <fieldset class="field">
+          <fieldset class="field" hidden={machineKind(editor.draft.machine).light}>
             <legend>CD/DVD drives</legend>
             <CdromEditor
               cdroms={editor.draft.cdroms}
@@ -394,17 +405,19 @@ function Hardware(props: { vm: VmSummary }) {
               onChange={(apply) => editor.change((d) => apply(d.cdroms))}
             />
           </fieldset>
-          <DisplayField
-            kind={machineKind(editor.draft.machine)}
-            display={editor.draft.display}
-            screenDevice={editor.draft.screenDevice}
-            onChange={(display, screenDevice) =>
-              editor.change((d) => {
-                d.display = display;
-                d.screenDevice = screenDevice;
-              })
-            }
-          />
+          <Show when={!machineKind(editor.draft.machine).light}>
+            <DisplayField
+              kind={machineKind(editor.draft.machine)}
+              display={editor.draft.display}
+              screenDevice={editor.draft.screenDevice}
+              onChange={(display, screenDevice) =>
+                editor.change((d) => {
+                  d.display = display;
+                  d.screenDevice = screenDevice;
+                })
+              }
+            />
+          </Show>
           <SaveBar editor={editor} />
         </fieldset>
       )}
@@ -426,36 +439,38 @@ function Options(props: { vm: VmSummary }) {
               onInput={(event) => editor.change((d) => void (d.name = event.currentTarget.value))}
             />
           </label>
-          <label class="field">
-            <span>Firmware</span>
-            <select
-              value={editor.draft.firmware}
-              disabled={machineKind(editor.draft.machine).firmware.length < 2}
-              onChange={(event) => editor.change((d) => void (d.firmware = event.currentTarget.value as Firmware))}
-            >
-              <For each={machineKind(editor.draft.machine).firmware}>
-                {(f) => <option value={f}>{f === "uefi" ? "UEFI" : "BIOS"}</option>}
-              </For>
-            </select>
-          </label>
-          <BootOrderFields
-            order={editor.draft.bootOrder}
-            onChange={(order) => editor.change((d) => void (d.bootOrder = order))}
-          />
-          <KernelBootFields
-            boot={editor.draft.kernelBoot}
-            bootFiles={app.images().filter((image) => image.kind === "boot")}
-            onToggle={(on) =>
-              editor.change((d) => void (d.kernelBoot = on ? newKernelBoot(machineKind(d.machine)) : null))
-            }
-            onEdit={(change) => editor.change((d) => void Object.assign(d.kernelBoot!, change))}
-          />
-          <GuestDataFields
-            fwCfg={editor.draft.fwCfg}
-            smbiosStrings={editor.draft.smbiosStrings}
-            onFwCfg={(items) => editor.change((d) => void (d.fwCfg = items))}
-            onSmbiosStrings={(strings) => editor.change((d) => void (d.smbiosStrings = strings))}
-          />
+          <Show when={!machineKind(editor.draft.machine).light}>
+            <label class="field">
+              <span>Firmware</span>
+              <select
+                value={editor.draft.firmware}
+                disabled={machineKind(editor.draft.machine).firmware.length < 2}
+                onChange={(event) => editor.change((d) => void (d.firmware = event.currentTarget.value as Firmware))}
+              >
+                <For each={machineKind(editor.draft.machine).firmware}>
+                  {(f) => <option value={f}>{f === "uefi" ? "UEFI" : "BIOS"}</option>}
+                </For>
+              </select>
+            </label>
+            <BootOrderFields
+              order={editor.draft.bootOrder}
+              onChange={(order) => editor.change((d) => void (d.bootOrder = order))}
+            />
+            <KernelBootFields
+              boot={editor.draft.kernelBoot}
+              bootFiles={app.images().filter((image) => image.kind === "boot")}
+              onToggle={(on) =>
+                editor.change((d) => void (d.kernelBoot = on ? newKernelBoot(machineKind(d.machine)) : null))
+              }
+              onEdit={(change) => editor.change((d) => void Object.assign(d.kernelBoot!, change))}
+            />
+            <GuestDataFields
+              fwCfg={editor.draft.fwCfg}
+              smbiosStrings={editor.draft.smbiosStrings}
+              onFwCfg={(items) => editor.change((d) => void (d.fwCfg = items))}
+              onSmbiosStrings={(strings) => editor.change((d) => void (d.smbiosStrings = strings))}
+            />
+          </Show>
           <label class="field">
             <span>Notes</span>
             <textarea

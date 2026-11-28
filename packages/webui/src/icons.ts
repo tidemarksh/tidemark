@@ -21,6 +21,7 @@ export { default as ExpandedIcon } from "@lucide/solid/icons/chevron-down";
 // The machine's screen and terminal
 export { default as ScreenIcon } from "@lucide/solid/icons/monitor";
 export { default as TerminalIcon } from "@lucide/solid/icons/square-terminal";
+export { default as LightMachineIcon } from "@lucide/solid/icons/feather";
 export { default as FitIcon } from "@lucide/solid/icons/expand";
 export { default as ScreenshotIcon } from "@lucide/solid/icons/camera";
 export { default as FullScreenIcon } from "@lucide/solid/icons/fullscreen";

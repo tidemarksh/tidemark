@@ -14,7 +14,8 @@ import {
   createMachine,
 } from "@tidemarksh/runtime";
 
-import { machineFiles } from "../wasm.ts";
+import { UserMachine } from "@tidemarksh/user/machine";
+import { lightFiles, machineFiles, machineKind } from "../wasm.ts";
 import { AppContext } from "../app.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
 import { POWER_OFF_HINT, SHUT_DOWN_HINT, START_ASKED, nicsText } from "../format.ts";
@@ -141,7 +142,11 @@ function MachineView(props: { vm: VmSummary }) {
         return;
       }
       document.title = `${config.name} - Tidemark`;
-      const running = createMachine(config, { files: machineFiles(), store: app.store });
+      const kind = machineKind(config.machine);
+      // (a light machine is Linux on Tidemark's own kernel: the program product's)
+      const running = kind.light
+        ? new UserMachine(config, lightFiles(kind), app.store)
+        : createMachine(config, { files: machineFiles(), store: app.store });
       machine = running;
       cleanups.push(
         running.onState((next) => {

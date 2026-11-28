@@ -49,6 +49,9 @@ importers:
       '@tidemarksh/runtime':
         specifier: workspace:*
         version: link:../runtime
+      '@tidemarksh/user':
+        specifier: workspace:*
+        version: link:../user
       '@wterm/dom':
         specifier: 0.6.0
         version: 0.6.0

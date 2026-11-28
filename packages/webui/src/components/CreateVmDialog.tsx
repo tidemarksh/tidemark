@@ -1,5 +1,6 @@
 // "Create VM": the one way in to making a machine. The first step asks
-// how to start: install from an ISO, from a cloud image, from an existing disk, or empty. The second asks only for what
+// how to start: install from an ISO, from a cloud image, from an existing disk, empty, or a light Linux machine (a cloud
+// image on Tidemark's own Linux kernel, with no PC emulated: the program product). The second asks only for what
 // has no good default (where the ISO or image comes from, how large), with every other setting under Advanced, already
 // filled in. ISOs and images are chosen here, from this device, a URL or the ones used before; they are imported when
 // the machine is created and kept, so the next machine can pick them. Creating runs as a task.
@@ -40,10 +41,11 @@ import {
   CreateIcon,
   DiskIcon,
   EmptyMachineIcon,
+  LightMachineIcon,
   ExpandedIcon,
   IsoIcon,
 } from "../icons.ts";
-import { DOWNLOAD_WASM_URL, machineKind, machineKinds, wasmUrl } from "../wasm.ts";
+import { DOWNLOAD_WASM_URL, machineKind, machineKinds, machineLightKinds, wasmUrl } from "../wasm.ts";
 import { DisplayField } from "./DisplayField.tsx";
 import { CloudInitFilesEditor } from "./CloudInitFields.tsx";
 import { GuestDataFields } from "./GuestDataFields.tsx";
@@ -69,7 +71,7 @@ const SIZES = [
 type SizeId = (typeof SIZES)[number]["id"];
 
 /** How a machine starts out. */
-export type Start = "iso" | "cloud" | "disk" | "empty";
+export type Start = "iso" | "cloud" | "disk" | "empty" | "light";
 
 const STARTS = [
   {
@@ -99,6 +101,14 @@ const STARTS = [
     title: "Empty machine",
     text: "A new blank disk and an empty CD/DVD drive. Insert an ISO later.",
     heading: "Create an empty machine",
+  },
+  // (the wording is provisional)
+  {
+    id: "light",
+    icon: LightMachineIcon,
+    title: "Linux, light",
+    text: "A Linux cloud image on Tidemark's own Linux kernel, with no PC emulated: it starts about 3 times as fast. Text terminal only.",
+    heading: "Create a light Linux machine",
   },
 ] as const;
 
@@ -209,17 +219,20 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
 
   const editSource = (which: PickedStart, change: Partial<SourceState>) =>
     setSources((all) => void Object.assign(all[which], change));
-  const picked = (): PickedStart | undefined => (start() === "empty" ? undefined : (start() as PickedStart));
+  /** (a light machine starts from a cloud image) */
+  const picked = (): PickedStart | undefined =>
+    start() === "empty" ? undefined : start() === "light" ? "cloud" : (start() as PickedStart);
   const sourceState = (which: PickedStart) => resolveSource(sources[which], kept[which]());
   const source = (): Source | null => {
     const which = picked();
     return which === undefined ? null : chosenSource(sourceState(which));
   };
-  const cloud = () => start() === "cloud";
+  const light = () => start() === "light";
+  const cloud = () => start() === "cloud" || light();
   const kind = () => machineKind(draft.machine);
   /** the firmware, when the kind has only one */
   const onlyFirmware = () => (kind().firmware.length === 1 ? kind().firmware[0] : null);
-  const newDisk = () => start() === "cloud" || ((start() === "iso" || start() === "empty") && draft.newDisk);
+  const newDisk = () => cloud() || ((start() === "iso" || start() === "empty") && draft.newDisk);
 
   const suggestedName = createMemo(() => {
     const which = picked();
@@ -262,10 +275,11 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
       osType: draft.osType,
       // (a cloud image boots through UEFI: BIOS is not there yet; some kinds have UEFI only)
       firmware: cloud() ? "uefi" : (onlyFirmware() ?? draft.firmware),
+      // (a light machine has no CD/DVD drive)
+      cdroms: light() ? [] : [isoId],
       cpu: { model: draft.cpuModel, features: [...draft.features], count: draft.cpuCount },
       memoryMib: draft.memoryMib,
       disks: newDisk() || (start() === "disk" && chosen !== null) ? [diskId] : [],
-      cdroms: [isoId],
       nics: nics().map((nic) => ({ ...nic })),
       display: draft.display,
       screenDevice: draft.screenDevice,
@@ -325,6 +339,16 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
 
   const choose = (which: Start) => {
     setStart(which);
+    // (a light machine is of a light kind, its terminal its console; another start leaves them)
+    setDraft((d) => {
+      if (which === "light") {
+        if (!machineKind(d.machine).light) d.machine = machineLightKinds()[0].kind;
+        d.display = "terminal";
+      } else if (machineKind(d.machine).light) {
+        d.machine = defaults.machine;
+        d.display = defaults.display;
+      }
+    });
     setStep("details");
   };
 
@@ -392,7 +416,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
         if ((kind === "iso" || kind === "empty") && chosen.newDisk) {
           diskIds.push((await createDisk(store, wasmUrl(), `${machineName} disk`, chosen.diskSizeGib * GIB)).id);
         }
-        if (kind === "cloud") {
+        if (kind === "cloud" || kind === "light") {
           // the image is kept as it came; the machine's disk is its own copy, as large as the size's disk (the guest
           // grows its partition)
           const image = await keep("cloud", "Cloud image");
@@ -435,18 +459,24 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
           machine: chosen.machine,
           osType: chosen.osType,
           firmware:
-            kind === "cloud" ? "uefi" : chosenKind.firmware.length === 1 ? chosenKind.firmware[0] : chosen.firmware,
-          cpu: { model: chosen.cpuModel, features: chosen.features, count: chosen.cpuCount },
+            kind === "cloud" || kind === "light"
+              ? "uefi"
+              : chosenKind.firmware.length === 1
+                ? chosenKind.firmware[0]
+                : chosen.firmware,
+          cpu: chosenKind.light
+            ? { model: "", features: [], count: chosen.cpuCount }
+            : { model: chosen.cpuModel, features: chosen.features, count: chosen.cpuCount },
           memoryMib: chosen.memoryMib,
           disks: diskIds,
-          cdroms: [iso],
+          cdroms: kind === "light" ? [] : [iso],
           nics: cards,
           display: chosen.display,
           screenDevice: chosen.screenDevice,
-          kernelBoot,
+          kernelBoot: kind === "light" ? null : kernelBoot,
           cloudInit,
-          fwCfg: chosen.fwCfg,
-          smbiosStrings: chosen.smbiosStrings,
+          fwCfg: kind === "light" ? [] : chosen.fwCfg,
+          smbiosStrings: kind === "light" ? [] : chosen.smbiosStrings,
           notes: chosen.notes,
         };
         await store.createVm(config);
@@ -493,7 +523,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
           <section class="dialog-body">
             <p class="hint">How does the machine start? You can also drop an ISO or a disk image here.</p>
             <div class="start-cards">
-              <For each={STARTS}>
+              <For each={STARTS.filter((card) => card.id !== "light" || machineLightKinds().length > 0)}>
                 {(card) => (
                   <button type="button" class="start-card" onClick={() => choose(card.id)}>
                     <card.icon />
@@ -660,7 +690,13 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
               {advanced() ? <ExpandedIcon /> : <CollapsedIcon />}
               Advanced
             </button>
-            <Show when={!advanced()}>
+            <Show when={!advanced() && light()}>
+              <p class="hint">
+                {kind().name} Linux on Tidemark's own kernel, cloud-init, {nics().length} network{" "}
+                {nics().length === 1 ? "card" : "cards"}, terminal only.
+              </p>
+            </Show>
+            <Show when={!advanced() && !light()}>
               <p class="hint">
                 {machineKinds().length > 1 ? `${kind().name}, ` : ""}
                 {cloud()
@@ -764,97 +800,113 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
                   </fieldset>
                 </Show>
 
-                <KernelBootFields
-                  boot={draft.kernelBoot}
-                  bootFiles={bootFiles()}
-                  onToggle={(on) =>
-                    setDraft((d) => {
-                      d.kernelBoot = on ? newKernelBoot(machineKind(d.machine)) : null;
-                      // the console of a machine booted this way is the serial port
-                      if (on) d.display = "terminal";
-                    })
-                  }
-                  onEdit={(change) => setDraft((d) => void Object.assign(d.kernelBoot!, change))}
-                  onDeviceFile={(slot, file) =>
-                    setDraft((d) => {
-                      if (slot === "kernel") d.kernelFile = file;
-                      else d.initrdFile = file;
-                    })
-                  }
-                />
-
-                <div class="field-row">
+                <Show when={light() && machineLightKinds().length > 1}>
                   <label class="field">
-                    <span>Machine</span>
+                    <span>Instruction set</span>
                     <select
                       value={draft.machine}
                       title={kind().description}
-                      onChange={(event) =>
-                        setDraft((d) => {
-                          // (what the new kind does not offer becomes its usual choice)
-                          const old = machineKind(d.machine);
-                          const k = machineKind(event.currentTarget.value);
-                          d.machine = k.kind;
-                          if (!k.screens.includes(d.screenDevice)) d.screenDevice = k.screens[0];
-                          if (!k.cpuModels.includes(d.cpuModel)) d.cpuModel = k.cpuModel;
-                          d.features = d.features.filter((f) => k.cpuFeatures.includes(f));
-                          if (!k.firmware.includes(d.firmware)) d.firmware = k.firmware[0];
-                          if (d.kernelBoot !== null && d.kernelBoot.cmdline === old.kernelConsole) {
-                            d.kernelBoot.cmdline = k.kernelConsole;
-                          }
-                        })
-                      }
+                      onChange={(event) => setDraft((d) => void (d.machine = event.currentTarget.value))}
                     >
-                      <For each={machineKinds()}>{(k) => <option value={k.kind}>{k.name}</option>}</For>
+                      <For each={machineLightKinds()}>{(k) => <option value={k.kind}>{k.name}</option>}</For>
                     </select>
+                    <span class="hint">The programs' instruction set: the cloud image must be made for it.</span>
                   </label>
-                  <label class="field">
-                    <span>CPU model</span>
-                    <select
-                      value={draft.cpuModel}
-                      disabled={kind().cpuModels.length < 2}
-                      onChange={(event) => setDraft((d) => void (d.cpuModel = event.currentTarget.value))}
-                    >
-                      <For each={kind().cpuModels}>{(model) => <option value={model}>{model}</option>}</For>
-                    </select>
-                  </label>
-                  <label class="field">
-                    <span>Firmware</span>
-                    <select
-                      value={cloud() ? "uefi" : (onlyFirmware() ?? draft.firmware)}
-                      disabled={cloud() || onlyFirmware() !== null}
-                      onChange={(event) => setDraft((d) => void (d.firmware = event.currentTarget.value as Firmware))}
-                    >
-                      <For each={kind().firmware}>
-                        {(f) => <option value={f}>{f === "uefi" ? "UEFI" : "BIOS"}</option>}
-                      </For>
-                    </select>
-                  </label>
-                </div>
+                </Show>
 
-                <fieldset class="field" hidden={kind().cpuFeatures.length === 0}>
-                  <legend>Additional CPU features</legend>
-                  <div class="inline-options">
-                    <For each={kind().cpuFeatures}>
-                      {(feature) => (
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={draft.features.includes(feature)}
-                            onChange={(event) =>
-                              setDraft((d) => {
-                                const at = d.features.indexOf(feature);
-                                if (event.currentTarget.checked && at < 0) d.features.push(feature);
-                                if (!event.currentTarget.checked && at >= 0) d.features.splice(at, 1);
-                              })
+                <Show when={!light()}>
+                  <KernelBootFields
+                    boot={draft.kernelBoot}
+                    bootFiles={bootFiles()}
+                    onToggle={(on) =>
+                      setDraft((d) => {
+                        d.kernelBoot = on ? newKernelBoot(machineKind(d.machine)) : null;
+                        // the console of a machine booted this way is the serial port
+                        if (on) d.display = "terminal";
+                      })
+                    }
+                    onEdit={(change) => setDraft((d) => void Object.assign(d.kernelBoot!, change))}
+                    onDeviceFile={(slot, file) =>
+                      setDraft((d) => {
+                        if (slot === "kernel") d.kernelFile = file;
+                        else d.initrdFile = file;
+                      })
+                    }
+                  />
+
+                  <div class="field-row">
+                    <label class="field">
+                      <span>Machine</span>
+                      <select
+                        value={draft.machine}
+                        title={kind().description}
+                        onChange={(event) =>
+                          setDraft((d) => {
+                            // (what the new kind does not offer becomes its usual choice)
+                            const old = machineKind(d.machine);
+                            const k = machineKind(event.currentTarget.value);
+                            d.machine = k.kind;
+                            if (!k.screens.includes(d.screenDevice)) d.screenDevice = k.screens[0];
+                            if (!k.cpuModels.includes(d.cpuModel)) d.cpuModel = k.cpuModel;
+                            d.features = d.features.filter((f) => k.cpuFeatures.includes(f));
+                            if (!k.firmware.includes(d.firmware)) d.firmware = k.firmware[0];
+                            if (d.kernelBoot !== null && d.kernelBoot.cmdline === old.kernelConsole) {
+                              d.kernelBoot.cmdline = k.kernelConsole;
                             }
-                          />
-                          {feature.toUpperCase()}
-                        </label>
-                      )}
-                    </For>
+                          })
+                        }
+                      >
+                        <For each={machineKinds()}>{(k) => <option value={k.kind}>{k.name}</option>}</For>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>CPU model</span>
+                      <select
+                        value={draft.cpuModel}
+                        disabled={kind().cpuModels.length < 2}
+                        onChange={(event) => setDraft((d) => void (d.cpuModel = event.currentTarget.value))}
+                      >
+                        <For each={kind().cpuModels}>{(model) => <option value={model}>{model}</option>}</For>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Firmware</span>
+                      <select
+                        value={cloud() ? "uefi" : (onlyFirmware() ?? draft.firmware)}
+                        disabled={cloud() || onlyFirmware() !== null}
+                        onChange={(event) => setDraft((d) => void (d.firmware = event.currentTarget.value as Firmware))}
+                      >
+                        <For each={kind().firmware}>
+                          {(f) => <option value={f}>{f === "uefi" ? "UEFI" : "BIOS"}</option>}
+                        </For>
+                      </select>
+                    </label>
                   </div>
-                </fieldset>
+
+                  <fieldset class="field" hidden={kind().cpuFeatures.length === 0}>
+                    <legend>Additional CPU features</legend>
+                    <div class="inline-options">
+                      <For each={kind().cpuFeatures}>
+                        {(feature) => (
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={draft.features.includes(feature)}
+                              onChange={(event) =>
+                                setDraft((d) => {
+                                  const at = d.features.indexOf(feature);
+                                  if (event.currentTarget.checked && at < 0) d.features.push(feature);
+                                  if (!event.currentTarget.checked && at >= 0) d.features.splice(at, 1);
+                                })
+                              }
+                            />
+                            {feature.toUpperCase()}
+                          </label>
+                        )}
+                      </For>
+                    </div>
+                  </fieldset>
+                </Show>
 
                 <fieldset class="field">
                   <legend>Network cards</legend>
@@ -868,36 +920,38 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
                   />
                 </fieldset>
 
-                <div class="field-row">
-                  <DisplayField
-                    kind={kind()}
-                    display={draft.display}
-                    screenDevice={draft.screenDevice}
-                    onChange={(display, screenDevice) =>
-                      setDraft((d) => {
-                        d.display = display;
-                        d.screenDevice = screenDevice;
-                      })
-                    }
-                  />
-                  <label class="field">
-                    <span>Operating system</span>
-                    <select
-                      value={draft.osType}
-                      onChange={(event) => setDraft((d) => void (d.osType = event.currentTarget.value as OsType))}
-                    >
-                      <option value="linux">Linux</option>
-                      <option value="other">Other</option>
-                    </select>
-                  </label>
-                </div>
+                <Show when={!light()}>
+                  <div class="field-row">
+                    <DisplayField
+                      kind={kind()}
+                      display={draft.display}
+                      screenDevice={draft.screenDevice}
+                      onChange={(display, screenDevice) =>
+                        setDraft((d) => {
+                          d.display = display;
+                          d.screenDevice = screenDevice;
+                        })
+                      }
+                    />
+                    <label class="field">
+                      <span>Operating system</span>
+                      <select
+                        value={draft.osType}
+                        onChange={(event) => setDraft((d) => void (d.osType = event.currentTarget.value as OsType))}
+                      >
+                        <option value="linux">Linux</option>
+                        <option value="other">Other</option>
+                      </select>
+                    </label>
+                  </div>
 
-                <GuestDataFields
-                  fwCfg={draft.fwCfg}
-                  smbiosStrings={draft.smbiosStrings}
-                  onFwCfg={(items) => setDraft((d) => void (d.fwCfg = items))}
-                  onSmbiosStrings={(strings) => setDraft((d) => void (d.smbiosStrings = strings))}
-                />
+                  <GuestDataFields
+                    fwCfg={draft.fwCfg}
+                    smbiosStrings={draft.smbiosStrings}
+                    onFwCfg={(items) => setDraft((d) => void (d.fwCfg = items))}
+                    onSmbiosStrings={(strings) => setDraft((d) => void (d.smbiosStrings = strings))}
+                  />
+                </Show>
                 <label class="field">
                   <span>Notes</span>
                   <textarea

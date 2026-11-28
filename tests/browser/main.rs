@@ -111,6 +111,74 @@ async fn browser(test: &str, kind: &str) -> (Web, PathBuf) {
     (web, dir)
 }
 
+/// A light machine (Linux on Tidemark's own kernel: `@tidemarksh/user`) of each instruction set, made from Debian's own
+/// cloud image in the create dialog's "Linux, light" card (the page imports the image into the origin's private file
+/// system, as for any machine): it boots with systemd to its login prompt, gives the native answers, reaches the
+/// internet through the relay, uses both CPUs, and powers off.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the images (TM_IMAGES), the dev server and the relay, the light kernels built"]
+async fn a_light_machine_works() {
+    for (kind, system) in [
+        ("x86_64-light", "x86_64-q35"),
+        ("aarch64-light", "aarch64-virt"),
+    ] {
+        let (uname, image, _) = machine(system);
+        let (web, dir) = browser("light", kind).await;
+        let name = format!("light-{kind}");
+        let id = web
+            .create(&NewMachine {
+                card: "Linux, light",
+                image: &images().join(image),
+                name: &name,
+                kind,
+                display: "",
+                password: Some(PASSWORD),
+                size: None,
+                cpus: None,
+                user_data: None,
+            })
+            .await;
+        let m = web.open_machine(&id, &dir).await;
+        let t = Instant::now();
+        m.start().await;
+        m.wait_line("the login prompt", Duration::from_secs(1800), |l| {
+            l.contains(" login:")
+        })
+        .await;
+        let to_login = t.elapsed();
+        m.login("alice", PASSWORD).await;
+        let answers = m
+            .run(
+                1,
+                "uname -m; cloud-init status; nproc; \
+                 python3 -c 'import hashlib; print(hashlib.sha256(b\"tidemark\").hexdigest())'; \
+                 systemctl is-system-running",
+                Duration::from_secs(300),
+            )
+            .await;
+        m.expect(
+            &format!("{kind}: the guest's answers"),
+            answers,
+            [uname, "status: done", "2", SHA, "running"],
+        )
+        .await;
+        let net = m
+            .run(
+                2,
+                "getent hosts deb.debian.org > /dev/null && echo DNS-OK; \
+                 curl -s -o /dev/null -w 'HTTP %{http_code}\\n' http://deb.debian.org/debian/dists/trixie/Release",
+                Duration::from_secs(600),
+            )
+            .await;
+        m.expect(&format!("{kind}: the network"), net, ["DNS-OK", "HTTP 200"])
+            .await;
+        std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
+        m.line("sudo poweroff").await;
+        m.wait_status("Stopped", Duration::from_secs(300)).await;
+        eprintln!("{kind}: login prompt after {:.0} s", to_login.as_secs_f64());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES), the dev server and the relay, and takes long"]
 async fn a_cloud_machine_works() {

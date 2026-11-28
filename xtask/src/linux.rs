@@ -228,6 +228,44 @@ fn build(root: &Path, src: &Path, isa: &str, base: &Path) -> bool {
         std::fs::copy(k, served.join(k.file_name().unwrap()))
             .expect("copy the kernel for the page");
     }
+    // the machine kind these kernels make (a light one: `MachineKind` in packages/runtime/src/machines.ts), and the
+    // list of the light kinds served
+    let names = [("x86_64", "x86-64"), ("aarch64", "AArch64")];
+    let name = names
+        .iter()
+        .find(|(i, _)| *i == isa)
+        .map_or(isa, |(_, n)| *n);
+    let kind = serde_json::json!({
+        "kind": format!("{isa}-light"),
+        "formerly": [],
+        "name": name,
+        "description": format!("{name} Linux on Tidemark's own Linux kernel, without a PC emulated"),
+        "firmware": [],
+        "screens": [],
+        "cpuModels": [],
+        "cpuModel": "",
+        "cpuFeatures": [],
+        "kernelConsole": "console=hvc0",
+        "smbios": false,
+        "isa": isa,
+        "light": true,
+    });
+    std::fs::write(served.join("machine.json"), format!("{kind:#}\n"))
+        .expect("write the kind's description");
+    let parent = served.parent().unwrap();
+    let mut served_isas: Vec<String> = std::fs::read_dir(parent)
+        .expect("read the page's directory of the kernels")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().join("machine.json").exists())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    served_isas.sort();
+    let list: Vec<String> = served_isas.iter().map(|i| format!("{i}-light")).collect();
+    std::fs::write(
+        parent.join("machines.json"),
+        format!("{}\n", serde_json::json!(list)),
+    )
+    .expect("write the list of the light kinds");
     eprintln!("linux: {}", served.display());
     true
 }

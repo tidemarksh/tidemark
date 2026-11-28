@@ -6,7 +6,7 @@
 # is here.
 
 # the instruction sets built when none is named
-isas = ["x86_64"]
+isas = ["x86_64", "aarch64"]
 
 # Each instruction set's kernel has the features of the Debian kernel the system product's guests run (the four
 # workloads' images: its /boot/config-6.12.113+deb13-cloud-amd64, kept in arch/wasm/configs), its modules built in

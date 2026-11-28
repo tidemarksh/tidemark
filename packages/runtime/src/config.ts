@@ -142,14 +142,16 @@ export function newVmConfig(id: string, name: string, kind: MachineKind): VmConf
     name,
     machine: kind.kind,
     osType: "linux",
-    firmware: kind.firmware.includes("uefi") ? "uefi" : kind.firmware[0],
+    // (a light kind has no firmware: the field keeps a value it does not read)
+    firmware: kind.firmware.includes("uefi") || kind.firmware.length === 0 ? "uefi" : kind.firmware[0],
     cpu: { model: kind.cpuModel, features: [], count: 2 },
     memoryMib: 2048,
     disks: [],
     cdroms: [null],
     nics: [],
-    display: "screen",
-    screenDevice: kind.screens[0],
+    // (a light kind's is the terminal)
+    display: kind.light ? "terminal" : "screen",
+    screenDevice: kind.screens[0] ?? "virtio",
     kernelBoot: null,
     cloudInit: null,
     fwCfg: [],
@@ -210,7 +212,7 @@ export function validateVmConfig(config: VmConfig, context: ValidationContext): 
   const hasIso = config.cdroms.some((iso) => iso !== null);
   const kind = context.kind;
   if (kind !== undefined) {
-    if (config.kernelBoot === null && !kind.firmware.includes(config.firmware)) {
+    if (!kind.light && config.kernelBoot === null && !kind.firmware.includes(config.firmware)) {
       errors.push(
         `The ${kind.name} machine starts through ${kind.firmware.map(firmwareName).join(" or ")}, or boots a kernel directly.`,
       );

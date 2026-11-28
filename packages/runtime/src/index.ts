@@ -20,4 +20,4 @@ export {
   importDisk,
 } from "./vm/images.ts";
 export { type MachineFiles, VmMachine, createMachine } from "./vm/machine.ts";
-export { type KindFiles, type MachineKind, kindFiles, kindOf, loadMachineKinds } from "./machines.ts";
+export { type KindFiles, type MachineKind, kindFiles, kindOf, loadLightKinds, loadMachineKinds } from "./machines.ts";

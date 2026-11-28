@@ -27,6 +27,12 @@ export interface MachineKind {
   smbios: boolean;
   /** its instruction set: the engine's module it runs on */
   isa: string;
+  /**
+   * A light machine: Linux programs on Tidemark's own Linux kernel, with no PC emulated (the program product,
+   * `@tidemarksh/user`): no firmware, no screen (a text terminal), no CPU model. Its kernels and description are in
+   * `user/<isa>/` (`cargo xtask linux <isa>`), the list of them in `user/machines.json`.
+   */
+  light?: boolean;
 }
 
 /** The files of one machine kind: its module, its engine's, the UEFI firmware's code and its empty variable store. */
@@ -62,6 +68,21 @@ export async function loadMachineKinds(base: string): Promise<MachineKind[]> {
   };
   const names = await get<string[]>(`${base}machines.json`);
   return Promise.all(names.map((name) => get<MachineKind>(`${base}${name}/machine.json`)));
+}
+
+/** The light kinds served below `base` (`user/machines.json`; none if it is not there). */
+export async function loadLightKinds(base: string): Promise<MachineKind[]> {
+  const response = await fetch(`${base}user/machines.json`);
+  if (!response.ok) return [];
+  const names = (await response.json()) as string[];
+  return Promise.all(
+    names.map(async (name) => {
+      const isa = name.replace(/-light$/, "");
+      const r = await fetch(`${base}user/${isa}/machine.json`);
+      if (!r.ok) throw new Error(`${base}user/${isa}/machine.json: ${r.status} ${r.statusText}`);
+      return (await r.json()) as MachineKind;
+    }),
+  );
 }
 
 /**

@@ -285,7 +285,9 @@ impl Web {
                    tm.fill(tm.field(d, "Name"), {name:?});
                    tm.click("button", "Advanced", d);
                    await new Promise((f) => setTimeout(f, 300));
-                   tm.fill(tm.field(d, "Machine"), {kind:?});
+                   // (a light machine has no machine kind to choose but its instruction set's, and no screen)
+                   const machine = tm.field(d, "Machine") ?? tm.field(d, "Instruction set");
+                   if (machine) tm.fill(machine, {kind:?});
                    await new Promise((f) => setTimeout(f, 300));
                    const size = {size_js};
                    if (size !== null) {{
@@ -299,8 +301,10 @@ impl Web {
                      tm.fill(tm.field(d, "Memory (MiB)"), "2000");
                    }}
                    const display = tm.field(d, "Display");
-                   const option = [...display.options].find((o) => o.textContent.trim() === {display:?});
-                   tm.fill(display, option.value);
+                   if (display) {{
+                     const option = [...display.options].find((o) => o.textContent.trim() === {display:?});
+                     tm.fill(display, option.value);
+                   }}
                    const start = tm.byText("label", "Start the machine when it is created", d)?.querySelector("input");
                    if (start?.checked) start.click();
                    await new Promise((f) => setTimeout(f, 300));

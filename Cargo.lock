@@ -2869,6 +2869,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "toml",
  "wasm-encoder 0.262.0",
  "wasmparser 0.262.0",
