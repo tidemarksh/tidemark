@@ -68,29 +68,55 @@ pub fn exit_of(stop: UserStop) -> Exit {
     }
 }
 
-/// Where [`user_mode_64`]'s fields are in the processor's state bytes (`tm_engine_api::shared::state_bytes`): RAX
-/// (the other general registers follow it in encoding order, 8 bytes each), RIP, RFLAGS, FS's base, GS's base, CR3.
-/// Found by changing each field and seeing which bytes change.
-pub fn state_offsets() -> [u32; 6] {
-    let base = tm_engine_api::shared::state_bytes(&user_mode_64());
-    let at = |f: &dyn Fn(&mut ArchState)| {
-        let mut st = user_mode_64();
-        f(&mut st);
-        let b = tm_engine_api::shared::state_bytes(&st);
-        base.iter()
-            .zip(&b)
-            .position(|(x, y)| x != y)
-            .expect("a field is in the bytes") as u32
-    };
-    const M: u64 = 0xa5a5_a5a5_a5a5_a5a5;
-    [
-        at(&|s| s.gpr[0] = M),
-        at(&|s| s.rip = M),
-        at(&|s| s.rflags = M),
-        at(&|s| s.seg[seg::FS].base = M),
-        at(&|s| s.seg[seg::GS].base = M),
-        at(&|s| s.sys.cr3 = M),
-    ]
+/// A program's registers, as the operating system outside the processor keeps them for each task: two blocks in its
+/// memory, which a run reads and writes in place (the engine keeps no task's state between runs).
+///
+/// The first is x86's `struct pt_regs` (the order of ptrace's `user_regs_struct` up to SS), 21 u64: R15 R14 R13
+/// R12 RBP RBX R11 R10 R9 R8 RAX RCX RDX RSI RDI, the system call's number (not read or written), RIP, CS, RFLAGS,
+/// RSP, SS (CS and SS not read or written: the processor is in 64-bit user mode). The second: the FS base, the GS
+/// base, then from byte 16 the FPU's and SSE's state as FXSAVE writes it (512 bytes).
+pub mod regs {
+    pub const PT_REGS_BYTES: usize = 21 * 8;
+    pub const FS_BASE: usize = 0;
+    pub const GS_BASE: usize = 8;
+    pub const FXSAVE: usize = 16;
+    pub const EXT_BYTES: usize = FXSAVE + 512;
+}
+
+/// pt_regs's words 0..15, as general registers (in encoding order); RSP is word 19, RIP 16, RFLAGS 18.
+const PT_GPR: [usize; 15] = [15, 14, 13, 12, 5, 3, 11, 10, 9, 8, 0, 1, 2, 6, 7];
+
+/// The RFLAGS a program may have: what POPF can set in user mode with IOPL 0, and IF (a program runs with
+/// interrupts on). The rest is the processor's.
+const USER_FLAGS: u64 = rflags::ARITH | rflags::TF | rflags::DF | rflags::RF | rflags::AC | rflags::ID;
+
+/// Take a program's registers from its blocks (`pt` and `ext`: [`regs`]).
+pub fn load(st: &mut ArchState, pt: &[u8; regs::PT_REGS_BYTES], ext: &[u8; regs::EXT_BYTES]) {
+    let w = |k: usize| u64::from_le_bytes(pt[8 * k..8 * k + 8].try_into().unwrap());
+    for (k, &r) in PT_GPR.iter().enumerate() {
+        st.gpr[r] = w(k);
+    }
+    st.gpr[crate::arch::gpr::RSP] = w(19);
+    st.rip = w(16);
+    st.rflags = (w(18) & USER_FLAGS) | rflags::FIXED | rflags::IF;
+    let e = |at: usize| u64::from_le_bytes(ext[at..at + 8].try_into().unwrap());
+    st.seg[seg::FS].base = e(regs::FS_BASE);
+    st.seg[seg::GS].base = e(regs::GS_BASE);
+    crate::x87::fxrstor_image(&mut st.fpu, ext[regs::FXSAVE..].try_into().unwrap());
+}
+
+/// Put a program's registers into its blocks, as [`load`] takes them (the words a run does not write keep theirs).
+pub fn store(st: &ArchState, pt: &mut [u8; regs::PT_REGS_BYTES], ext: &mut [u8; regs::EXT_BYTES]) {
+    let mut put = |k: usize, v: u64| pt[8 * k..8 * k + 8].copy_from_slice(&v.to_le_bytes());
+    for (k, &r) in PT_GPR.iter().enumerate() {
+        put(k, st.gpr[r]);
+    }
+    put(19, st.gpr[crate::arch::gpr::RSP]);
+    put(16, st.rip);
+    put(18, st.rflags);
+    ext[regs::FS_BASE..regs::FS_BASE + 8].copy_from_slice(&st.seg[seg::FS].base.to_le_bytes());
+    ext[regs::GS_BASE..regs::GS_BASE + 8].copy_from_slice(&st.seg[seg::GS].base.to_le_bytes());
+    ext[regs::FXSAVE..].copy_from_slice(&crate::x87::fxsave_image(&st.fpu));
 }
 
 #[cfg(test)]
@@ -274,20 +300,25 @@ mod tests {
     }
 
     #[test]
-    fn the_registers_are_where_the_state_says() {
-        // (fixed-width fields in order: gpr[16], rip, rflags, then the segments of 16 bytes each)
-        let [at_rax, at_rip, at_rflags, at_fs, at_gs, _] = state_offsets();
-        assert_eq!((at_rax, at_rip, at_rflags), (0, 128, 136));
-        assert_eq!(at_fs, 144 + seg::FS as u32 * 16 + 8);
-        assert_eq!(at_gs, 144 + seg::GS as u32 * 16 + 8);
-    }
-
-    #[test]
-    fn a_state_fits_the_kernels_room_for_it() {
-        // (the kernel keeps one for each task: arch/wasm-abi/x86_64's WASM_ISA_STATE_BYTES)
-        let n = tm_engine_api::shared::state_bytes(&user_mode_64()).len();
-        println!("state bytes: {n}");
-        assert!(n <= 1024, "{n}");
+    fn registers_go_through_their_blocks_unchanged() {
+        let mut st = user_mode_64();
+        for r in 0..16 {
+            st.gpr[r] = 0x1111 * (r as u64 + 1);
+        }
+        st.rip = 0x40_1234;
+        st.rflags = rflags::FIXED | rflags::IF | rflags::DF | 1;
+        st.seg[seg::FS].base = 0x7fff_0000;
+        st.fpu.xmm[3] = [5, 6];
+        st.fpu.mxcsr = 0x1f80 | 1;
+        let (mut pt, mut ext) = ([0u8; regs::PT_REGS_BYTES], [0u8; regs::EXT_BYTES]);
+        store(&st, &mut pt, &mut ext);
+        // RAX is pt_regs's word 10, RSP 19, RIP 16 (x86's order)
+        assert_eq!(u64::from_le_bytes(pt[80..88].try_into().unwrap()), 0x1111);
+        assert_eq!(u64::from_le_bytes(pt[152..160].try_into().unwrap()), 0x1111 * 5);
+        assert_eq!(u64::from_le_bytes(pt[128..136].try_into().unwrap()), 0x40_1234);
+        let mut back = user_mode_64();
+        load(&mut back, &pt, &ext);
+        assert_eq!(back, st);
     }
 
     #[test]
