@@ -310,7 +310,10 @@ pub extern "C" fn tm_alloc(len: usize) -> *mut u8 {
 #[cfg(feature = "x86_64")]
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_cpu_cpuid(leaf: u32, subleaf: u32, at: u64) {
-    for (i, w) in tm_cpu_x86_64::model::cpuid(leaf, subleaf).into_iter().enumerate() {
+    for (i, w) in tm_cpu_x86_64::model::cpuid(leaf, subleaf)
+        .into_iter()
+        .enumerate()
+    {
         guest::tm_guest_put32(at + 4 * i as u64, w as u64);
     }
 }
@@ -323,10 +326,48 @@ pub extern "C" fn tm_cpu_cpuid(leaf: u32, subleaf: u32, at: u64) {
 pub extern "C" fn tm_cpu_user_state(k: u32) -> u32 {
     let at = shared_of(k);
     let bytes = shared::state_bytes(&tm_cpu_x86_64::user::user_mode_64());
-    assert!(bytes.len() as u64 <= shared::STATE_MOST, "a state fits its place");
+    assert!(
+        bytes.len() as u64 <= shared::STATE_MOST,
+        "a state fits its place"
+    );
     guest::tm_guest_copy_in(at + shared::STATE, bytes.as_ptr(), bytes.len());
     for (i, off) in tm_cpu_x86_64::user::state_offsets().into_iter().enumerate() {
         guest::tm_guest_put32(at + shared::CALL + 4 * i as u64, off as u64);
     }
     bytes.len() as u32
+}
+
+/// The FPU's and SSE's state of a processor state (`len` state bytes at `state_at` in the guest's memory), as the
+/// 512 bytes of FXSAVE at `image_at`: what x86-64's signal frames hold.
+#[cfg(feature = "x86_64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_cpu_fpu_save(state_at: u64, len: u32, image_at: u64) {
+    let st = state_at_guest(state_at, len);
+    let image = tm_cpu_x86_64::x87::fxsave_image(&st.fpu);
+    guest::tm_guest_copy_in(image_at, image.as_ptr(), image.len());
+}
+
+/// The FPU's and SSE's state of a processor state (as `tm_cpu_fpu_save`) taken from the FXSAVE image at `image_at`, as
+/// FXRSTOR takes it: the state bytes are written again in place (their number). 0: the image's MXCSR has bits FXRSTOR
+/// refuses (#GP), and nothing changed.
+#[cfg(feature = "x86_64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_cpu_fpu_load(state_at: u64, len: u32, image_at: u64) -> u32 {
+    let mut st = state_at_guest(state_at, len);
+    let mut image = [0u8; 512];
+    guest::tm_guest_copy_out(image.as_mut_ptr(), image_at, image.len());
+    if u32::from_le_bytes(image[24..28].try_into().unwrap()) & !0xffff != 0 {
+        return 0;
+    }
+    tm_cpu_x86_64::x87::fxrstor_image(&mut st.fpu, &image);
+    let bytes = shared::state_bytes(&st);
+    guest::tm_guest_copy_in(state_at, bytes.as_ptr(), bytes.len());
+    bytes.len() as u32
+}
+
+#[cfg(feature = "x86_64")]
+fn state_at_guest(at: u64, len: u32) -> tm_cpu_x86_64::arch::ArchState {
+    let mut bytes = vec![0u8; len as usize];
+    guest::tm_guest_copy_out(bytes.as_mut_ptr(), at, bytes.len());
+    shared::state_from(&bytes).expect("the kernel keeps a processor's state")
 }

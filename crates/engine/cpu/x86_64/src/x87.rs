@@ -746,6 +746,59 @@ fn cmp_sw(a: F80, b: F80) -> u16 {
     }
 }
 
+/// The 512 bytes FXSAVE writes in 64-bit mode (bytes 416..512 zero): what an operating system keeps the FPU's state
+/// as (x86-64's signal frames hold it).
+pub fn fxsave_image(cpu: &Fpu) -> [u8; 512] {
+    let mut b = [0u8; 512];
+    b[0..2].copy_from_slice(&cpu.x87_cw.to_le_bytes());
+    b[2..4].copy_from_slice(&status_word(cpu).to_le_bytes());
+    // abridged tag: 1 = valid
+    let mut t = 0u8;
+    for p in 0..8 {
+        if (cpu.x87_tag >> (2 * p)) & 3 != 3 {
+            t |= 1 << p;
+        }
+    }
+    b[4] = t;
+    b[24..28].copy_from_slice(&cpu.mxcsr.to_le_bytes());
+    b[28..32].copy_from_slice(&0xffffu32.to_le_bytes());
+    for k in 0..8 {
+        let p = (cpu.x87_top as usize + k) & 7;
+        b[32 + 16 * k..40 + 16 * k].copy_from_slice(&cpu.st[p][0].to_le_bytes());
+        b[40 + 16 * k..42 + 16 * k].copy_from_slice(&(cpu.st[p][1] as u16).to_le_bytes());
+    }
+    for x in 0..16 {
+        b[160 + 16 * x..168 + 16 * x].copy_from_slice(&cpu.xmm[x][0].to_le_bytes());
+        b[168 + 16 * x..176 + 16 * x].copy_from_slice(&cpu.xmm[x][1].to_le_bytes());
+    }
+    b
+}
+
+/// The FPU's state from an FXSAVE image, as FXRSTOR takes it.
+pub fn fxrstor_image(cpu: &mut Fpu, b: &[u8; 512]) {
+    cpu.x87_cw = u16::from_le_bytes([b[0], b[1]]);
+    let sw = u16::from_le_bytes([b[2], b[3]]);
+    cpu.x87_top = ((sw >> 11) & 7) as u32;
+    cpu.x87_sw = sw & !0x3800;
+    let t = b[4];
+    cpu.x87_tag = 0;
+    for p in 0..8 {
+        if t & (1 << p) == 0 {
+            cpu.x87_tag |= 3 << (2 * p);
+        }
+    }
+    cpu.mxcsr = u32::from_le_bytes(b[24..28].try_into().unwrap());
+    for k in 0..8 {
+        let p = (cpu.x87_top as usize + k) & 7;
+        cpu.st[p][0] = u64::from_le_bytes(b[32 + 16 * k..40 + 16 * k].try_into().unwrap());
+        cpu.st[p][1] = u16::from_le_bytes(b[40 + 16 * k..42 + 16 * k].try_into().unwrap()) as u64;
+    }
+    for x in 0..16 {
+        cpu.xmm[x][0] = u64::from_le_bytes(b[160 + 16 * x..168 + 16 * x].try_into().unwrap());
+        cpu.xmm[x][1] = u64::from_le_bytes(b[168 + 16 * x..176 + 16 * x].try_into().unwrap());
+    }
+}
+
 pub fn status_word(cpu: &Fpu) -> u16 {
     (cpu.x87_sw & !0x3800) | (((cpu.x87_top & 7) as u16) << 11)
 }
@@ -1240,62 +1293,17 @@ pub fn run<M: X87Mem>(
             }
         }
         Mn::Fxsave | Mn::Fxsave64 => {
-            let mut b = vec![0u8; 512];
-            b[0..2].copy_from_slice(&cpu.x87_cw.to_le_bytes());
-            b[2..4].copy_from_slice(&status_word(cpu).to_le_bytes());
-            // abridged tag: 1 = valid
-            let mut t = 0u8;
-            for p in 0..8 {
-                if (cpu.x87_tag >> (2 * p)) & 3 != 3 {
-                    t |= 1 << p;
-                }
-            }
-            b[4] = t;
-            b[24..28].copy_from_slice(&cpu.mxcsr.to_le_bytes());
-            b[28..32].copy_from_slice(&0xffffu32.to_le_bytes());
-            for k in 0..8 {
-                let p = (cpu.x87_top as usize + k) & 7;
-                b[32 + 16 * k..40 + 16 * k].copy_from_slice(&cpu.st[p][0].to_le_bytes());
-                b[40 + 16 * k..42 + 16 * k].copy_from_slice(&(cpu.st[p][1] as u16).to_le_bytes());
-            }
-            for x in 0..16 {
-                b[160 + 16 * x..168 + 16 * x].copy_from_slice(&cpu.xmm[x][0].to_le_bytes());
-                b[168 + 16 * x..176 + 16 * x].copy_from_slice(&cpu.xmm[x][1].to_le_bytes());
-            }
             // bytes 416-511 (reserved, and available to software) are not written
-            if !m.write(a, &b[..416]) {
+            if !m.write(a, &fxsave_image(cpu)[..416]) {
                 return Err(());
             }
         }
         Mn::Fxrstor | Mn::Fxrstor64 => {
-            let mut b = vec![0u8; 512];
+            let mut b = [0u8; 512];
             if !m.read(a, &mut b) {
                 return Err(());
             }
-            cpu.x87_cw = u16::from_le_bytes([b[0], b[1]]);
-            let sw = u16::from_le_bytes([b[2], b[3]]);
-            cpu.x87_top = ((sw >> 11) & 7) as u32;
-            cpu.x87_sw = sw & !0x3800;
-            let t = b[4];
-            cpu.x87_tag = 0;
-            for p in 0..8 {
-                if t & (1 << p) == 0 {
-                    cpu.x87_tag |= 3 << (2 * p);
-                }
-            }
-            cpu.mxcsr = u32::from_le_bytes(b[24..28].try_into().unwrap());
-            for k in 0..8 {
-                let p = (cpu.x87_top as usize + k) & 7;
-                cpu.st[p][0] = u64::from_le_bytes(b[32 + 16 * k..40 + 16 * k].try_into().unwrap());
-                cpu.st[p][1] =
-                    u16::from_le_bytes(b[40 + 16 * k..42 + 16 * k].try_into().unwrap()) as u64;
-            }
-            for x in 0..16 {
-                cpu.xmm[x][0] =
-                    u64::from_le_bytes(b[160 + 16 * x..168 + 16 * x].try_into().unwrap());
-                cpu.xmm[x][1] =
-                    u64::from_le_bytes(b[168 + 16 * x..176 + 16 * x].try_into().unwrap());
-            }
+            fxrstor_image(cpu, &b);
         }
         _ => return Err(()),
     }
