@@ -53,24 +53,9 @@ export interface DiskStart {
   bytes: number;
 }
 
-/** A network card: its MAC address and the network it is plugged into. */
-export interface NicStart {
-  mac: string;
-  network: string;
-}
+import type { NetworkStart, NicStart } from "@tidemarksh/net";
 
-/** A network the machine's cards are plugged into: its subnet (the network address as a number, the prefix), and
- *  whether Tidemark serves it (DHCP, DNS, the gateway). */
-export interface NetworkStart {
-  id: string;
-  base: number;
-  prefix: number;
-  services: boolean;
-  /** out to the internet through the relay */
-  internet: boolean;
-  /** the leases kept from when a tab last served it */
-  leases: Uint8Array;
-}
+export type { NetworkStart, NicStart };
 
 /** What every thread of the machine needs. */
 export interface Common {

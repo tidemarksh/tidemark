@@ -5,13 +5,13 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./net-thread": "./src/vm/net-thread.ts"
+    ".": "./src/index.ts"
   },
   "scripts": {
     "test": "vp test"
   },
   "dependencies": {
-    "@tidemarksh/engine": "workspace:*"
+    "@tidemarksh/engine": "workspace:*",
+    "@tidemarksh/net": "workspace:*"
   }
 }

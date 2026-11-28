@@ -20,17 +20,25 @@ importers:
 
   packages/engine: {}
 
+  packages/net: {}
+
   packages/runtime:
     dependencies:
       '@tidemarksh/engine':
         specifier: workspace:*
         version: link:../engine
+      '@tidemarksh/net':
+        specifier: workspace:*
+        version: link:../net
 
   packages/user:
     dependencies:
       '@tidemarksh/engine':
         specifier: workspace:*
         version: link:../engine
+      '@tidemarksh/net':
+        specifier: workspace:*
+        version: link:../net
       '@tidemarksh/runtime':
         specifier: workspace:*
         version: link:../runtime

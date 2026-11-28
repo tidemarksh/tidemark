@@ -1,6 +1,6 @@
 // What the page's threads share about the kernel for wasm (third_party/linux): the messages between them, the clock,
 // and the places in the guest's memory the kernel shows them (arch/wasm/include/asm/irq.h).
-import type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/runtime/net-thread";
+import type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/net";
 import type { EngineShared, ThreadRoom } from "@tidemarksh/engine";
 
 /** A thread of the page: a Web Worker, or Node.js's worker_threads made to look like one (tests/user/boot.mjs). */
@@ -18,10 +18,6 @@ export const MAX_32 = 2 ** 32;
 
 /** Room for the modules the engine builds (3 GiB), in pieces: as the system product's machine has it. */
 export const STORE_PIECES = 3;
-
-/** A processor's bytes of the place the kernel shares with the engine, at the end of the guest's memory
- *  (`tm_engine_api::shared::BYTES`). */
-export const SHARED_BYTES = 4096;
 
 /**
  * The clock every thread reads: nanoseconds since `origin` (the first thread's performance.timeOrigin). A thread's own
@@ -151,7 +147,7 @@ export interface DiskStart {
 }
 
 /** The network's thread: the cards' frames, their networks' services and the relay, as the system product's
- *  (packages/runtime's net-thread.ts on the devices' module). */
+ *  (@tidemarksh/net on the devices' module). */
 export interface NetStart {
   kind: "start";
   guest: WebAssembly.Memory;

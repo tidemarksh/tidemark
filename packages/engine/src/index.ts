@@ -7,6 +7,10 @@
 /** The size of one piece of the store of built modules. */
 export const STORE_PIECE = 2 ** 30;
 
+/** A processor's bytes of the place the engine shares with the product, after the store (`tm_engine_api::shared::BYTES`):
+ *  the state bytes, an exit's details, a call's words. */
+export const SHARED_BYTES = 4096;
+
 /** The ring of requests to the threads that compile translated code ahead of the processors (an Int32Array on a
  *  SharedArrayBuffer, `EngineShared.compile`): the number of requests written, the number taken, a word the compiling
  *  threads sleep on; then the entries, `ENTRY` words each: a stamp (the request's number + 1, once it is written), the

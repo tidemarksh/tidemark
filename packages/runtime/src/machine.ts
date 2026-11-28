@@ -14,16 +14,9 @@ export type MachineState =
   | "stopping"
   | "error";
 
-/** The machine's connection to the relay, for its networks that go out to the internet. */
-export type RelayLink =
-  /** no relay is set in this browser */
-  | { state: "unset" }
-  | { state: "connecting" }
-  | { state: "connected"; version: number }
-  /** the relay refused the session (`reason` in words) */
-  | { state: "refused"; reason: string }
-  /** the connection closed or could not be made; it is tried again */
-  | { state: "lost" };
+import type { RelayLink } from "@tidemarksh/net";
+
+export type { RelayLink };
 
 export interface MachineConsole {
   onOutput(listener: (bytes: Uint8Array) => void): () => void;

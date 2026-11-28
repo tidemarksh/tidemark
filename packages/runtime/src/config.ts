@@ -73,6 +73,7 @@ export interface VmConfig {
    *  (`MachineKind.formerly`). "" in a machine saved before kinds were stored: the first kind. */
   machine: string;
   osType: OsType;
+  /** (a light kind has none, and does not read it: its usual value stays, the one a PC kind starts with) */
   firmware: Firmware;
   /** a CPU model and features of the kind's (`MachineKind.cpuModels`, `cpuFeatures`) */
   cpu: { model: string; features: string[]; count: number };
@@ -84,7 +85,8 @@ export interface VmConfig {
   /** Network cards, in the order the guest sees them (eth0, eth1, ...). */
   nics: Nic[];
   display: DisplayMode;
-  /** The display device, when `display` is "screen". */
+  /** The display device, when `display` is "screen". (A light kind does not read it: its usual value stays, the one a
+   *  PC kind starts with.) */
   screenDevice: ScreenDevice;
   /** null: boot through the firmware. */
   kernelBoot: KernelBoot | null;
@@ -142,7 +144,7 @@ export function newVmConfig(id: string, name: string, kind: MachineKind): VmConf
     name,
     machine: kind.kind,
     osType: "linux",
-    // (a light kind has no firmware: the field keeps a value it does not read)
+    // (a light kind does not read it: the usual value, which a PC kind starts with)
     firmware: kind.firmware.includes("uefi") || kind.firmware.length === 0 ? "uefi" : kind.firmware[0],
     cpu: { model: kind.cpuModel, features: [], count: 2 },
     memoryMib: 2048,

@@ -1,4 +1,5 @@
-// The machine's network thread: a thread of the VM's module that never blocks, so that it
+// A machine's network thread, for both products' pages (the system product's VM module and the program product's
+// devices' module export the same functions: crates/io/net-host): a thread of the module that never blocks, so that it
 // hears the networks. Each network is a BroadcastChannel (`tidemark-net-<id>`) that every tab with a machine on it
 // listens to: a frame put on it reaches every other tab, and each card takes the frames for its address (and the
 // broadcasts and multicasts). One tab per network serves it (DHCP, DNS, the gateway, in the module's netstack),
@@ -9,11 +10,37 @@
 // connections to outside addresses end there and go over one WebSocket to the relay (Wisp), which this thread opens,
 // and reopens when it closes.
 
-import type { RelayLink } from "../machine.ts";
-import type { NetworkStart, NicStart } from "./shared.ts";
+/** A machine's card: its MAC address, and the network it is plugged into. */
+export interface NicStart {
+  mac: string;
+  network: string;
+}
+
+/** A network the machine's cards are plugged into: its subnet (the network address as a number, the prefix), and
+ *  whether Tidemark serves it (DHCP, DNS, the gateway). */
+export interface NetworkStart {
+  id: string;
+  base: number;
+  prefix: number;
+  services: boolean;
+  /** out to the internet through the relay */
+  internet: boolean;
+  /** the leases kept from when a tab last served it */
+  leases: Uint8Array;
+}
+
+/** The machine's connection to the relay, as its page shows it. */
+export type RelayLink =
+  /** no relay is set in this browser */
+  | { state: "unset" }
+  | { state: "connecting" }
+  | { state: "connected"; version: number }
+  /** the relay refused the session (`reason` in words) */
+  | { state: "refused"; reason: string }
+  /** the connection closed or could not be made; it is tried again */
+  | { state: "lost" };
 
 // (for another product's module with the same exports: packages/user)
-export type { NetworkStart, NicStart, RelayLink };
 
 /** The exports the network thread uses. */
 interface NetExports {

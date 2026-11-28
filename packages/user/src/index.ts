@@ -4,10 +4,9 @@
 // system product's), and a watcher for the CPUs' timers. The page gives the kernels and the modules (each for a 32-bit memory and for a 64-bit memory: the guest's
 // memory is a 32-bit memory for a machine of at most 4 GiB, as the system product's), the disks, how to start a
 // thread, and where the console goes.
-import { COMPILERS, engineShared } from "@tidemarksh/engine";
-import type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/runtime/net-thread";
+import { COMPILERS, SHARED_BYTES, type ThreadRoom, engineShared } from "@tidemarksh/engine";
+import type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/net";
 import { unpackState } from "./files.ts";
-import type { ThreadRoom } from "@tidemarksh/engine";
 import {
   type CpuMessage,
   type CpuSecondary,
@@ -26,7 +25,6 @@ import {
   INPUT_HEAD,
   INPUT_TAIL,
   MAX_32,
-  SHARED_BYTES,
   STORE_PIECES,
   type Spawn,
   type Thread,
@@ -34,7 +32,7 @@ import {
 } from "./shared.ts";
 
 export type { DiskImage, Spawn, Thread } from "./shared.ts";
-export type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/runtime/net-thread";
+export type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/net";
 
 export interface BootOptions {
   /** the kernel for a 32-bit memory (vmlinux.wasm) and for a 64-bit memory (vmlinux-64.wasm) */

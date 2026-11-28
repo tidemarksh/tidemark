@@ -26,7 +26,7 @@ import {
   type ThreadStart,
   type VmMessage,
 } from "./shared.ts";
-import { runNetwork } from "./net-thread.ts";
+import { runNetwork } from "@tidemarksh/net";
 import { readMemory, readWhole, writeMemory, writeWhole } from "./saved-state.ts";
 import { type SyncAccessHandle, openSyncHandle, storageImports } from "./storage.ts";
 

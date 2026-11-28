@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@tidemarksh/engine": "workspace:*",
+    "@tidemarksh/net": "workspace:*",
     "@tidemarksh/runtime": "workspace:*"
   }
 }

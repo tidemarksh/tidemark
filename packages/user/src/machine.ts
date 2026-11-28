@@ -19,7 +19,7 @@ import {
   readRelaySettings,
 } from "@tidemarksh/runtime";
 import { type Machine as Running, boot } from "./index.ts";
-import type { NetworkStart } from "@tidemarksh/runtime/net-thread";
+import type { NetworkStart } from "@tidemarksh/net";
 
 /** Where the program product's modules are served (`cargo xtask linux x86_64`, `cargo xtask wasm user`). */
 export interface UserFiles {

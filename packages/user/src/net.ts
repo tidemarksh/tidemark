@@ -1,8 +1,8 @@
 // The network's thread: the network cards' frames, the services of their networks this tab serves (DHCP, DNS, the
 // gateway) and the guests' internet through the relay, as the system product's network thread does (it is that
-// thread: packages/runtime's net-thread.ts, on the devices' module, which exports the same functions: tm_net_host).
+// thread: @tidemarksh/net, on the devices' module, which exports the same functions: tm_net_host).
 import { EngineThread } from "@tidemarksh/engine";
-import { runNetwork } from "@tidemarksh/runtime/net-thread";
+import { runNetwork } from "@tidemarksh/net";
 import { devicesInstance } from "./devices.ts";
 import type { NetMessage, NetStart } from "./shared.ts";
 import { parentPort } from "./port.ts";
