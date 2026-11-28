@@ -170,6 +170,7 @@ fn wasm(only: Option<&str>) -> ExitCode {
         }
     }
     // the program product's devices (one module: they do not depend on the instruction set)
+    // (and the download module: the page fetches a machine's image through the relay with it)
     if user {
         return if build_module(
             &root,
@@ -178,7 +179,8 @@ fn wasm(only: Option<&str>) -> ExitCode {
             "devices",
             &out.join("user"),
             "devices",
-        ) {
+        ) && build_download(&root, &hidden, &out)
+        {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
@@ -191,42 +193,9 @@ fn wasm(only: Option<&str>) -> ExitCode {
     if gpu::build(&root, &hidden) != ExitCode::SUCCESS {
         return ExitCode::FAILURE;
     }
-    // the download module (TLS and the relay's protocol), for WASI: std's clock and randomness come from the page
-    let status = Command::new("cargo")
-        .current_dir(&root)
-        .env_remove("RUSTFLAGS")
-        .env("CARGO_ENCODED_RUSTFLAGS", hidden.rustflags().join("\x1f"))
-        // (its C, ring's, too)
-        .env(
-            "CFLAGS_wasm32_wasip1",
-            format!(
-                "{} {}",
-                std::env::var("CFLAGS_wasm32_wasip1").unwrap_or_default(),
-                hidden.cflags().join(" ")
-            ),
-        )
-        .args([
-            "build",
-            "--target",
-            "wasm32-wasip1",
-            "--release",
-            "-p",
-            "tm-download-wasm",
-            "--target-dir",
-            "target/wasm",
-        ])
-        .status()
-        .expect("run cargo");
-    if !status.success() {
-        eprintln!("the download module's build failed");
+    if !build_download(&root, &hidden, &out) {
         return ExitCode::FAILURE;
     }
-    let built = root.join("target/wasm/wasm32-wasip1/release/tm_download_wasm.wasm");
-    std::fs::copy(&built, out.join("tidemark-download.wasm")).expect("copy the download module");
-    println!(
-        "packages/webui/public/tidemark-download.wasm: {} bytes",
-        std::fs::metadata(&built).unwrap().len()
-    );
     ExitCode::SUCCESS
 }
 
@@ -668,4 +637,45 @@ fn notices(t: &FirmwareTarget, src: &Path, build: &Path, out: &Path) -> std::io:
         }
     }
     std::fs::write(out.join("NOTICE.txt"), notice)
+}
+
+/// The download module (TLS and the relay's protocol), into the page's directory `out`.
+fn build_download(root: &Path, hidden: &Hidden, out: &Path) -> bool {
+    // the download module (TLS and the relay's protocol), for WASI: std's clock and randomness come from the page
+    let status = Command::new("cargo")
+        .current_dir(&root)
+        .env_remove("RUSTFLAGS")
+        .env("CARGO_ENCODED_RUSTFLAGS", hidden.rustflags().join("\x1f"))
+        // (its C, ring's, too)
+        .env(
+            "CFLAGS_wasm32_wasip1",
+            format!(
+                "{} {}",
+                std::env::var("CFLAGS_wasm32_wasip1").unwrap_or_default(),
+                hidden.cflags().join(" ")
+            ),
+        )
+        .args([
+            "build",
+            "--target",
+            "wasm32-wasip1",
+            "--release",
+            "-p",
+            "tm-download-wasm",
+            "--target-dir",
+            "target/wasm",
+        ])
+        .status()
+        .expect("run cargo");
+    if !status.success() {
+        eprintln!("the download module's build failed");
+        return false;
+    }
+    let built = root.join("target/wasm/wasm32-wasip1/release/tm_download_wasm.wasm");
+    std::fs::copy(&built, out.join("tidemark-download.wasm")).expect("copy the download module");
+    println!(
+        "packages/webui/public/tidemark-download.wasm: {} bytes",
+        std::fs::metadata(&built).unwrap().len()
+    );
+    true
 }
