@@ -221,6 +221,14 @@ fn build(root: &Path, src: &Path, isa: &str, base: &Path) -> bool {
         return false;
     }
     eprintln!("linux: {} and {}", k32.display(), k64.display());
+    // (and where the page serves the program product's modules: packages/webui/public/user/)
+    let served = root.join(format!("packages/webui/public/user/{isa}"));
+    std::fs::create_dir_all(&served).expect("create the page's directory of the kernels");
+    for k in [&k32, &k64] {
+        std::fs::copy(k, served.join(k.file_name().unwrap()))
+            .expect("copy the kernel for the page");
+    }
+    eprintln!("linux: {}", served.display());
     true
 }
 

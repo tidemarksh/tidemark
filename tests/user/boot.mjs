@@ -3,7 +3,8 @@
 //   kernels, engines, devices: the directories of the kernels, the engine's modules and the devices' modules
 //   mib: the guest's memory; cpus (default 1); commandLine; nics ([{ mac, network }]), networks ([{ id, base, prefix,
 //   services, internet }]) and relay ({ url, user, password }), as the system product's machine takes them; initramfs (a file); disks: [{ file, bytes }]; seed: [{ name, file }]
-//   script: what to type, each step { wait, type } (wait for the text on the console, then type), in order
+//   script: what to type, each step { wait, type } (wait for the text on the console, then type), in order; or a
+//   button to press, { wait, button: "power" | "ctrl-alt-del" }
 //   until: a text on the console after which the machine is stopped (none: until it stops itself)
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,12 +30,14 @@ const spawn = (url) => {
 let seen = "";
 const script = [...(machine.script ?? [])];
 let typeOn = null;
+let buttons = null;
 const steps = () => {
   while (script.length > 0 && seen.includes(script[0].wait)) {
     const step = script.shift();
     // (from what follows the text: a later step waits for a later line)
     seen = seen.slice(seen.indexOf(step.wait) + step.wait.length);
-    typeOn?.(step.type);
+    if (step.type) typeOn?.(step.type);
+    if (step.button) buttons?.[step.button]();
   }
   if (machine.until && seen.includes(machine.until)) {
     process.stdout.write(`\n[host] the machine stopped: "${machine.until}" was on the console\n`);
@@ -68,6 +71,7 @@ const m = boot({
   log: (text) => process.stdout.write(`[host] ${text}\n`),
 });
 typeOn = m.type;
+buttons = { power: m.powerButton, "ctrl-alt-del": m.ctrlAltDel };
 process.stdout.write(`[host] a ${m.width}-bit memory of ${machine.mib} MiB\n`);
 process.stdout.write(`\n[host] the machine stopped: ${await m.stopped}\n`);
 process.exit(0);

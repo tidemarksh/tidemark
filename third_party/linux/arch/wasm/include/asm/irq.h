@@ -39,6 +39,9 @@ struct wasm_cpu_area {
 #define WASM_IRQ_STOP		(1U << 5)
 #define WASM_IRQ_IPI		(WASM_IRQ_RESCHEDULE | WASM_IRQ_CALL_FUNC | \
 				 WASM_IRQ_IRQ_WORK | WASM_IRQ_STOP)
+/* from the page, to CPU 0: the power button (ACPI's), Ctrl+Alt+Del */
+#define WASM_IRQ_POWER		(1U << 6)
+#define WASM_IRQ_CTRL_ALT_DEL	(1U << 7)
 
 extern struct wasm_cpu_area wasm_cpu_areas[];
 /* what the watcher waits on: the kernel adds 1 when a deadline changes */

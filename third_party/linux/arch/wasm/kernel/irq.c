@@ -11,6 +11,7 @@
 #include <linux/irq.h>
 #include <linux/irqchip.h>
 #include <linux/irqflags.h>
+#include <linux/reboot.h>
 #include <linux/sched.h>
 #include <linux/smp.h>
 #include <asm/irq_regs.h>
@@ -62,6 +63,11 @@ void wasm_take_interrupts(struct pt_regs *regs)
 		wasm_timer_interrupt();
 	if (pending & WASM_IRQ_IPI)
 		wasm_ipi_interrupt(pending);
+	/* (as a machine's power button and keyboard: an orderly power off, init's Ctrl+Alt+Del) */
+	if (pending & WASM_IRQ_POWER)
+		orderly_poweroff(true);
+	if (pending & WASM_IRQ_CTRL_ALT_DEL)
+		ctrl_alt_del();
 	if (pending & WASM_IRQ_MSI) {
 		int w;
 

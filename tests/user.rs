@@ -504,7 +504,8 @@ fn with_network(machine: &mut serde_json::Value) {
 
 /// Debian (the Python workload's image) on 4 CPUs with a network card: it boots with systemd to its login prompt;
 /// alice logs in and becomes root; the guest has 4 CPUs, which run 4 jobs at once; its card got an address from
-/// Tidemark's DHCP, and a file comes from the internet through the relay (DNS and HTTP).
+/// Tidemark's DHCP, and a file comes from the internet through the relay (DNS and HTTP); the power button powers it
+/// off in order.
 #[test]
 #[ignore = "needs the workloads' images (TM_WORKLOADS), the relay (TM_USER_RELAY), the kernels and the modules built"]
 fn debian_on_four_cpus_with_the_network() {
@@ -526,8 +527,9 @@ fn debian_on_four_cpus_with_the_network() {
             { "wait": "# ", "type": "echo CPUS $(nproc); for i in 1 2 3 4; do ( s=0; for j in $(seq 1 20000); do \
                 s=$((s+j)); done; echo JOB $s ) & done; wait; ip -c=never -4 -br addr show enp0s2; curl -s -o /dev/null -w \
                 'HTTP %{http_code}\\n' http://deb.debian.org/debian/dists/trixie/Release; echo NET''DONE\n" },
+            // (and the power button: the guest powers off in order)
+            { "wait": "NETDONE", "button": "power" },
         ],
-        "until": "NETDONE",
     });
     with_network(&mut machine);
     let (console, _) = boot_machine(machine);
@@ -538,6 +540,8 @@ fn debian_on_four_cpus_with_the_network() {
     assert_eq!(console.matches("JOB 200010000").count(), 4, "{console}");
     has(&console, "10.0.2.2/24");
     has(&console, "HTTP 200");
+    has(&console, "systemd-shutdown[1]: Powering off.");
+    has(&console, "the machine stopped: the kernel powered off");
 }
 
 /// The four workloads, each on a machine of its own from a fresh copy of its image (`TM_WORKLOADS`: the directory of

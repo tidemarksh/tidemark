@@ -247,3 +247,16 @@ void machine_power_off(void)
 	wasm_host_stop(0);
 	unreachable();
 }
+
+/* the machine can power off (reboot(2) halts instead when nothing says so) */
+static void wasm_power_off(void)
+{
+	machine_power_off();
+}
+
+static int __init wasm_power_off_init(void)
+{
+	register_platform_power_off(wasm_power_off);
+	return 0;
+}
+device_initcall(wasm_power_off_init);

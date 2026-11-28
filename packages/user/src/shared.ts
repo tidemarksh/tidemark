@@ -36,6 +36,9 @@ export function clock(origin: number): () => bigint {
 export const AREA_BYTES = 64;
 export const AREA_PENDING = 0;
 export const AREA_DEADLINE = 8;
+/** the page's to CPU 0: the power button, Ctrl+Alt+Del (arch/wasm/include/asm/irq.h) */
+export const IRQ_POWER = 1 << 6;
+export const IRQ_CTRL_ALT_DEL = 1 << 7;
 export const IRQ_TIMER = 1;
 /** "no deadline" (U64_MAX) */
 export const NO_DEADLINE = 2n ** 64n - 1n;

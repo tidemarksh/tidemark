@@ -16,8 +16,11 @@ import {
   type HelperStart,
   type NetMessage,
   type NetStart,
+  AREA_PENDING,
   INPUT_AT,
   INPUT_BYTES,
+  IRQ_CTRL_ALT_DEL,
+  IRQ_POWER,
   INPUT_HEAD,
   INPUT_TAIL,
   MAX_32,
@@ -69,8 +72,14 @@ export interface Machine {
   width: 32 | 64;
   /** settles when the machine stops, with why */
   stopped: Promise<string>;
-  /** type on the console */
+  /** type on the console (text, or bytes as a terminal sends them) */
   type: (text: string) => void;
+  write: (bytes: Uint8Array) => void;
+  /** the power button (the guest powers off in order), Ctrl+Alt+Del (init's: systemd reboots) */
+  powerButton: () => void;
+  ctrlAltDel: () => void;
+  /** stop at once, as a pulled power cord (`stopped` settles with "stopped") */
+  stop: () => void;
 }
 
 export function boot(o: BootOptions): Machine {
@@ -140,7 +149,14 @@ export function boot(o: BootOptions): Machine {
   const disk = o.spawn(new URL("./disk.ts", import.meta.url));
   disk.onmessage = ({ data }) => log((data as { text: string }).text);
   threads.push(disk);
+  let areas = 0;
+  let end: (why: string) => void = () => {};
   const stopped = new Promise<string>((resolve) => {
+    end = (why) => {
+      for (const t of threads) t.terminate();
+      end = () => {};
+      resolve(why);
+    };
     cpu.onmessage = ({ data }) => {
       const m = data as CpuMessage;
       if (m.kind === "console") o.console(m.text);
@@ -188,7 +204,8 @@ export function boot(o: BootOptions): Machine {
         for (let n = 0; n < COMPILERS; n++)
           helper({ kind: "compiler", n, engine, engineMemory, guest: memory, mods: toCpus[n] }, toCpus[n]);
       } else if (m.kind === "start-cpu") startCpu(m.cpu, m.idle);
-      else if (m.kind === "places")
+      else if (m.kind === "places") {
+        areas = m.areas;
         watcher.postMessage({
           kind: "start",
           memory,
@@ -200,10 +217,7 @@ export function boot(o: BootOptions): Machine {
           engineMemory: engineMemory!,
           room: watcherRoom!,
         } satisfies WatcherStart);
-      else {
-        for (const t of threads) t.terminate();
-        resolve(m.why);
-      }
+      } else end(m.why);
     };
   });
   cpu.postMessage(
@@ -255,16 +269,32 @@ export function boot(o: BootOptions): Machine {
 
   const ring = new Int32Array(input, 0, 2);
   const typed = new Uint8Array(input, INPUT_AT, INPUT_BYTES);
-  const type = (text: string) => {
+  const write = (bytes: Uint8Array) => {
     let tail = Atomics.load(ring, INPUT_TAIL);
-    for (const b of new TextEncoder().encode(text)) {
+    for (const b of bytes) {
       if ((tail + 1) % INPUT_BYTES === Atomics.load(ring, INPUT_HEAD)) break;
       typed[tail] = b;
       tail = (tail + 1) % INPUT_BYTES;
     }
     Atomics.store(ring, INPUT_TAIL, tail);
   };
-  return { width, stopped, type };
+  const type = (text: string) => write(new TextEncoder().encode(text));
+  // (an interrupt of CPU 0's: it takes it at its next one, its timer's at the latest, or when it wakes)
+  const raise = (bit: number) => {
+    if (areas === 0) return;
+    const pending = new Int32Array(memory.buffer, areas + AREA_PENDING, 1);
+    Atomics.or(pending, 0, bit);
+    Atomics.notify(pending, 0);
+  };
+  return {
+    width,
+    stopped,
+    type,
+    write,
+    powerButton: () => raise(IRQ_POWER),
+    ctrlAltDel: () => raise(IRQ_CTRL_ALT_DEL),
+    stop: () => end("stopped"),
+  };
 }
 
 /** Pieces one after another, each its length (32-bit little-endian) and bytes. */
