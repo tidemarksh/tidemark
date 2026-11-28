@@ -7,6 +7,7 @@
 // (JavaScript Promise Integration: arch/wasm/kernel/process.c); a task stays on the CPU whose thread holds its stack.
 import { EngineThread, engineMemory, rooms } from "@tidemarksh/engine";
 import { type Devices, devicesInstance } from "./devices.ts";
+import { openFile, packState, unpackState } from "./files.ts";
 import {
   type CpuMessage,
   type CpuSecondary,
@@ -31,6 +32,8 @@ const jspi = WebAssembly as unknown as Jspi;
 interface Kernel {
   wasm_boot: (dtb: bigint, sharedAt: bigint) => void;
   wasm_secondary_start: (cpu: number, idle: bigint) => void;
+  wasm_resume_start: () => void;
+  wasm_secondary_resume: (cpu: number, idle: bigint) => void;
   wasm_task_start: (task: bigint, last: bigint) => void;
   wasm_cpu_areas: () => bigint;
   wasm_timer_changed: () => bigint;
@@ -50,17 +53,34 @@ const port = await parentPort();
 const post = (m: CpuMessage) => port.post(m);
 port.listen((m) => {
   const s = m as CpuStart | CpuSecondary;
-  if (s.kind === "start") start(s);
+  if (s.kind === "start")
+    start(s).catch((e: unknown) => post({ kind: "stopped", why: String((e as Error)?.stack ?? e) }));
   else if (s.kind === "secondary") secondary(s);
 });
 
 const log = (text: string) => post({ kind: "log", text });
 
-/** The first CPU: it makes the engine and the devices and the device tree, and starts the kernel. */
-function start(s: CpuStart) {
+/** The first CPU: it makes the engine and the devices and the device tree, and starts the kernel (or a saved machine
+ *  goes on). */
+async function start(s: CpuStart) {
   // The engine, made for the guest's RAM with the place it shares with the kernel after it: its processors run user
   // mode only, and their system calls and exceptions come back to the kernel.
   const memory = s.memory;
+  // a saved machine: its memory first (the kernel's data with it: its instance does not set it up again)
+  const saved = s.restore === null ? null : unpackState(s.restore.state);
+  if (s.restore !== null && saved !== null) {
+    if (saved.header.cpus !== s.cpus || saved.header.bytes !== memory.buffer.byteLength)
+      throw new Error(
+        `the saved machine had ${saved.header.cpus} CPUs and ${saved.header.bytes} bytes of memory, not ${s.cpus} and ${memory.buffer.byteLength}`,
+      );
+    const f = await openFile(s.restore.memory);
+    const CHUNK = 16 << 20;
+    for (let at = 0; at < saved.header.bytes; at += CHUNK) {
+      const n = Math.min(CHUNK, saved.header.bytes - at);
+      if (!f.read(at, new Uint8Array(memory.buffer, at, n))) throw new Error("the saved memory is shorter than it was");
+    }
+    f.close();
+  }
   const engine = new EngineThread(s.engine.module, engineMemory(), memory, s.engine.shared, null, s.mods, log);
   const make = engine.exports as unknown as EngineMake;
   make.tm_engine_user_only();
@@ -80,20 +100,28 @@ function start(s: CpuStart) {
   if (s.seed.length > 0 && dx.tm_u_seed(inDevices(s.seed), s.seed.length) === 0)
     post({ kind: "log", text: "the cloud-init seed's files do not fit a volume" });
   dx.tm_u_make(BigInt(s.ram), s.cpus);
+  if (saved !== null) {
+    if (dx.tm_u_restore(inDevices(saved.devices), saved.devices.length) === 0)
+      throw new Error("the saved machine's devices are not these");
+    post({ kind: "restored" });
+  }
   const DTB_ROOM = 1 << 20;
   const dtbAt = (s.initrdSize > 0 ? s.initrdAt : s.ram) - DTB_ROOM;
   const args = new TextEncoder().encode(s.commandLine);
   const rng = crypto.getRandomValues(new Uint8Array(64));
-  const dtbLen = dx.tm_u_device_tree(
-    BigInt(dtbAt),
-    BigInt(DTB_ROOM),
-    inDevices(args),
-    args.length,
-    inDevices(rng),
-    rng.length,
-    BigInt(s.initrdAt),
-    BigInt(s.initrdAt + s.initrdSize),
-  );
+  const dtbLen =
+    saved !== null
+      ? 1n
+      : dx.tm_u_device_tree(
+          BigInt(dtbAt),
+          BigInt(DTB_ROOM),
+          inDevices(args),
+          args.length,
+          inDevices(rng),
+          rng.length,
+          BigInt(s.initrdAt),
+          BigInt(s.initrdAt + s.initrdSize),
+        );
   if (dtbLen === 0n) throw new Error("the device tree does not fit its room");
   // (rooms in the engine's memory for the thread that translates, the watcher, the disks' thread, the other CPUs'
   // and the network's; in the devices', for the disks' thread, the other CPUs' and the network's)
@@ -105,10 +133,38 @@ function start(s: CpuStart) {
     devicesRooms: rooms(devices.raw as Record<string, any>, 1 + s.cpus),
   });
 
-  const k = kernelOn(s, engine, devices.exports);
+  // Saving the machine (every task parked, the other CPUs held: arch/wasm/kernel/park.c): its memory (the pieces
+  // that are not zeros), its devices' state, its clock; then the page stops it.
+  const snapshot = async (): Promise<number> => {
+    if (s.save === null) return -95;
+    const len = dx.tm_u_save();
+    if (len === 0) return -16;
+    const devicesState = new Uint8Array(s.devices.memory.buffer, dx.tm_u_saved() >>> 0, len).slice();
+    const clockNs = clock(s.origin)();
+    const bytes = memory.buffer.byteLength;
+    const f = await openFile(s.save.memory, true);
+    f.truncate(bytes);
+    const CHUNK = 1 << 20;
+    for (let at = 0; at < bytes; at += CHUNK) {
+      const n = Math.min(CHUNK, bytes - at);
+      const words = new BigUint64Array(memory.buffer, at, n / 8);
+      if (words.some((w) => w !== 0n)) f.write(at, new Uint8Array(memory.buffer, at, n));
+    }
+    f.close();
+    const st = await openFile(s.save.state, true);
+    const packed = packState({ version: 1, clock: clockNs.toString(), cpus: s.cpus, bytes }, devicesState);
+    st.truncate(0);
+    st.write(0, packed);
+    st.close();
+    post({ kind: "saved", ok: true, why: "" });
+    // (the page stops the machine)
+    return new Promise<number>(() => {});
+  };
+  const k = kernelOn(s, engine, devices.exports, snapshot);
   dx.tm_u_areas(k.wasm_cpu_areas());
   post({ kind: "places", areas: Number(k.wasm_cpu_areas()), changed: Number(k.wasm_timer_changed()) });
-  void run(jspi.promising(k.wasm_boot)(BigInt(dtbAt), sharedAt));
+  if (saved !== null) void run(jspi.promising(k.wasm_resume_start)());
+  else void run(jspi.promising(k.wasm_boot)(BigInt(dtbAt), sharedAt));
 }
 
 /** Another CPU, which the kernel started: the engine's and the devices' modules on this thread's rooms, the kernel
@@ -124,8 +180,8 @@ function secondary(s: CpuSecondary) {
     log,
   );
   const devices = devicesInstance(s.devices, s.memory, engine.exports, s.devicesRoom, [], log);
-  const k = kernelOn(s, engine, devices.exports);
-  void run(jspi.promising(k.wasm_secondary_start)(s.cpu, s.idle));
+  const k = kernelOn(s, engine, devices.exports, () => Promise.resolve(-95));
+  void run(jspi.promising(s.resume ? k.wasm_secondary_resume : k.wasm_secondary_start)(s.cpu, s.idle));
 }
 
 /** A task's stack ended: the machine stopped (or failed). */
@@ -141,6 +197,7 @@ function kernelOn(
   s: { memory: WebAssembly.Memory; kernel: WebAssembly.Module; origin: number; input: SharedArrayBuffer },
   engine: EngineThread,
   dx: Devices,
+  snapshot: () => Promise<number>,
 ): Kernel {
   const now = clock(s.origin);
   const memory = s.memory;
@@ -195,7 +252,16 @@ function kernelOn(
     // the engine's modules compiled on other threads, taken between two calls into the modules
     take_sent: new jspi.Suspending(() => engine.takeSent()),
     // another CPU's start: the page gives it a worker of its own (kernel/smp.c)
-    start_cpu: (cpu: number, idle: bigint) => post({ kind: "start-cpu", cpu, idle }),
+    start_cpu: (cpu: number, idle: bigint) => post({ kind: "start-cpu", cpu, idle, resume: false }),
+    // a restored machine's CPU, on its idle task (arch/wasm/kernel/park.c)
+    resume_cpu: (cpu: number, idle: bigint) => post({ kind: "start-cpu", cpu, idle, resume: true }),
+    // save the machine (CPU 0's, every task parked), and the end of a request to save that did not
+    snapshot: new jspi.Suspending(snapshot),
+    saved: (result: number) => {
+      if (result === 0) return;
+      dx.tm_u_thaw();
+      post({ kind: "saved", ok: false, why: `the kernel could not stop everything (${result})` });
+    },
     // a task that started again on another CPU: its stack here is never resumed
     drop_stack: (task: bigint) => void waiting.delete(task),
   };

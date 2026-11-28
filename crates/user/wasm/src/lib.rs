@@ -13,7 +13,7 @@
 
 mod storage;
 
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -74,9 +74,14 @@ struct Machine {
     cpus: u32,
     /// where the CPUs' areas are in the guest's memory (the kernel says: `tm_u_areas`)
     areas: AtomicU64,
+    /// disk requests the disks' thread took and has not completed
+    in_flight: AtomicU32,
 }
 
 static MACHINE: OnceLock<Machine> = OnceLock::new();
+/// The machine is being saved (`tm_u_save`): the devices change nothing in the guest's memory (frames from the
+/// network are dropped, as a card with no room drops them; the disks take no requests) until `tm_u_thaw`.
+static FROZEN: AtomicBool = AtomicBool::new(false);
 static DISKS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static NICS: Mutex<Vec<[u8; 6]>> = Mutex::new(Vec::new());
 static SEED: Mutex<Option<Vec<u8>>> = Mutex::new(None);
@@ -159,6 +164,9 @@ fn nic_take(k: usize) -> Option<Vec<u8>> {
 
 /// Frames from the cards' networks, for the cards (by their numbers).
 fn nics_give(frames: &[(u32, &[u8])]) {
+    if FROZEN.load(SeqCst) {
+        return;
+    }
     let m = machine();
     let mut bus = m.bus.lock().unwrap();
     for (k, f) in frames {
@@ -255,6 +263,7 @@ pub extern "C" fn tm_u_make(ram: u64, cpus: u32) {
         seed,
         cpus,
         areas: AtomicU64::new(0),
+        in_flight: AtomicU32::new(0),
     };
     assert!(MACHINE.set(made).is_ok(), "tm_u_make runs once");
 }
@@ -435,15 +444,24 @@ pub extern "C" fn tm_u_run_disk() -> i32 {
         images.push(Box::new(ReadOnlyDisk(v.clone())));
     }
     loop {
+        if FROZEN.load(SeqCst) {
+            m.signal.wait(Duration::from_millis(100));
+            continue;
+        }
         let requests: Vec<(u8, Vec<virtio::Request>)> = {
             let mut bus = m.bus.lock().unwrap();
-            bus.devices
+            let taken: Vec<(u8, Vec<virtio::Request>)> = bus
+                .devices
                 .iter_mut()
                 .filter_map(|d| match &mut d.function {
                     Function::Blk(b) => Some((d.dev, b.take_requests(&m.mem))),
                     _ => None,
                 })
-                .collect()
+                .collect();
+            // (under the bus's lock: a save sees them taken or done)
+            let n: usize = taken.iter().map(|(_, r)| r.len()).sum();
+            m.in_flight.fetch_add(n as u32, SeqCst);
+            taken
         };
         if requests.iter().all(|(_, r)| r.is_empty()) {
             m.signal.wait(Duration::from_millis(100));
@@ -468,8 +486,63 @@ pub extern "C" fn tm_u_run_disk() -> i32 {
             if let Some(Function::Blk(b)) = bus.at_mut(dev) {
                 b.complete(&m.mem, &done, &mut ToCpus);
             }
+            m.in_flight.fetch_sub(done.len() as u32, SeqCst);
         }
     }
+}
+
+/// The devices' state, saved with the machine (Suspend: every CPU stopped), at `tm_u_saved`: its length; 0: not now
+/// (a disk request is in flight). From then the devices change nothing in the guest's memory (`FROZEN`).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_save() -> u32 {
+    let m = machine();
+    let bus = m.bus.lock().unwrap();
+    if m.in_flight.load(SeqCst) != 0 {
+        return 0;
+    }
+    FROZEN.store(true, SeqCst);
+    let mut out = Vec::new();
+    ciborium::into_writer(&*bus, &mut out).expect("the devices' state can be written");
+    let len = out.len() as u32;
+    *SAVED.lock().unwrap() = out;
+    len
+}
+
+static SAVED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// The machine was not saved after all: the devices go on.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_thaw() {
+    FROZEN.store(false, SeqCst);
+    machine().signal.raise();
+}
+
+/// Where `tm_u_save` put the state.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_saved() -> *const u8 {
+    SAVED.lock().unwrap().as_ptr()
+}
+
+/// Take the devices' saved state (`len` bytes at `at` in this module's memory), after `tm_u_make` with the same disks,
+/// seed and cards. 0: it is not a state of these devices.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_restore(at: *const u8, len: usize) -> u32 {
+    let m = machine();
+    let bytes = unsafe { std::slice::from_raw_parts(at, len) };
+    let saved: Bus = match ciborium::from_reader(bytes) {
+        Ok(b) => b,
+        Err(e) => {
+            log(&format!("the devices' saved state cannot be read ({e})"));
+            return 0;
+        }
+    };
+    let mut bus = m.bus.lock().unwrap();
+    if saved.kinds() != bus.kinds() {
+        log("the devices' saved state is of other devices");
+        return 0;
+    }
+    bus.restore(saved, &m.mem);
+    1
 }
 
 /// Memory for the page to give a thread as its stack and its thread-local block in this module.

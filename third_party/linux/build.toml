@@ -31,4 +31,5 @@ patches = [
   "patches/0008-eventpoll-an-architecture-may-say-how-epoll_event-is-packed.patch",
   "patches/0009-kthread-restart-points-for-an-architecture-whose-stacks-stay-on-their-cpu.patch",
   "patches/0010-sched-entry-tasks-that-stay-on-their-cpu.patch",
+  "patches/0011-park-points-for-an-architecture-that-saves-the-machine-where-every-task-state-is-in-memory.patch",
 ]

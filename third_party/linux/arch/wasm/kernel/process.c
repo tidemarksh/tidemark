@@ -55,6 +55,15 @@ static void wasm_drop_stacks(unsigned int cpu)
 	spin_unlock(&wasm_drops[cpu].lock);
 }
 
+/* a restored machine: no CPU holds a stack */
+void wasm_drops_forget(void)
+{
+	unsigned int cpu;
+
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+		wasm_drops[cpu].n = 0;
+}
+
 static int __init wasm_drops_init(void)
 {
 	unsigned int cpu;
@@ -96,7 +105,7 @@ bool wasm_kthread_move(void (*fn)(void *), void *arg)
 }
 
 /* a user task that started again on another CPU: the rest of its way to user mode, from its pt_regs */
-static void wasm_user_restart(void *regs)
+void wasm_user_restart(void *regs)
 {
 	local_irq_disable();
 	irqentry_exit_to_user_mode(regs);
@@ -162,6 +171,7 @@ void wasm_task_entry(struct task_struct *last)
 	if (restart) {
 		/* (started again here from a restart point: it does not return) */
 		current->thread.restart_fn = NULL;
+		current->thread.parked = false;
 		restart(current->thread.restart_arg);
 		BUG();
 	}
@@ -186,6 +196,7 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	 */
 	p->thread.stack_cpu = -1;
 	p->thread.restart_fn = NULL;
+	p->thread.parked = false;
 	p->migration_disabled = 0;
 	p->cpus_ptr = &p->cpus_mask;
 	p->nr_cpus_allowed = cpumask_weight(&p->cpus_mask);

@@ -1,0 +1,414 @@
+kthread, workqueue, mm, rcu, fs, drivers: park points for an architecture that saves the machine only where every task's state is in memory
+
+On the wasm architecture (arch/wasm, the Tidemark project's), a task's
+kernel side runs on a wasm stack, which cannot be saved. The machine is
+saved (a suspend) when every task waits where its state is all in memory,
+and when it is restored, every task starts again on a fresh stack from
+there. The architecture defines arch_kthread_park_point(fn, arg) and
+arch_kthread_park_pending(): a kernel thread's loop parks, where it holds
+no locks and has nothing on its stack that others reach (wait queue
+entries, timers), and starts again in fn(arg) on a restored machine; its
+waits end when a park is pending, so that it comes to its park point.
+kthread_park_point() starts the thread's function again from its top (the
+kthread keeps it), for a loop whose setup may run again; the others get a
+function that enters the loop without its setup (devtmpfs, jbd2, pktgen,
+aoe). The wait of a per-CPU (smpboot) thread holds nothing: it is a restart
+point (patch 0009) as it is.
+
+The loops (kthreadd's and kthread_worker_fn's are in patch 0009):
+rcu_gp_kthread, the OOM reaper, kswapd, ksmd, kcompactd,
+khungtaskd, khvcd, kdevtmpfs, kauditd, jbd2, psimon, pktgen and aoe's
+threads: those of a booted Debian (with its modules built in).
+
+Elsewhere the hooks are empty and nothing changes.
+
+diff --git a/kernel/smpboot.c b/kernel/smpboot.c
+--- a/kernel/smpboot.c
++++ b/kernel/smpboot.c
+@@ -153,7 +153,9 @@
+ 
+ 		if (!ht->thread_should_run(td->cpu)) {
+ 			preempt_enable_no_resched();
++			arch_kthread_restart_point(kthread_restart_from_top, NULL);
+ 			schedule();
++			arch_kthread_restart_cancel();
+ 		} else {
+ 			__set_current_state(TASK_RUNNING);
+ 			preempt_enable();
+diff --git a/kernel/rcu/tree.c b/kernel/rcu/tree.c
+--- a/kernel/rcu/tree.c
++++ b/kernel/rcu/tree.c
+@@ -2311,9 +2311,11 @@
+ 			trace_rcu_grace_period(rcu_state.name, rcu_state.gp_seq,
+ 					       TPS("reqwait"));
+ 			WRITE_ONCE(rcu_state.gp_state, RCU_GP_WAIT_GPS);
++			kthread_park_point();
+ 			swait_event_idle_exclusive(rcu_state.gp_wq,
+-					 READ_ONCE(rcu_state.gp_flags) &
+-					 RCU_GP_FLAG_INIT);
++					 (READ_ONCE(rcu_state.gp_flags) &
++					  RCU_GP_FLAG_INIT) ||
++					 kthread_park_pending());
+ 			rcu_gp_torture_wait();
+ 			WRITE_ONCE(rcu_state.gp_state, RCU_GP_DONE_GPS);
+ 			/* Locking provides needed memory barrier. */
+diff --git a/mm/oom_kill.c b/mm/oom_kill.c
+--- a/mm/oom_kill.c
++++ b/mm/oom_kill.c
+@@ -638,7 +638,9 @@
+ 	while (true) {
+ 		struct task_struct *tsk = NULL;
+ 
+-		wait_event_freezable(oom_reaper_wait, oom_reaper_list != NULL);
++		kthread_park_point();
++		wait_event_freezable(oom_reaper_wait, oom_reaper_list != NULL ||
++				     kthread_park_pending());
+ 		spin_lock_irq(&oom_reaper_lock);
+ 		if (oom_reaper_list != NULL) {
+ 			tsk = oom_reaper_list;
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -7408,6 +7408,10 @@
+ 	long remaining = 0;
+ 	DEFINE_WAIT(wait);
+ 
++	/* (to its park point instead) */
++	if (kthread_park_pending())
++		return;
++
+ 	if (freezing(current) || kthread_should_stop())
+ 		return;
+ 
+@@ -7527,6 +7531,7 @@
+ 	for ( ; ; ) {
+ 		bool was_frozen;
+ 
++		kthread_park_point();
+ 		alloc_order = reclaim_order = READ_ONCE(pgdat->kswapd_order);
+ 		highest_zoneidx = kswapd_highest_zoneidx(pgdat,
+ 							highest_zoneidx);
+diff --git a/mm/ksm.c b/mm/ksm.c
+--- a/mm/ksm.c
++++ b/mm/ksm.c
+@@ -2853,6 +2853,7 @@
+ 	set_user_nice(current, 5);
+ 
+ 	while (!kthread_should_stop()) {
++		kthread_park_point();
+ 		mutex_lock(&ksm_thread_mutex);
+ 		wait_while_offlining();
+ 		if (ksmd_should_run())
+@@ -2862,11 +2863,13 @@
+ 		if (ksmd_should_run()) {
+ 			sleep_ms = READ_ONCE(ksm_thread_sleep_millisecs);
+ 			wait_event_freezable_timeout(ksm_iter_wait,
+-				sleep_ms != READ_ONCE(ksm_thread_sleep_millisecs),
++				sleep_ms != READ_ONCE(ksm_thread_sleep_millisecs) ||
++				kthread_park_pending(),
+ 				msecs_to_jiffies(sleep_ms));
+ 		} else {
+ 			wait_event_freezable(ksm_thread_wait,
+-				ksmd_should_run() || kthread_should_stop());
++				ksmd_should_run() || kthread_should_stop() ||
++				kthread_park_pending());
+ 		}
+ 	}
+ 	return 0;
+diff --git a/drivers/tty/hvc/hvc_console.c b/drivers/tty/hvc/hvc_console.c
+--- a/drivers/tty/hvc/hvc_console.c
++++ b/drivers/tty/hvc/hvc_console.c
+@@ -797,6 +797,7 @@
+ 		poll_mask = 0;
+ 		hvc_kicked = 0;
+ 		try_to_freeze();
++		kthread_park_point();
+ 		wmb();
+ 		if (!cpus_are_in_xmon()) {
+ 			mutex_lock(&hvc_structs_mutex);
+@@ -810,7 +811,7 @@
+ 		if (hvc_kicked)
+ 			continue;
+ 		set_current_state(TASK_INTERRUPTIBLE);
+-		if (!hvc_kicked) {
++		if (!hvc_kicked && !kthread_park_pending()) {
+ 			if (poll_mask == 0)
+ 				schedule();
+ 			else {
+diff --git a/kernel/hung_task.c b/kernel/hung_task.c
+--- a/kernel/hung_task.c
++++ b/kernel/hung_task.c
+@@ -548,9 +548,12 @@
+ 
+ 	for ( ; ; ) {
+ 		unsigned long timeout = sysctl_hung_task_timeout_secs;
+-		unsigned long interval = sysctl_hung_task_check_interval_secs;
++		unsigned long interval;
+ 		long t;
+ 
++		kthread_park_point();
++		interval = sysctl_hung_task_check_interval_secs;
++
+ 		if (interval == 0)
+ 			interval = timeout;
+ 		interval = min_t(unsigned long, interval, timeout);
+diff --git a/drivers/base/devtmpfs.c b/drivers/base/devtmpfs.c
+--- a/drivers/base/devtmpfs.c
++++ b/drivers/base/devtmpfs.c
+@@ -437,9 +437,12 @@
+ 		return handle_remove(name, dev);
+ }
+ 
++static void devtmpfs_work_restart(void *unused);
++
+ static void __noreturn devtmpfs_work_loop(void)
+ {
+ 	while (1) {
++		arch_kthread_park_point(devtmpfs_work_restart, NULL);
+ 		spin_lock(&req_lock);
+ 		while (requests) {
+ 			struct req *req = requests;
+@@ -456,10 +459,17 @@
+ 		}
+ 		__set_current_state(TASK_INTERRUPTIBLE);
+ 		spin_unlock(&req_lock);
+-		schedule();
++		if (!kthread_park_pending())
++			schedule();
++		__set_current_state(TASK_RUNNING);
+ 	}
+ }
+ 
++static void devtmpfs_work_restart(void *unused)
++{
++	devtmpfs_work_loop();
++}
++
+ static noinline int __init devtmpfs_setup(void *p)
+ {
+ 	int err;
+diff --git a/mm/compaction.c b/mm/compaction.c
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -3206,6 +3206,7 @@
+ 	while (!kthread_should_stop()) {
+ 		unsigned long pflags;
+ 
++		kthread_park_point();
+ 		/*
+ 		 * Avoid the unnecessary wakeup for proactive compaction
+ 		 * when it is disabled.
+@@ -3214,8 +3215,10 @@
+ 			timeout = MAX_SCHEDULE_TIMEOUT;
+ 		trace_mm_compaction_kcompactd_sleep(pgdat->node_id);
+ 		if (wait_event_freezable_timeout(pgdat->kcompactd_wait,
+-			kcompactd_work_requested(pgdat), timeout) &&
+-			!pgdat->proactive_compact_trigger) {
++			kcompactd_work_requested(pgdat) ||
++			kthread_park_pending(), timeout) &&
++			!pgdat->proactive_compact_trigger &&
++			!kthread_park_pending()) {
+ 
+ 			psi_memstall_enter(&pflags);
+ 			kcompactd_do_work(pgdat);
+@@ -3231,6 +3234,9 @@
+ 			continue;
+ 		}
+ 
++		/* (to its park point) */
++		if (kthread_park_pending())
++			continue;
+ 		/*
+ 		 * Start the proactive work with default timeout. Based
+ 		 * on the fragmentation score, this timeout is updated.
+diff --git a/kernel/audit.c b/kernel/audit.c
+--- a/kernel/audit.c
++++ b/kernel/audit.c
+@@ -892,6 +892,7 @@
+ 
+ 	set_freezable();
+ 	while (!kthread_should_stop()) {
++		kthread_park_point();
+ 		/* NOTE: see the lock comments in auditd_send_unicast_skb() */
+ 		rcu_read_lock();
+ 		ac = rcu_dereference(auditd_conn);
+@@ -951,7 +952,8 @@
+ 		 *       do the multicast send and rotate records from the
+ 		 *       main queue to the retry/hold queues */
+ 		wait_event_freezable(kauditd_wait,
+-				(skb_queue_len_lockless(&audit_queue) ? 1 : 0));
++				(skb_queue_len_lockless(&audit_queue) ? 1 : 0) ||
++				kthread_park_pending());
+ 	}
+ 
+ 	return 0;
+diff --git a/kernel/sched/psi.c b/kernel/sched/psi.c
+--- a/kernel/sched/psi.c
++++ b/kernel/sched/psi.c
+@@ -742,9 +742,10 @@
+ 	sched_set_fifo_low(current);
+ 
+ 	while (true) {
++		kthread_park_point();
+ 		wait_event_interruptible(group->rtpoll_wait,
+ 				atomic_cmpxchg(&group->rtpoll_wakeup, 1, 0) ||
+-				kthread_should_stop());
++				kthread_should_stop() || kthread_park_pending());
+ 		if (kthread_should_stop())
+ 			break;
+ 
+diff --git a/fs/jbd2/journal.c b/fs/jbd2/journal.c
+--- a/fs/jbd2/journal.c
++++ b/fs/jbd2/journal.c
+@@ -156,10 +156,11 @@
+  *    known as checkpointing, and this thread is responsible for that job.
+  */
+ 
++static int kjournald2_loop(journal_t *journal);
++
+ static int kjournald2(void *arg)
+ {
+ 	journal_t *journal = arg;
+-	transaction_t *transaction;
+ 
+ 	/*
+ 	 * Set up an interval timer which can be used to trigger a commit wakeup
+@@ -185,6 +186,23 @@
+ 	 * And now, wait forever for commit wakeup events.
+ 	 */
+ 	write_lock(&journal->j_state_lock);
++	return kjournald2_loop(journal);
++}
++
++/* started again at its park point: the loop, without the setup */
++static void kjournald2_restart(void *arg)
++{
++	journal_t *journal = arg;
++
++	memalloc_nofs_save();
++	write_lock(&journal->j_state_lock);
++	kthread_exit(kjournald2_loop(journal));
++}
++
++/* kjournald2's loop, with the journal's state lock held */
++static int kjournald2_loop(journal_t *journal)
++{
++	transaction_t *transaction;
+ 
+ loop:
+ 	if (journal->j_flags & JBD2_UNMOUNT)
+@@ -220,6 +238,12 @@
+ 		 */
+ 		DEFINE_WAIT(wait);
+ 
++		if (kthread_park_pending()) {
++			write_unlock(&journal->j_state_lock);
++			arch_kthread_park_point(kjournald2_restart, journal);
++			write_lock(&journal->j_state_lock);
++			goto loop;
++		}
+ 		prepare_to_wait(&journal->j_wait_commit, &wait,
+ 				TASK_INTERRUPTIBLE);
+ 		transaction = journal->j_running_transaction;
+diff --git a/net/core/pktgen.c b/net/core/pktgen.c
+--- a/net/core/pktgen.c
++++ b/net/core/pktgen.c
+@@ -3700,10 +3700,11 @@
+  * Main loop of the thread goes here
+  */
+ 
++static int pktgen_thread_loop(struct pktgen_thread *t);
++
+ static int pktgen_thread_worker(void *arg)
+ {
+ 	struct pktgen_thread *t = arg;
+-	struct pktgen_dev *pkt_dev = NULL;
+ 	int cpu = t->cpu;
+ 
+ 	WARN_ON_ONCE(smp_processor_id() != cpu);
+@@ -3713,16 +3714,32 @@
+ 
+ 	pr_debug("starting pktgen/%d:  pid=%d\n", cpu, task_pid_nr(current));
+ 
++	return pktgen_thread_loop(t);
++}
++
++/* started again at its park point: the loop, without the setup */
++static void pktgen_thread_restart(void *arg)
++{
++	kthread_exit(pktgen_thread_loop(arg));
++}
++
++static int pktgen_thread_loop(struct pktgen_thread *t)
++{
++	struct pktgen_dev *pkt_dev = NULL;
++
+ 	set_freezable();
+ 
+ 	while (!kthread_should_stop()) {
++		arch_kthread_park_point(pktgen_thread_restart, t);
+ 		pkt_dev = next_to_run(t);
+ 
+ 		if (unlikely(!pkt_dev && t->control == 0)) {
+ 			if (t->net->pktgen_exiting)
+ 				break;
+ 			wait_event_freezable_timeout(t->queue,
+-						     t->control != 0, HZ / 10);
++						     t->control != 0 ||
++						     kthread_park_pending(),
++						     HZ / 10);
+ 			continue;
+ 		}
+ 
+diff --git a/drivers/block/aoe/aoecmd.c b/drivers/block/aoe/aoecmd.c
+--- a/drivers/block/aoe/aoecmd.c
++++ b/drivers/block/aoe/aoecmd.c
+@@ -1225,18 +1225,33 @@
+ 	}
+ }
+ 
++static int kthread_loop(struct ktstate *k);
++
+ static int
+ kthread(void *vp)
+ {
+-	struct ktstate *k;
+-	DECLARE_WAITQUEUE(wait, current);
+-	int more;
++	struct ktstate *k = vp;
+ 
+-	k = vp;
+ 	current->flags |= PF_NOFREEZE;
+ 	set_user_nice(current, -10);
+ 	complete(&k->rendez);	/* tell spawner we're running */
++	return kthread_loop(k);
++}
++
++/* started again at its park point: the loop, without the setup */
++static void kthread_restart(void *vp)
++{
++	kthread_exit(kthread_loop(vp));
++}
++
++static int
++kthread_loop(struct ktstate *k)
++{
++	DECLARE_WAITQUEUE(wait, current);
++	int more;
++
+ 	do {
++		arch_kthread_park_point(kthread_restart, k);
+ 		spin_lock_irq(k->lock);
+ 		more = k->fn(k->id);
+ 		if (!more) {
+@@ -1245,7 +1260,9 @@
+ 		}
+ 		spin_unlock_irq(k->lock);
+ 		if (!more) {
+-			schedule();
++			if (!kthread_park_pending())
++				schedule();
++			__set_current_state(TASK_RUNNING);
+ 			remove_wait_queue(k->waitq, &wait);
+ 		} else
+ 			cond_resched();

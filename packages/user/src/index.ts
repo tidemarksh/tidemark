@@ -6,6 +6,7 @@
 // thread, and where the console goes.
 import { COMPILERS, engineShared } from "@tidemarksh/engine";
 import type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/runtime/net-thread";
+import { unpackState } from "./files.ts";
 import type { ThreadRoom } from "@tidemarksh/engine";
 import {
   type CpuMessage,
@@ -21,6 +22,7 @@ import {
   INPUT_BYTES,
   IRQ_CTRL_ALT_DEL,
   IRQ_POWER,
+  IRQ_SUSPEND,
   INPUT_HEAD,
   INPUT_TAIL,
   MAX_32,
@@ -55,6 +57,13 @@ export interface BootOptions {
   relay?: { url: string; user: string; password: string } | null;
   keep?: (network: string, leases: Uint8Array) => void;
   linked?: (link: RelayLink) => void;
+  /** where the machine's state goes when it is saved (Suspend: two files, its memory and the rest), and a saved
+   *  state to go on from instead of booting (its memory's file and the other file's bytes; the same disks, cards,
+   *  CPUs and memory) */
+  saveTo?: { memory: string; state: string };
+  restore?: { memory: string; state: Uint8Array };
+  /** the saved state was taken (its files are not needed any more) */
+  restored?: () => void;
   /** the size of the guest's memory, in MiB, and the number of CPUs (default 1) */
   mib: number;
   cpus?: number;
@@ -80,6 +89,8 @@ export interface Machine {
   ctrlAltDel: () => void;
   /** stop at once, as a pulled power cord (`stopped` settles with "stopped") */
   stop: () => void;
+  /** save the machine's state and stop (`stopped` settles with "saved"); false: it could not, and goes on */
+  suspend: () => Promise<{ ok: boolean; why: string }>;
 }
 
 export function boot(o: BootOptions): Machine {
@@ -131,7 +142,11 @@ export function boot(o: BootOptions): Machine {
   }
 
   const log = o.log ?? (() => {});
-  const origin = performance.timeOrigin;
+  // (a saved machine's clock goes on from where it was saved)
+  const origin =
+    o.restore === undefined
+      ? performance.timeOrigin
+      : performance.timeOrigin + performance.now() - Number(BigInt(unpackState(o.restore.state).header.clock)) / 1e6;
   const cpu = o.spawn(new URL("./cpu.ts", import.meta.url));
   const watcher = o.spawn(new URL("./watcher.ts", import.meta.url));
   const threads: Thread[] = [cpu, watcher];
@@ -150,6 +165,7 @@ export function boot(o: BootOptions): Machine {
   disk.onmessage = ({ data }) => log((data as { text: string }).text);
   threads.push(disk);
   let areas = 0;
+  let saving: ((r: { ok: boolean; why: string }) => void) | undefined;
   let end: (why: string) => void = () => {};
   const stopped = new Promise<string>((resolve) => {
     end = (why) => {
@@ -203,8 +219,14 @@ export function boot(o: BootOptions): Machine {
         } satisfies DiskStart);
         for (let n = 0; n < COMPILERS; n++)
           helper({ kind: "compiler", n, engine, engineMemory, guest: memory, mods: toCpus[n] }, toCpus[n]);
-      } else if (m.kind === "start-cpu") startCpu(m.cpu, m.idle);
-      else if (m.kind === "places") {
+      } else if (m.kind === "start-cpu") startCpu(m.cpu, m.idle, m.resume);
+      else if (m.kind === "restored") o.restored?.();
+      else if (m.kind === "saved") {
+        const done = saving;
+        saving = undefined;
+        if (m.ok) end("saved");
+        done?.({ ok: m.ok, why: m.why });
+      } else if (m.kind === "places") {
         areas = m.areas;
         watcher.postMessage({
           kind: "start",
@@ -239,11 +261,13 @@ export function boot(o: BootOptions): Machine {
       seed,
       nics: nics.map((n) => n.mac),
       input,
+      save: o.saveTo ?? null,
+      restore: o.restore ?? null,
     },
     fromCompilers[0],
   );
   /** Another CPU, which the kernel starts: a thread of its own, on its rooms and its ports from the compilers. */
-  function startCpu(k: number, idle: bigint) {
+  function startCpu(k: number, idle: bigint, resume: boolean) {
     const t = o.spawn(new URL("./cpu.ts", import.meta.url));
     threads.push(t);
     t.onmessage = cpu.onmessage;
@@ -252,6 +276,7 @@ export function boot(o: BootOptions): Machine {
         kind: "secondary",
         cpu: k,
         idle,
+        resume,
         memory,
         kernel: width === 64 ? o.kernel64 : o.kernel32,
         engine,
@@ -294,6 +319,12 @@ export function boot(o: BootOptions): Machine {
     powerButton: () => raise(IRQ_POWER),
     ctrlAltDel: () => raise(IRQ_CTRL_ALT_DEL),
     stop: () => end("stopped"),
+    suspend: () =>
+      new Promise((resolve) => {
+        if (o.saveTo === undefined) return resolve({ ok: false, why: "the machine has nowhere to save its state" });
+        saving = resolve;
+        raise(IRQ_SUSPEND);
+      }),
   };
 }
 

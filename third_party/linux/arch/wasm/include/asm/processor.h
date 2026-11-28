@@ -39,6 +39,8 @@ struct thread_struct {
 	int stack_cpu;
 	void (*restart_fn)(void *);
 	void *restart_arg;
+	/* waits at a park point while the machine is saved (kernel/park.c) */
+	bool parked;
 	struct wasm_isa_thread isa;
 };
 
@@ -52,6 +54,14 @@ void wasm_restart_cancel(void);
 /* a kernel thread whose affinity excludes its CPU now starts again in fn(arg) where it may run */
 bool wasm_kthread_move(void (*fn)(void *), void *arg);
 #define arch_kthread_move(fn, arg)		wasm_kthread_move((fn), (arg))
+/* a kernel thread's park point while the machine is saved (kernel/park.c) */
+void wasm_park_point(void (*fn)(void *), void *arg);
+bool wasm_park_pending(void);
+#define arch_kthread_park_point(fn, arg)	wasm_park_point((fn), (arg))
+#define arch_kthread_park_pending()		wasm_park_pending()
+/* a user task's, on its way to user mode */
+struct pt_regs;
+void wasm_park_user(struct pt_regs *regs);
 
 #define task_pt_regs(tsk) \
 	((struct pt_regs *)(task_stack_page(tsk) + THREAD_SIZE) - 1)

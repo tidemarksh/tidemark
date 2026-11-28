@@ -544,6 +544,77 @@ fn debian_on_four_cpus_with_the_network() {
     has(&console, "the machine stopped: the kernel powered off");
 }
 
+/// Suspend: Debian on 2 CPUs with a network card, logged in, a counter running in the background, is saved (its memory
+/// and its devices' state, in two files) and stops; another machine goes on from the files: the shell answers, the
+/// counter goes on counting, both CPUs run programs, timers fire, the card keeps its address, nothing warns (also after
+/// half a minute, longer than RCU's stall timeout), and the power button powers it off.
+#[test]
+#[ignore = "needs the workloads' images (TM_WORKLOADS), the relay (TM_USER_RELAY), the kernels and the modules built"]
+fn debian_suspends_and_resumes() {
+    let images =
+        PathBuf::from(std::env::var("TM_WORKLOADS").expect("TM_WORKLOADS: the workloads' images"));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("suspend");
+    let (image, bytes, seed) = cloud_machine(&images, "wl-py.raw", &dir, "suspend");
+    let saved = serde_json::json!({
+        "memory": dir.join("memory").display().to_string(),
+        "state": dir.join("state").display().to_string(),
+    });
+    let mut first = serde_json::json!({
+        "mib": 2000,
+        "cpus": 2,
+        "commandLine": "console=hvc0 root=/dev/vda1 ro",
+        "disks": [{ "file": image.display().to_string(), "bytes": bytes }],
+        "seed": seed,
+        "saveTo": saved,
+        "script": [
+            { "wait": "cloud-init.target", "type": "" },
+            { "wait": "login:", "type": "alice\n" },
+            { "wait": "Password:", "type": format!("{PASSWORD}\n") },
+            { "wait": "$ ", "type": "sudo -i\n" },
+            { "wait": "# ", "type": "(i=0; while true; do i=$((i+1)); echo $i > /tmp/count; sleep 0.2; done) & \
+                sleep 2; echo SAVING\n" },
+            { "wait": "\nSAVING", "suspend": true },
+        ],
+    });
+    with_network(&mut first);
+    let (console, _) = boot_machine(first.clone());
+    std::fs::write(dir.join("first.log"), &console).unwrap();
+    has(&console, "the machine stopped: saved");
+    let mut second = first;
+    second.as_object_mut().unwrap().remove("saveTo");
+    second["restore"] = saved;
+    second["script"] = serde_json::json!([
+        { "wait": "wasm: the machine was restored", "type": "\n" },
+        { "wait": "# ", "type": "echo A $(cat /tmp/count); sleep 2; echo B $(cat /tmp/count); for c in 0 1; do \
+            taskset -c $c echo ON$c; done; ip -c=never -4 -br addr show enp0s2; sleep 25; echo LATER$((1+1))\n" },
+        { "wait": "LATER2", "button": "power" },
+    ]);
+    let (console, _) = boot_machine(second);
+    std::fs::write(dir.join("second.log"), &console).unwrap();
+    let _ = std::fs::remove_file(&image);
+    // (a line may start with the terminal's control codes, before a carriage return)
+    let count = |tag: &str| -> u64 {
+        console
+            .lines()
+            .flat_map(|l| l.split('\r'))
+            .find_map(|l| l.strip_prefix(tag).map(|n| n.trim().parse().unwrap_or(0)))
+            .unwrap_or(0)
+    };
+    assert!(
+        count("B ") > count("A ") && count("A ") > 0,
+        "the counter did not go on:\n{console}"
+    );
+    has(&console, "ON0");
+    has(&console, "ON1");
+    has(&console, "10.0.2.2/24");
+    has(&console, "LATER2");
+    has(&console, "the machine stopped: the kernel powered off");
+    assert!(
+        !console.contains("WARNING:") && !console.contains("BUG:") && !console.contains("stall"),
+        "{console}"
+    );
+}
+
 /// The four workloads, each on a machine of its own from a fresh copy of its image (`TM_WORKLOADS`: the directory of
 /// wl-py.raw, wl-rust.raw, wl-node.raw and wl-go.raw; `TM_WORKLOADS_ONLY` chooses some, as `python,go`), 2,000 MiB,
 /// with a cloud-init seed as the system product makes it (the image's user renamed alice, with the password): log in,

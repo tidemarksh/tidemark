@@ -184,6 +184,8 @@ void arch_do_signal_or_restart(struct pt_regs *regs)
 
 	if (get_signal(&ksig)) {
 		handle_signal(&ksig, regs);
+		/* (the machine may be saved now: its state is all in regs and the task) */
+		wasm_park_user(regs);
 		return;
 	}
 	if (syscall_get_nr(current, regs) != -1) {
@@ -201,6 +203,7 @@ void arch_do_signal_or_restart(struct pt_regs *regs)
 		}
 	}
 	restore_saved_sigmask();
+	wasm_park_user(regs);
 }
 
 static bool restore_sigcontext(struct pt_regs *regs,

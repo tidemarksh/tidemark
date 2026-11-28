@@ -17,6 +17,8 @@
 #include <asm/irq_regs.h>
 #include <asm/wasm.h>
 
+void wasm_park_request(void);
+
 struct wasm_cpu_area wasm_cpu_areas[NR_CPUS] = {
 	[0 ... NR_CPUS - 1] = { .deadline = U64_MAX },
 };
@@ -68,6 +70,8 @@ void wasm_take_interrupts(struct pt_regs *regs)
 		orderly_poweroff(true);
 	if (pending & WASM_IRQ_CTRL_ALT_DEL)
 		ctrl_alt_del();
+	if (pending & WASM_IRQ_SUSPEND)
+		wasm_park_request();
 	if (pending & WASM_IRQ_MSI) {
 		int w;
 
@@ -118,6 +122,13 @@ void arch_cpu_idle(void)
 	while (!__atomic_load_n(pending, __ATOMIC_ACQUIRE))
 		__builtin_wasm_memory_atomic_wait32((int *)pending, 0, -1);
 	raw_local_irq_enable();
+}
+
+/* this CPU's interrupts that came, taken with interrupts kept off (a CPU held in its idle loop: kernel/park.c) */
+void wasm_take_pending(void)
+{
+	if (__atomic_load_n(&this_area()->pending, __ATOMIC_RELAXED))
+		wasm_take_interrupts(&wasm_kernel_regs[wasm_get_cpu()]);
 }
 
 /* the devices' interrupt controller, from the device tree (kernel/msi.c) */

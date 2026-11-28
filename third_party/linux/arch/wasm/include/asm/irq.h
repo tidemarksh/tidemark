@@ -42,6 +42,8 @@ struct wasm_cpu_area {
 /* from the page, to CPU 0: the power button (ACPI's), Ctrl+Alt+Del */
 #define WASM_IRQ_POWER		(1U << 6)
 #define WASM_IRQ_CTRL_ALT_DEL	(1U << 7)
+/* save the machine (Suspend: kernel/park.c) */
+#define WASM_IRQ_SUSPEND	(1U << 8)
 
 extern struct wasm_cpu_area wasm_cpu_areas[];
 /* what the watcher waits on: the kernel adds 1 when a deadline changes */

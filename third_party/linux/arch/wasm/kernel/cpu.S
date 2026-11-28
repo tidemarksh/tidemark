@@ -143,6 +143,44 @@ wasm_secondary_start:
 	unreachable
 	end_function
 
+/*
+ * A restored machine (kernel/park.c): CPU 0 enters on its idle task, another
+ * CPU on its own (as wasm_secondary_start). They do not return.
+ */
+	.functype	wasm_resume_entry () -> ()
+	.functype	wasm_secondary_resumed () -> ()
+	.globl	wasm_resume_start
+	.type	wasm_resume_start,@function
+	.export_name	wasm_resume_start, wasm_resume_start
+wasm_resume_start:
+	.functype	wasm_resume_start () -> ()
+	i32.const	0
+	global.set	wasm_cpu
+	i64.const	init_task
+	global.set	wasm_current
+	i64.const	init_task
+	call	wasm_task_stack
+	global.set	__stack_pointer
+	call	wasm_resume_entry
+	unreachable
+	end_function
+
+	.globl	wasm_secondary_resume
+	.type	wasm_secondary_resume,@function
+	.export_name	wasm_secondary_resume, wasm_secondary_resume
+wasm_secondary_resume:
+	.functype	wasm_secondary_resume (i32, i64) -> ()
+	local.get	0
+	global.set	wasm_cpu
+	local.get	1
+	global.set	wasm_current
+	local.get	1
+	call	wasm_task_stack
+	global.set	__stack_pointer
+	call	wasm_secondary_resumed
+	unreachable
+	end_function
+
 /* where the CPUs' areas are (kernel/irq.c), for the page */
 	.globl	wasm_cpu_areas_export
 	.type	wasm_cpu_areas_export,@function

@@ -13,6 +13,7 @@ import {
   type RelayLink,
   type VmConfig,
   type VmStore,
+  SUSPEND_FILES,
   cloudInitFiles,
   parseSubnet,
   readRelaySettings,
@@ -113,7 +114,7 @@ export class UserMachine implements Machine {
   }
 
   async start(config?: VmConfig): Promise<void> {
-    if (this.currentState !== "stopped" && this.currentState !== "error") return;
+    if (this.currentState !== "stopped" && this.currentState !== "error" && this.currentState !== "suspended") return;
     if (config !== undefined) this.config = config;
     this.setState("starting");
     try {
@@ -128,6 +129,16 @@ export class UserMachine implements Machine {
         return { file: this.store.imageDataPath(disk.id).join("/"), bytes: disk.sizeBytes };
       });
       const networks = await this.networks();
+      // a suspended machine goes on from its saved state (as the system product's: SUSPEND_FILES)
+      const id = this.config.id;
+      const path = (name: string) => this.store.vmFilePath(id, name).join("/");
+      let restore: { memory: string; state: Uint8Array } | undefined;
+      if ((await this.store.getVm(id))?.record.suspendedAt) {
+        const state = await this.store.readVmFile(id, SUSPEND_FILES.state);
+        if (state === undefined) throw new Error("the machine's saved state is no longer in the storage");
+        restore = { memory: path(SUSPEND_FILES.memory), state: new Uint8Array(await state.arrayBuffer()) };
+        this.logs.emit("Resuming from the saved state.");
+      }
       const relay = readRelaySettings();
       this.setLink(
         this.config.nics.length > 0 && networks.some((n) => n.internet) && relay === null ? { state: "unset" } : null,
@@ -148,6 +159,10 @@ export class UserMachine implements Machine {
         networks,
         relay,
         keep: (network, leases) => void this.store.writeNetworkLeases(network, leases),
+        saveTo: { memory: path(SUSPEND_FILES.memory), state: path(SUSPEND_FILES.state) },
+        restore,
+        // (the saved state is used: a later start begins afresh unless the machine is suspended again)
+        restored: () => void this.store.discardSuspended(id),
         linked: (link) => this.setLink(link),
         spawn: (url) => new Worker(url, { type: "module" }),
         console: (text) => this.output.emit(this.encoder.encode(text)),
@@ -160,7 +175,11 @@ export class UserMachine implements Machine {
       this.running = undefined;
       this.setLink(null);
       this.logs.emit(`The machine stopped: ${why}.`);
-      if (why === "the kernel restarted") {
+      if (why === "saved") {
+        await this.store.markSuspended(id);
+        this.logs.emit("The machine is suspended: its next start resumes it.");
+        this.setState("suspended");
+      } else if (why === "the kernel restarted") {
         // (a reboot: the machine starts again, as a PC does)
         this.setState("stopped");
         await this.start();
@@ -226,9 +245,16 @@ export class UserMachine implements Machine {
 
   resume(): void {}
 
-  suspend(): Promise<void> {
-    this.logs.emit("Suspend is not there yet for this kind of machine.");
-    return Promise.resolve();
+  /** Save the machine's state, then stop (it ends suspended: `start`'s wait for it to stop). */
+  async suspend(): Promise<void> {
+    const running = this.running;
+    if (running === undefined || this.currentState !== "running") return;
+    this.setState("suspending");
+    const r = await running.suspend();
+    if (!r.ok) {
+      this.logs.emit(`The machine's state could not be saved: ${r.why}. It goes on.`);
+      this.setState("running");
+    }
   }
 
   sendCtrlAltDel(): void {

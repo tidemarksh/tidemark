@@ -58,6 +58,15 @@ WASM_HOST(take_sent) void wasm_host_take_sent(void);
 WASM_HOST(start_cpu) void wasm_host_start_cpu(unsigned int cpu, struct task_struct *idle);
 /* this worker lets go of a task's wasm stack: the task has started again on another CPU */
 WASM_HOST(drop_stack) void wasm_host_drop_stack(struct task_struct *task);
+/*
+ * Save the machine (every task parked, the other CPUs held: kernel/park.c):
+ * 0, or why not (the page answers when it saved, or stops the machine
+ * there); and the end of a request to save, with its result
+ */
+WASM_HOST(snapshot) int wasm_host_snapshot(void);
+WASM_HOST(saved) void wasm_host_saved(int result);
+/* start CPU `cpu` of a restored machine on its idle task */
+WASM_HOST(resume_cpu) void wasm_host_resume_cpu(unsigned int cpu, struct task_struct *idle);
 
 /* where the device tree is and the place shared with the engine, before start_kernel (kernel/setup.c) */
 void wasm_set_boot(u64 dtb, u64 shared_at);

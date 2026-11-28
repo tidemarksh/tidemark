@@ -39,6 +39,8 @@ export const AREA_DEADLINE = 8;
 /** the page's to CPU 0: the power button, Ctrl+Alt+Del (arch/wasm/include/asm/irq.h) */
 export const IRQ_POWER = 1 << 6;
 export const IRQ_CTRL_ALT_DEL = 1 << 7;
+/** save the machine (Suspend: arch/wasm/kernel/park.c) */
+export const IRQ_SUSPEND = 1 << 8;
 export const IRQ_TIMER = 1;
 /** "no deadline" (U64_MAX) */
 export const NO_DEADLINE = 2n ** 64n - 1n;
@@ -93,6 +95,10 @@ export interface CpuStart {
   /** the network cards' MAC addresses ("52:54:00:12:34:56"), in their order */
   nics: string[];
   input: SharedArrayBuffer;
+  /** where the machine's state goes when it is saved (Suspend: its memory, and the rest), and the state it starts
+   *  from instead of booting (the memory's file and the state's bytes) */
+  save: { memory: string; state: string } | null;
+  restore: { memory: string; state: Uint8Array } | null;
 }
 
 /** Another CPU's thread is told to enter the kernel on the CPU's idle task (arch/wasm/kernel/smp.c). */
@@ -100,6 +106,8 @@ export interface CpuSecondary {
   kind: "secondary";
   cpu: number;
   idle: bigint;
+  /** a restored machine's CPU: it goes on in its idle loop */
+  resume: boolean;
   memory: WebAssembly.Memory;
   kernel: WebAssembly.Module;
   engine: EngineParts;
@@ -188,5 +196,9 @@ export type CpuMessage =
       devicesRooms: ThreadRoom[];
     }
   | { kind: "places"; areas: number; changed: number }
-  | { kind: "start-cpu"; cpu: number; idle: bigint }
+  | { kind: "start-cpu"; cpu: number; idle: bigint; resume: boolean }
+  /** a saved machine's memory and devices are taken (its files may go) */
+  | { kind: "restored" }
+  /** the machine was saved (the page stops it), or could not be (it goes on) */
+  | { kind: "saved"; ok: boolean; why: string }
   | { kind: "stopped"; why: string };

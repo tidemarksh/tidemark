@@ -36,6 +36,12 @@ static_assert(offsetof(struct wasm_isa_thread, fxsave) == 16);
 /* the page tables each CPU's processor ran with last (0: none yet) */
 static unsigned long wasm_last_cr3[NR_CPUS];
 
+/* a restored machine: the processors are made again (arch/wasm/kernel/park.c) */
+void wasm_isa_forget_cpus(void)
+{
+	memset(wasm_last_cr3, 0, sizeof(wasm_last_cr3));
+}
+
 /* whether CPU `cpu`'s processor may keep translations of `mm` (arch/wasm/mm/tlb.c) */
 bool wasm_runs_mm(unsigned int cpu, struct mm_struct *mm)
 {

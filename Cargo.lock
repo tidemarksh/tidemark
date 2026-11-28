@@ -2071,6 +2071,7 @@ dependencies = [
 name = "tm-user-wasm"
 version = "0.1.0"
 dependencies = [
+ "ciborium",
  "tm-devices",
  "tm-engine-api",
  "tm-memory",

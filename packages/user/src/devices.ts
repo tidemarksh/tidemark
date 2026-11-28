@@ -34,6 +34,10 @@ export interface Devices {
   tm_u_mmio_read: WebAssembly.ExportValue;
   tm_u_mmio_write: WebAssembly.ExportValue;
   tm_u_run_disk: () => number;
+  tm_u_save: () => number;
+  tm_u_thaw: () => void;
+  tm_u_saved: () => number;
+  tm_u_restore: (at: number, len: number) => number;
 }
 
 /** The devices' module on this thread (`room`: this thread's; none: the first thread's, the module's own). */

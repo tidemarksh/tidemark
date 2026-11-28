@@ -4,7 +4,8 @@
 //   mib: the guest's memory; cpus (default 1); commandLine; nics ([{ mac, network }]), networks ([{ id, base, prefix,
 //   services, internet }]) and relay ({ url, user, password }), as the system product's machine takes them; initramfs (a file); disks: [{ file, bytes }]; seed: [{ name, file }]
 //   script: what to type, each step { wait, type } (wait for the text on the console, then type), in order; or a
-//   button to press, { wait, button: "power" | "ctrl-alt-del" }
+//   button to press, { wait, button: "power" | "ctrl-alt-del" }; or { wait, suspend: true }: save the machine's state
+//   (to saveTo: { memory, state }, two files) and stop; restore: { memory, state }, a saved machine to go on from
 //   until: a text on the console after which the machine is stopped (none: until it stops itself)
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,6 +32,7 @@ let seen = "";
 const script = [...(machine.script ?? [])];
 let typeOn = null;
 let buttons = null;
+let suspendOn = null;
 const steps = () => {
   while (script.length > 0 && seen.includes(script[0].wait)) {
     const step = script.shift();
@@ -38,6 +40,7 @@ const steps = () => {
     seen = seen.slice(seen.indexOf(step.wait) + step.wait.length);
     if (step.type) typeOn?.(step.type);
     if (step.button) buttons?.[step.button]();
+    if (step.suspend) void suspendOn?.().then((r) => process.stdout.write(`\n[host] suspend: ${JSON.stringify(r)}\n`));
   }
   if (machine.until && seen.includes(machine.until)) {
     process.stdout.write(`\n[host] the machine stopped: "${machine.until}" was on the console\n`);
@@ -58,6 +61,8 @@ const m = boot({
   networks: (machine.networks ?? []).map((n) => ({ ...n, leases: new Uint8Array(0) })),
   relay: machine.relay ?? null,
   linked: (link) => console.log(`[host] relay: ${JSON.stringify(link)}`),
+  saveTo: machine.saveTo,
+  restore: machine.restore ? { memory: machine.restore.memory, state: readFileSync(machine.restore.state) } : undefined,
   commandLine: machine.commandLine ?? "",
   initramfs: machine.initramfs ? readFileSync(machine.initramfs) : undefined,
   disks: machine.disks ?? [],
@@ -72,6 +77,7 @@ const m = boot({
 });
 typeOn = m.type;
 buttons = { power: m.powerButton, "ctrl-alt-del": m.ctrlAltDel };
+suspendOn = m.suspend;
 process.stdout.write(`[host] a ${m.width}-bit memory of ${machine.mib} MiB\n`);
 process.stdout.write(`\n[host] the machine stopped: ${await m.stopped}\n`);
 process.exit(0);
