@@ -53,8 +53,13 @@ void wasm_isa_copy_thread(struct task_struct *p, struct pt_regs *regs,
 			  const struct pt_regs *parent,
 			  const struct kernel_clone_args *args);
 void wasm_isa_flush_thread(struct task_struct *p);
+/* a new program's processor state (exec) */
+void wasm_isa_new_state(struct task_struct *p);
 void wasm_isa_show_regs(struct pt_regs *regs);
 void wasm_isa_syscall(struct pt_regs *regs);
+struct wasm_user_event;
+/* run the task's program on the engine from these registers until it stops (they are its registers then) */
+void wasm_isa_enter_user(struct pt_regs *regs, struct wasm_user_event *event);
 void wasm_isa_exception(struct pt_regs *regs, int vector, long error_code,
 			unsigned long addr);
 

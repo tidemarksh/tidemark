@@ -78,20 +78,22 @@ wasm_set_stack_pointer:
 
 /*
  * The page calls this on the first CPU's instance, with the size of the
- * guest's memory (all of it is the kernel's) and where in it the page put the
- * initramfs (its physical address and size; 0 and 0: none), after writing the
+ * guest's RAM (from 0; all of it is the kernel's), where in it the page put the
+ * initramfs (its physical address and size; 0 and 0: none) and where the place
+ * the kernel shares with the engine is (after the RAM), after writing the
  * command line into boot_command_line. It does not return.
  */
 	.functype	start_kernel () -> ()
-	.functype	wasm_set_boot (i64, i64, i64) -> ()
+	.functype	wasm_set_boot (i64, i64, i64, i64) -> ()
 	.globl	wasm_boot
 	.type	wasm_boot,@function
 	.export_name	wasm_boot, wasm_boot
 wasm_boot:
-	.functype	wasm_boot (i64, i64, i64) -> ()
+	.functype	wasm_boot (i64, i64, i64, i64) -> ()
 	local.get	0
 	local.get	1
 	local.get	2
+	local.get	3
 	call	wasm_set_boot
 	i64.const	init_task
 	global.set	wasm_current

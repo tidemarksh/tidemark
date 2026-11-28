@@ -20,12 +20,15 @@ extern char __heap_base[];
 
 static u64 wasm_memory_size __initdata;
 static u64 wasm_initrd_at __initdata, wasm_initrd_size __initdata;
+extern unsigned long wasm_engine_shared_at;
 
-void __init wasm_set_boot(u64 memory, u64 initrd_at, u64 initrd_size)
+void __init wasm_set_boot(u64 memory, u64 initrd_at, u64 initrd_size,
+			  u64 shared_at)
 {
 	wasm_memory_size = memory;
 	wasm_initrd_at = initrd_at;
 	wasm_initrd_size = initrd_size;
+	wasm_engine_shared_at = shared_at;
 }
 
 static void wasm_boot_console_write(struct console *con, const char *s,

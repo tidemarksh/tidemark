@@ -19,10 +19,12 @@ void wasm_isa_copy_thread(struct task_struct *p, struct pt_regs *regs,
 		p->thread.isa.fs_base = args->tls;
 }
 
+/* a new program (exec): its processor as just started, no FS or GS base */
 void wasm_isa_flush_thread(struct task_struct *p)
 {
 	p->thread.isa.fs_base = 0;
 	p->thread.isa.gs_base = 0;
+	wasm_isa_new_state(p);
 }
 
 void wasm_isa_show_regs(struct pt_regs *regs)

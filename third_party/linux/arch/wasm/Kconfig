@@ -30,6 +30,8 @@ config WASM
 	select HAVE_GENERIC_TIF_BITS
 	select HAVE_PAGE_SIZE_4KB
 	select HAVE_SYSCALL_TRACEPOINTS
+	# the programs' console (kernel/console.c)
+	select HVC_DRIVER
 	select LOCK_MM_AND_FIND_VMA
 	select THREAD_INFO_IN_TASK
 

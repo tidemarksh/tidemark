@@ -30,9 +30,8 @@ WASM_HOST(stack_trace) void wasm_host_stack_trace(void);
 WASM_HOST(switch_task) struct task_struct *wasm_host_switch_task(
 	struct task_struct *prev, struct task_struct *next);
 /*
- * What stopped the task's program in user mode (kernel/entry.c). Until the
- * engine runs user programs (design/user-ja.md 11), the page stops the machine
- * at the first entry and shows the registers.
+ * What stopped the task's program in user mode (kernel/entry.c), which the
+ * engine ran (the instruction set's wasm_isa_enter_user).
  */
 struct wasm_user_event {
 	u32 kind;		/* WASM_USER_* */
@@ -44,15 +43,18 @@ struct wasm_user_event {
 #define WASM_USER_EXCEPTION	2
 #define WASM_USER_INTERRUPT	3
 
-/* run the task's program from these registers until it stops; they are its registers then */
-WASM_HOST(enter_user) void wasm_host_enter_user(struct pt_regs *regs,
-						struct wasm_user_event *event);
+/*
+ * The page hands this thread what it has for it (the engine's translated code
+ * compiled on other threads: tm_vcpu_inbox), which it can do only outside the
+ * modules: this task's wasm stack is suspended meanwhile.
+ */
+WASM_HOST(take_sent) void wasm_host_take_sent(void);
 
 /*
  * The size of the guest's memory and where the initramfs is in it, before
  * start_kernel (kernel/setup.c)
  */
-void wasm_set_boot(u64 memory, u64 initrd_at, u64 initrd_size);
+void wasm_set_boot(u64 memory, u64 initrd_at, u64 initrd_size, u64 shared_at);
 
 /* a task that has not run: its C stack, and its first run (kernel/process.c, from kernel/cpu.S) */
 unsigned long wasm_task_stack(struct task_struct *p);

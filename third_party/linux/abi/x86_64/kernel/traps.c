@@ -47,11 +47,29 @@ static void trap_signal(struct pt_regs *regs, int vector, long error_code,
  * for a page fault, the address. Back to user mode after it (a signal, if one
  * is due, is delivered on the way).
  */
+/* (tm_cpu_x86_64::user::SOFT_INT: INT n, INT3 or INTO, and the instruction's length) */
+#define WASM_SOFT_INT	(1UL << 63)
+
 void wasm_isa_exception(struct pt_regs *regs, int vector, long error_code,
 			unsigned long addr)
 {
 	void __user *ip = (void __user *)regs->ip;
 	irqentry_state_t state = irqentry_enter(regs);
+
+	/*
+	 * A software interrupt: as x86's IDT, where user mode may use the gates
+	 * of INT3 and INTO only; INT n through another is #GP at the instruction,
+	 * whose error code names the gate.
+	 */
+	if ((unsigned long)error_code & WASM_SOFT_INT) {
+		if (vector != X86_TRAP_BP && vector != X86_TRAP_OF) {
+			regs->ip -= (unsigned long)error_code & 0xff;
+			error_code = vector * 8 + 2;
+			vector = X86_TRAP_GP;
+		} else {
+			error_code = 0;
+		}
+	}
 
 	switch (vector) {
 	case X86_TRAP_PF:

@@ -14,7 +14,7 @@ void __noreturn wasm_user_loop(struct pt_regs *regs)
 	struct wasm_user_event event;
 
 	for (;;) {
-		wasm_host_enter_user(regs, &event);
+		wasm_isa_enter_user(regs, &event);
 		/* the kernel is entered with interrupts off, as x86's syscall and gates do */
 		wasm_set_irq_flags(ARCH_IRQ_DISABLED);
 		switch (event.kind) {

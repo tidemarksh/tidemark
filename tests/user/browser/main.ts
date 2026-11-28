@@ -8,12 +8,17 @@ let console = "";
 const machine = boot({
   kernel32: await WebAssembly.compile(await bytes("/kernel/vmlinux.wasm")),
   kernel64: await WebAssembly.compile(await bytes("/kernel/vmlinux-64.wasm")),
+  engine32: await WebAssembly.compile(await bytes("/engine/engine.wasm")),
+  engine64: await WebAssembly.compile(await bytes("/engine/engine-64.wasm")),
   mib: Number(params.get("mib") ?? "256"),
-  commandLine: params.get("cmdline") ?? "keep_bootcon",
+  commandLine: params.get("cmdline") ?? "console=hvc0",
   initramfs: await bytes("/initramfs.cpio"),
   spawn: (url) => new Worker(url, { type: "module" }),
   console: (text) => {
     console += text;
+  },
+  log: (text) => {
+    console += `[host] ${text}\n`;
   },
 });
 const why = await machine.stopped;

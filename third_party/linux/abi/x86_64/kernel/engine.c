@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * x86-64's programs on the engine: the task's state bytes, with its
+ * registers from pt_regs put in (at the places the engine tells:
+ * tm_cpu_user_state), run until they stop, and what stopped them.
+ */
+#include <linux/mm.h>
+#include <linux/printk.h>
+#include <linux/sched.h>
+#include <linux/sched/signal.h>
+#include <linux/string.h>
+#include <asm/engine.h>
+#include <asm/irq.h>
+#include <asm/traps-isa.h>
+#include <asm/wasm.h>
+
+/* x86's: the CPU's own CPUID leaves; a processor in 64-bit user mode (crates/engine/wasm) */
+WASM_ENGINE(tm_cpu_cpuid) void tm_cpu_cpuid(u32 leaf, u32 subleaf, u64 at);
+WASM_ENGINE(tm_cpu_user_state) u32 tm_cpu_user_state(u32 k);
+
+/* a new program's state (flush_thread), and where the registers are in such bytes */
+static u8 wasm_user_template[WASM_ISA_STATE_BYTES];
+static u32 wasm_state_len;
+static u32 at_rax, at_rip, at_rflags, at_fs, at_gs, at_cr3;
+static bool wasm_vcpu_made[NR_CPUS];
+
+static u32 get32(const u8 *p)
+{
+	u32 v;
+
+	memcpy(&v, p, 4);
+	return v;
+}
+
+static u64 get64(const u8 *p)
+{
+	u64 v;
+
+	memcpy(&v, p, 8);
+	return v;
+}
+
+static void put64(u8 *p, u64 v)
+{
+	memcpy(p, &v, 8);
+}
+
+/*
+ * This CPU's processor, made on its thread at its first program (and the
+ * template, at the first CPU's).
+ */
+static void wasm_vcpu_make(unsigned int cpu)
+{
+	u8 *sh = wasm_engine_shared(cpu);
+	u32 len = tm_cpu_user_state(cpu);
+
+	if (!wasm_state_len) {
+		if (len > WASM_ISA_STATE_BYTES)
+			panic("wasm: the engine's state is %u bytes, more than a task keeps (%u)",
+			      len, WASM_ISA_STATE_BYTES);
+		memcpy(wasm_user_template, sh + TM_SHARED_STATE, len);
+		at_rax = get32(sh + TM_SHARED_CALL + 0);
+		at_rip = get32(sh + TM_SHARED_CALL + 4);
+		at_rflags = get32(sh + TM_SHARED_CALL + 8);
+		at_fs = get32(sh + TM_SHARED_CALL + 12);
+		at_gs = get32(sh + TM_SHARED_CALL + 16);
+		at_cr3 = get32(sh + TM_SHARED_CALL + 20);
+		wasm_state_len = len;
+	}
+	if (!tm_vcpu_make(cpu, len))
+		panic("wasm: the engine took no processor %u", cpu);
+	wasm_vcpu_made[cpu] = true;
+}
+
+/* a new program (exec): the state of a processor just started in user mode */
+void wasm_isa_new_state(struct task_struct *p)
+{
+	if (wasm_state_len)
+		memcpy(p->thread.isa.state, wasm_user_template, wasm_state_len);
+}
+
+/* the general registers in their encoding order (rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8..r15) */
+#define WASM_GPRS(r) {							\
+	&(r)->ax, &(r)->cx, &(r)->dx, &(r)->bx, &(r)->sp, &(r)->bp,	\
+	&(r)->si, &(r)->di, &(r)->r8, &(r)->r9, &(r)->r10, &(r)->r11,	\
+	&(r)->r12, &(r)->r13, &(r)->r14, &(r)->r15 }
+
+void wasm_isa_enter_user(struct pt_regs *regs, struct wasm_user_event *event)
+{
+	unsigned int cpu = wasm_get_cpu();
+	struct wasm_isa_thread *t = &current->thread.isa;
+	unsigned long *gpr[16] = WASM_GPRS(regs);
+	u8 *sh, *st = t->state;
+	u32 code, n;
+	int i;
+
+	if (!wasm_vcpu_made[cpu]) {
+		wasm_vcpu_make(cpu);
+		/* (a task that came to user mode before the template: init's first program) */
+		if (!get64(st + at_rflags))
+			wasm_isa_new_state(current);
+	}
+	sh = wasm_engine_shared(cpu);
+
+	for (i = 0; i < 16; i++)
+		put64(st + at_rax + 8 * i, *gpr[i]);
+	put64(st + at_rip, regs->ip);
+	put64(st + at_rflags, regs->flags);
+	put64(st + at_fs, t->fs_base);
+	put64(st + at_gs, t->gs_base);
+	put64(st + at_cr3, __pa(current->mm->pgd));
+	memcpy(sh + TM_SHARED_STATE, st, wasm_state_len);
+	if (!tm_vcpu_set_state(wasm_state_len))
+		panic("wasm: the engine refused a task's state");
+
+	code = tm_vcpu_run();
+
+	n = tm_vcpu_state();
+	memcpy(st, sh + TM_SHARED_STATE, min_t(u32, n, WASM_ISA_STATE_BYTES));
+	for (i = 0; i < 16; i++)
+		*gpr[i] = get64(st + at_rax + 8 * i);
+	regs->ip = get64(st + at_rip);
+	regs->flags = get64(st + at_rflags);
+
+	*event = (struct wasm_user_event) { .kind = WASM_USER_INTERRUPT };
+	switch (code) {
+	case TM_EXIT_SYSCALL:
+		event->kind = WASM_USER_SYSCALL;
+		break;
+	case TM_EXIT_EXCEPTION:
+		event->kind = WASM_USER_EXCEPTION;
+		event->vector = get32(sh + TM_SHARED_EXC_VECTOR);
+		event->code = get64(sh + TM_SHARED_EXC_CODE);
+		event->addr = get64(sh + TM_SHARED_EXC_ADDR);
+		break;
+	case TM_EXIT_UNSUPPORTED: {
+		u32 len = min_t(u32, get32(sh + TM_SHARED_TEXT_LEN),
+				TM_SHARED_STATE - TM_SHARED_TEXT);
+
+		/* an instruction the engine does not have: the program's, as an invalid one */
+		pr_warn_ratelimited("wasm: %s[%d]: the engine does not have this: %.*s\n",
+				    current->comm, task_pid_nr(current), (int)len,
+				    sh + TM_SHARED_TEXT);
+		event->kind = WASM_USER_EXCEPTION;
+		event->vector = X86_TRAP_UD;
+		break;
+	}
+	case TM_EXIT_SHUTDOWN:
+		panic("wasm: the processor shut down in user mode");
+	default:
+		/* stopped (a kick: an interrupt may wait) */
+		break;
+	}
+	if (tm_vcpu_inbox())
+		wasm_host_take_sent();
+}

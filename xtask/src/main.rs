@@ -11,7 +11,7 @@ mod third_party;
 
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
-        Some("wasm") => wasm(),
+        Some("wasm") => wasm(std::env::args().nth(2).as_deref()),
         Some("firmware") => firmware(std::env::args().nth(2).as_deref()),
         Some("bindings") => bindings::bindings(),
         Some("third-party") => third_party::third_party(std::env::args().nth(2).as_deref()),
@@ -35,7 +35,8 @@ fn print_usage() {
          wasm       build the machine's wasm module for each machine kind (each feature of crates/system/wasm)\n             \
          into packages/webui/public/<kind>/tidemark.wasm, with what the kind offers (machine.json) and the\n             \
          list of kinds (machines.json); the engine's for each instruction set (each feature of\n             \
-         crates/engine/wasm) into packages/webui/public/engine/<isa>/engine.wasm; and the GPU renderers'\n             \
+         crates/engine/wasm) into packages/webui/public/engine/<isa>/engine.wasm (`wasm engine`: only these);\n             \
+         and the GPU renderers'\n             \
          modules (crates/io/gpu/*/module.toml, linking the third_party libraries)\n  \
          firmware   build the UEFI firmware of each machine kind (third_party/edk2/<kind>.toml) into\n             \
          packages/webui/public/<kind>/firmware/; `firmware <kind>` builds one\n  \
@@ -55,8 +56,17 @@ pub(crate) fn root() -> PathBuf {
         .to_path_buf()
 }
 
-/// The VM as one wasm module on a shared memory, for the web UI to serve.
-fn wasm() -> ExitCode {
+/// The VM as one wasm module on a shared memory, for the web UI to serve. `only`: "engine", the engine's modules
+/// alone (what the program product needs of this task).
+fn wasm(only: Option<&str>) -> ExitCode {
+    let engine_only = match only {
+        None => false,
+        Some("engine") => true,
+        Some(other) => {
+            eprintln!("wasm: no part {other} (wasm engine builds the engine's modules alone)");
+            return ExitCode::FAILURE;
+        }
+    };
     let root = root();
     // shared memory needs the atomics target feature in every crate, the standard library included
     let hidden = Hidden::of(&root);
@@ -86,7 +96,11 @@ fn wasm() -> ExitCode {
     let out = root.join("packages/webui/public");
     std::fs::create_dir_all(&out).expect("create packages/webui/public");
     // one module per machine kind: the same crate with that kind's feature
-    let kinds = machine_kinds(&root);
+    let kinds = if engine_only {
+        Vec::new()
+    } else {
+        machine_kinds(&root)
+    };
     for kind in &kinds {
         if !build_module(
             &root,
@@ -125,16 +139,18 @@ fn wasm() -> ExitCode {
             .expect("write machine.json");
     }
     // the machine kinds, for the web UI to find them
-    let list = format!(
-        "[{}]\n",
-        kinds
-            .iter()
-            .map(|k| format!("\"{k}\""))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    std::fs::write(out.join("machines.json"), list).expect("write machines.json");
-    println!("packages/webui/public/machines.json: {}", kinds.join(", "));
+    if !engine_only {
+        let list = format!(
+            "[{}]\n",
+            kinds
+                .iter()
+                .map(|k| format!("\"{k}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        std::fs::write(out.join("machines.json"), list).expect("write machines.json");
+        println!("packages/webui/public/machines.json: {}", kinds.join(", "));
+    }
     // one engine's module per instruction set: the same crate with that instruction set's feature
     for isa in features(&root, "crates/engine/wasm/Cargo.toml") {
         if !build_module(
@@ -147,6 +163,9 @@ fn wasm() -> ExitCode {
         ) {
             return ExitCode::FAILURE;
         }
+    }
+    if engine_only {
+        return ExitCode::SUCCESS;
     }
     // the GPU renderers' modules
     if gpu::build(&root, &hidden) != ExitCode::SUCCESS {

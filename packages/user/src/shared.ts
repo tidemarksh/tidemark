@@ -1,18 +1,26 @@
 // What the page's threads share about the kernel for wasm (third_party/linux): the messages between them, the clock,
 // and the places in the guest's memory the kernel shows them (arch/wasm/include/asm/irq.h).
+import type { EngineShared, ThreadRoom } from "@tidemarksh/engine";
 
 /** A thread of the page: a Web Worker, or Node.js's worker_threads made to look like one (tests/user/boot.mjs). */
 export interface Thread {
-  postMessage(message: unknown): void;
+  postMessage(message: unknown, transfer?: Transferable[]): void;
   onmessage: ((event: MessageEvent) => void) | null;
   terminate(): void;
 }
 
-/** Starts a thread running the module at `url` (cpu.ts, watcher.ts). */
+/** Starts a thread running the module at `url` (cpu.ts, watcher.ts, helper.ts). */
 export type Spawn = (url: URL) => Thread;
 
 /** The guest's memory: a 32-bit memory for a machine of at most 4 GiB, a 64-bit one beyond. */
 export const MAX_32 = 2 ** 32;
+
+/** Room for the modules the engine builds (3 GiB), in pieces: as the system product's machine has it. */
+export const STORE_PIECES = 3;
+
+/** A processor's bytes of the place the kernel shares with the engine, at the end of the guest's memory
+ *  (`tm_engine_api::shared::BYTES`). */
+export const SHARED_BYTES = 4096;
 
 /**
  * The clock every thread reads: nanoseconds since `origin` (the first thread's performance.timeOrigin). A thread's own
@@ -31,21 +39,51 @@ export const IRQ_TIMER = 1;
 /** "no deadline" (U64_MAX) */
 export const NO_DEADLINE = 2n ** 64n - 1n;
 
+/** The engine's module for the guest's memory, its own memory, and what its threads share. */
+export interface EngineParts {
+  module: WebAssembly.Module;
+  shared: EngineShared;
+}
+
 /** The first CPU's thread is told how to start the kernel. */
 export interface CpuStart {
   kind: "start";
   cpu: number;
+  cpus: number;
   memory: WebAssembly.Memory;
   kernel: WebAssembly.Module;
+  engine: EngineParts;
+  /** this processor's ports from the threads that compile ahead */
+  mods: MessagePort[];
   origin: number;
-  /** the size of the guest's memory, where the page put the initramfs in it and its size (0: none) */
-  bytes: number;
+  /** the guest's RAM from 0 (the place shared with the engine is after it), and where the page put the initramfs in
+   *  it and its size (0: none) */
+  ram: number;
   initrdAt: number;
   initrdSize: number;
   commandLine: string;
 }
 
-/** The watcher's thread: where the CPUs' areas are, and the word the kernel changes with a deadline. */
+/** A thread of the engine's own (helper.ts): it translates, or it compiles translated code ahead. */
+export type HelperStart =
+  | {
+      kind: "translate";
+      engine: EngineParts;
+      engineMemory: WebAssembly.Memory;
+      guest: WebAssembly.Memory;
+      room: ThreadRoom;
+    }
+  | {
+      kind: "compiler";
+      n: number;
+      engine: EngineParts;
+      engineMemory: WebAssembly.Memory;
+      guest: WebAssembly.Memory;
+      mods: MessagePort[];
+    };
+
+/** The watcher's thread: where the CPUs' areas are, the word the kernel changes with a deadline, and the engine (to
+ *  stop a CPU's program for its timer). */
 export interface WatcherStart {
   kind: "start";
   memory: WebAssembly.Memory;
@@ -53,10 +91,15 @@ export interface WatcherStart {
   areas: number;
   changed: number;
   cpus: number;
+  engine: EngineParts;
+  engineMemory: WebAssembly.Memory;
+  room: ThreadRoom;
 }
 
 /** What a CPU's thread tells the page. */
 export type CpuMessage =
   | { kind: "console"; text: string }
+  | { kind: "log"; text: string }
+  | { kind: "engine"; engineMemory: WebAssembly.Memory; rooms: ThreadRoom[] }
   | { kind: "places"; areas: number; changed: number }
   | { kind: "stopped"; why: string };

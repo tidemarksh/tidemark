@@ -130,15 +130,26 @@ impl tm_engine_api::Vcpu for Vcpu {
         RUNNING.set(self.k);
         let code = unsafe { tm_vcpu_run() };
         PORT.set(None);
-        Exit::from_code(code, || {
-            let at = shared_of(self.k);
-            let pc = guest::tm_guest_get64(at + shared::PC);
-            let len =
-                (guest::tm_guest_get32(at + shared::TEXT_LEN)).min(shared::TEXT_MOST) as usize;
-            let mut text = vec![0u8; len];
-            guest::tm_guest_copy_out(text.as_mut_ptr(), at + shared::TEXT, len);
-            (pc, String::from_utf8_lossy(&text).into_owned())
-        })
+        Exit::from_code(
+            code,
+            || {
+                let at = shared_of(self.k);
+                let pc = guest::tm_guest_get64(at + shared::PC);
+                let len =
+                    (guest::tm_guest_get32(at + shared::TEXT_LEN)).min(shared::TEXT_MOST) as usize;
+                let mut text = vec![0u8; len];
+                guest::tm_guest_copy_out(text.as_mut_ptr(), at + shared::TEXT, len);
+                (pc, String::from_utf8_lossy(&text).into_owned())
+            },
+            || {
+                let at = shared_of(self.k);
+                (
+                    guest::tm_guest_get32(at + shared::EXCEPTION_VECTOR) as u32,
+                    guest::tm_guest_get64(at + shared::EXCEPTION_CODE),
+                    guest::tm_guest_get64(at + shared::EXCEPTION_ADDR),
+                )
+            },
+        )
     }
 
     fn state(&mut self) -> State {

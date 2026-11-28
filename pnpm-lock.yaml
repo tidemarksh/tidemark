@@ -26,7 +26,11 @@ importers:
         specifier: workspace:*
         version: link:../engine
 
-  packages/user: {}
+  packages/user:
+    dependencies:
+      '@tidemarksh/engine':
+        specifier: workspace:*
+        version: link:../engine
 
   packages/webui:
     dependencies:
