@@ -8,6 +8,12 @@
 # the instruction sets built when none is named
 isas = ["x86_64"]
 
+# Each instruction set's kernel has the features of the Debian kernel the system product's guests run (the four
+# workloads' images: its /boot/config-6.12.113+deb13-cloud-amd64, kept in arch/wasm/configs), its modules built in
+# (the kernel loads none), with arch/wasm/configs/<isa>_defconfig over it.
+[base]
+x86_64 = "arch/wasm/configs/debian-13-cloud-amd64.config"
+
 [source]
 name = "linux"
 url = "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git"
@@ -19,4 +25,7 @@ patches = [
   "patches/0002-kbuild-no-modpost-without-elf-objects.patch",
   "patches/0003-initramfs-built-in-initramfs-in-a-wasm-object.patch",
   "patches/0004-mm-vmalloc-of-contiguous-memory-without-kernel-translation.patch",
+  "patches/0005-xfs-the-place-of-a-failed-check-in-code-without-addresses.patch",
+  "patches/0006-dtbs-a-built-in-device-tree-in-a-wasm-object.patch",
+  "patches/0007-init-certs-the-kernels-built-in-data-in-a-wasm-object.patch",
 ]

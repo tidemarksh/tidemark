@@ -153,7 +153,7 @@ fn runs_the_first_program(console: &str) {
     has(console, "printk: legacy console [hvc0] enabled");
     // the page's clock, then the kernel's threads (rest_init's first task switch), the initcalls, the initramfs
     has(console, "clocksource: Switched to clocksource wasm");
-    has(console, "Unpacking initramfs...");
+    has(console, "Trying to unpack rootfs image as initramfs...");
     has(console, "Run /init as init process");
     // the program on the engine: write(1, ...) on the console (a terminal, which ends its lines with CR LF), then
     // exit(42)

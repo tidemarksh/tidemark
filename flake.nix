@@ -101,6 +101,9 @@
         pkgs.flex
         pkgs.bison
         pkgs.perl
+        # (extract-cert, a tool of Linux's build: the kernel's keyrings; pkg-config finds this OpenSSL, not the host's)
+        pkgs.openssl
+        pkgs.pkg-config
       ];
     in
     {

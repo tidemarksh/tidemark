@@ -8,7 +8,8 @@ mm/vmalloc-flat.c takes mm/vmalloc.c's place: vmalloc hands out physically
 contiguous memory at its direct-mapped address (as mm/nommu.c does without an
 MMU, vfree() is kfree()), vmap() maps contiguous pages at their direct-mapped
 address and fails for others, and vmalloc_user's memory is plain pages, which
-are mapped to users page by page.
+are mapped to users page by page. Kernel address ranges of their own
+(get_vm_area: BPF's arenas, PCI's I/O space) cannot be made.
 
 diff --git a/mm/Kconfig b/mm/Kconfig
 index 604c58199..99cf7bbbe 100644
@@ -48,10 +49,10 @@ index e7245cb88..433a5767d 100644
  ifdef CONFIG_CROSS_MEMORY_ATTACH
 diff --git a/mm/vmalloc-flat.c b/mm/vmalloc-flat.c
 new file mode 100644
-index 000000000..6956af2fe
+index 000000000..437d081b9
 --- /dev/null
 +++ b/mm/vmalloc-flat.c
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,279 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * vmalloc for an architecture that does not translate the kernel's own
@@ -294,4 +295,40 @@ index 000000000..6956af2fe
 +bool vmalloc_dump_obj(void *object)
 +{
 +	return false;
++}
++
++/*
++ * Kernel address ranges of their own (another mapping of pages: BPF's arenas,
++ * PCI's I/O space) cannot be made: there are none, and none can be mapped.
++ */
++struct vm_struct *get_vm_area(unsigned long size, unsigned long flags)
++{
++	pr_warn_once("get_vm_area: no kernel address range of its own can be made (FLAT_VMALLOC)\n");
++	return NULL;
++}
++
++struct vm_struct *find_vm_area(const void *addr)
++{
++	return NULL;
++}
++
++struct vmap_area *find_vmap_area(unsigned long addr)
++{
++	return NULL;
++}
++
++void free_vm_area(struct vm_struct *area)
++{
++	WARN_ON_ONCE(area);
++}
++EXPORT_SYMBOL_GPL(free_vm_area);
++
++int vmap_page_range(unsigned long addr, unsigned long end,
++		    phys_addr_t phys_addr, pgprot_t prot)
++{
++	return -EOPNOTSUPP;
++}
++
++void vunmap_range(unsigned long addr, unsigned long end)
++{
 +}

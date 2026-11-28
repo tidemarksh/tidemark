@@ -32,9 +32,21 @@ struct pt_regs {
 	unsigned long ss;
 };
 
-#define instruction_pointer(regs)	((regs)->ip)
-#define user_stack_pointer(regs)	((regs)->sp)
-#define regs_return_value(regs)		((regs)->ax)
+/* (functions, as x86's: Linux passes them a void * too, as audit does) */
+static inline unsigned long instruction_pointer(struct pt_regs *regs)
+{
+	return regs->ip;
+}
+
+static inline unsigned long user_stack_pointer(struct pt_regs *regs)
+{
+	return regs->sp;
+}
+
+static inline long regs_return_value(struct pt_regs *regs)
+{
+	return regs->ax;
+}
 
 /* the selectors of 64-bit user code and data (x86's __USER_CS, __USER_DS) */
 #define WASM_USER_CS	0x33

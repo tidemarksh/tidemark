@@ -1,16 +1,19 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Devices are not in memory: a read or write of a device's registers is a call
- * to the devices' wasm module, with the guest-physical address (the address
- * ioremap() returns is that address, which only these functions take).
+ * to the devices' wasm module (imported as "devices": crates/user/wasm), with
+ * the guest-physical address (the address ioremap() returns is that address,
+ * which only these functions take).
  */
 #ifndef _ASM_WASM_IO_H
 #define _ASM_WASM_IO_H
 
 #include <linux/types.h>
 
-u64 wasm_mmio_read(unsigned long addr, unsigned int size);
-void wasm_mmio_write(unsigned long addr, unsigned int size, u64 value);
+#define WASM_DEVICES(name) __attribute__((import_module("devices"), import_name(#name)))
+
+WASM_DEVICES(mmio_read) u64 wasm_mmio_read(unsigned long addr, unsigned int size);
+WASM_DEVICES(mmio_write) void wasm_mmio_write(unsigned long addr, unsigned int size, u64 value);
 
 #define __raw_readb(a)		((u8)wasm_mmio_read((unsigned long)(a), 1))
 #define __raw_readw(a)		((u16)wasm_mmio_read((unsigned long)(a), 2))

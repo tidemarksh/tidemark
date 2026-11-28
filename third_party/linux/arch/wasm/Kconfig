@@ -29,6 +29,14 @@ config WASM
 	select GENERIC_STRNLEN_USER
 	select HAVE_GENERIC_TIF_BITS
 	select HAVE_PAGE_SIZE_4KB
+	# the devices: a PCI bus, which a device tree describes (design/user-ja.md 12)
+	select HAVE_PCI
+	select GENERIC_PCI_IOMAP
+	select OF
+	select OF_EARLY_FLATTREE
+	# a system call's number and arguments are read from the user registers (the instruction set's asm/syscall.h)
+	select HAVE_ARCH_SECCOMP_FILTER
+	select HAVE_ARCH_AUDITSYSCALL
 	select HAVE_SYSCALL_TRACEPOINTS
 	# the programs' console (kernel/console.c)
 	select HVC_DRIVER

@@ -1,5 +1,7 @@
 CONFIG_WASM_USER_X86_64=y
 CONFIG_EXPERT=y
+# The kernel loads no modules (design: everything built in).
+# CONFIG_MODULES is not set
 # The kernel's symbol table is made of the addresses of its functions, which
 # wasm code has not (design: no kallsyms).
 # CONFIG_KALLSYMS is not set
@@ -9,3 +11,12 @@ CONFIG_EXPERT=y
 CONFIG_BLK_DEV_INITRD=y
 CONFIG_NO_HZ_IDLE=y
 CONFIG_HIGH_RES_TIMERS=y
+# The devices: Linux's generic PCI host (ECAM), described by the device tree (x86's Debian kernel finds its PCI
+# through ACPI instead).
+CONFIG_PCI_HOST_GENERIC=y
+# No debugging information: the kernel is a wasm module, whose debugging information no tool of Linux's reads; and so
+# no BTF (made from it by pahole, from an ELF kernel).
+CONFIG_DEBUG_INFO_NONE=y
+# CONFIG_DEBUG_INFO_BTF is not set
+# (the symbols of the kernel's own symbol table, which it does not have: see KALLSYMS)
+# CONFIG_STRIP_ASM_SYMS is not set

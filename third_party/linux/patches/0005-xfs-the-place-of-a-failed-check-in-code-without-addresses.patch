@@ -1,0 +1,28 @@
+xfs: the place of a failed check, in code without addresses
+
+__this_address names where a check failed by the address of a label. A
+WebAssembly kernel's code (the wasm architecture, arch/wasm, the Tidemark
+project's) has no addresses, and clang cannot compile one ("Cannot select:
+BlockAddress"). There it is _THIS_IP_, which that architecture makes a byte
+of its own at the place; elsewhere nothing changes.
+
+diff --git a/fs/xfs/xfs_platform.h b/fs/xfs/xfs_platform.h
+index 745d715b4..0269c2b6d 100644
+--- a/fs/xfs/xfs_platform.h
++++ b/fs/xfs/xfs_platform.h
+@@ -141,7 +141,15 @@ typedef __u32			xfs_nlink_t;
+  * won't reorder code to refactor the error jumpouts into a single
+  * return, which throws off the reported address.
+  */
++#ifndef __wasm__
+ #define __this_address	({ __label__ __here; __here: barrier(); &&__here; })
++#else
++/*
++ * WebAssembly's code has no addresses, and so no label has one: the place is
++ * named by a byte of its own, as the architecture's _THIS_IP_ does.
++ */
++#define __this_address	((void *)_THIS_IP_)
++#endif
+ 
+ #define howmany(x, y)	(((x)+((y)-1))/(y))
+ 

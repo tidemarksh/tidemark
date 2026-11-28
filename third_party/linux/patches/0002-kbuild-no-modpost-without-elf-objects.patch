@@ -6,7 +6,8 @@ architecture (arch/wasm, the Tidemark project's) builds wasm objects, and loads
 no modules. With ARCH_OBJECTS_NOT_ELF, modpost is neither built nor run, and
 vmlinux is linked with an empty .vmlinux.export.c; vmlinux is the linked module
 as it is (objcopy cannot strip a module that is not ELF), and
-modules.builtin.modinfo is empty (the module has no .modinfo section).
+modules.builtin.modinfo is empty (the module has no .modinfo section); and
+EXPORT_SYMBOL writes no entries for modpost (its assembly makes ELF sections).
 
 diff --git a/Makefile b/Makefile
 index 28ae92d9d..ffae9b8ed 100644
@@ -61,6 +62,19 @@ index 45c657772..ba6a142ac 100644
  config HAVE_ARCH_TRACEHOOK
  	bool
  
+diff --git a/include/linux/export.h b/include/linux/export.h
+index a686fd0ba..fc8a8b9f6 100644
+--- a/include/linux/export.h
++++ b/include/linux/export.h
+@@ -38,7 +38,7 @@
+ 		__EXPORT_SYMBOL_REF(sym)	ASM_NL	\
+ 	.previous
+ 
+-#if defined(__DISABLE_EXPORTS)
++#if defined(__DISABLE_EXPORTS) || defined(CONFIG_ARCH_OBJECTS_NOT_ELF)
+ 
+ /*
+  * Allow symbol exports to be disabled completely so that C code may
 diff --git a/scripts/Makefile.vmlinux b/scripts/Makefile.vmlinux
 index 95b523fe4..787429a7c 100644
 --- a/scripts/Makefile.vmlinux

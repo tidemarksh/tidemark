@@ -1,0 +1,85 @@
+init, certs: the kernel's built-in data in a wasm object
+
+The assembly macros that put data in the init sections (__INITDATA,
+__INITRODATA) name the sections with ELF's flags, which a wasm object's
+assembler does not take (its sections are named with "",@); and the built-in
+certificate list's symbols have no sizes, which a wasm object's data symbols
+need. The wasm architecture (arch/wasm, the Tidemark project's) builds wasm
+objects; elsewhere nothing changes.
+
+diff --git a/certs/system_certificates.S b/certs/system_certificates.S
+index 003e25d4a..23baca84e 100644
+--- a/certs/system_certificates.S
++++ b/certs/system_certificates.S
+@@ -13,6 +13,14 @@ __module_cert_start:
+ __module_cert_end:
+ 	.incbin "certs/x509_certificate_list"
+ __cert_list_end:
++#ifdef __wasm__
++/* (a wasm object's data symbols need sizes) */
++	.size system_certificate_list, __cert_list_end - system_certificate_list
++	.size __cert_list_start, __cert_list_end - __cert_list_start
++	.size __module_cert_start, __module_cert_end - __module_cert_start
++	.size __module_cert_end, __cert_list_end - __module_cert_end
++	.size __cert_list_end, 0
++#endif
+ 
+ #ifdef CONFIG_SYSTEM_EXTRA_CERTIFICATE
+ 	.globl system_extra_cert
+@@ -24,6 +32,9 @@ system_extra_cert:
+ 	.globl system_extra_cert_used
+ system_extra_cert_used:
+ 	.int 0
++#ifdef __wasm__
++	.size system_extra_cert_used, 4
++#endif
+ 
+ #endif /* CONFIG_SYSTEM_EXTRA_CERTIFICATE */
+ 
+@@ -32,8 +43,14 @@ system_extra_cert_used:
+ system_certificate_list_size:
+ #ifdef CONFIG_64BIT
+ 	.quad __cert_list_end - __cert_list_start
++#ifdef __wasm__
++	.size system_certificate_list_size, 8
++#endif
+ #else
+ 	.long __cert_list_end - __cert_list_start
++#ifdef __wasm__
++	.size system_certificate_list_size, 4
++#endif
+ #endif
+ 
+ 	.align 8
+@@ -41,6 +58,12 @@ system_certificate_list_size:
+ module_cert_size:
+ #ifdef CONFIG_64BIT
+ 	.quad __module_cert_end - __module_cert_start
++#ifdef __wasm__
++	.size module_cert_size, 8
++#endif
+ #else
+ 	.long __module_cert_end - __module_cert_start
++#ifdef __wasm__
++	.size module_cert_size, 4
++#endif
+ #endif
+diff --git a/include/linux/init.h b/include/linux/init.h
+index 6326c61e2..caf60bc86 100644
+--- a/include/linux/init.h
++++ b/include/linux/init.h
+@@ -93,8 +93,14 @@
+ #define __INIT		.section	".init.text","ax"
+ #define __FINIT		.previous
+ 
++#ifdef __wasm__
++/* (a wasm object's sections take no ELF flags) */
++#define __INITDATA	.section	".init.data","",@
++#define __INITRODATA	.section	".init.rodata","",@
++#else
+ #define __INITDATA	.section	".init.data","aw",%progbits
+ #define __INITRODATA	.section	".init.rodata","a",%progbits
++#endif
+ #define __FINITDATA	.previous
+ 
+ /* silence warnings when references are OK */

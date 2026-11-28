@@ -1,0 +1,34 @@
+dtbs: a built-in device tree in a wasm object
+
+The assembly that wraps a built-in device tree names its section with ELF's
+flags ("a"), which a wasm object's assembler does not take (its sections are
+named with "",@), and its symbols have no sizes, which a wasm object's data
+symbols need. The wasm architecture (arch/wasm, the Tidemark project's) builds
+wasm objects.
+
+diff --git a/scripts/Makefile.dtbs b/scripts/Makefile.dtbs
+index c4e466390..3d550878a 100644
+--- a/scripts/Makefile.dtbs
++++ b/scripts/Makefile.dtbs
+@@ -50,13 +50,21 @@ quiet_cmd_wrap_S_dtb = WRAP    $@
+       cmd_wrap_S_dtb = {								\
+ 		symbase=__$(patsubst .%,%,$(suffix $<))_$(subst -,_,$(notdir $*));	\
+ 		echo '\#include <asm-generic/vmlinux.lds.h>';				\
++		echo '\#ifdef __wasm__';						\
++		echo '.section $(builtin-dtb-section),"",@';				\
++		echo '\#else';								\
+ 		echo '.section $(builtin-dtb-section),"a"';				\
++		echo '\#endif';								\
+ 		echo '.balign STRUCT_ALIGNMENT';					\
+ 		echo ".global $${symbase}_begin";					\
+ 		echo "$${symbase}_begin:";						\
+ 		echo '.incbin "$<" ';							\
+ 		echo ".global $${symbase}_end";						\
+ 		echo "$${symbase}_end:";						\
++		echo '\#ifdef __wasm__';						\
++		echo ".size $${symbase}_begin, $${symbase}_end - $${symbase}_begin";	\
++		echo ".size $${symbase}_end, 0";					\
++		echo '\#endif';								\
+ 		echo '.balign STRUCT_ALIGNMENT';					\
+ 	} > $@
+ 

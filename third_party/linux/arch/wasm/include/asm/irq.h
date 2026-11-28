@@ -4,6 +4,9 @@
 
 #define NR_IRQS	64
 
+/* an interrupt's number is the device tree's (no legacy ISA numbers to remap) */
+#define irq_canonicalize(irq)	(irq)
+
 #ifndef __ASSEMBLY__
 
 #include <linux/types.h>

@@ -3,3 +3,4 @@ generic-y += irqflags.h
 generic-y += extable.h
 generic-y += kvm_para.h
 syscall-y += syscall_table_64.h
+generic-y += seccomp.h

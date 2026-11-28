@@ -2,7 +2,8 @@
 //! `third_party/linux/build.toml` says. Linux is fetched at a fixed commit into target/, our changes to its common
 //! parts are applied (`third_party/linux/patches`), our architecture is linked into its tree (`arch/wasm`, and
 //! `arch/wasm-abi` for the user programs' instruction sets), and the kernel is configured
-//! (`arch/wasm/configs/<isa>_defconfig`) and built with the clang and the wasm-ld on PATH (`nix develop` has them:
+//! (`third_party/linux/build.toml`'s base, the Debian kernel's configuration, with `arch/wasm/configs/<isa>_defconfig`
+//! over it) and built with the clang and the wasm-ld on PATH (`nix develop` has them:
 //! wasm-ld with third_party/llvm's change, which reads linker scripts). For each instruction set, two kernels, as the
 //! engine's two modules: the kernel is compiled for wasm64 (the user programs' ABIs have a 64-bit `long`), for a
 //! machine of more than 4 GiB as it is (`vmlinux-64.wasm`), and for a machine of at most 4 GiB turned by Binaryen into
@@ -21,6 +22,8 @@ struct BuildFile {
     source: Source,
     /// the instruction sets built when none is named
     isas: Vec<String>,
+    /// each instruction set's base configuration (a kernel's .config), under third_party/linux
+    base: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -91,7 +94,11 @@ pub fn linux(only: Option<&str>) -> ExitCode {
             );
             return ExitCode::FAILURE;
         }
-        if !build(&root, &src, isa) {
+        let Some(base) = b.base.get(isa) else {
+            eprintln!("linux: no base configuration for {isa} (third_party/linux/build.toml)");
+            return ExitCode::FAILURE;
+        };
+        if !build(&root, &src, isa, &dir.join(base)) {
             return ExitCode::FAILURE;
         }
     }
@@ -116,8 +123,9 @@ fn link(at: &Path, ours: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(ours, at)
 }
 
-/// Configure and build the kernel for `isa` out of the tree, and copy it out.
-fn build(root: &Path, src: &Path, isa: &str) -> bool {
+/// Configure the kernel for `isa` from `base` (its modules built in) with the instruction set's defconfig over it, build
+/// it out of the tree, and copy it out.
+fn build(root: &Path, src: &Path, isa: &str, base: &Path) -> bool {
     let out = root.join(format!("target/third_party/linux-build/{isa}"));
     std::fs::create_dir_all(&out).expect("create the build directory");
     // the kernel is compiled for wasm64 by an unwrapped clang (Nix's wrapper adds options for the host): `nix
@@ -130,6 +138,18 @@ fn build(root: &Path, src: &Path, isa: &str) -> bool {
         Err(_) => "clang".to_string(),
     };
     let jobs = std::thread::available_parallelism().map_or(1, |n| n.get());
+    // the host tools that link OpenSSL (extract-cert) find it when they run: pkg-config's (Nix's, in `nix develop`)
+    let host_ldflags = Command::new("pkg-config")
+        .args(["--variable=libdir", "libcrypto"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            format!(
+                "HOSTLDFLAGS=-Wl,-rpath,{}",
+                String::from_utf8_lossy(&o.stdout).trim()
+            )
+        });
     let make = |args: &[&str]| {
         let mut c = Command::new("make");
         c.current_dir(src)
@@ -138,6 +158,7 @@ fn build(root: &Path, src: &Path, isa: &str) -> bool {
             // (set, so that the tree's changes add no "+" to the release: arch/wasm/configs)
             .arg("LOCALVERSION=")
             .arg(format!("CC={cc}"))
+            .args(host_ldflags.iter())
             // the same kernel from the same tree: who built it, where and when do not show in it
             .env("KBUILD_BUILD_USER", "tidemark")
             .env("KBUILD_BUILD_HOST", "tidemark")
@@ -150,10 +171,31 @@ fn build(root: &Path, src: &Path, isa: &str) -> bool {
         c
     };
     let what = format!("Linux for {isa}");
-    if !run(
-        &format!("configuring {what}"),
-        &mut make(&[&format!("{isa}_defconfig")]),
-    ) || !run(&format!("building {what}"), &mut make(&["vmlinux"]))
+    // the base's modules (=m) built in: with no modules, Linux would leave them out
+    let base_text = match std::fs::read_to_string(base) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("linux: {}: {e}", base.display());
+            return false;
+        }
+    };
+    let ours = root.join(format!(
+        "third_party/linux/arch/wasm/configs/{isa}_defconfig"
+    ));
+    let ours = std::fs::read_to_string(&ours).expect("read the instruction set's defconfig");
+    let mut config: String = base_text
+        .lines()
+        .map(|l| {
+            l.strip_suffix("=m")
+                .map_or(l.to_string(), |k| format!("{k}=y"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    config.push('\n');
+    config.push_str(&ours);
+    std::fs::write(out.join(".config"), config).expect("write the kernel's .config");
+    if !run(&format!("configuring {what}"), &mut make(&["olddefconfig"]))
+        || !run(&format!("building {what}"), &mut make(&["vmlinux"]))
     {
         return false;
     }

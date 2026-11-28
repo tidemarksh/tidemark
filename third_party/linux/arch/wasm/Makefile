@@ -13,9 +13,6 @@ wasm-features := -matomics -mbulk-memory -mmutable-globals -msign-ext \
 		 -mnontrapping-fptoint -mmultivalue -mreference-types
 
 KBUILD_CFLAGS += $(wasm-features) -fno-builtin
-# no symbols are exported to modules (the kernel loads none): their markers are
-# ELF sections made by assembly, which wasm's assembly has no form of
-KBUILD_CFLAGS += -D__DISABLE_EXPORTS
 # wasm code has no addresses, so no caller has one: the callers Linux records
 # for debugging are 0 (the places _THIS_IP_ names: asm/linkage.h)
 KBUILD_CFLAGS += '-D__builtin_return_address(n)=((void*)0)'

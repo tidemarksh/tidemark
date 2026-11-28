@@ -94,7 +94,9 @@ function start(s: CpuStart) {
     take_sent: new jspi.Suspending(() => engine.takeSent()),
   };
 
-  const kernel = new WebAssembly.Instance(s.kernel, { env: { memory }, host, engine: engine.exports });
+  // (the devices' module: none yet, so no device answers)
+  const devices = { mmio_read: () => -1n, mmio_write: () => {} };
+  const kernel = new WebAssembly.Instance(s.kernel, { env: { memory }, host, engine: engine.exports, devices });
   const k = kernel.exports as unknown as Kernel;
   // the kernel's answers to the engine's questions
   engine.connect(kernel.exports);
