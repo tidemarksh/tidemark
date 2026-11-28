@@ -2615,6 +2615,16 @@ impl<A: Arch> TranslatingVcpu<A> {
         }
     }
 
+    /// A state whose mapping is the one the vCPU runs with (the same page tables and control registers: only its
+    /// registers differ), between runs: what it assumed about the mapping (the remembered translations of guest
+    /// pages, its units' checks) stays. For a caller that tells it of every change of the mapping ([`Self::flush`]),
+    /// as an operating system outside the processor does, which sets the registers at each entry to a program.
+    /// (`set_state` drops them all: it may be any state.)
+    pub fn set_registers(&mut self, state: &State<A>) {
+        *A::state_mut(&mut self.rt) = state.clone();
+        A::forget_pages(self);
+    }
+
     /// The address translation may have changed (`Flush`): the units whose pages it may have moved are verified
     /// again before they run, and the remembered translations of guest pages go.
     pub fn flush(&mut self, f: Flush) {

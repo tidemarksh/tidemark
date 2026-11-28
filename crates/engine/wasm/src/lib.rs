@@ -236,6 +236,24 @@ pub extern "C" fn tm_vcpu_set_state(len: u32) -> u32 {
     })
 }
 
+/// Give this thread's vCPU the registers of the state of the `len` bytes at its shared place, its mapping the one it
+/// runs with (the same page tables and control registers): what it assumed about the mapping stays (an operating
+/// system outside the processor tells it of every change: `tm_vcpu_flush`). Returns 0 if they are not a state.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_vcpu_set_registers(len: u32) -> u32 {
+    VCPU.with(|v| {
+        let mut v = v.borrow_mut();
+        let (k, vcpu) = v.as_mut().expect("tm_vcpu_make has not run on this thread");
+        match read_state(*k, len) {
+            Some(state) => {
+                vcpu.set_registers(&state);
+                1
+            }
+            None => 0,
+        }
+    })
+}
+
 /// The page tables this thread's vCPU translates with changed (outside a run): `kind` 0 every translation, 1 every
 /// translation but those of global pages (an address space's), 2 the translation of the page of `addr`. What a guest's
 /// own invalidation does (x86's INVLPG and CR3, AArch64's TLBI), for an operating system outside the processor.
