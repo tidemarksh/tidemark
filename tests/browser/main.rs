@@ -23,6 +23,11 @@
 //!   wl-go.raw; `TM_WORKLOADS_ONLY` chooses some, as `python,go`): Python's on 1 processor, Rust's on 8, Node's on 4,
 //!   Go's on 16, 2000 MiB each; the time each takes and that its output is the one it gives natively
 //!  . Measurement, not a check of the product: only this test needs `TM_WORKLOADS`.
+//! - `ubuntu_install`: an Ubuntu server image made to install unattended (`TM_UBUNTU_ISO`) in a machine of the Medium
+//!   size: how long until the installed system powers off. Measurement, not a check of the product.
+//! - `omarchy_desktop`: an installed Omarchy's disk (`TM_OMARCHY`, its passphrase and password `TM_OMARCHY_PASSWORD`)
+//!   in a machine of the Medium size with a VirGL GPU (`TM_OMARCHY_DISPLAY` another): how long to the desktop, and
+//!   how long opening a terminal window takes there, timed in the guest. Measurement, not a check of the product.
 //! - `basic_operations`: the basic operations every use of a machine is made of (programs started for the first
 //!   time, system calls, page faults, fork and exec, pipes, sleeps, integer, floating-point and vector work, the disk),
 //!   timed in an x86 machine from Debian's cloud image by a program (`TM_BENCH`: a static build of
@@ -806,6 +811,151 @@ fn base64(b: &[u8]) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an unattended Ubuntu install image (TM_UBUNTU_ISO) and the dev server, and takes long"]
+async fn ubuntu_install() {
+    // an Ubuntu server image made to install unattended and power off (its GRUB boots `autoinstall` with the serial
+    // console, its media holds autoinstall.yaml: offline, no updates)
+    let iso = PathBuf::from(
+        std::env::var("TM_UBUNTU_ISO").expect("TM_UBUNTU_ISO: the unattended install image"),
+    );
+    let (web, dir) = browser("ubuntu", "x86_64-q35").await;
+    let id = web
+        .create(&NewMachine {
+            card: "Install from an ISO",
+            image: &iso,
+            name: "ubuntu",
+            kind: "x86_64-q35",
+            display: "Serial terminal only",
+            password: None,
+            size: Some("Medium"),
+            cpus: None,
+            user_data: None,
+        })
+        .await;
+    let m = web.open_machine(&id, &dir).await;
+    let t = Instant::now();
+    m.start().await;
+    m.wait_status("Stopped", Duration::from_secs(6 * 3600))
+        .await;
+    let took = t.elapsed().as_secs();
+    std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
+    let console = m.terminal().await;
+    println!(
+        "installed and powered off after {took} s; the console's end: {:?}",
+        &console[console.len().saturating_sub(5)..]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an installed Omarchy's disk (TM_OMARCHY) and the dev server, and takes long"]
+async fn omarchy_desktop() {
+    // the disk, its passphrase and its user's password (TM_OMARCHY_PASSWORD), and the display ("VirGL GPU" unless
+    // TM_OMARCHY_DISPLAY says another)
+    let disk = PathBuf::from(
+        std::env::var("TM_OMARCHY").expect("TM_OMARCHY: an installed Omarchy's disk"),
+    );
+    let password = std::env::var("TM_OMARCHY_PASSWORD").expect("TM_OMARCHY_PASSWORD");
+    let display = env_or("TM_OMARCHY_DISPLAY", "VirGL GPU");
+    let (web, dir) = browser("omarchy", "x86_64-q35").await;
+    let id = web
+        .create(&NewMachine {
+            card: "From an existing disk",
+            image: &disk,
+            name: "omarchy",
+            kind: "x86_64-q35",
+            display: &display,
+            password: None,
+            size: Some("Medium"),
+            cpus: None,
+            user_data: None,
+        })
+        .await;
+    let m = web.open_machine(&id, &dir).await;
+    let t = Instant::now();
+    m.start().await;
+    m.wait_line("the passphrase's prompt", Duration::from_secs(1800), |l| {
+        l.contains("password is required")
+    })
+    .await;
+    let prompt = t.elapsed().as_secs();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    m.keys(&format!("{password}\n")).await;
+    let t = Instant::now();
+    // the desktop: the wallpaper on the screen (a large picture)
+    let shot = dir.join("screen.png");
+    loop {
+        m.screenshot(&shot).await;
+        if std::fs::metadata(&shot).unwrap().len() > 300_000 {
+            break;
+        }
+        assert!(
+            t.elapsed() < Duration::from_secs(3600),
+            "no desktop: {:?}",
+            m.terminal().await
+        );
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    let desktop = t.elapsed().as_secs();
+    std::fs::copy(&shot, dir.join("desktop.png")).unwrap();
+    println!("passphrase's prompt after {prompt} s; the desktop {desktop} s after the passphrase");
+    // logged in on the serial console: Hyprland's renderer, and how long opening a terminal window takes (from its
+    // start to Hyprland having it), three times, the screen unlocked
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    m.click("Terminal").await;
+    m.line("").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    m.line("aiueo").await;
+    let t = Instant::now();
+    while !m
+        .terminal()
+        .await
+        .last()
+        .is_some_and(|l| l.contains("Password:"))
+        && t.elapsed() < Duration::from_secs(60)
+    {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    m.line(&password).await;
+    let t = Instant::now();
+    while !m.terminal().await.last().is_some_and(|l| l.contains('❯')) {
+        assert!(
+            t.elapsed() < Duration::from_secs(120),
+            "no shell: {:?}",
+            m.terminal().await
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    m.click("Screen").await;
+    m.keys(&format!("{password}\n")).await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    m.click("Terminal").await;
+    let opened = m
+        .run(
+            1,
+            "export HYPRLAND_INSTANCE_SIGNATURE=$(command ls -1 /run/user/1000/hypr/ | head -1); \
+             grep -h 'Renderer:' /run/user/1000/hypr/*/hyprland.log | head -1; \
+             for i in 1 2 3; do s=$(date +%s%N); WAYLAND_DISPLAY=wayland-1 setsid foot >/dev/null 2>&1 & \
+             while [ $(hyprctl clients | grep -c ^Window) -lt 1 ]; do sleep 0.1; done; e=$(date +%s%N); \
+             echo OPEN $i $(( (e - s) / 1000000 )) ms; sleep 5; pkill -x foot; \
+             while [ $(hyprctl clients | grep -c ^Window) -gt 0 ]; do sleep 0.1; done; sleep 10; done",
+            Duration::from_secs(1800),
+        )
+        .await;
+    for l in &opened {
+        println!("{l}");
+    }
+    // then nobody touches it for ten minutes (the tab's memory is watched from outside)
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    m.click("Screen").await;
+    m.screenshot(&dir.join("after.png")).await;
+    std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
+    assert!(
+        opened.iter().filter(|l| l.starts_with("OPEN ")).count() == 3,
+        "{opened:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES), the program (TM_BENCH) and the dev server"]
 async fn basic_operations() {
     let program = std::fs::read(std::env::var("TM_BENCH").expect("TM_BENCH: the program")).unwrap();
@@ -850,6 +1000,13 @@ async fn basic_operations() {
         )
         .await;
     let took = t.elapsed().as_secs() - 60;
+    // (TM_BASIC_IDLE: then nobody touches it for that many seconds, its memory watched from outside)
+    if let Ok(idle) = std::env::var("TM_BASIC_IDLE") {
+        tokio::time::sleep(Duration::from_secs(
+            idle.parse().expect("TM_BASIC_IDLE: seconds"),
+        ))
+        .await;
+    }
     std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
     let results: Vec<&String> = lines.iter().filter(|l| l.starts_with("TMB ")).collect();
     println!("login prompt after {booted} s; the program took {took} s");

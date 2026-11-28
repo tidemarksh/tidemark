@@ -703,6 +703,27 @@ impl Machine {
         .to_string()
     }
 
+    /// Type `text` on the screen's keyboard (letters, digits, space; a newline is Enter), as key presses the machine
+    /// takes (the page's handlers read the key's code).
+    pub async fn keys(&self, text: &str) {
+        js(
+            &self.page,
+            &format!(
+                r#"const c = document.querySelector("canvas.screen");
+                   c.focus();
+                   const code = (ch) => ch === "\n" ? "Enter" : ch === " " ? "Space"
+                     : /[a-z]/.test(ch) ? "Key" + ch.toUpperCase() : "Digit" + ch;
+                   for (const ch of {text:?}) {{
+                     c.dispatchEvent(new KeyboardEvent("keydown", {{ code: code(ch), bubbles: true }}));
+                     await new Promise((f) => setTimeout(f, 120));
+                     c.dispatchEvent(new KeyboardEvent("keyup", {{ code: code(ch), bubbles: true }}));
+                     await new Promise((f) => setTimeout(f, 250));
+                   }}"#
+            ),
+        )
+        .await;
+    }
+
     pub async fn screenshot(&self, path: &Path) {
         let png = self
             .page
