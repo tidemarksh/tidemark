@@ -20,7 +20,8 @@
 //!
 //! - `four_workloads`: the four workloads of the performance goal, each in an x86 machine of
 //!   its own made from its disk image (`TM_WORKLOADS`: the directory of wl-py.raw, wl-rust.raw, wl-node.raw and
-//!   wl-go.raw; `TM_WORKLOADS_ONLY` chooses some, as `python,go`): Python's on 1 processor, Rust's on 8, Node's on 4,
+//!   wl-go.raw; `TM_WORKLOADS_ONLY` chooses some, as `python,go`; `TM_WORKLOADS_TWICE` runs each build a second time,
+//!   on what the first translated): Python's on 1 processor, Rust's on 8, Node's on 4,
 //!   Go's on 16, 2000 MiB each; the time each takes and that its output is the one it gives natively
 //!  . Measurement, not a check of the product: only this test needs `TM_WORKLOADS`.
 //! - `ubuntu_install`: an Ubuntu server image made to install unattended (`TM_UBUNTU_ISO`) in a machine of the Medium
@@ -1087,9 +1088,44 @@ async fn four_workloads() {
             .unwrap_or_else(|| panic!("{}: no result: {ran:?}", w.name))
             .clone();
         let checked = m.run(3, w.check, Duration::from_secs(600)).await;
+        // (with TM_WORKLOADS_TWICE: the same build again, on what the first run translated)
+        let again = if std::env::var_os("TM_WORKLOADS_TWICE").is_some() {
+            let prepared = m
+                .run(
+                    4,
+                    &format!(
+                        ". /root/.tmenv; export W=/root/w HOME=/root {}; /root/w/workloads.sh {} prepare; sync; \
+                         echo prepared $?",
+                        w.env, w.name
+                    ),
+                    Duration::from_secs(1800),
+                )
+                .await;
+            assert!(
+                prepared.iter().any(|l| l == "prepared 0"),
+                "{}: preparing again: {prepared:?}",
+                w.name
+            );
+            let ran = m
+                .run(
+                    5,
+                    &format!(
+                        "s=$(date +%s%N); {}; rc=$?; e=$(date +%s%N); echo \"RESULT rc=$rc wall_ms=$(( (e - s) / 1000000 ))\"",
+                        w.run
+                    ),
+                    Duration::from_secs(4 * 3600),
+                )
+                .await;
+            ran.iter()
+                .find(|l| l.starts_with("RESULT "))
+                .map(|r| format!("; again: {r}"))
+                .unwrap_or_else(|| format!("; again: no result: {ran:?}"))
+        } else {
+            String::new()
+        };
         std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
         println!(
-            "{}: {} processors; imported in {imported} s, login prompt after {booted} s; {result}; {checked:?}",
+            "{}: {} processors; imported in {imported} s, login prompt after {booted} s; {result}; {checked:?}{again}",
             w.name, w.cpus
         );
         // (pytest ends with 1 when tests fail, as 8 do natively too)
