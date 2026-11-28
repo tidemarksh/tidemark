@@ -227,6 +227,85 @@ fn runs_a_program_in_a_64_bit_memory_past_4_gib() {
     boots_and_runs(4608, 64, "0x000000011fffefff", "1179647");
 }
 
+/// An initramfs with /dev/console and tests/user/smp.c as /init.
+fn smp_initramfs() -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("user-smp");
+    std::fs::create_dir_all(&dir).unwrap();
+    let init = dir.join("init");
+    let cc = std::env::var("CC_wasm32_wasip1").unwrap_or_else(|_| "clang".into());
+    let out = Command::new(cc)
+        .args([
+            "--target=x86_64-linux-gnu",
+            "-O2",
+            "-ffreestanding",
+            "-fno-stack-protector",
+        ])
+        .args([
+            "-nostdlib",
+            "-static",
+            "-fuse-ld=lld",
+            "-Wl,-e,_start",
+            "-o",
+        ])
+        .arg(&init)
+        .arg(root().join("tests/user/smp.c"))
+        .output()
+        .expect("run clang (`nix develop` has it)");
+    assert!(
+        out.status.success(),
+        "smp.c: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let elf = std::fs::read(&init).unwrap();
+    let image = dir.join("initramfs.cpio");
+    let files = [
+        Entry("dev", 0o040755, &[], (0, 0)),
+        Entry("dev/console", 0o020600, &[], (5, 1)),
+        Entry("init", 0o100755, &elf, (0, 0)),
+    ];
+    std::fs::write(&image, cpio(&files)).unwrap();
+    image
+}
+
+/// Several CPUs (each a worker of its own): the kernel brings them up; a process for each, each moved to its own CPU
+/// (sched_setaffinity, which moves a task when it is next on its way to user mode), add to a counter they share
+/// with atomic adds, all at once; the counter is right and each ran on its CPU (getcpu).
+fn several_cpus(cpus: u32, mib: u32) {
+    let (console, _) = boot_machine(serde_json::json!({
+        "mib": mib,
+        "cpus": cpus,
+        "initramfs": smp_initramfs().display().to_string(),
+        "commandLine": "console=hvc0 panic=-1",
+    }));
+    has(&console, &format!("SMP: {cpus} CPUs online"));
+    let on: Vec<String> = (0..cpus).map(|k| k.to_string()).collect();
+    has(
+        &console,
+        &format!(
+            "smp: {cpus} CPUs, counter {}, children on CPUs {}\r\n",
+            cpus * 200_000,
+            on.join(" ")
+        ),
+    );
+    has(&console, "Attempted to kill init! exitcode=0x00002a00");
+    assert!(
+        !console.contains("WARNING:") && !console.contains("BUG:"),
+        "{console}"
+    );
+}
+
+#[test]
+#[ignore = "needs the kernels and the engine built: cargo xtask linux x86_64, cargo xtask wasm user"]
+fn several_cpus_in_a_32_bit_memory() {
+    several_cpus(4, 512);
+}
+
+#[test]
+#[ignore = "needs the kernels and the engine built: cargo xtask linux x86_64, cargo xtask wasm user"]
+fn sixteen_cpus_in_a_64_bit_memory() {
+    several_cpus(16, 4608);
+}
+
 /// A second's sleep in the kernel (rootdelay): the timer's interrupt and the idle CPU's waking. With no /init and no
 /// root device the kernel then panics, and restarts (panic=-1), which stops the machine.
 fn sleeps_a_second(mib: u32) {

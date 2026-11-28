@@ -45,6 +45,10 @@ config WASM
 	select HVC_DRIVER
 	select LOCK_MM_AND_FIND_VMA
 	select THREAD_INFO_IN_TASK
+	# several CPUs, a worker each (kernel/smp.c): asm-generic's ticket spinlocks, queued rwlocks
+	select ARCH_USE_QUEUED_RWLOCKS
+	# a task's wasm stack is its first CPU's worker's: it stays there, let go on its way to user mode
+	select ARCH_TASKS_STAY_ON_CPU
 
 config 64BIT
 	def_bool y
@@ -72,10 +76,15 @@ config PGTABLE_LEVELS
 	int
 	default 4
 
-# one CPU until the kernel switches tasks and starts other CPUs
+# One worker for each CPU, each with its own instance of the kernel (its
+# wasm globals: current, the C stack, the interrupt flag, the CPU's number).
+config SMP
+	def_bool y
+
 config NR_CPUS
-	int
-	default 1
+	int "Most CPUs"
+	range 2 64
+	default 16
 
 menu "WebAssembly"
 

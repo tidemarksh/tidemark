@@ -36,6 +36,12 @@ static_assert(offsetof(struct wasm_isa_thread, fxsave) == 16);
 /* the page tables each CPU's processor ran with last (0: none yet) */
 static unsigned long wasm_last_cr3[NR_CPUS];
 
+/* whether CPU `cpu`'s processor may keep translations of `mm` (arch/wasm/mm/tlb.c) */
+bool wasm_runs_mm(unsigned int cpu, struct mm_struct *mm)
+{
+	return READ_ONCE(wasm_last_cr3[cpu]) == __pa(mm->pgd);
+}
+
 static u32 get32(const u8 *p)
 {
 	u32 v;
@@ -95,8 +101,10 @@ void wasm_isa_enter_user(struct pt_regs *regs, struct wasm_user_event *event)
 	 * at the same place were flushed when they went.)
 	 */
 	if (cr3 != wasm_last_cr3[cpu]) {
+		/* (other CPUs' changes of these page tables are told to this one from now on: mm/tlb.c) */
+		cpumask_set_cpu(cpu, mm_cpumask(current->mm));
 		tm_vcpu_set_pgd(cr3);
-		wasm_last_cr3[cpu] = cr3;
+		WRITE_ONCE(wasm_last_cr3[cpu], cr3);
 	}
 
 	code = tm_vcpu_run_regs(__pa(regs), __pa(&current->thread.isa));

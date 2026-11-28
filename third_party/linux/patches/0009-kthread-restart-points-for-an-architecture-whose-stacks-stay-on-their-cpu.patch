@@ -1,0 +1,280 @@
+kthread: restart points for an architecture whose stacks stay on their CPU
+
+A kernel thread is created on one CPU and often bound to another before it
+runs its function (per-CPU threads, a per-CPU pool's workers). On the wasm
+architecture (arch/wasm, the Tidemark project's), a task's kernel stack
+belongs to the CPU whose worker made it and cannot move. Such an
+architecture defines arch_kthread_restart_point(fn, arg) and
+arch_kthread_restart_cancel(): around the two waits a new kthread makes
+before its function (after its creation, and parked), and around an idle
+workqueue worker's sleep (a per-CPU pool's workers are made before their CPU
+is online, and bound to it after), it may let the thread start again
+elsewhere on a fresh stack in fn(arg), which does what follows the wait.
+A workqueue rescuer that must serve another CPU's pool goes there first
+(arch_kthread_move: the pool's work is checked to run on its CPU).
+Elsewhere they are empty and nothing changes.
+
+diff --git a/include/linux/kthread.h b/include/linux/kthread.h
+index a01a47471..f30dfc294 100644
+--- a/include/linux/kthread.h
++++ b/include/linux/kthread.h
+@@ -5,6 +5,23 @@
+ #include <linux/err.h>
+ #include <linux/sched.h>
+ 
++#ifndef arch_kthread_restart_point
++/*
++ * An architecture whose kernel threads' stacks cannot move between CPUs (the
++ * wasm architecture's: a stack belongs to a CPU's worker) lets a thread that
++ * waits at one of these points start again on another CPU, on a fresh stack,
++ * in fn(arg): what the thread does after the wait. Elsewhere they are empty.
++ */
++#define arch_kthread_restart_point(fn, arg)	do { } while (0)
++#define arch_kthread_restart_cancel()		do { } while (0)
++/*
++ * The thread's affinity changed to exclude this CPU while it was held here:
++ * it starts again in fn(arg) on an allowed CPU, and this does not return.
++ * False: it may stay (elsewhere: always, the scheduler moves it).
++ */
++#define arch_kthread_move(fn, arg)		false
++#endif
++
+ struct mm_struct;
+ 
+ /* opaque kthread data */
+diff --git a/kernel/kthread.c b/kernel/kthread.c
+index 0dbff3b68..968ceaea0 100644
+--- a/kernel/kthread.c
++++ b/kernel/kthread.c
+@@ -256,7 +256,9 @@ void *kthread_probe_data(struct task_struct *task)
+ 	return data;
+ }
+ 
+-static void __kthread_parkme(struct kthread *self)
++static void kthread_restart_parked(void *unused);
++
++static void __kthread_parkme_at(struct kthread *self, bool restartable)
+ {
+ 	for (;;) {
+ 		/*
+@@ -279,12 +281,21 @@ static void __kthread_parkme(struct kthread *self)
+ 		 */
+ 		preempt_disable();
+ 		complete(&self->parked);
++		if (restartable)
++			arch_kthread_restart_point(kthread_restart_parked, NULL);
+ 		schedule_preempt_disabled();
++		if (restartable)
++			arch_kthread_restart_cancel();
+ 		preempt_enable();
+ 	}
+ 	__set_current_state(TASK_RUNNING);
+ }
+ 
++static void __kthread_parkme(struct kthread *self)
++{
++	__kthread_parkme_at(self, false);
++}
++
+ void kthread_parkme(void)
+ {
+ 	__kthread_parkme(to_kthread(current));
+@@ -377,6 +388,9 @@ static void kthread_affine_node(void)
+ 	free_cpumask_var(affinity);
+ }
+ 
++static void __noreturn kthread_started(struct kthread *self);
++static void kthread_restart_created(void *unused);
++
+ static int kthread(void *_create)
+ {
+ 	static const struct sched_param param = { .sched_priority = 0 };
+@@ -386,7 +400,6 @@ static int kthread(void *_create)
+ 	void *data = create->data;
+ 	struct completion *done;
+ 	struct kthread *self;
+-	int ret;
+ 
+ 	self = to_kthread(current);
+ 
+@@ -417,8 +430,19 @@ static int kthread(void *_create)
+ 	 */
+ 	preempt_disable();
+ 	complete(done);
++	arch_kthread_restart_point(kthread_restart_created, NULL);
+ 	schedule_preempt_disabled();
++	arch_kthread_restart_cancel();
+ 	preempt_enable();
++	kthread_started(self);
++}
++
++/* what a new kthread does once woken after its creation */
++static void __noreturn kthread_started(struct kthread *self)
++{
++	int (*threadfn)(void *data) = self->threadfn;
++	void *data = self->data;
++	int ret;
+ 
+ 	self->started = 1;
+ 
+@@ -432,12 +456,29 @@ static int kthread(void *_create)
+ 	ret = -EINTR;
+ 	if (!test_bit(KTHREAD_SHOULD_STOP, &self->flags)) {
+ 		cgroup_kthread_ready();
+-		__kthread_parkme(self);
++		__kthread_parkme_at(self, true);
+ 		ret = threadfn(data);
+ 	}
+ 	kthread_exit(ret);
+ }
+ 
++/* started again elsewhere after its creation's wait (preemption is off there) */
++static void kthread_restart_created(void *unused)
++{
++	preempt_enable();
++	kthread_started(to_kthread(current));
++}
++
++/* started again elsewhere while parked before its function */
++static void kthread_restart_parked(void *unused)
++{
++	struct kthread *self = to_kthread(current);
++
++	preempt_enable();
++	__kthread_parkme_at(self, true);
++	kthread_exit(self->threadfn(self->data));
++}
++
+ /* called from kernel_clone() to get node information for about to be created task */
+ int tsk_fork_get_node(struct task_struct *tsk)
+ {
+diff --git a/kernel/workqueue.c b/kernel/workqueue.c
+index c1cb328bc..03a80d3ff 100644
+--- a/kernel/workqueue.c
++++ b/kernel/workqueue.c
+@@ -3502,6 +3502,8 @@ static void set_pf_worker(bool val)
+  *
+  * Return: 0
+  */
++static void worker_thread_restart(void *worker);
++
+ static int worker_thread(void *__worker)
+ {
+ 	struct worker *worker = __worker;
+@@ -3572,10 +3574,18 @@ static int worker_thread(void *__worker)
+ 	worker_enter_idle(worker);
+ 	__set_current_state(TASK_IDLE);
+ 	raw_spin_unlock_irq(&pool->lock);
++	arch_kthread_restart_point(worker_thread_restart, worker);
+ 	schedule();
++	arch_kthread_restart_cancel();
+ 	goto woke_up;
+ }
+ 
++/* an idle worker started again elsewhere: what it does when woken */
++static void worker_thread_restart(void *worker)
++{
++	kthread_exit(worker_thread(worker));
++}
++
+ static bool assign_rescuer_work(struct pool_workqueue *pwq, struct worker *rescuer)
+ {
+ 	struct worker_pool *pool = pwq->pool;
+@@ -3653,6 +3663,9 @@ static bool assign_rescuer_work(struct pool_workqueue *pwq, struct worker *rescu
+  *
+  * Return: 0
+  */
++static void rescuer_serve(struct worker *rescuer, struct pool_workqueue *pwq);
++static void rescuer_restart(void *__rescuer);
++
+ static int rescuer_thread(void *__rescuer)
+ {
+ 	struct worker *rescuer = __rescuer;
+@@ -3686,7 +3699,6 @@ static int rescuer_thread(void *__rescuer)
+ 		struct pool_workqueue *pwq = list_first_entry(&wq->maydays,
+ 					struct pool_workqueue, mayday_node);
+ 		struct worker_pool *pool = pwq->pool;
+-		unsigned int count = 0;
+ 
+ 		__set_current_state(TASK_RUNNING);
+ 		list_del_init(&pwq->mayday_node);
+@@ -3695,6 +3707,37 @@ static int rescuer_thread(void *__rescuer)
+ 
+ 		worker_attach_to_pool(rescuer, pool);
+ 
++		/*
++		 * (an architecture whose threads stay on their CPU: the
++		 * rescuer goes to the pool's CPU first, and serves it there)
++		 */
++		rescuer->rescue_pwq = pwq;
++		arch_kthread_move(rescuer_restart, rescuer);
++		rescuer_serve(rescuer, pwq);
++
++		raw_spin_lock_irq(&wq_mayday_lock);
++	}
++
++	raw_spin_unlock_irq(&wq_mayday_lock);
++
++	if (should_stop) {
++		__set_current_state(TASK_RUNNING);
++		set_pf_worker(false);
++		return 0;
++	}
++
++	/* rescuers should never participate in concurrency management */
++	WARN_ON_ONCE(!(rescuer->flags & WORKER_NOT_RUNNING));
++	schedule();
++	goto repeat;
++}
++
++/* the rescuer serves @pwq's pool, which it is attached to, then leaves it */
++static void rescuer_serve(struct worker *rescuer, struct pool_workqueue *pwq)
++{
++	struct worker_pool *pool = pwq->pool;
++	unsigned int count = 0;
++
+ 		raw_spin_lock_irq(&pool->lock);
+ 
+ 		WARN_ON_ONCE(!list_empty(&rescuer->scheduled));
+@@ -3735,22 +3778,15 @@ static int rescuer_thread(void *__rescuer)
+ 		 * go away any time after it.
+ 		 */
+ 		put_pwq_unlocked(pwq);
++}
+ 
+-		raw_spin_lock_irq(&wq_mayday_lock);
+-	}
++/* a rescuer started again on its pool's CPU: it serves the pool, then goes on as a rescuer */
++static void rescuer_restart(void *__rescuer)
++{
++	struct worker *rescuer = __rescuer;
+ 
+-	raw_spin_unlock_irq(&wq_mayday_lock);
+-
+-	if (should_stop) {
+-		__set_current_state(TASK_RUNNING);
+-		set_pf_worker(false);
+-		return 0;
+-	}
+-
+-	/* rescuers should never participate in concurrency management */
+-	WARN_ON_ONCE(!(rescuer->flags & WORKER_NOT_RUNNING));
+-	schedule();
+-	goto repeat;
++	rescuer_serve(rescuer, rescuer->rescue_pwq);
++	kthread_exit(rescuer_thread(rescuer));
+ }
+ 
+ static void bh_worker(struct worker *worker)
+diff --git a/kernel/workqueue_internal.h b/kernel/workqueue_internal.h
+index 8def1ddc5..8ae2cb90b 100644
+--- a/kernel/workqueue_internal.h
++++ b/kernel/workqueue_internal.h
+@@ -60,6 +60,7 @@ struct worker {
+ 
+ 	/* used only by rescuers to point to the target workqueue */
+ 	struct workqueue_struct	*rescue_wq;	/* I: the workqueue to rescue */
++	struct pool_workqueue	*rescue_pwq;	/* the pwq a rescuer serves */
+ };
+ 
+ /**

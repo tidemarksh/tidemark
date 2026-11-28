@@ -32,6 +32,13 @@ struct wasm_cpu_area {
 #define WASM_IRQ_TIMER	(1U << 0)
 /* one of msi[] is set */
 #define WASM_IRQ_MSI	(1U << 1)
+/* from other CPUs (kernel/smp.c) */
+#define WASM_IRQ_RESCHEDULE	(1U << 2)
+#define WASM_IRQ_CALL_FUNC	(1U << 3)
+#define WASM_IRQ_IRQ_WORK	(1U << 4)
+#define WASM_IRQ_STOP		(1U << 5)
+#define WASM_IRQ_IPI		(WASM_IRQ_RESCHEDULE | WASM_IRQ_CALL_FUNC | \
+				 WASM_IRQ_IRQ_WORK | WASM_IRQ_STOP)
 
 extern struct wasm_cpu_area wasm_cpu_areas[];
 /* what the watcher waits on: the kernel adds 1 when a deadline changes */
@@ -40,6 +47,8 @@ extern u32 wasm_timer_changed;
 void wasm_do_interrupts(void);
 /* a device's message `hwirq` came (kernel/msi.c) */
 void wasm_msi_interrupt(unsigned int hwirq);
+/* interrupts from other CPUs came (kernel/smp.c) */
+void wasm_ipi_interrupt(u32 pending);
 /* the timer's interrupt (kernel/time.c) */
 void wasm_timer_interrupt(void);
 struct pt_regs;

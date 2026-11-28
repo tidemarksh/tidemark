@@ -60,6 +60,8 @@ void wasm_take_interrupts(struct pt_regs *regs)
 	pending = __atomic_exchange_n(&this_area()->pending, 0, __ATOMIC_SEQ_CST);
 	if (pending & WASM_IRQ_TIMER)
 		wasm_timer_interrupt();
+	if (pending & WASM_IRQ_IPI)
+		wasm_ipi_interrupt(pending);
 	if (pending & WASM_IRQ_MSI) {
 		int w;
 
@@ -116,4 +118,16 @@ void arch_cpu_idle(void)
 void __init init_IRQ(void)
 {
 	irqchip_init();
+}
+
+/*
+ * A CPU that spins (on a lock, for another CPU's answer) with interrupts on
+ * takes them, as a processor would: the CPU it waits for may wait for this
+ * one's answer to an interrupt.
+ */
+void wasm_cpu_relax(void)
+{
+	if (wasm_get_irq_flags() == ARCH_IRQ_ENABLED &&
+	    __atomic_load_n(&this_area()->pending, __ATOMIC_RELAXED))
+		wasm_do_interrupts();
 }

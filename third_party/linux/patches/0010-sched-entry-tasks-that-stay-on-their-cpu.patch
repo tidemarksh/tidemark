@@ -1,0 +1,188 @@
+sched, entry: tasks that stay on their CPU, let go on their way to user mode
+
+On the wasm architecture (arch/wasm, the Tidemark project's), a task's
+kernel stack belongs to the CPU whose worker runs it first and cannot move.
+The architecture holds each task on its CPU with migrate_disable()
+(ARCH_TASKS_STAY_ON_CPU) and lets it go where its state is all in pt_regs
+and its task_struct:
+
+- arch_exit_to_user_mode_schedule(regs), the reschedule on the way to user
+  mode (default: schedule()). Picked on another CPU, the task starts there
+  on a fresh stack from regs, and the switch to it is finished by
+  schedule_tail_restarted() (schedule_tail() without what only a new task
+  does: the child's TID store, the recalculation of TIF_SIGPENDING, which
+  would lose a system call's restart).
+- A change of a held task's affinity is recorded and takes effect when it
+  is let go (sched_stay_release(): migrate_enable(), and a move by this
+  CPU's stopper if the task may not stay), instead of waiting for it (which
+  could take for ever) or, for the current task, warning and failing with
+  -EBUSY.
+
+Elsewhere nothing changes.
+diff --git a/arch/Kconfig b/arch/Kconfig
+index ba6a142..1e2769b 100644
+--- a/arch/Kconfig
++++ b/arch/Kconfig
+@@ -1235,6 +1235,16 @@ config HAVE_ARCH_MMAP_RND_BITS
+ 	  - ARCH_MMAP_RND_BITS_MIN
+ 	  - ARCH_MMAP_RND_BITS_MAX
+ 
++config ARCH_TASKS_STAY_ON_CPU
++	bool
++	help
++	  A task's kernel stack belongs to the CPU that runs it first and
++	  cannot move (the wasm architecture's: a stack belongs to a CPU's
++	  worker). The architecture holds each task on its CPU with
++	  migrate_disable() and lets it go where its stack can be dropped
++	  (arch_exit_to_user_mode_schedule, kthread restart points): a change
++	  of a held task's affinity is recorded, and takes effect there.
++
+ config HAVE_EXIT_THREAD
+ 	bool
+ 	help
+diff --git a/include/linux/irq-entry-common.h b/include/linux/irq-entry-common.h
+index c74b5c87e..188ac93d2 100644
+--- a/include/linux/irq-entry-common.h
++++ b/include/linux/irq-entry-common.h
+@@ -109,6 +109,18 @@ static __always_inline void enter_from_user_mode(struct pt_regs *regs)
+ 	instrumentation_end();
+ }
+ 
++#ifndef arch_exit_to_user_mode_schedule
++/**
++ * arch_exit_to_user_mode_schedule - The reschedule on the way to user mode
++ * @regs:	Pointer to currents pt_regs
++ *
++ * The task's state is all in @regs and its task_struct here. An
++ * architecture whose tasks stay on their CPU (ARCH_TASKS_STAY_ON_CPU) lets
++ * the task go here, to start again on another CPU from @regs.
++ */
++#define arch_exit_to_user_mode_schedule(regs)	schedule()
++#endif
++
+ /**
+  * arch_exit_to_user_mode_work - Architecture specific TIF work for exit
+  *				 to user mode.
+diff --git a/include/linux/sched/task.h b/include/linux/sched/task.h
+index e0c1ca8c6..e81827dc3 100644
+--- a/include/linux/sched/task.h
++++ b/include/linux/sched/task.h
+@@ -62,6 +62,10 @@ extern struct task_struct init_task;
+ extern int lockdep_tasklist_lock_is_held(void);
+ 
+ extern asmlinkage void schedule_tail(struct task_struct *prev);
++#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
++extern void schedule_tail_restarted(struct task_struct *prev);
++extern void sched_stay_release(void);
++#endif
+ extern void init_idle(struct task_struct *idle, int cpu);
+ 
+ extern int sched_fork(u64 clone_flags, struct task_struct *p);
+diff --git a/kernel/entry/common.c b/kernel/entry/common.c
+index e3d381fd3..7bd904c0d 100644
+--- a/kernel/entry/common.c
++++ b/kernel/entry/common.c
+@@ -52,7 +52,7 @@ static __always_inline unsigned long __exit_to_user_mode_loop(struct pt_regs *re
+ 
+ 		if (ti_work & (_TIF_NEED_RESCHED | _TIF_NEED_RESCHED_LAZY)) {
+ 			if (!rseq_grant_slice_extension(ti_work, TIF_SLICE_EXT_DENY))
+-				schedule();
++				arch_exit_to_user_mode_schedule(regs);
+ 		}
+ 
+ 		if (ti_work & _TIF_UPROBE)
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index 4a051764e..603af7ce1 100644
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -3056,7 +3056,15 @@ static int affine_move_task(struct rq *rq, struct task_struct *p, struct rq_flag
+ 	 *   pending completion.
+ 	 *
+ 	 * Either way, we really should have a @pending here.
++	 *
++	 * (Not for a task held on its CPU whose affinity changed while it was
++	 * held: the change was recorded, and sched_stay_release() moves it.)
+ 	 */
++	if (IS_ENABLED(CONFIG_ARCH_TASKS_STAY_ON_CPU) && !pending &&
++	    (flags & SCA_MIGRATE_ENABLE)) {
++		task_rq_unlock(rq, p, rf);
++		return 0;
++	}
+ 	if (WARN_ON_ONCE(!pending)) {
+ 		task_rq_unlock(rq, p, rf);
+ 		return -EINVAL;
+@@ -3169,7 +3177,9 @@ static int __set_cpus_allowed_ptr_locked(struct task_struct *p,
+ 			goto out;
+ 		}
+ 
+-		if (WARN_ON_ONCE(p == current &&
++		/* (a task held on its CPU moves when it is let go: below) */
++		if (!IS_ENABLED(CONFIG_ARCH_TASKS_STAY_ON_CPU) &&
++		    WARN_ON_ONCE(p == current &&
+ 				 is_migration_disabled(p) &&
+ 				 !cpumask_test_cpu(task_cpu(p), ctx->new_mask))) {
+ 			ret = -EBUSY;
+@@ -3190,6 +3200,20 @@ static int __set_cpus_allowed_ptr_locked(struct task_struct *p,
+ 
+ 	do_set_cpus_allowed(p, ctx);
+ 
++#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
++	/*
++	 * A task held on its CPU moves when it is let go (its next
++	 * migrate_enable(), on its way to user mode or at a restart point),
++	 * not now: waiting for it could take for ever.
++	 */
++	if (is_migration_disabled(p) && !(ctx->flags & SCA_MIGRATE_ENABLE)) {
++		if (!cpumask_test_cpu(task_cpu(p), ctx->new_mask))
++			resched_curr(rq);
++		task_rq_unlock(rq, p, rf);
++		return 0;
++	}
++#endif
++
+ 	return affine_move_task(rq, p, rf, dest_cpu, ctx->flags);
+ 
+ out:
+@@ -5471,6 +5495,42 @@ asmlinkage __visible void schedule_tail(struct task_struct *prev)
+ 	calculate_sigpending();
+ }
+ 
++#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
++/*
++ * A task held on its CPU (ARCH_TASKS_STAY_ON_CPU: migrate_disable() since its
++ * first run) is let go where its stack can be dropped. If its affinity
++ * changed meanwhile to exclude this CPU (recorded:
++ * __set_cpus_allowed_ptr_locked), it is moved now: it sleeps while this
++ * CPU's stopper moves it, and wakes on an allowed CPU, where the architecture
++ * starts it again.
++ */
++void sched_stay_release(void)
++{
++	struct task_struct *p = current;
++	struct migration_arg arg = { .task = p };
++
++	migrate_enable();
++	if (cpumask_test_cpu(task_cpu(p), p->cpus_ptr))
++		return;
++	arg.dest_cpu = cpumask_any_and_distribute(cpu_active_mask, p->cpus_ptr);
++	if (arg.dest_cpu < nr_cpu_ids)
++		stop_one_cpu(task_cpu(p), migration_cpu_stop, &arg);
++}
++
++/*
++ * A task that started again on another CPU, on a fresh stack, from where it
++ * was let go (ARCH_TASKS_STAY_ON_CPU): the switch to it is finished as
++ * schedule_tail() does, without what only a new task does first.
++ */
++void schedule_tail_restarted(struct task_struct *prev)
++	__releases(__rq_lockp(this_rq()))
++{
++	finish_task_switch(prev);
++	trace_sched_exit_tp(true);
++	preempt_enable();
++}
++#endif
++
+ /*
+  * context_switch - switch to the new MM and the new thread's register state.
+  */

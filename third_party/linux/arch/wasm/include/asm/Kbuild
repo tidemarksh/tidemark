@@ -4,3 +4,7 @@ generic-y += extable.h
 generic-y += kvm_para.h
 syscall-y += syscall_table_64.h
 generic-y += seccomp.h
+generic-y += spinlock.h
+generic-y += spinlock_types.h
+generic-y += qrwlock.h
+generic-y += qrwlock_types.h

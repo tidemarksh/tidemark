@@ -54,6 +54,10 @@ struct wasm_user_event {
  * modules: this task's wasm stack is suspended meanwhile.
  */
 WASM_HOST(take_sent) void wasm_host_take_sent(void);
+/* start CPU `cpu` on its idle task: a worker with its own instance (kernel/smp.c) */
+WASM_HOST(start_cpu) void wasm_host_start_cpu(unsigned int cpu, struct task_struct *idle);
+/* this worker lets go of a task's wasm stack: the task has started again on another CPU */
+WASM_HOST(drop_stack) void wasm_host_drop_stack(struct task_struct *task);
 
 /* where the device tree is and the place shared with the engine, before start_kernel (kernel/setup.c) */
 void wasm_set_boot(u64 dtb, u64 shared_at);

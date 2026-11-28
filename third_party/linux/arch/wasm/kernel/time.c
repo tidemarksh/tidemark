@@ -93,7 +93,7 @@ void wasm_timer_interrupt(void)
 		evt->event_handler(evt);
 }
 
-static void wasm_clockevent_init(unsigned int cpu)
+void wasm_clockevent_init(unsigned int cpu)
 {
 	struct clock_event_device *evt = per_cpu_ptr(&wasm_clockevent, cpu);
 

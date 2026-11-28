@@ -8,6 +8,7 @@
 #include <linux/init.h>
 #include <linux/initrd.h>
 #include <linux/of_fdt.h>
+#include <asm/smp.h>
 #include <linux/memblock.h>
 #include <linux/netdevice.h>
 #include <linux/mm.h>
@@ -68,6 +69,7 @@ void __init setup_arch(char **cmdline_p)
 
 	paging_init();
 	unflatten_device_tree();
+	wasm_smp_init_cpus();
 }
 
 #ifdef CONFIG_NET

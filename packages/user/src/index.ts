@@ -5,8 +5,10 @@
 // memory is a 32-bit memory for a machine of at most 4 GiB, as the system product's), the disks, how to start a
 // thread, and where the console goes.
 import { COMPILERS, engineShared } from "@tidemarksh/engine";
+import type { ThreadRoom } from "@tidemarksh/engine";
 import {
   type CpuMessage,
+  type CpuSecondary,
   type DiskImage,
   type DiskStart,
   type EngineParts,
@@ -38,8 +40,9 @@ export interface BootOptions {
   disks?: DiskImage[];
   /** the cloud-init seed's files (NoCloud: meta-data, user-data, ...), a read-only disk after the others */
   seed?: { name: string; data: Uint8Array }[];
-  /** the size of the guest's memory, in MiB */
+  /** the size of the guest's memory, in MiB, and the number of CPUs (default 1) */
   mib: number;
+  cpus?: number;
   commandLine?: string;
   /** a cpio archive (newc): the first root file system */
   initramfs?: Uint8Array;
@@ -59,7 +62,7 @@ export interface Machine {
 }
 
 export function boot(o: BootOptions): Machine {
-  const cpus = 1;
+  const cpus = o.cpus ?? 1;
   const bytes = o.mib * 2 ** 20;
   const width = bytes > MAX_32 ? 64 : 32;
   const pages = bytes / 65536;
@@ -119,6 +122,8 @@ export function boot(o: BootOptions): Machine {
   watcher.onmessage = ({ data }) => log((data as { text: string }).text);
   let engineMemory: WebAssembly.Memory | null = null;
   let watcherRoom: WatcherStart["room"] | null = null;
+  // (the other CPUs' rooms in the engine's memory and the devices')
+  let cpuRooms: { engine: ThreadRoom; devices: ThreadRoom }[] = [];
   const disk = o.spawn(new URL("./disk.ts", import.meta.url));
   disk.onmessage = ({ data }) => log((data as { text: string }).text);
   threads.push(disk);
@@ -131,6 +136,7 @@ export function boot(o: BootOptions): Machine {
         // the engine is made: its own threads
         engineMemory = m.engineMemory;
         watcherRoom = m.engineRooms[1];
+        cpuRooms = m.engineRooms.slice(3).map((engine, k) => ({ engine, devices: m.devicesRooms[1 + k] }));
         helper({ kind: "translate", engine, engineMemory, guest: memory, room: m.engineRooms[0] });
         disk.postMessage({
           kind: "start",
@@ -144,7 +150,8 @@ export function boot(o: BootOptions): Machine {
         } satisfies DiskStart);
         for (let n = 0; n < COMPILERS; n++)
           helper({ kind: "compiler", n, engine, engineMemory, guest: memory, mods: toCpus[n] }, toCpus[n]);
-      } else if (m.kind === "places")
+      } else if (m.kind === "start-cpu") startCpu(m.cpu, m.idle);
+      else if (m.kind === "places")
         watcher.postMessage({
           kind: "start",
           memory,
@@ -183,6 +190,31 @@ export function boot(o: BootOptions): Machine {
     },
     fromCompilers[0],
   );
+  /** Another CPU, which the kernel starts: a thread of its own, on its rooms and its ports from the compilers. */
+  function startCpu(k: number, idle: bigint) {
+    const t = o.spawn(new URL("./cpu.ts", import.meta.url));
+    threads.push(t);
+    t.onmessage = cpu.onmessage;
+    t.postMessage(
+      {
+        kind: "secondary",
+        cpu: k,
+        idle,
+        memory,
+        kernel: width === 64 ? o.kernel64 : o.kernel32,
+        engine,
+        engineMemory: engineMemory!,
+        engineRoom: cpuRooms[k - 1].engine,
+        devices,
+        devicesRoom: cpuRooms[k - 1].devices,
+        mods: fromCompilers[k],
+        origin,
+        input,
+      } satisfies CpuSecondary,
+      fromCompilers[k],
+    );
+  }
+
   const ring = new Int32Array(input, 0, 2);
   const typed = new Uint8Array(input, INPUT_AT, INPUT_BYTES);
   const type = (text: string) => {

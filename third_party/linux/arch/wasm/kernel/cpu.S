@@ -121,6 +121,28 @@ wasm_task_start:
 	call	wasm_task_entry
 	end_function
 
+/*
+ * Another CPU's start: the page calls this on the CPU's new instance (its own
+ * worker), with the CPU's number and its idle task (kernel/smp.c). It does not
+ * return.
+ */
+	.functype	wasm_secondary_entry () -> ()
+	.globl	wasm_secondary_start
+	.type	wasm_secondary_start,@function
+	.export_name	wasm_secondary_start, wasm_secondary_start
+wasm_secondary_start:
+	.functype	wasm_secondary_start (i32, i64) -> ()
+	local.get	0
+	global.set	wasm_cpu
+	local.get	1
+	global.set	wasm_current
+	local.get	1
+	call	wasm_task_stack
+	global.set	__stack_pointer
+	call	wasm_secondary_entry
+	unreachable
+	end_function
+
 /* where the CPUs' areas are (kernel/irq.c), for the page */
 	.globl	wasm_cpu_areas_export
 	.type	wasm_cpu_areas_export,@function

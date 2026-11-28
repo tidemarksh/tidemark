@@ -9,12 +9,23 @@ contiguous memory at its direct-mapped address (as mm/nommu.c does without an
 MMU, vfree() is kfree()), vmap() maps contiguous pages at their direct-mapped
 address and fails for others, and vmalloc_user's memory is plain pages, which
 are mapped to users page by page. Kernel address ranges of their own
-(get_vm_area: BPF's arenas, PCI's I/O space) cannot be made.
+(get_vm_area: BPF's arenas, PCI's I/O space) cannot be made. Per-CPU
+memory is percpu-km's (NEED_PER_CPU_KM, which was for !SMP or !MMU only):
+its chunks are contiguous memory too.
 
 diff --git a/mm/Kconfig b/mm/Kconfig
-index 604c58199..99cf7bbbe 100644
+index 604c58199..534b1b2cf 100644
 --- a/mm/Kconfig
 +++ b/mm/Kconfig
+@@ -1037,7 +1037,7 @@ config ARCH_MODULE_NEEDS_WEAK_PER_CPU
+ # UP and nommu archs use km based percpu allocator
+ #
+ config NEED_PER_CPU_KM
+-	depends on !SMP || !MMU
++	depends on !SMP || !MMU || FLAT_VMALLOC
+ 	bool
+ 	default y
+ 
 @@ -1326,6 +1326,17 @@ config DMAPOOL_TEST
  	  provide a consistent way to measure how changes to the
  	  dma_pool_alloc/free routines affect performance.

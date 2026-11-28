@@ -19,6 +19,8 @@
  * kernel/engine.c)
  */
 WASM_ENGINE(tm_vcpu_make) u32 tm_vcpu_make(u32 k, u32 len);
+/* stop processor `k`'s program (any thread; reason 1: at once, as an interrupt would) */
+WASM_ENGINE(tm_vcpu_kick) void tm_vcpu_kick(u32 k, u32 reason);
 /* nonzero: the page has things for this thread, which it can hand over only outside the modules */
 WASM_ENGINE(tm_vcpu_inbox) u32 tm_vcpu_inbox(void);
 /* the page tables changed: 0 every translation, 1 all but global pages', 2 the page of addr */
@@ -52,5 +54,6 @@ WASM_ENGINE(tm_engine_written) void tm_engine_written(u64 addr, u64 len);
 u8 *wasm_engine_shared(unsigned int cpu);
 /* whether this CPU's thread has its processor yet (made at its first program) */
 extern bool wasm_vcpu_made[];
+#include <linux/threads.h>
 
 #endif

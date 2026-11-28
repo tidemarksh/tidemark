@@ -29,10 +29,29 @@ struct thread_struct {
 	unsigned long sp;
 	int (*fn)(void *);
 	void *fn_arg;
+	/*
+	 * The CPU whose worker holds the task's wasm stack (-1: none yet; it
+	 * starts on the CPU that first runs it). A wasm stack cannot leave its
+	 * worker: the task stays on that CPU (migrate_disable from its first
+	 * run), but a kernel thread waiting at a restart point (restart_fn) may
+	 * start again on another CPU on a fresh stack (kernel/process.c).
+	 */
+	int stack_cpu;
+	void (*restart_fn)(void *);
+	void *restart_arg;
 	struct wasm_isa_thread isa;
 };
 
-#define INIT_THREAD	{ }
+#define INIT_THREAD	{ .stack_cpu = 0 }
+
+/* a kernel thread that waits where it may start again on another CPU (kernel/kthread.c) */
+void wasm_restart_point(void (*fn)(void *), void *arg);
+void wasm_restart_cancel(void);
+#define arch_kthread_restart_point(fn, arg)	wasm_restart_point((fn), (arg))
+#define arch_kthread_restart_cancel()		wasm_restart_cancel()
+/* a kernel thread whose affinity excludes its CPU now starts again in fn(arg) where it may run */
+bool wasm_kthread_move(void (*fn)(void *), void *arg);
+#define arch_kthread_move(fn, arg)		wasm_kthread_move((fn), (arg))
 
 #define task_pt_regs(tsk) \
 	((struct pt_regs *)(task_stack_page(tsk) + THREAD_SIZE) - 1)
@@ -40,9 +59,11 @@ struct thread_struct {
 #define KSTK_ESP(tsk)	user_stack_pointer(task_pt_regs(tsk))
 
 /* a wasm loop needs no hint: the worker runs alone on its thread */
+void wasm_cpu_relax(void);
+/* (a spinning CPU takes its interrupts: kernel/irq.c) */
 static inline void cpu_relax(void)
 {
-	barrier();
+	wasm_cpu_relax();
 }
 
 unsigned long __get_wchan(struct task_struct *p);

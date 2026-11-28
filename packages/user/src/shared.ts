@@ -89,6 +89,23 @@ export interface CpuStart {
   input: SharedArrayBuffer;
 }
 
+/** Another CPU's thread is told to enter the kernel on the CPU's idle task (arch/wasm/kernel/smp.c). */
+export interface CpuSecondary {
+  kind: "secondary";
+  cpu: number;
+  idle: bigint;
+  memory: WebAssembly.Memory;
+  kernel: WebAssembly.Module;
+  engine: EngineParts;
+  engineMemory: WebAssembly.Memory;
+  engineRoom: ThreadRoom;
+  devices: ModuleParts;
+  devicesRoom: ThreadRoom;
+  mods: MessagePort[];
+  origin: number;
+  input: SharedArrayBuffer;
+}
+
 /** A thread of the engine's own (helper.ts): it translates, or it compiles translated code ahead. */
 export type HelperStart =
   | {
@@ -144,4 +161,5 @@ export type CpuMessage =
       devicesRooms: ThreadRoom[];
     }
   | { kind: "places"; areas: number; changed: number }
+  | { kind: "start-cpu"; cpu: number; idle: bigint }
   | { kind: "stopped"; why: string };
