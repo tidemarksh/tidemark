@@ -136,7 +136,7 @@ pub(crate) fn other(root: &Path, project: &str) -> Result<(PathBuf, PathBuf), St
 }
 
 /// Fetch `commit` of `url` into `dir` (one commit, no history), unless it is there.
-fn fetch(what: &str, url: &str, commit: &str, dir: &Path) -> bool {
+pub(crate) fn fetch(what: &str, url: &str, commit: &str, dir: &Path) -> bool {
     if dir.join(".git").exists() {
         return true;
     }
@@ -159,7 +159,7 @@ fn fetch(what: &str, url: &str, commit: &str, dir: &Path) -> bool {
 }
 
 /// Apply the patch to the checkout in `dir`, unless it is applied already. False: it applies neither way.
-fn apply(dir: &Path, patch: &Path) -> bool {
+pub(crate) fn apply(dir: &Path, patch: &Path) -> bool {
     let git = |args: &[&str]| {
         Command::new("git")
             .current_dir(dir)

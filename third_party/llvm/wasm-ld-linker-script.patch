@@ -11,7 +11,9 @@ code patterns match nothing. What the change understands, and what it refuses,
 is listed at the top of wasm/LinkerScript.h; anything else is an error.
 
 Also --orphan-handling (place, warn, error), for the data segments no
-description matches. Without --script the output is unchanged.
+description matches, and --start-group and --end-group, which change nothing
+(as in the ELF linker: archives are searched in any order) and which Linux's
+link passes. Without --script the output is unchanged.
 
 Against LLVM 21.1.8, relative to lld/ (as nixpkgs' lld applies its patches).
 
@@ -1720,15 +1722,24 @@ index 2b2cf19..2bf5277 100644
  
    // If we have any non-discarded init functions, mark `__wasm_call_ctors` as
 diff --git a/wasm/Options.td b/wasm/Options.td
-index 2f699e2..d65f5d3 100644
+index 2f699e2..f0e1f74 100644
 --- a/wasm/Options.td
 +++ b/wasm/Options.td
-@@ -109,6 +109,12 @@ defm mllvm: Eq<"mllvm", "Additional arguments to forward to LLVM's option proces
+@@ -109,6 +109,21 @@ defm mllvm: Eq<"mllvm", "Additional arguments to forward to LLVM's option proces
  
  defm Map: Eq<"Map", "Print a link map to the specified file">;
  
 +defm script: Eq<"script", "Read a linker script: it places the data segments in linear memory">;
 +def: JoinedOrSeparate<["-"], "T">, Alias<script>, HelpText<"Alias for --script">;
++
++// As the ELF linker: archive members are found whatever the order of the
++// archives, so groups of archives change nothing.
++def start_group: F<"start-group">,
++  HelpText<"Ignored for compatibility with GNU ld: archives are searched in any order">;
++def end_group: F<"end-group">,
++  HelpText<"Ignored for compatibility with GNU ld: archives are searched in any order">;
++def: Flag<["-"], "(">, Alias<start_group>, HelpText<"Alias for --start-group">;
++def: Flag<["-"], ")">, Alias<end_group>, HelpText<"Alias for --end-group">;
 +
 +defm orphan_handling:
 +  Eq<"orphan-handling", "Control how data segments no description of the linker script matches are handled (place, warn, error)">;

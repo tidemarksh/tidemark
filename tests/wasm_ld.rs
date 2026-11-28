@@ -151,14 +151,22 @@ fn places_as_linux_in_a_64_bit_shared_memory() {
 }
 
 #[test]
-fn keeps_what_keep_keeps_through_gc() {
+fn keeps_what_keep_keeps_through_gc_and_takes_groups() {
     let (dir, objs) = objects(false);
     let s = script();
     let (out, module) = link(
         &dir,
         &objs,
         &["a", "b", "main", "gone"],
-        &["--export=run", "--export=ksyms", "--script", &s],
+        &[
+            "--export=run",
+            "--export=ksyms",
+            "--script",
+            &s,
+            // (as Linux's link passes them: they change nothing)
+            "--start-group",
+            "--end-group",
+        ],
         false,
     );
     assert!(out.status.success(), "{}", messages(&dir, &out));

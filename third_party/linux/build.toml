@@ -1,0 +1,20 @@
+# How `cargo xtask linux [isa]` builds the Linux kernel for wasm, the kernel of the program product: Linux fetched at a
+# fixed commit into target/, our changes to its common parts applied (patches/), our architecture linked into its
+# tree (arch/wasm, and arch/wasm-abi: abi/, one directory for each instruction set of the user programs), configured
+# with arch/wasm/configs/<isa>_defconfig and built with clang and the wasm-ld of third_party/llvm (on PATH: `nix
+# develop` has them). The kernel goes to target/third_party/linux/<isa>/vmlinux.wasm. Linux is GPL-2.0, and so is what
+# is here.
+
+# the instruction sets built when none is named
+isas = ["x86_64"]
+
+[source]
+name = "linux"
+url = "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git"
+# its tag v7.3.6 (2026-11-23)
+commit = "1a0388846138eda9f6eb4258ff227a223afc2f52"
+about = "7.3.6"
+patches = [
+  "patches/0001-kbuild-clang-target-for-wasm.patch",
+  "patches/0002-kbuild-no-modpost-without-elf-objects.patch",
+]

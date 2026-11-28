@@ -1,0 +1,18 @@
+kbuild: clang's target for the wasm architecture
+
+The wasm architecture (arch/wasm, the Tidemark project's) is built with clang for
+wasm64-unknown-unknown: a 64-bit kernel, whatever instruction set its user
+programs are of.
+
+diff --git a/scripts/Makefile.clang b/scripts/Makefile.clang
+index b67636b28..a3502a3d9 100644
+--- a/scripts/Makefile.clang
++++ b/scripts/Makefile.clang
+@@ -11,6 +11,7 @@ CLANG_TARGET_FLAGS_powerpc	:= powerpc64le-linux-gnu
+ CLANG_TARGET_FLAGS_riscv	:= riscv64-linux-gnu
+ CLANG_TARGET_FLAGS_s390		:= s390x-linux-gnu
+ CLANG_TARGET_FLAGS_sparc	:= sparc64-linux-gnu
++CLANG_TARGET_FLAGS_wasm		:= wasm64-unknown-unknown
+ CLANG_TARGET_FLAGS_x86		:= x86_64-linux-gnu
+ # This is only for i386 UM builds, which need the 32-bit target not -m32
+ CLANG_TARGET_FLAGS_i386		:= i386-linux-gnu

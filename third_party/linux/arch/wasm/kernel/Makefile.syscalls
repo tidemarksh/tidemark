@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# The system calls of the user programs' instruction set (WASM_USER_ISA, from
+# arch/wasm/Makefile): x86-64's own table; AArch64's is the generic one, with
+# the ABIs arch/arm64 adds to it.
+ifeq ($(WASM_USER_ISA),x86_64)
+syscalltbl := $(srctree)/arch/x86/entry/syscalls/syscall_64.tbl
+endif
+ifeq ($(WASM_USER_ISA),aarch64)
+syscall_abis_64 += renameat rlimit memfd_secret
+endif

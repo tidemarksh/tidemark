@@ -1,0 +1,7 @@
+CONFIG_WASM_USER_X86_64=y
+CONFIG_EXPERT=y
+# The kernel's symbol table is made of the addresses of its functions, which
+# wasm code has not (design: no kallsyms).
+# CONFIG_KALLSYMS is not set
+# The release is Linux's own (uname -r: 7.3.6), not that of the checkout with our patches applied.
+# CONFIG_LOCALVERSION_AUTO is not set

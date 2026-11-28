@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Linux as a WebAssembly module. The kernel's code runs as wasm, directly; user
+# programs are unmodified machine code of one instruction set, run by an engine
+# that walks the page tables the kernel builds in that instruction set's
+# format, and returns to the kernel at each system call, exception and
+# interrupt. One wasm worker is one CPU; the kernel's tasks switch within it
+# (JavaScript Promise Integration: a wasm stack cannot be switched by wasm).
+
+config WASM
+	def_bool y
+	# a running wasm function cannot be stopped from outside
+	select ARCH_NO_PREEMPT
+	# wasm objects: no modpost (and no modules)
+	select ARCH_OBJECTS_NOT_ELF
+	select ARCH_HAS_PTE_SPECIAL
+	select ARCH_USE_BUILTIN_BSWAP
+	select ARCH_WANT_LD_ORPHAN_WARN
+	select GENERIC_CPU_DEVICES
+	# the return to user mode: the engine runs the user program from there
+	select GENERIC_ENTRY
+	select GENERIC_IRQ_SHOW
+	select GENERIC_SMP_IDLE_THREAD
+	select GENERIC_STRNCPY_FROM_USER
+	select GENERIC_STRNLEN_USER
+	select HAVE_GENERIC_TIF_BITS
+	select HAVE_PAGE_SIZE_4KB
+	select HAVE_SYSCALL_TRACEPOINTS
+	select THREAD_INFO_IN_TASK
+
+config 64BIT
+	def_bool y
+
+config MMU
+	def_bool y
+
+config GENERIC_CSUM
+	def_bool y
+
+config GENERIC_HWEIGHT
+	def_bool y
+
+# the delays wait on the page's clock (kernel/time.c)
+config GENERIC_CALIBRATE_DELAY
+	def_bool n
+
+config NO_IOPORT_MAP
+	def_bool y
+
+config STACKTRACE_SUPPORT
+	def_bool n
+
+config PGTABLE_LEVELS
+	int
+	default 4
+
+# one CPU until the kernel switches tasks and starts other CPUs
+config NR_CPUS
+	int
+	default 1
+
+menu "WebAssembly"
+
+choice
+	prompt "Instruction set of the user programs"
+	default WASM_USER_X86_64
+	help
+	  The machine code the programs run by this kernel are made of. It
+	  decides the format of the page tables, the system calls and the
+	  signal frames. One kernel runs one instruction set.
+
+config WASM_USER_X86_64
+	bool "x86-64"
+
+config WASM_USER_AARCH64
+	bool "AArch64"
+
+endchoice
+
+config WASM_USER_ISA
+	string
+	default "x86_64" if WASM_USER_X86_64
+	default "aarch64" if WASM_USER_AARCH64
+
+source "kernel/Kconfig.hz"
+
+endmenu

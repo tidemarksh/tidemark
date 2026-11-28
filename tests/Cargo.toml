@@ -1,6 +1,6 @@
 [package]
 name = "tm-tests"
-description = "Tests that hold for every instruction set and machine: the wasm the engine makes for fixed functions (golden), booting machines natively (native), in the browser (browser); and wasm-ld's linker scripts, which the Linux kernel for wasm is linked with (wasm_ld)."
+description = "Tests that hold for every instruction set and machine: the wasm the engine makes for fixed functions (golden), booting machines natively (native), in the browser (browser); wasm-ld's linker scripts, which the Linux kernel for wasm is linked with (wasm_ld); that kernel booted in Node.js (user)."
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -23,6 +23,10 @@ path = "native.rs"
 [[test]]
 name = "wasm_ld"
 path = "wasm_ld.rs"
+
+[[test]]
+name = "user"
+path = "user.rs"
 
 [[test]]
 name = "browser"

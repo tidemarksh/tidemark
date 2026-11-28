@@ -94,10 +94,13 @@
         pkgs.clang
         pkgs.llvm
         # the Linux kernel for wasm (third_party/linux): wasm-ld that reads linker scripts, Binaryen, which turns the
-        # kernel built for a 64-bit memory into one for a 32-bit memory, and what Linux's build calls (bc)
+        # kernel built for a 64-bit memory into one for a 32-bit memory, and what Linux's build calls
         lld
         pkgs.binaryen
         pkgs.bc
+        pkgs.flex
+        pkgs.bison
+        pkgs.perl
       ];
     in
     {

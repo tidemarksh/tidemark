@@ -1,0 +1,66 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef _ASM_WASM_PROCESSOR_H
+#define _ASM_WASM_PROCESSOR_H
+
+#include <asm/ptrace.h>
+
+#ifndef __ASSEMBLY__
+
+#include <linux/compiler.h>
+
+struct task_struct;
+
+/* the user address space: the instruction set's (asm/user-regs.h) */
+#define TASK_SIZE		TASK_SIZE_MAX
+#define TASK_SIZE_OF(tsk)	TASK_SIZE
+#define STACK_TOP		TASK_SIZE
+#define STACK_TOP_MAX		TASK_SIZE
+#define TASK_UNMAPPED_BASE	PAGE_ALIGN(TASK_SIZE / 3)
+
+#include <asm/thread-isa.h>
+
+/*
+ * What a task leaves when it is switched out: C's stack pointer (the wasm
+ * global __stack_pointer of its CPU's instance). Its wasm stack is kept by
+ * the browser (JavaScript Promise Integration). A kernel thread's function
+ * (copy_thread), and what the instruction set keeps beside the registers.
+ */
+struct thread_struct {
+	unsigned long sp;
+	int (*fn)(void *);
+	void *fn_arg;
+	struct wasm_isa_thread isa;
+};
+
+#define INIT_THREAD	{ }
+
+#define task_pt_regs(tsk) \
+	((struct pt_regs *)(task_stack_page(tsk) + THREAD_SIZE) - 1)
+#define KSTK_EIP(tsk)	instruction_pointer(task_pt_regs(tsk))
+#define KSTK_ESP(tsk)	user_stack_pointer(task_pt_regs(tsk))
+
+/* a wasm loop needs no hint: the worker runs alone on its thread */
+static inline void cpu_relax(void)
+{
+	barrier();
+}
+
+unsigned long __get_wchan(struct task_struct *p);
+
+/* the instruction set's part of a task (arch/wasm-abi/<isa>) */
+struct kernel_clone_args;
+void wasm_isa_copy_thread(struct task_struct *p, struct pt_regs *regs,
+			  const struct pt_regs *parent,
+			  const struct kernel_clone_args *args);
+void wasm_isa_flush_thread(struct task_struct *p);
+void wasm_isa_show_regs(struct pt_regs *regs);
+
+/* the kernel runs on the task's stack only: there are no interrupt stacks */
+static inline bool on_thread_stack(void)
+{
+	return true;
+}
+
+#endif /* !__ASSEMBLY__ */
+
+#endif

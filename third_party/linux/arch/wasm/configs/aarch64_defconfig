@@ -1,0 +1,5 @@
+CONFIG_WASM_USER_AARCH64=y
+CONFIG_EXPERT=y
+# CONFIG_KALLSYMS is not set
+# The release is Linux's own (uname -r: 7.3.6), not that of the checkout with our patches applied.
+# CONFIG_LOCALVERSION_AUTO is not set

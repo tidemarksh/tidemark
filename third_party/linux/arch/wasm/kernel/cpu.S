@@ -1,0 +1,108 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * What belongs to one CPU: wasm globals, of which each instance of the kernel
+ * (one for each CPU, each in its own worker) has its own. C cannot name a wasm
+ * global; these functions read and write them. And the kernel's start, which
+ * moves C's stack (the global __stack_pointer that wasm-ld makes) to the first
+ * task's.
+ */
+
+	.globaltype	__stack_pointer, i64
+
+	.globaltype	wasm_current, i64
+wasm_current:
+	.globaltype	wasm_irq_flags, i64
+wasm_irq_flags:
+	.globaltype	wasm_cpu, i32
+wasm_cpu:
+
+	.globl	wasm_get_current
+	.type	wasm_get_current,@function
+wasm_get_current:
+	.functype	wasm_get_current () -> (i64)
+	global.get	wasm_current
+	end_function
+
+	.globl	wasm_set_current
+	.type	wasm_set_current,@function
+wasm_set_current:
+	.functype	wasm_set_current (i64) -> ()
+	local.get	0
+	global.set	wasm_current
+	end_function
+
+	.globl	wasm_get_irq_flags
+	.type	wasm_get_irq_flags,@function
+wasm_get_irq_flags:
+	.functype	wasm_get_irq_flags () -> (i64)
+	global.get	wasm_irq_flags
+	end_function
+
+	.globl	wasm_set_irq_flags
+	.type	wasm_set_irq_flags,@function
+wasm_set_irq_flags:
+	.functype	wasm_set_irq_flags (i64) -> ()
+	local.get	0
+	global.set	wasm_irq_flags
+	end_function
+
+	.globl	wasm_get_cpu
+	.type	wasm_get_cpu,@function
+wasm_get_cpu:
+	.functype	wasm_get_cpu () -> (i32)
+	global.get	wasm_cpu
+	end_function
+
+	.globl	wasm_set_cpu
+	.type	wasm_set_cpu,@function
+wasm_set_cpu:
+	.functype	wasm_set_cpu (i32) -> ()
+	local.get	0
+	global.set	wasm_cpu
+	end_function
+
+	.globl	wasm_get_stack_pointer
+	.type	wasm_get_stack_pointer,@function
+wasm_get_stack_pointer:
+	.functype	wasm_get_stack_pointer () -> (i64)
+	global.get	__stack_pointer
+	end_function
+
+	.globl	wasm_set_stack_pointer
+	.type	wasm_set_stack_pointer,@function
+wasm_set_stack_pointer:
+	.functype	wasm_set_stack_pointer (i64) -> ()
+	local.get	0
+	global.set	__stack_pointer
+	end_function
+
+/*
+ * The page calls this on the first CPU's instance, with the size of the
+ * guest's memory (all of it is the kernel's), after writing the command line
+ * into boot_command_line. It does not return.
+ */
+	.functype	start_kernel () -> ()
+	.functype	wasm_set_memory_size (i64) -> ()
+	.globl	wasm_boot
+	.type	wasm_boot,@function
+	.export_name	wasm_boot, wasm_boot
+wasm_boot:
+	.functype	wasm_boot (i64) -> ()
+	local.get	0
+	call	wasm_set_memory_size
+	i64.const	init_task
+	global.set	wasm_current
+	i64.const	__end_init_stack
+	global.set	__stack_pointer
+	call	start_kernel
+	unreachable
+	end_function
+
+/* where the page writes the command line before wasm_boot */
+	.globl	wasm_command_line_export
+	.type	wasm_command_line_export,@function
+	.export_name	wasm_command_line_export, wasm_command_line
+wasm_command_line_export:
+	.functype	wasm_command_line_export () -> (i64)
+	i64.const	boot_command_line
+	end_function
