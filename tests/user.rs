@@ -381,21 +381,25 @@ fn aarch64_initramfs() -> PathBuf {
 /// An AArch64 program as the first process, on 2 CPUs (the kernel and the engine for AArch64): its system calls
 /// through SVC, its TLS (TPIDR_EL0), a signal on a handler with SA_SIGINFO and no restorer (it returns through the
 /// kernel's [sigpage]) with a V register kept across it, the generic timer's counter, fork and wait4; it exits with 42.
+/// The same on 16 CPUs in a 64-bit memory (4608 MiB: vmlinux-64.wasm, engine-64.wasm).
 #[test]
 #[ignore = "needs the kernels and the engine built: cargo xtask linux aarch64, cargo xtask wasm user"]
 fn runs_an_aarch64_program() {
-    let (console, _) = boot_machine(serde_json::json!({
-        "isa": "aarch64",
-        "mib": 256,
-        "cpus": 2,
-        "initramfs": aarch64_initramfs().display().to_string(),
-        "commandLine": "console=hvc0 panic=-1",
-    }));
-    has(
-        &console,
-        "tls 32343, signal 10 code 0 fpu kept, counter on, child 7\r\n",
-    );
-    has(&console, "Attempted to kill init! exitcode=0x00002a00");
+    for (mib, cpus) in [(256, 2), (4608, 16)] {
+        let (console, _) = boot_machine(serde_json::json!({
+            "isa": "aarch64",
+            "mib": mib,
+            "cpus": cpus,
+            "initramfs": aarch64_initramfs().display().to_string(),
+            "commandLine": "console=hvc0 panic=-1",
+        }));
+        has(&console, &format!("SMP: {cpus} CPUs online"));
+        has(
+            &console,
+            "tls 32343, signal 10 code 0 fpu kept, counter on, child 7\r\n",
+        );
+        has(&console, "Attempted to kill init! exitcode=0x00002a00");
+    }
 }
 
 /// Several CPUs (each a worker of its own): the kernel brings them up; a process for each, each moved to its own CPU
@@ -736,13 +740,36 @@ fn debian_arm64_on_four_cpus_with_the_network() {
 fn debian_suspends_and_resumes() {
     let images =
         PathBuf::from(std::env::var("TM_WORKLOADS").expect("TM_WORKLOADS: the workloads' images"));
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("suspend");
-    let (image, bytes, seed) = cloud_machine(&images, "wl-py.raw", &dir, "suspend");
+    suspends_and_resumes("x86_64", &images.join("wl-py.raw"), "suspend");
+}
+
+/// Suspend as [`debian_suspends_and_resumes`], with Debian's own arm64 cloud image (TM_DEBIAN_ARM64, raw) on the
+/// AArch64 kernel.
+#[test]
+#[ignore = "needs Debian's arm64 image (TM_DEBIAN_ARM64), the relay (TM_USER_RELAY), the kernels and the modules built"]
+fn debian_arm64_suspends_and_resumes() {
+    let image = PathBuf::from(
+        std::env::var("TM_DEBIAN_ARM64").expect("TM_DEBIAN_ARM64: Debian's arm64 cloud image, raw"),
+    );
+    suspends_and_resumes("aarch64", &image, "suspend-arm64");
+}
+
+/// Debian (the image at `image`, for instruction set `isa`) on 2 CPUs saved and restored: the test of
+/// [`debian_suspends_and_resumes`].
+fn suspends_and_resumes(isa: &str, image: &Path, name: &str) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let (image, bytes, seed) = cloud_machine(
+        image.parent().unwrap(),
+        image.file_name().unwrap().to_str().unwrap(),
+        &dir,
+        name,
+    );
     let saved = serde_json::json!({
         "memory": dir.join("memory").display().to_string(),
         "state": dir.join("state").display().to_string(),
     });
     let mut first = serde_json::json!({
+        "isa": isa,
         "mib": 2000,
         "cpus": 2,
         "commandLine": "console=hvc0 root=/dev/vda1 ro",
@@ -770,7 +797,7 @@ fn debian_suspends_and_resumes() {
         { "wait": "wasm: the machine was restored", "type": "\n" },
         { "wait": "# ", "type": "echo A $(cat /tmp/count); sleep 2; echo B $(cat /tmp/count); echo WALL $(date +%s); \
             for c in 0 1; do \
-            taskset -c $c echo ON$c; done; ip -c=never -4 -br addr show enp0s2; sleep 25; echo LATER$((1+1))\n" },
+            taskset -c $c echo ON$c; done; ip -c=never -4 -br addr; sleep 25; echo LATER$((1+1))\n" },
         { "wait": "LATER2", "button": "power" },
     ]);
     let (console, _) = boot_machine(second);
