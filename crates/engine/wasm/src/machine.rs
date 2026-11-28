@@ -158,4 +158,7 @@ impl tm_cpu_aarch64::Platform for Calls {
     fn fiq_pending(&mut self) -> bool {
         slot!(6, fn() -> u32)() != 0
     }
+    fn user_only(&self) -> bool {
+        crate::user_only()
+    }
 }

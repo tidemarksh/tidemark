@@ -163,18 +163,15 @@ pub extern "C" fn tm_vcpu_make(k: u32, len: u32) -> u32 {
 }
 
 /// The operating system is outside the processors (the program product's kernel): they run user mode only, and
-/// their system calls and exceptions end their runs (`Exit::Syscall`, `Exit::Exception`). Before `tm_engine_make`.
-/// (x86-64's processors have it; AArch64's not yet.)
-#[cfg(feature = "x86_64")]
+/// their system calls and exceptions end their runs (x86-64: `Exit::Syscall`, `Exit::Exception`; AArch64: an
+/// exception taken to EL1, `Exit::Exception`). Before `tm_engine_make`.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_engine_user_only() {
     USER_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-#[cfg(feature = "x86_64")]
 static USER_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(feature = "x86_64")]
 pub(crate) fn user_only() -> bool {
     USER_ONLY.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -330,6 +327,83 @@ pub extern "C" fn tm_vcpu_flush(kind: u32, addr: u64) {
             _ => Flush::Page(addr),
         });
     })
+}
+
+/// AArch64: run this thread's vCPU (a processor whose operating system is outside it: `tm_engine_user_only`) on a
+/// program's registers, in two blocks in the guest's memory that the run reads and writes in place (`pt` and `ext`:
+/// their layout is `tm_cpu_aarch64::user::regs`), until it exits (`Exit::code`; an exception taken to EL1 gives its
+/// ESR and FAR as `tm_vcpu_run` gives an exception's details). The FPU's state is taken from `ext` only if
+/// `load_fpu` is 1 (otherwise it is the one the vCPU has, which `tm_vcpu_store_fpu` writes there).
+#[cfg(feature = "aarch64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_vcpu_run_regs(pt: u64, ext: u64, load_fpu: u32) -> u32 {
+    use tm_cpu_aarch64::user::{self, regs};
+    let mut p = [0u8; regs::PT_REGS_BYTES];
+    let mut tls = [0u8; regs::TLS_BYTES];
+    guest::tm_guest_copy_out(p.as_mut_ptr(), pt, p.len());
+    guest::tm_guest_copy_out(tls.as_mut_ptr(), ext, tls.len());
+    VCPU.with(|v| {
+        let mut v = v.borrow_mut();
+        let (_, vcpu) = v.as_mut().expect("tm_vcpu_make has not run on this thread");
+        let st = vcpu.state_in_place();
+        user::load_regs(st, &p, &tls);
+        if load_fpu == 1 {
+            let mut fpu = [0u8; regs::EXT_BYTES - regs::FPSR];
+            guest::tm_guest_copy_out(fpu.as_mut_ptr(), ext + regs::FPSR as u64, fpu.len());
+            user::load_fpu(st, &fpu);
+        }
+    });
+    let code = tm_vcpu_run();
+    VCPU.with(|v| {
+        let mut v = v.borrow_mut();
+        let (_, vcpu) = v.as_mut().expect("tm_vcpu_make has not run on this thread");
+        user::store_regs(vcpu.state_in_place(), &mut p, &mut tls);
+    });
+    guest::tm_guest_copy_in(pt, p.as_ptr(), p.len());
+    guest::tm_guest_copy_in(ext, tls.as_ptr(), tls.len());
+    code
+}
+
+/// AArch64: write this thread's vCPU's FPU and SIMD state into the second block at `ext` (between runs).
+#[cfg(feature = "aarch64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_vcpu_store_fpu(ext: u64) {
+    use tm_cpu_aarch64::user::{self, regs};
+    let mut fpu = [0u8; regs::EXT_BYTES - regs::FPSR];
+    VCPU.with(|v| {
+        let mut v = v.borrow_mut();
+        let (_, vcpu) = v.as_mut().expect("tm_vcpu_make has not run on this thread");
+        user::store_fpu(vcpu.state_in_place(), &mut fpu);
+    });
+    guest::tm_guest_copy_in(ext + regs::FPSR as u64, fpu.as_ptr(), fpu.len());
+}
+
+/// AArch64: this thread's vCPU runs with the page tables at `ttbr0` (TTBR0_EL1, between runs): another address
+/// space, whose translations it drops.
+#[cfg(feature = "aarch64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_vcpu_set_pgd(ttbr0: u64) {
+    use tm_engine::dispatch::Flush;
+    VCPU.with(|v| {
+        let mut v = v.borrow_mut();
+        let (_, vcpu) = v.as_mut().expect("tm_vcpu_make has not run on this thread");
+        vcpu.state_in_place().sys.ttbr0_el1 = ttbr0;
+        vcpu.flush(Flush::All);
+    })
+}
+
+/// AArch64: a processor at EL0 (`tm_cpu_aarch64::user::user_mode`) whose MPIDR_EL1 names processor `k`, as state
+/// bytes at processor `k`'s shared place (their number): what `tm_vcpu_make` makes a processor for an operating
+/// system outside it with.
+#[cfg(feature = "aarch64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_cpu_user_state(k: u32) -> u32 {
+    let mut st = tm_cpu_aarch64::user::user_mode();
+    st.sys.mpidr_el1 = 1 << 31 | k as u64;
+    let bytes = shared::state_bytes(&st);
+    assert!(bytes.len() as u64 <= shared::STATE_MOST, "a state fits its place");
+    guest::tm_guest_copy_in(shared_of(k) + shared::STATE, bytes.as_ptr(), bytes.len());
+    bytes.len() as u32
 }
 
 /// Processor `k`'s attention, from any thread: `reason` 0 an interrupt may be pending, 1 stop at the next instruction

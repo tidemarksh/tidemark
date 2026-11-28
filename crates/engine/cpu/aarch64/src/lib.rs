@@ -27,6 +27,7 @@ pub mod simd;
 pub mod step;
 pub mod sys;
 pub mod tlb;
+pub mod user;
 
 #[cfg(test)]
 mod tests;

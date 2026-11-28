@@ -196,6 +196,12 @@ pub fn run(
                 );
             }
         }
+        // (an operating system outside the processor: an exception taken to EL1 is its)
+        if machine.user_only()
+            && let Some(e) = crate::user::stop(&mut v.rt.st)
+        {
+            return (n, call, false, Err(e));
+        }
         if had_effects || v.rt.st.activity != Activity::Running {
             return (n, call, n > 0 && !arrived, Ok(()));
         }
