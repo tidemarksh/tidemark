@@ -18,11 +18,13 @@ use crate::webgl::contexts::{
 /// sooner waits, and the last one is always sent.
 const PRESENT_MS: f64 = 8.0;
 
-/// The program that draws a scanout. A B8G8R8 format is kept by the renderer on GLES as its bytes are (blue in the red
-/// channel), so it is read back in that order; the canvas has no alpha. The renderer keeps a resource marked
+/// The program that draws a scanout; the canvas has no alpha. The renderer keeps a resource marked
 /// VIRGL_RESOURCE_Y_0_TOP (a 2D one the guest fills, its first row the image's top) bottom-up, as GL's textures are,
 /// and one it renders into top row first: the latter is drawn flipped (seen on Debian's console, a Y_0_TOP dumb
-/// buffer).
+/// buffer). Of a B8G8R8 format, the bytes the guest writes into a Y_0_TOP resource are kept as they are (blue in the
+/// red channel: virglrenderer's upload of such a resource does not reorder them), so they are read back in that
+/// order; what it renders into one of its own is kept in order (2026-11-28, Hyprland on Omarchy: red and blue swapped
+/// when both were read back reordered).
 const VERTEX: &core::ffi::CStr = c"#version 300 es
 uniform bool flip;
 out vec2 uv;
@@ -180,8 +182,9 @@ impl Present {
             );
             let bgr = info.virgl_format == v::virgl_formats_VIRGL_FORMAT_B8G8R8A8_UNORM
                 || info.virgl_format == v::virgl_formats_VIRGL_FORMAT_B8G8R8X8_UNORM;
-            gl::glUniform1i(swap, bgr as i32);
-            gl::glUniform1i(flip, (info.flags & v::VIRGL_RESOURCE_Y_0_TOP == 0) as i32);
+            let filled = info.flags & v::VIRGL_RESOURCE_Y_0_TOP != 0;
+            gl::glUniform1i(swap, (bgr && filled) as i32);
+            gl::glUniform1i(flip, !filled as i32);
             gl::glDrawArrays(gl::GL_TRIANGLES, 0, 3);
         }
         true
