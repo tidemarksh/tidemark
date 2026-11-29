@@ -51,14 +51,11 @@ export type { DiskImage, Spawn, Thread } from "./shared.ts";
 export type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/net";
 
 export interface BootOptions {
-  /** the kernel for a 32-bit memory (vmlinux.wasm) and for a 64-bit memory (vmlinux-64.wasm) */
-  kernel32: WebAssembly.Module;
-  kernel64: WebAssembly.Module;
-  /** the engine's module for each (engine.wasm, engine-64.wasm), and the devices' (devices.wasm, devices-64.wasm) */
-  engine32: WebAssembly.Module;
-  engine64: WebAssembly.Module;
-  devices32: WebAssembly.Module;
-  devices64: WebAssembly.Module;
+  /** the kernel, the engine's module and the devices' of the machine's memory's width (`memoryWidth`): vmlinux.wasm,
+   *  engine.wasm and devices.wasm for a 32-bit memory, the `-64` ones for a 64-bit memory */
+  kernel: WebAssembly.Module;
+  engine: WebAssembly.Module;
+  devices: WebAssembly.Module;
   /** the disks, in order (the first is /dev/vda) */
   disks?: DiskImage[];
   /** the images the disks are over (their qcow2 backing files), by the names the disks give them */
@@ -136,12 +133,19 @@ export interface Machine {
   suspend: () => Promise<{ ok: boolean; why: string }>;
 }
 
+/** The width of the memory of a machine of `mib` MiB with this screen (so of the modules it runs: `BootOptions`): 64
+ *  past 4 GiB, the guest's Vulkan's pool counted. */
+export function memoryWidth(mib: number, screen: BootOptions["screen"]): 32 | 64 {
+  const pool = screen?.threeD && screen.vulkan ? VULKAN_POOL : 0;
+  return mib * 2 ** 20 + pool > MAX_32 ? 64 : 32;
+}
+
 export function boot(o: BootOptions): Machine {
   const cpus = o.cpus ?? 1;
   // (the guest's Vulkan's pool after the RAM: the memory holds both)
   const pool = o.screen?.threeD && o.screen.vulkan ? VULKAN_POOL : 0;
   const bytes = o.mib * 2 ** 20 + pool;
-  const width = bytes > MAX_32 ? 64 : 32;
+  const width = memoryWidth(o.mib, o.screen);
   const pages = bytes / 65536;
   const memory =
     width === 64
@@ -164,9 +168,9 @@ export function boot(o: BootOptions): Machine {
     new Uint8Array(memory.buffer, initrdAt, initrdSize).set(o.initramfs);
   }
 
-  const engine: EngineParts = { module: width === 64 ? o.engine64 : o.engine32, shared: engineShared(STORE_PIECES) };
+  const engine: EngineParts = { module: o.engine, shared: engineShared(STORE_PIECES) };
   const devices = {
-    module: width === 64 ? o.devices64 : o.devices32,
+    module: o.devices,
     // (as large as the module was linked to start with: 64 MiB; with a VirGL GPU, up to the end of its renderer's room
     // [64 MiB, 256 MiB), and with the guest's Vulkan up to the end of the Vulkan renderer's [256 MiB, 512 MiB), which
     // the module's allocator then never uses, as the system product's)
@@ -359,7 +363,7 @@ export function boot(o: BootOptions): Machine {
       cpu: 0,
       cpus,
       memory,
-      kernel: width === 64 ? o.kernel64 : o.kernel32,
+      kernel: o.kernel,
       engine,
       devices,
       mods: fromCompilers[0],
@@ -393,7 +397,7 @@ export function boot(o: BootOptions): Machine {
         idle,
         resume,
         memory,
-        kernel: width === 64 ? o.kernel64 : o.kernel32,
+        kernel: o.kernel,
         engine,
         engineMemory: engineMemory!,
         engineRoom: cpuRooms[k - 1].engine,

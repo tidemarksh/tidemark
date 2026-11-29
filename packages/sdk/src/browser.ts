@@ -24,6 +24,7 @@ import {
   waitVmLock,
 } from "@tidemarksh/machine";
 import { createMachine as createSystemMachine, diskFromImage, diskOver, hashPassword } from "@tidemarksh/system";
+import { memoryWidth } from "@tidemarksh/user";
 import { UserMachine } from "@tidemarksh/user/machine";
 
 import { AGENT_CONFIG } from "./agent-config.ts";
@@ -153,10 +154,12 @@ interface PreparedMachine {
   modules: string;
 }
 
-/** The SHA-256 of the kind's kernels and the devices' modules, one after another, as machine.json names them. */
-async function modulesDigest(files: LightFiles): Promise<string> {
+/** The SHA-256 of the kernel and the devices' module a machine of `mib` MiB runs on (those of its memory's width;
+ *  a prepared machine has no screen), one after the other, as machine.json names them. */
+async function modulesDigest(files: LightFiles, mib: number): Promise<string> {
+  const wide = memoryWidth(mib, null) === 64;
   const parts = await Promise.all(
-    [files.kernel32, files.kernel64, files.devices32, files.devices64].map(
+    (wide ? [files.kernel64, files.devices64] : [files.kernel32, files.devices32]).map(
       async (url) => new Uint8Array(await (await fetch(url)).arrayBuffer()),
     ),
   );
@@ -220,7 +223,7 @@ async function prepared(
   const kind = lightKinds.find((k) => k.kind === m.kind);
   if (kind === undefined) throw new Error(`no machine kind ${m.kind} is served at ${base}`);
   const files = lightFiles(base, kind);
-  if ((await modulesDigest(files)) !== m.modules) {
+  if ((await modulesDigest(files, m.memoryMib)) !== m.modules) {
     throw new Error(
       "the prepared machine was made with other modules than those served here: it resumes only on the kernel and devices it was saved on (tidemark prepare makes it again)",
     );

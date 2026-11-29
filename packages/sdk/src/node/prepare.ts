@@ -20,6 +20,8 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 
+import { memoryWidth } from "@tidemarksh/user";
+
 import type { MachineKind } from "../types.ts";
 import { MAC, SUBNET, assetsDir, createMachine, diskBytes, lightFiles } from "./machine.ts";
 
@@ -37,8 +39,8 @@ export interface PreparedMachine {
   /** the memory's pieces that are not zeros, one after another, gzipped; the devices' state */
   memory: string;
   state: string;
-  /** the SHA-256 of the kind's kernels and the devices' modules, one after another (kernel32, kernel64, devices32,
-   *  devices64) */
+  /** the SHA-256 of the kernel and the devices' module the machine runs on (those of its memory's width), one after
+   *  the other */
   modules: string;
 }
 
@@ -57,10 +59,13 @@ export interface PrepareOptions {
   log?: (text: string) => void;
 }
 
-/** The digest machine.json names the modules by. */
-export function modulesDigest(files: { kernel32: string; kernel64: string; devices32: string; devices64: string }) {
+/** The digest machine.json names the modules by: the kernel and the devices' module a machine of `mib` MiB runs on
+ *  (a prepared machine has no screen). */
+export function modulesDigest(files: ReturnType<typeof lightFiles>, mib: number) {
+  const wide = memoryWidth(mib, null) === 64;
   const h = createHash("sha256");
-  for (const f of [files.kernel32, files.kernel64, files.devices32, files.devices64]) h.update(readFileSync(f));
+  for (const f of wide ? [files.kernel64, files.devices64] : [files.kernel32, files.devices32])
+    h.update(readFileSync(f));
   return h.digest("hex");
 }
 
@@ -114,7 +119,7 @@ export async function prepare(o: PrepareOptions): Promise<PreparedMachine> {
     disk: { file: "disk.qcow2", bytes },
     memory: "memory.gz",
     state: "state",
-    modules: modulesDigest(lightFiles(await assetsDir(o.assets, isa), isa)),
+    modules: modulesDigest(lightFiles(await assetsDir(o.assets, isa), isa), o.memoryMib),
   };
   writeFileSync(join(o.out, "machine.json"), `${JSON.stringify(machine, null, 2)}\n`);
   return machine;

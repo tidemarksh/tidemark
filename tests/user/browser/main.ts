@@ -1,18 +1,18 @@
 // The page of the browser's check (run.mjs): boots the program product's kernel (packages/user) with Web Workers, and
 // sends the console and why the machine stopped to the server.
-import { boot } from "../../../packages/user/src/index.ts";
+import { boot, memoryWidth } from "../../../packages/user/src/index.ts";
 
 const bytes = async (path: string) => new Uint8Array(await (await fetch(path)).arrayBuffer());
 const params = new URLSearchParams(location.search);
 let console = "";
+const mib = Number(params.get("mib") ?? "256");
+// (the modules of the memory's width)
+const w = memoryWidth(mib, null) === 64 ? "-64" : "";
 const machine = boot({
-  kernel32: await WebAssembly.compile(await bytes("/kernel/vmlinux.wasm")),
-  kernel64: await WebAssembly.compile(await bytes("/kernel/vmlinux-64.wasm")),
-  engine32: await WebAssembly.compile(await bytes("/engine/engine.wasm")),
-  engine64: await WebAssembly.compile(await bytes("/engine/engine-64.wasm")),
-  devices32: await WebAssembly.compile(await bytes("/user/devices.wasm")),
-  devices64: await WebAssembly.compile(await bytes("/user/devices-64.wasm")),
-  mib: Number(params.get("mib") ?? "256"),
+  kernel: await WebAssembly.compile(await bytes(`/kernel/vmlinux${w}.wasm`)),
+  engine: await WebAssembly.compile(await bytes(`/engine/engine${w}.wasm`)),
+  devices: await WebAssembly.compile(await bytes(`/user/devices${w}.wasm`)),
+  mib,
   commandLine: params.get("cmdline") ?? "console=hvc0",
   initramfs: await bytes("/initramfs.cpio"),
   console: (text) => {

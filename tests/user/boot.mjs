@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { boot } from "../../packages/user/src/index.ts";
+import { boot, memoryWidth } from "../../packages/user/src/index.ts";
 
 const machine = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const module = (dir, name) => new WebAssembly.Module(readFileSync(join(dir, name)));
@@ -58,13 +58,12 @@ const steps = () => {
   }
 };
 
+// (the modules of the memory's width)
+const w = memoryWidth(machine.mib, machine.screen ?? null) === 64 ? "-64" : "";
 const m = boot({
-  kernel32: module(machine.kernels, "vmlinux.wasm"),
-  kernel64: module(machine.kernels, "vmlinux-64.wasm"),
-  engine32: module(machine.engines, "engine.wasm"),
-  engine64: module(machine.engines, "engine-64.wasm"),
-  devices32: module(machine.devices, "devices.wasm"),
-  devices64: module(machine.devices, "devices-64.wasm"),
+  kernel: module(machine.kernels, `vmlinux${w}.wasm`),
+  engine: module(machine.engines, `engine${w}.wasm`),
+  devices: module(machine.devices, `devices${w}.wasm`),
   mib: machine.mib,
   cpus: machine.cpus ?? 1,
   nics: machine.nics ?? [],

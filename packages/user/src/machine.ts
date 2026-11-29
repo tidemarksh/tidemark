@@ -22,7 +22,7 @@ import {
   type GuestConnection,
 } from "@tidemarksh/machine";
 import { type ScreenSource, ScreenView, scanCodes, startGpu, vulkanOffered } from "@tidemarksh/display";
-import { type Machine as Running, boot } from "./index.ts";
+import { type Machine as Running, boot, memoryWidth } from "./index.ts";
 import type { NetworkStart } from "@tidemarksh/net";
 
 /** The kernel's arguments when the settings give none: its console, and the first disk's first partition as the root
@@ -122,9 +122,15 @@ export class UserMachine implements Machine {
     (this.display as { present: boolean }).present = this.config.display === "screen";
     this.setState("starting");
     try {
+      const log = (text: string) => this.logs.emit(text);
+      const virgl = this.config.screenDevice === "virgl";
+      const screen =
+        this.config.display === "screen" ? { threeD: virgl, vulkan: await vulkanOffered(virgl, log) } : null;
+      // (the modules of the memory's width only)
       const f = this.files;
-      const [kernel32, kernel64, engine32, engine64, devices32, devices64] = await Promise.all(
-        [f.kernel32, f.kernel64, f.engine32, f.engine64, f.devices32, f.devices64].map(module),
+      const wide = memoryWidth(this.config.memoryMib, screen) === 64;
+      const [kernel, engine, devices] = await Promise.all(
+        (wide ? [f.kernel64, f.engine64, f.devices64] : [f.kernel32, f.engine32, f.devices32]).map(module),
       );
       const images = await this.store.listImages();
       const disks = this.config.disks.map((id) => {
@@ -170,22 +176,17 @@ export class UserMachine implements Machine {
       this.setLink(
         this.config.nics.length > 0 && networks.some((n) => n.internet) && relay === null ? { state: "unset" } : null,
       );
-      const log = (text: string) => this.logs.emit(text);
-      const virgl = this.config.screenDevice === "virgl";
       const running = boot({
-        kernel32,
-        kernel64,
-        engine32,
-        engine64,
-        devices32,
-        devices64,
+        kernel,
+        engine,
+        devices,
         mib: this.config.memoryMib,
         cpus: this.config.cpu.count,
         // (with a screen, the kernel's messages also go to its console, tty0; the terminal stays the main one)
         commandLine:
           this.config.kernelBoot?.cmdline ||
           (this.config.display === "screen" ? `console=tty0 ${DEFAULT_COMMAND_LINE}` : DEFAULT_COMMAND_LINE),
-        screen: this.config.display === "screen" ? { threeD: virgl, vulkan: await vulkanOffered(virgl, log) } : null,
+        screen,
         shown: (s) => {
           this.shown = { memory: s.devices, guest: s.guest, at: s.at };
         },

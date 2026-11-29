@@ -18,7 +18,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { Worker } from "node:worker_threads";
 
 import { madeCloudInitFiles } from "@tidemarksh/machine";
-import { type Machine as Running, boot } from "@tidemarksh/user";
+import { type Machine as Running, boot, memoryWidth } from "@tidemarksh/user";
 
 import { AGENT_CONFIG } from "../agent-config.ts";
 import { HOSTED } from "../assets.ts";
@@ -142,14 +142,13 @@ export async function createMachine(options: MachineOptions & { name?: string })
     seed.push({ name: "user-data", data: enc.encode(ci.userData ?? made.userData + AGENT_CONFIG) });
     if (ci.networkConfig) seed.push({ name: "network-config", data: enc.encode(ci.networkConfig) });
   }
+  // (the modules of the memory's width only: a program's machine has no screen)
   const module = (file: string) => new WebAssembly.Module(readFileSync(file));
+  const wide = memoryWidth(options.memoryMib ?? 2048, null) === 64;
   const parts = {
-    kernel32: module(f.kernel32),
-    kernel64: module(f.kernel64),
-    engine32: module(f.engine32),
-    engine64: module(f.engine64),
-    devices32: module(f.devices32),
-    devices64: module(f.devices64),
+    kernel: module(wide ? f.kernel64 : f.kernel32),
+    engine: module(wide ? f.engine64 : f.engine32),
+    devices: module(wide ? f.devices64 : f.devices32),
   };
   const state =
     options.keepStateAt === undefined
@@ -183,10 +182,7 @@ class NodeMachine implements Machine {
 
   constructor(
     private readonly options: MachineOptions,
-    private readonly parts: Pick<
-      Parameters<typeof boot>[0],
-      "kernel32" | "kernel64" | "engine32" | "engine64" | "devices32" | "devices64"
-    >,
+    private readonly parts: Pick<Parameters<typeof boot>[0], "kernel" | "engine" | "devices">,
     private readonly disks: { file: string; bytes: number }[],
     private readonly seed: { name: string; data: Uint8Array }[],
     private readonly saved: { memory: string; state: string } | null,
