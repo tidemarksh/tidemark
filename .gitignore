@@ -8,6 +8,7 @@ node_modules/
 /apps/play/public/code-oss/
 /apps/play/public/code-oss-server-*.tar.gz
 /apps/play/public/images/
+/apps/play/public/prepared/
 
 # Session exports of the coding tool
 /dsh-tui-export-*.md

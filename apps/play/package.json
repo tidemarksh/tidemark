@@ -7,7 +7,8 @@
   "scripts": {
     "dev": "vp dev",
     "build": "vp build",
-    "image": "sh image/build.sh"
+    "image": "sh image/build.sh",
+    "prepare-code": "node --import ../../tests/user/ts-loader.mjs ../../packages/sdk/src/node/cli.ts prepare --image public/images/debian-13-code-x86_64.qcow2 --http-port 8000 --out public/prepared/code"
   },
   "dependencies": {
     "@tidemarksh/sdk": "workspace:*",

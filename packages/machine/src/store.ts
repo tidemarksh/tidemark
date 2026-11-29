@@ -280,10 +280,11 @@ export class VmStore {
     return directory?.read(name);
   }
 
-  async writeVmFile(id: string, name: string, data: Uint8Array): Promise<void> {
+  /** Write a file of the machine's (a stream is written as it comes). */
+  async writeVmFile(id: string, name: string, data: Uint8Array | ReadableStream<Uint8Array>): Promise<void> {
     const directory = await (await this.vmsDirectory()).directory(id);
     if (directory === undefined) throw new StoreError(`There is no machine ${id}.`);
-    await directory.write(name, new Blob([data as BlobPart]));
+    await directory.write(name, data instanceof Uint8Array ? new Blob([data as BlobPart]) : data);
   }
 
   /** Where an image's bytes are, under the storage's root (for a worker that opens the file itself). */

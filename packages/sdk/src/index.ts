@@ -13,6 +13,7 @@ export type {
   MachineKind,
   MachineOptions,
   MachineState,
+  PreparedOptions,
   TerminalLike,
 } from "./types.ts";
 export { createMachine } from "./browser.ts";

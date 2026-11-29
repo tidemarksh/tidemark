@@ -1,10 +1,11 @@
 // The editor: Code OSS's workbench in this page, its server (the remote extension host: files, terminals, extensions,
 // language servers) in a light Debian machine. The workbench reaches its server through the SDK: a WebSocket over a
-// TCP connection to the guest's port, with no server in between. The image is set up so that booting it is all this
-// page does: its server starts as the user dev (`pnpm image` makes it: image/Dockerfile).
+// TCP connection to the guest's port, with no server in between. The machine is prepared: its image (image/Dockerfile,
+// `pnpm image`) booted until the server answered and suspended there (`tidemark prepare`, `pnpm prepare-code`); the page
+// resumes it.
 import { createMachine, connectWebSocket } from "@tidemarksh/sdk";
 
-const IMAGE = `${location.origin}/images/debian-13-code-x86_64.qcow2`;
+const PREPARED = `${location.origin}/prepared/code/`;
 const PORT = 8000;
 const AUTHORITY = `tidemark:${PORT}`;
 const params = new URLSearchParams(location.search);
@@ -13,13 +14,10 @@ const step = document.querySelector<HTMLElement>("#step")!;
 const shown = document.querySelector<HTMLElement>("#console")!;
 const say = (text: string) => (step.textContent = text);
 
-say("making the machine (the first time, its image is fetched)");
+say("making the machine (the first time, it is fetched)");
 const vm = await createMachine({
   name: "code",
-  kind: params.get("kind") ?? "x86_64-light",
-  cpus: Number(params.get("cpus") ?? 4),
-  memoryMib: Number(params.get("mem") ?? 4096),
-  disks: [{ image: params.get("image") ?? IMAGE, sizeGib: 16 }],
+  prepared: params.get("prepared") ?? PREPARED,
   relay: params.get("relay") ?? "ws://127.0.0.1:8765/",
   assets: `${location.origin}/vm/`,
 });

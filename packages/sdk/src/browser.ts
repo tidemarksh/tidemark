@@ -16,6 +16,10 @@ import {
   newMac,
   newVmConfig,
   writeRelaySettings,
+  type LightFiles,
+  type MachineKind,
+  SUSPEND_FILES,
+  newNetworkConfig,
 } from "@tidemarksh/machine";
 import { createMachine as createSystemMachine, diskFromImage, hashPassword } from "@tidemarksh/system";
 import { UserMachine } from "@tidemarksh/user/machine";
@@ -30,6 +34,7 @@ import type {
   MachineEvents,
   MachineOptions,
   MachineState,
+  PreparedOptions,
   TerminalLike,
 } from "./types.ts";
 
@@ -39,9 +44,10 @@ const encoder = new TextEncoder();
 /** Make a machine, kept in this browser's storage; a machine of `options.name` kept before is that machine again (its
  *  disks as it left them: a page that loads again goes on with it). `options.assets` is where the kinds' modules,
  *  firmware and kernels are served (the app's base URL: `https://vm.tidemark.sh/` serves them). */
-export async function createMachine(options: MachineOptions & { name?: string }): Promise<Machine> {
+export async function createMachine(options: (MachineOptions & { name?: string }) | PreparedOptions): Promise<Machine> {
   const base = options.assets ?? new URL("./", location.href).href;
   const [kinds, lightKinds] = await Promise.all([loadMachineKinds(base), loadLightKinds(base)]);
+  if ("prepared" in options) return prepared(options, base, kinds, lightKinds);
   const kind = [...lightKinds, ...kinds].find((k) => k.kind === options.kind);
   if (kind === undefined) throw new Error(`no machine kind ${options.kind} is served at ${base}`);
   // (the disk tools are in every machine's module: the first kind's)
@@ -127,6 +133,89 @@ export async function createMachine(options: MachineOptions & { name?: string })
   }
   await store.createVm(config);
   return make(config);
+}
+
+/** What a prepared machine's machine.json says (`tidemark prepare`). */
+interface PreparedMachine {
+  version: 1;
+  kind: string;
+  cpus: number;
+  memoryMib: number;
+  mac: string;
+  subnet: string;
+  disk: { file: string; bytes: number };
+  memory: string;
+  state: string;
+  modules: string;
+}
+
+/** The SHA-256 of the kind's kernels and the devices' modules, one after another, as machine.json names them. */
+async function modulesDigest(files: LightFiles): Promise<string> {
+  const parts = await Promise.all(
+    [files.kernel32, files.kernel64, files.devices32, files.devices64].map(
+      async (url) => new Uint8Array(await (await fetch(url)).arrayBuffer()),
+    ),
+  );
+  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    all.set(p, at);
+    at += p.length;
+  }
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", all));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** A prepared machine, made as its machine.json says, and suspended where it was prepared: its start resumes it. */
+async function prepared(
+  options: PreparedOptions,
+  base: string,
+  kinds: MachineKind[],
+  lightKinds: MachineKind[],
+): Promise<Machine> {
+  const at = new URL(options.prepared.endsWith("/") ? options.prepared : `${options.prepared}/`, location.href);
+  const m = (await (await fetch(new URL("machine.json", at))).json()) as PreparedMachine;
+  if (m.version !== 1) throw new Error(`a prepared machine of version ${String(m.version)}`);
+  const kind = lightKinds.find((k) => k.kind === m.kind);
+  if (kind === undefined) throw new Error(`no machine kind ${m.kind} is served at ${base}`);
+  const files = lightFiles(base, kind);
+  if ((await modulesDigest(files)) !== m.modules) {
+    throw new Error(
+      "the prepared machine was made with other modules than those served here: it resumes only on the kernel and devices it was saved on (tidemark prepare makes it again)",
+    );
+  }
+  const store = await VmStore.open();
+  const name = options.name ?? `prepared ${m.kind}`;
+  const kept = (await store.listVms()).find((vm) => vm.config.name === name);
+  if (kept !== undefined) return new PageMachine(m.kind, new UserMachine(kept.config, files, store), kept.config);
+  const relay = options.relay ? { url: options.relay, user: "", password: "" } : null;
+  if (relay !== null) writeRelaySettings(relay);
+
+  // (the guest's address is of the network it was prepared on: a network of its own, as that one)
+  const network = { ...newNetworkConfig(crypto.randomUUID(), name, []), subnet: m.subnet, internet: relay !== null };
+  await store.createNetwork(network);
+  const tools = kindFiles(base, kinds[0]).wasm;
+  const image = await store.importImage("cloud", { url: new URL(m.disk.file, at).href });
+  const disk = await diskFromImage(store, tools, image.id, `${name} disk`, m.disk.bytes, () => {});
+  const id = crypto.randomUUID();
+  const config: VmConfig = {
+    ...newVmConfig(id, name, kind),
+    cpu: { model: "", features: [], count: m.cpus },
+    memoryMib: m.memoryMib,
+    disks: [disk.id],
+    cdroms: [],
+    nics: [{ network: network.id, mac: m.mac }],
+  };
+  await store.createVm(config);
+  await store.writeVmFile(
+    id,
+    SUSPEND_FILES.state,
+    new Uint8Array(await (await fetch(new URL(m.state, at))).arrayBuffer()),
+  );
+  const memory = (await fetch(new URL(m.memory, at))).body!.pipeThrough(new DecompressionStream("gzip"));
+  await store.writeVmFile(id, SUSPEND_FILES.memory, memory);
+  await store.markSuspended(id);
+  return new PageMachine(m.kind, new UserMachine(config, files, store), config);
 }
 
 class PageMachine implements Machine {

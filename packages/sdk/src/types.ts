@@ -51,6 +51,17 @@ export interface MachineOptions {
   keepStateAt?: string;
 }
 
+/** A prepared machine (`tidemark prepare`), in a page: made as its machine.json says (its kind, CPUs, memory, disk,
+ *  network), it resumes where it was prepared. */
+export interface PreparedOptions {
+  /** the URL of the directory of its machine.json */
+  prepared: string;
+  /** the machine's name in the browser's storage: one of this name is that machine again */
+  name?: string;
+  relay?: string;
+  assets?: string;
+}
+
 export type MachineState =
   | "stopped"
   | "starting"
