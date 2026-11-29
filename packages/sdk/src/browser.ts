@@ -23,7 +23,7 @@ import {
   type VmLock,
   waitVmLock,
 } from "@tidemarksh/machine";
-import { createMachine as createSystemMachine, diskFromImage, hashPassword } from "@tidemarksh/system";
+import { createMachine as createSystemMachine, diskFromImage, diskOver, hashPassword } from "@tidemarksh/system";
 import { UserMachine } from "@tidemarksh/user/machine";
 
 import { AGENT_CONFIG } from "./agent-config.ts";
@@ -193,7 +193,7 @@ async function whenClosed(change: () => Promise<void>): Promise<void> {
 
 /** A prepared machine's files of its own: its machine.json, its memory and devices' state as they were prepared
  *  (copied to the saved state each time it is made ready), and the id of its disk as it was prepared (an image of the
- *  store, copied to its disk each time). */
+ *  store, which its disk is over). */
 const PREPARED = {
   machine: "prepared-machine.json",
   memory: "prepared-memory",
@@ -202,9 +202,9 @@ const PREPARED = {
 } as const;
 
 /**
- * A prepared machine, made as its machine.json says, ready to resume where it was prepared: each time, its disk and
- * its saved state copied from what was prepared (nothing is fetched or converted again). A machine.json that changed
- * since (prepared again) makes it anew.
+ * A prepared machine, made as its machine.json says, ready to resume where it was prepared: each time, its disk a new
+ * one over the disk as it was prepared (which stays as it is), and its saved state copied from what was prepared
+ * (nothing is fetched or converted again). A machine.json that changed since (prepared again) makes it anew.
  */
 async function prepared(
   options: PreparedOptions,
@@ -231,7 +231,7 @@ async function prepared(
   const relay = options.relay ? { url: options.relay, user: "", password: "" } : null;
   if (relay !== null) writeRelaySettings(relay);
   const ready = async (config: VmConfig, prepared: string, lock: VmLock) => {
-    const disk = await store.copyImage(prepared, `${name} disk`);
+    const disk = await diskOver(store, tools, prepared, `${name} disk`);
     const again = { ...config, disks: [disk.id] };
     await store.updateVm(again);
     for (const [from, to] of [
