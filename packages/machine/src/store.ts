@@ -20,7 +20,12 @@ export type ImageKind = "iso" | "disk" | "boot" | "cloud";
 /** The kinds kept as they are, copied in. */
 export type PlainImageKind = Exclude<ImageKind, "disk">;
 
-export type ImageSource = { type: "file"; fileName: string } | { type: "url"; url: string } | { type: "new" };
+export type ImageSource =
+  | { type: "file"; fileName: string }
+  | { type: "url"; url: string }
+  | { type: "new" }
+  /** a disk made from a kept image (a cloud image written anew as a disk, once, for the machines made from it) */
+  | { type: "image"; id: string };
 
 export interface ImageMeta {
   id: string;

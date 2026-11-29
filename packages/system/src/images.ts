@@ -2,7 +2,7 @@
 // as a raw file. Disks are kept in the qcow2 format; the work is done by the VM's own wasm module
 // in a worker (one implementation of the format), on the image's file in the browser's storage.
 
-import type { ImageMeta, VmStore } from "@tidemarksh/machine";
+import type { ImageMeta, ImageSource, VmStore } from "@tidemarksh/machine";
 import type { ImageReply, ImageRequest } from "./image-worker.ts";
 
 type Request = ImageRequest extends infer R ? (R extends { id: number } ? Omit<R, "id"> : never) : never;
@@ -92,10 +92,10 @@ export function importDisk(
   wasmUrl: string,
   file: File,
   onProgress?: (done: number, total: number) => void,
-  options: { name?: string; growTo?: number } = {},
+  options: { name?: string; growTo?: number; source?: ImageSource } = {},
 ): Promise<ImageMeta> {
   const name = options.name ?? file.name;
-  return store.addImage("disk", name, { type: "file", fileName: file.name }, ({ path }) =>
+  return store.addImage("disk", name, options.source ?? { type: "file", fileName: file.name }, ({ path }) =>
     withTools(wasmUrl, async (tools) => {
       const size = await tools.ask<number>({ op: "import", path, file }, (done, total) =>
         onProgress?.(done, total ?? file.size),
@@ -108,8 +108,31 @@ export function importDisk(
 }
 
 /**
- * A machine's disk made from a kept cloud image (`kind` "cloud"): the image is read from the store and written anew as
- * the disk (as `importDisk` does), grown to `growTo`. The kept image stays as it is, for the next machine.
+ * The disk a kept cloud image (`kind` "cloud") is written anew as (as `importDisk` does), once: the disk made from it
+ * before, or a new one. Machines' disks are over it (`diskFromImage`).
+ */
+export async function baseOfImage(
+  store: VmStore,
+  wasmUrl: string,
+  imageId: string,
+  onProgress?: (done: number, total: number) => void,
+): Promise<ImageMeta> {
+  const images = await store.listImages();
+  const made = images.find((i) => i.source.type === "image" && i.source.id === imageId);
+  if (made !== undefined) return made;
+  const image = images.find((i) => i.id === imageId);
+  const data = await store.readImage(imageId);
+  if (image === undefined || data === undefined) throw new Error("The cloud image is no longer in the storage.");
+  const file = data instanceof File ? data : new File([data], image.name);
+  return importDisk(store, wasmUrl, file, onProgress, {
+    name: `${image.name} as a disk`,
+    source: { type: "image", id: imageId },
+  });
+}
+
+/**
+ * A machine's disk made from a kept cloud image: a disk over the image's base (`baseOfImage`, made the first time),
+ * grown to `growTo`. The kept image and its base stay as they are, for the next machine.
  */
 export async function diskFromImage(
   store: VmStore,
@@ -119,10 +142,11 @@ export async function diskFromImage(
   growTo: number,
   onProgress?: (done: number, total: number) => void,
 ): Promise<ImageMeta> {
-  const data = await store.readImage(imageId);
-  if (data === undefined) throw new Error("The cloud image is no longer in the storage.");
-  const file = data instanceof File ? data : new File([data], name);
-  return importDisk(store, wasmUrl, file, onProgress, { name, growTo });
+  const base = await baseOfImage(store, wasmUrl, imageId, onProgress);
+  const disk = await diskOver(store, wasmUrl, base.id, name);
+  if (growTo <= disk.sizeBytes) return disk;
+  await growDisk(store, wasmUrl, disk.id, growTo);
+  return { ...disk, sizeBytes: growTo };
 }
 
 /**
@@ -177,7 +201,14 @@ export function exportDiskRaw(
   onProgress?: (bytes: number, total: number) => void,
 ): Promise<void> {
   return withTools(wasmUrl, async (tools) => {
-    const size = await tools.ask<number>({ op: "open", path: store.imageDataPath(id) });
+    // (a disk over others: they are read where it holds nothing)
+    const images = await store.listImages();
+    const below: { path: string[]; name: string }[] = [];
+    for (let at = images.find((i) => i.id === id)?.below; at !== undefined;) {
+      below.push({ path: store.imageDataPath(at), name: at });
+      at = images.find((i) => i.id === at)?.below;
+    }
+    const size = await tools.ask<number>({ op: "open", path: store.imageDataPath(id), below });
     const piece = 4 << 20;
     for (let at = 0; at < size; at += piece) {
       const length = Math.min(piece, size - at);

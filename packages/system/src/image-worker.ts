@@ -16,8 +16,8 @@ export type ImageRequest = { id: number } & (
   | { op: "grow"; path: string[]; size: number }
   /** a password's SHA-512 crypt hash, with this salt; replies the hash */
   | { op: "hash"; password: string; salt: Uint8Array }
-  /** replies the image's size */
-  | { op: "open"; path: string[] }
+  /** replies the image's size; `below`: the images it is over, by the names it gives them */
+  | { op: "open"; path: string[]; below?: { path: string[]; name: string }[] }
   /** replies the bytes, or null when they are all zeros */
   | { op: "read"; offset: number; length: number }
   | { op: "close" }
@@ -191,6 +191,12 @@ async function handle(request: ImageRequest): Promise<number | string | ArrayBuf
     case "open": {
       // (a machine that runs on the image holds its file: opening it then fails, as it should)
       await open(request.path, false);
+      for (const [k, b] of (request.below ?? []).entries()) {
+        files.push(await openSyncHandle(b.path, { create: false }));
+        const name = new TextEncoder().encode(b.name);
+        bytes(buffer, name.length).set(name);
+        x().tm_image_below(k + 1, buffer, name.length);
+      }
       const size = x().tm_image_open();
       if (size < 0) throw failed("the image cannot be opened");
       return size;

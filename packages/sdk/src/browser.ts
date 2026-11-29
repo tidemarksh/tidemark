@@ -23,7 +23,13 @@ import {
   type VmLock,
   waitVmLock,
 } from "@tidemarksh/machine";
-import { createMachine as createSystemMachine, diskFromImage, diskOver, hashPassword } from "@tidemarksh/system";
+import {
+  baseOfImage,
+  createMachine as createSystemMachine,
+  diskFromImage,
+  diskOver,
+  hashPassword,
+} from "@tidemarksh/system";
 import { UserMachine } from "@tidemarksh/user/machine";
 
 import { AGENT_CONFIG } from "./agent-config.ts";
@@ -267,7 +273,7 @@ async function prepared(
   await store.createNetwork(network);
   // (the disk as it was prepared, converted once; the image as it came goes)
   const image = await store.importImage("cloud", { url: diskUrl });
-  const preparedDisk = await diskFromImage(store, tools, image.id, `${name} as prepared`, m.disk.bytes, () => {});
+  const preparedDisk = await baseOfImage(store, tools, image.id);
   await store.deleteImage(image.id);
   const id = crypto.randomUUID();
   const config: VmConfig = {

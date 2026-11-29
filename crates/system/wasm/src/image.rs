@@ -75,10 +75,36 @@ pub unsafe extern "C" fn tm_image_create_over(size: f64, name: *const u8, len: u
     }
 }
 
-/// Open the image in storage 0. Its size in bytes; -1: it cannot be used (logged).
+/// The images the image in storage 0 is over: the image named by `len` bytes at `name` is `storage` (before
+/// `tm_image_open`).
+///
+/// # Safety
+/// `name..name + len` is memory of this module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_image_below(storage: u32, name: *const u8, len: usize) {
+    let name =
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(name, len) }).into_owned();
+    BELOW.lock().unwrap().push((name, storage));
+}
+
+static BELOW: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+
+/// Open the image in storage 0, and the images it is over (`tm_image_below`; none given: the image alone, which
+/// grows but does not read where it holds nothing). Its size in bytes; -1: it cannot be used (logged).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_image_open() -> f64 {
-    match Qcow2::open(HostStorage(0)) {
+    let below = std::mem::take(&mut *BELOW.lock().unwrap());
+    let image = if below.is_empty() {
+        Qcow2::open(HostStorage(0))
+    } else {
+        Qcow2::open_chain(HostStorage(0), &mut |name| {
+            below
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|&(_, s)| HostStorage(s))
+        })
+    };
+    match image {
         Ok(image) => {
             let size = image.size() as f64;
             *IMAGE.lock().unwrap() = Some(image);
