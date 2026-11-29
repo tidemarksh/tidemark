@@ -149,6 +149,16 @@ pub extern "C" fn tm_engine_change(kind: u32, a: u64, b: u64, c: u64) -> u32 {
     made().mem.change(change) as u32
 }
 
+/// Where guest-physical `addr..addr + len` is in the guest's memory (as the engine's map has it: RAM, or a device's
+/// memory placed besides it), for an operating system outside the processors that reaches it itself; `u64::MAX`: not
+/// all of it is memory there.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_engine_locate(addr: u64, len: u64) -> u64 {
+    let mem = &made().mem;
+    mem.locate(addr, len)
+        .map_or(u64::MAX, |off| mem.store_at() + off)
+}
+
 /// The product wrote guest-physical `addr..addr + len` (a device, through its port on the guest's memory).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_engine_written(addr: u64, len: u64) {
