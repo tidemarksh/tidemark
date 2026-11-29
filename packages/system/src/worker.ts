@@ -4,7 +4,7 @@
 // millisecond, serve the disk (the one thread that opens the disk image's file), carry the network, or translate for
 // the processors. Console output, logs and the end are posted to the page.
 
-import { agentTake, type SyncAccessHandle, openSyncHandle, storageImports } from "@tidemarksh/machine";
+import { agentTake, type SyncAccessHandle, openSyncHandle, remoteHandle, storageImports } from "@tidemarksh/machine";
 import {
   EngineThread,
   compileAhead,
@@ -61,19 +61,34 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
     void compileAhead(start, (text) => post({ type: "log", text }));
     return;
   }
-  // the files thread holds the disk images (storage 0, 1, ...) and the firmware's variable store (the storage after
-  // them)
+  // the files thread holds the disk images (storage 0, 1, ...), the firmware's variable store (the storage after
+  // them) and the images the disks are over (after it)
   const files: SyncAccessHandle[] = [];
   if (start.role === "disk") {
-    // (the CD/DVD images after the disks, for the drives that hold one; then the variable store)
-    const cdFiles = start.cds.filter((cd) => cd !== null);
-    for (const [k, file] of [...start.disks, ...cdFiles, start.vars, ...start.below].entries()) {
-      if (file === null) continue;
+    const opened = async (k: number, open: () => Promise<SyncAccessHandle>) => {
       try {
-        files[k] = await openSyncHandle(file.path);
+        files[k] = await open();
       } catch (error) {
         post({ type: "log", text: `disk: a file of the machine cannot be opened: ${String(error)}` });
       }
+    };
+    // (the CD/DVD images after the disks, for the drives that hold one; then the variable store)
+    const cdFiles = start.cds.filter((cd) => cd !== null);
+    const own = [...start.disks, ...cdFiles, start.vars];
+    for (const [k, file] of own.entries()) if (file !== null) await opened(k, () => openSyncHandle(file.path));
+    for (const [k, b] of start.below.entries()) {
+      // (a copy of a file at a URL, filled as it is read)
+      const r = b.remote;
+      await opened(own.length + k, async () =>
+        r === undefined
+          ? openSyncHandle(b.path)
+          : remoteHandle(
+              await openSyncHandle(b.path),
+              await openSyncHandle(r.fetched, { create: true }),
+              r.url,
+              r.size,
+            ),
+      );
     }
   }
   const ctl = new Int32Array(start.ctl);

@@ -144,7 +144,14 @@ export class UserMachine implements Machine {
       const under = (id: string | undefined) => {
         const image = images.find((i) => i.id === id);
         if (image === undefined || below.some((b) => b.name === image.id)) return;
-        below.push({ name: image.id, file: this.store.imageDataPath(image.id).join("/"), bytes: image.sizeBytes });
+        below.push({
+          name: image.id,
+          file: this.store.imageDataPath(image.id).join("/"),
+          bytes: image.sizeBytes,
+          ...(image.remote
+            ? { remote: { ...image.remote, fetched: this.store.imageFetchedPath(image.id).join("/") } }
+            : {}),
+        });
         under(image.below);
       };
       for (const id of this.config.disks) under(images.find((i) => i.id === id)?.below);

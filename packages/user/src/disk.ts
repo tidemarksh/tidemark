@@ -2,6 +2,7 @@
 // as long as the machine runs), as the system product's files thread does. An image is a file: in Node.js, of the
 // file system; in a browser, of the origin's private file system (OPFS), through a synchronous access handle.
 import { EngineThread } from "@tidemarksh/engine";
+import { remoteHandle } from "@tidemarksh/machine";
 import { type SyncFile, devicesInstance } from "./devices.ts";
 import type { DiskImage, DiskStart } from "./shared.ts";
 import { parentPort } from "./port.ts";
@@ -27,7 +28,13 @@ const inNode =
   typeof (globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node === "string";
 
 async function open(d: DiskImage): Promise<SyncFile> {
-  return inNode ? openNode(d.file) : openOpfs(d.file);
+  if (inNode) return openNode(d.file);
+  // (a copy of a file at a URL, filled as it is read)
+  if (d.remote) {
+    const r = d.remote;
+    return asSyncFile(remoteHandle(await opfsHandle(d.file), await opfsHandle(r.fetched, true), r.url, r.size));
+  }
+  return asSyncFile(await opfsHandle(d.file));
 }
 
 // (Node.js's file system, as far as this needs it: the page's build has no Node.js types)
@@ -81,16 +88,20 @@ interface SyncHandle {
   write(from: Uint8Array, options: { at: number }): number;
   truncate(size: number): void;
   flush(): void;
+  close(): void;
 }
 
-async function openOpfs(path: string): Promise<SyncFile> {
+async function opfsHandle(path: string, create = false): Promise<SyncHandle> {
   let dir = await navigator.storage.getDirectory();
   const parts = path.split("/").filter((p) => p !== "");
   for (const p of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(p);
-  const handle = await dir.getFileHandle(parts[parts.length - 1]);
-  const h = (await (
+  const handle = await dir.getFileHandle(parts[parts.length - 1], { create });
+  return (await (
     handle as unknown as { createSyncAccessHandle(): Promise<SyncHandle> }
   ).createSyncAccessHandle()) as SyncHandle;
+}
+
+function asSyncFile(h: SyncHandle): SyncFile {
   // (a handle does not take a view of shared memory: the bytes go through a buffer of its own)
   let buffer = new Uint8Array(1 << 20);
   const room = (n: number) => {

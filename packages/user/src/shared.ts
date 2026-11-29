@@ -85,6 +85,8 @@ export interface EngineParts {
 export interface DiskImage {
   file: string;
   bytes: number;
+  /** a copy of the file at `url`, filled as it is read (an image below: remoteHandle), its pieces marked in `fetched` */
+  remote?: { url: string; size: number; fetched: string };
 }
 
 /** The first CPU's thread is told how to start the kernel. */

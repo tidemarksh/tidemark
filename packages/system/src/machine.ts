@@ -211,11 +211,15 @@ export class VmMachine implements Machine {
         return { path: this.store.imageDataPath(disk.id), bytes: disk.sizeBytes };
       });
       // the images the disks are over, and theirs (by their ids, which the disks name them by)
-      const below: { path: string[]; name: string }[] = [];
+      const below: { path: string[]; name: string; remote?: { url: string; size: number; fetched: string[] } }[] = [];
       const under = (id: string | undefined) => {
         const image = images.find((i) => i.id === id);
         if (image === undefined || below.some((b) => b.name === image.id)) return;
-        below.push({ path: this.store.imageDataPath(image.id), name: image.id });
+        below.push({
+          path: this.store.imageDataPath(image.id),
+          name: image.id,
+          ...(image.remote ? { remote: { ...image.remote, fetched: this.store.imageFetchedPath(image.id) } } : {}),
+        });
         under(image.below);
       };
       for (const id of this.config.disks) under(images.find((i) => i.id === id)?.below);

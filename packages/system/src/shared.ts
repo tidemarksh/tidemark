@@ -70,7 +70,7 @@ export interface Common {
   vars: { path: string[] } | null;
   /** the images the disks are over (their qcow2 backing files), by the names the disks give them: the storages
    *  after the variable store's */
-  below: { path: string[]; name: string }[];
+  below: { path: string[]; name: string; remote?: { url: string; size: number; fetched: string[] } }[];
   /** the network cards, in the order the guest sees them, and their networks */
   nics: NicStart[];
   networks: NetworkStart[];

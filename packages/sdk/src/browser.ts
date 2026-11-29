@@ -265,8 +265,11 @@ async function prepared(
   // (the guest's address is of the network it was prepared on: a network of its own, as that one)
   const network = { ...newNetworkConfig(crypto.randomUUID(), name, []), subnet: m.subnet, internet: relay !== null };
   await store.createNetwork(network);
-  // (the disk as it was prepared, as it came: the machine's disk is over it)
-  const preparedDisk = await store.importImage("cloud", { url: diskUrl });
+  // (the disk as it was prepared, at its URL, fetched as the machine reads it, or whole from a server that sends no
+  // parts of it: the machine's disk is over it)
+  const preparedDisk = await store
+    .addRemoteImage("cloud", diskUrl)
+    .catch(() => store.importImage("cloud", { url: diskUrl }));
   const id = crypto.randomUUID();
   const config: VmConfig = {
     ...newVmConfig(id, name, kind),

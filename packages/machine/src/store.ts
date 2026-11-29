@@ -37,6 +37,8 @@ export interface ImageMeta {
   createdAt: string;
   /** a disk over another (a qcow2 backing file): the image it reads where it holds nothing of its own */
   below?: string;
+  /** a copy of the file at `url` (`size` bytes), filled as it is read (remote.ts); only read, as an image below */
+  remote?: { url: string; size: number };
 }
 
 export interface ImageSummary extends ImageMeta {
@@ -87,6 +89,8 @@ const LEASES = "leases";
 const RECORD = "record.json";
 const META = "meta.json";
 const DATA = "data";
+/** a remote image's record of the pieces it holds */
+const FETCHED = "fetched";
 
 async function readJson<T>(directory: StoreDirectory, name: string): Promise<T | undefined> {
   const blob = await directory.read(name);
@@ -294,6 +298,36 @@ export class VmStore {
     await directory.write(name, data instanceof Uint8Array ? new Blob([data as BlobPart]) : data);
   }
 
+  /** Where a remote image says which of its pieces it holds (`remote.ts`). */
+  imageFetchedPath(id: string): string[] {
+    return [IMAGES, id, FETCHED];
+  }
+
+  /**
+   * An image that is a copy of the file at `url`, filled as machines read it (`remoteHandle`): nothing is fetched now.
+   * The server must send parts of the file (HTTP ranges), and let this page read it (CORS).
+   */
+  async addRemoteImage(kind: ImageKind, url: string, name = fileNameOf(url)): Promise<ImageMeta> {
+    const probe = await fetch(url, { headers: { Range: "bytes=0-1" } });
+    const total = Number(/\/(\d+)$/.exec(probe.headers.get("content-range") ?? "")?.[1]);
+    await probe.body?.cancel();
+    if (probe.status !== 206 || !Number.isFinite(total)) {
+      throw new StoreError(`${url} is not sent in parts (HTTP ranges): it is fetched whole instead.`);
+    }
+    return this.addImage(
+      kind,
+      name,
+      { type: "url", url },
+      async ({ directory, file }) => {
+        await directory.write(file, "");
+        await directory.write(FETCHED, "");
+        return total;
+      },
+      undefined,
+      { url, size: total },
+    );
+  }
+
   /** Where an image's bytes are, under the storage's root (for a worker that opens the file itself). */
   imageDataPath(id: string): string[] {
     return [IMAGES, id, DATA];
@@ -309,13 +343,23 @@ export class VmStore {
     source: ImageSource,
     fill: (target: { path: string[]; directory: StoreDirectory; file: string }) => Promise<number>,
     below?: string,
+    remote?: { url: string; size: number },
   ): Promise<ImageMeta> {
     const id = crypto.randomUUID();
     const images = await this.imagesDirectory();
     const directory = (await images.directory(id, { create: true }))!;
     try {
       const sizeBytes = await fill({ path: this.imageDataPath(id), directory, file: DATA });
-      const meta: ImageMeta = { id, kind, name, sizeBytes, source, createdAt: now(), ...(below ? { below } : {}) };
+      const meta: ImageMeta = {
+        id,
+        kind,
+        name,
+        sizeBytes,
+        source,
+        createdAt: now(),
+        ...(below ? { below } : {}),
+        ...(remote ? { remote } : {}),
+      };
       // meta.json is written last: an image that stops halfway leaves nothing behind in listImages.
       await writeJson(directory, META, meta);
       return meta;
