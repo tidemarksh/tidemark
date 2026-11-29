@@ -286,10 +286,11 @@ impl Default for Network {
 
 impl Network {
     pub fn new() -> Network {
+        let subnet = std::net::Ipv4Addr::new(10, 0, 2, 0);
         let config = tm_netstack::Config {
-            subnet: std::net::Ipv4Addr::new(10, 0, 2, 0),
+            subnet,
             prefix: 24,
-            mac: tm_netstack::gateway_mac("native"),
+            mac: tm_netstack::gateway_mac(subnet.into(), 24),
         };
         Network(tm_netstack::Services::new(config, Vec::new(), now_ms()))
     }

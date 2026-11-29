@@ -94,14 +94,13 @@ fn with_services<R>(net: u32, f: impl FnOnce(&mut Services) -> R) -> Option<R> {
         .map(f)
 }
 
-/// The gateway's MAC address of the network whose id is the `len` bytes at `id`, written to `out` (6 bytes).
+/// The gateway's MAC address on the network `base`/`prefix`, written at `out` (6 bytes).
 ///
 /// # Safety
-/// The pointers must be memory of this module.
+/// `out` is memory of this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tm_gateway_mac(id: *const u8, len: usize, out: *mut u8) {
-    let id = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(id, len) }).into_owned();
-    let mac = gateway_mac(&id);
+pub unsafe extern "C" fn tm_gateway_mac(base: u32, prefix: u32, out: *mut u8) {
+    let mac = gateway_mac(base, prefix as u8);
     unsafe { std::ptr::copy_nonoverlapping(mac.as_ptr(), out, 6) };
 }
 

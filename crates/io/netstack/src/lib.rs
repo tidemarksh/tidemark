@@ -56,11 +56,17 @@ pub struct Lease {
     pub expires_ms: u64,
 }
 
-/// The gateway's MAC address for network `id`: locally administered, unicast, the same in every tab.
-pub fn gateway_mac(id: &str) -> [u8; 6] {
-    let h = id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-        (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)
-    });
+/// The gateway's MAC address on the network `base`/`prefix`: locally administered, unicast, the same in every tab and
+/// for every network of that subnet (what a guest sees of a network is its subnet, its gateway's address and this:
+/// a machine resumed on another network of its subnet finds its gateway as it was).
+pub fn gateway_mac(base: u32, prefix: u8) -> [u8; 6] {
+    let h = base
+        .to_be_bytes()
+        .into_iter()
+        .chain([prefix])
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)
+        });
     let b = h.to_be_bytes();
     [0x02, b[1], b[2], b[3], b[4], b[5]]
 }

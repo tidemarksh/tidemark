@@ -48,7 +48,7 @@ interface NetExports {
   tm_net_word(): number;
   tm_net_take(k: number, buf: number, cap: number): number;
   tm_net_give(k: number, ptr: number, len: number): void;
-  tm_gateway_mac(id: number, len: number, out: number): void;
+  tm_gateway_mac(base: number, prefix: number, out: number): void;
   tm_services_start(
     net: number,
     base: number,
@@ -224,9 +224,7 @@ export async function runNetwork(
     if (!net.services) continue;
     // One tab serves the network; this one waits its turn (and takes over when the serving tab goes).
     void navigator.locks.request(`tidemark-net-${net.id}-services`, async () => {
-      const mac = new TextEncoder().encode(net.id);
-      bytes(frameBuf, mac.length).set(mac);
-      x.tm_gateway_mac(frameBuf, mac.length, leasesBuf);
+      x.tm_gateway_mac(net.base, net.prefix, leasesBuf);
       const gateway = bytes(leasesBuf, 6).slice();
       bytes(frameBuf, 6).set(gateway);
       bytes(leasesBuf, net.leases.length).set(net.leases);
@@ -261,9 +259,7 @@ export async function runNetwork(
     bytes(strings + user.length, password.length).set(password);
     for (const card of outward) {
       const net = netOf(card.network);
-      const id = text.encode(net.id);
-      bytes(frameBuf, id.length).set(id);
-      x.tm_gateway_mac(frameBuf, id.length, leasesBuf);
+      x.tm_gateway_mac(net.base, net.prefix, leasesBuf);
       bytes(leasesBuf + 6, 6).set(card.mac);
       x.tm_gw_start(
         card.k,
