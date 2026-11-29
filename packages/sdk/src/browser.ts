@@ -166,7 +166,15 @@ async function modulesDigest(files: LightFiles): Promise<string> {
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** A prepared machine, made as its machine.json says, and suspended where it was prepared: its start resumes it. */
+/** A prepared machine's files of its own: its machine.json, and its memory and devices' state as they were prepared
+ *  (copied to the saved state each time it is made ready). */
+const PREPARED = { machine: "prepared-machine.json", memory: "prepared-memory", state: "prepared-state" } as const;
+
+/**
+ * A prepared machine, made as its machine.json says, ready to resume where it was prepared: each time, its disk made
+ * again from the prepared one and its saved state copied from what was prepared (nothing is fetched again). A
+ * machine.json that changed since (prepared again) makes it anew.
+ */
 async function prepared(
   options: PreparedOptions,
   base: string,
@@ -174,7 +182,8 @@ async function prepared(
   lightKinds: MachineKind[],
 ): Promise<Machine> {
   const at = new URL(options.prepared.endsWith("/") ? options.prepared : `${options.prepared}/`, location.href);
-  const m = (await (await fetch(new URL("machine.json", at))).json()) as PreparedMachine;
+  const said = await (await fetch(new URL("machine.json", at))).text();
+  const m = JSON.parse(said) as PreparedMachine;
   if (m.version !== 1) throw new Error(`a prepared machine of version ${String(m.version)}`);
   const kind = lightKinds.find((k) => k.kind === m.kind);
   if (kind === undefined) throw new Error(`no machine kind ${m.kind} is served at ${base}`);
@@ -185,43 +194,64 @@ async function prepared(
     );
   }
   const store = await VmStore.open();
+  const tools = kindFiles(base, kinds[0]).wasm;
   const name = options.name ?? `prepared ${m.kind}`;
-  const kept = (await store.listVms()).find((vm) => vm.config.name === name);
-  if (kept !== undefined) return new PageMachine(m.kind, new UserMachine(kept.config, files, store), kept.config);
+  const diskUrl = new URL(m.disk.file, at).href;
   const relay = options.relay ? { url: options.relay, user: "", password: "" } : null;
   if (relay !== null) writeRelaySettings(relay);
+  const ready = async (config: VmConfig, image: string) => {
+    const disk = await diskFromImage(store, tools, image, `${name} disk`, m.disk.bytes, () => {});
+    const again = { ...config, disks: [disk.id] };
+    await store.updateVm(again);
+    for (const [from, to] of [
+      [PREPARED.state, SUSPEND_FILES.state],
+      [PREPARED.memory, SUSPEND_FILES.memory],
+    ] as const) {
+      await store.writeVmFile(config.id, to, (await store.readVmFile(config.id, from))!.stream());
+    }
+    await store.markSuspended(config.id);
+    return new PageMachine(m.kind, new UserMachine(again, files, store), again);
+  };
+
+  const kept = (await store.listVms()).find((vm) => vm.config.name === name);
+  const keptImage = (await store.listImages()).find((i) => i.source.type === "url" && i.source.url === diskUrl);
+  if (kept !== undefined) {
+    const was = await (await store.readVmFile(kept.config.id, PREPARED.machine))?.text();
+    // (its disk as it was left goes: the machine starts from the prepared one)
+    const left = { ...kept.config, disks: [] };
+    await store.updateVm(left);
+    for (const disk of kept.config.disks) await store.deleteImage(disk);
+    if (was === said && keptImage !== undefined) return ready(left, keptImage.id);
+    // (prepared again since: made anew)
+    await store.deleteVm(kept.config.id);
+    for (const nic of kept.config.nics) await store.deleteNetwork(nic.network);
+  }
+  if (keptImage !== undefined) await store.deleteImage(keptImage.id);
 
   // (the guest's address is of the network it was prepared on: a network of its own, as that one)
   const network = { ...newNetworkConfig(crypto.randomUUID(), name, []), subnet: m.subnet, internet: relay !== null };
   await store.createNetwork(network);
-  const tools = kindFiles(base, kinds[0]).wasm;
-  const image = await store.importImage("cloud", { url: new URL(m.disk.file, at).href });
-  const disk = await diskFromImage(store, tools, image.id, `${name} disk`, m.disk.bytes, () => {});
+  const image = await store.importImage("cloud", { url: diskUrl });
   const id = crypto.randomUUID();
   const config: VmConfig = {
     ...newVmConfig(id, name, kind),
     cpu: { model: "", features: [], count: m.cpus },
     memoryMib: m.memoryMib,
-    disks: [disk.id],
     cdroms: [],
     nics: [{ network: network.id, mac: m.mac }],
   };
   await store.createVm(config);
-  await store.writeVmFile(
-    id,
-    SUSPEND_FILES.state,
-    new Uint8Array(await (await fetch(new URL(m.state, at))).arrayBuffer()),
-  );
+  await store.writeVmFile(id, PREPARED.state, new Uint8Array(await (await fetch(new URL(m.state, at))).arrayBuffer()));
   // (gzipped: a server may send it as it is, or say it is gzip-encoded, which the browser undoes itself)
   const memory = await fetch(new URL(m.memory, at));
   const encoded = memory.headers.get("content-encoding")?.includes("gzip") ?? false;
   await store.writeVmFile(
     id,
-    SUSPEND_FILES.memory,
+    PREPARED.memory,
     encoded ? memory.body! : memory.body!.pipeThrough(new DecompressionStream("gzip")),
   );
-  await store.markSuspended(id);
-  return new PageMachine(m.kind, new UserMachine(config, files, store), config);
+  await store.writeVmFile(id, PREPARED.machine, new TextEncoder().encode(said));
+  return ready(config, image.id);
 }
 
 class PageMachine implements Machine {
