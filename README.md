@@ -1,8 +1,9 @@
 # tidemark
 
-A virtual machine that runs unmodified x86-64 operating systems and software entirely inside a web browser.
-
-Only the scaffold exists so far (the directory layout and the tool settings); there is no working code yet.
+Virtual machines that run unmodified x86-64 and AArch64 software entirely inside a web browser, on an engine (a
+library) that translates the guest's code to WebAssembly. Two products are built on it: machines that run a whole
+operating system (a q35 PC and an Arm `virt` machine, with UEFI), and light machines that run Linux programs on a
+Linux kernel built for wasm.
 
 ## Layout
 
@@ -59,9 +60,9 @@ given in Create VM (a password, kept only as a hash, and SSH keys), as Proxmox V
 fw_cfg items and SMBIOS OEM strings, as QEMU's `-fw_cfg` and `-smbios type=11` give them: Ignition (Fedora CoreOS,
 Flatcar) and systemd's credentials read them. Machines on the same virtual network reach each other, in any tab of this browser:
 one tab serves the network (DHCP, DNS for the machines' names under `tidemark.internal`, a gateway that answers
-ping); the internet is not reachable until the relay exists. Disks are kept in the browser's storage (OPFS) in the qcow2 format, taking room only for
-what was written; raw and qcow2 images are imported and exported on the Storage page. Booting through BIOS and from
-an ISO are not implemented yet; a BIOS machine runs on a stand-in (`FakeMachine` in `packages/runtime`) that pretends
+ping); the guests reach the internet through the relay (`crates/io/relay`, the Wisp protocol). Disks are kept in the browser's storage (OPFS) in the qcow2 format, taking room only for
+what was written; raw and qcow2 images are imported and exported on the Storage page. An ISO boots from a CD/DVD
+drive. Booting through BIOS is not implemented yet; a BIOS machine runs on a stand-in (`FakeMachine` in `packages/runtime`) that pretends
 to boot.
 
 Every tool is pinned in `flake.nix` and `flake.lock`: `nix develop` gives a shell with all of them, and
