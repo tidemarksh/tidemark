@@ -36,8 +36,9 @@ import type {
 const GIB = 2 ** 30;
 const encoder = new TextEncoder();
 
-/** Make a machine, kept in this browser's storage. `options.assets` is where the kinds' modules, firmware and kernels
- *  are served (the app's base URL: `https://vm.tidemark.sh/` serves them). */
+/** Make a machine, kept in this browser's storage; a machine of `options.name` kept before is that machine again (its
+ *  disks as it left them: a page that loads again goes on with it). `options.assets` is where the kinds' modules,
+ *  firmware and kernels are served (the app's base URL: `https://vm.tidemark.sh/` serves them). */
 export async function createMachine(options: MachineOptions & { name?: string }): Promise<Machine> {
   const base = options.assets ?? new URL("./", location.href).href;
   const [kinds, lightKinds] = await Promise.all([loadMachineKinds(base), loadLightKinds(base)]);
@@ -48,6 +49,16 @@ export async function createMachine(options: MachineOptions & { name?: string })
   const relay = options.relay ? { url: options.relay, user: "", password: "" } : null;
   if (relay !== null) writeRelaySettings(relay);
   const store = await VmStore.open();
+  const make = (config: VmConfig) => {
+    const running = kind.light
+      ? new UserMachine(config, lightFiles(base, kind), store)
+      : createSystemMachine(config, { files: machineFiles(base, kinds), store });
+    return new PageMachine(options.kind, running, config);
+  };
+  if (options.name !== undefined) {
+    const kept = (await store.listVms()).find((vm) => vm.config.name === options.name);
+    if (kept !== undefined) return make(kept.config);
+  }
   const id = crypto.randomUUID();
   const name = options.name ?? `${options.kind} ${id.slice(0, 8)}`;
 
@@ -113,10 +124,7 @@ export async function createMachine(options: MachineOptions & { name?: string })
     config = { ...config, cloudInit };
   }
   await store.createVm(config);
-  const running = kind.light
-    ? new UserMachine(config, lightFiles(base, kind), store)
-    : createSystemMachine(config, { files: machineFiles(base, kinds), store });
-  return new PageMachine(options.kind, running, config);
+  return make(config);
 }
 
 class PageMachine implements Machine {
