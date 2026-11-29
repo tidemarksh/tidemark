@@ -39,6 +39,9 @@ export class AgentError extends Error {
   }
 }
 
+/** How long the sync waits for the agent's answer, in milliseconds: none in that time, there is no agent (yet: it may
+ *  be installed later), and the next command syncs again. */
+const SYNC_MS = 3000;
 /** How long to wait between looks at whether a command finished, in milliseconds: short at first, then longer. */
 const POLL = [5, 10, 20, 50, 100, 200];
 /** The most the agent reads or writes of a file in one command (its limit is 48 MiB). */
@@ -185,7 +188,17 @@ export class Agent {
         this.syncing = true;
         // (0xFF first: an agent that holds part of a command drops it)
         this.port.send(new Uint8Array([0xff]));
-        const got = await this.ask({ execute: "guest-sync-delimited", arguments: { id } });
+        const answer = this.ask({ execute: "guest-sync-delimited", arguments: { id } });
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const silent = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            // (what was sent goes unanswered: forgotten, so the next sync's answer is the next sync's)
+            this.waiting.splice(0);
+            this.syncing = false;
+            reject(new AgentError("NoAgent", "the guest agent does not answer (it is not installed or not started)"));
+          }, SYNC_MS);
+        });
+        const got = await Promise.race([answer, silent]).finally(() => clearTimeout(timer));
         if (got !== id) throw new AgentError("Sync", `the agent answered the sync with ${String(got)}, not ${id}`);
         this.synced = true;
       }

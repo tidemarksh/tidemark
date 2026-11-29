@@ -6,8 +6,10 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 /** An agent in a guest, as qemu-ga answers: a file system in memory, and commands that end at once. It answers in
- *  pieces of `piece` bytes, and starts with `stale` (bytes of an earlier answer the port still held). */
-function guest(options: { piece?: number; stale?: string } = {}) {
+ *  pieces of `piece` bytes, and starts with `stale` (bytes of an earlier answer the port still held); with `absent`,
+ *  it does not run until `start()` (what is sent before is lost, as on a port nobody has open). */
+function guest(options: { piece?: number; stale?: string; absent?: boolean } = {}) {
+  let running = !options.absent;
   const files = new Map<string, Uint8Array>([["/etc/hostname", encoder.encode("vm\n")]]);
   const handles = new Map<number, { path: string; at: number; data: Uint8Array[] }>();
   const runs = new Map<number, { code: number; out: string; err: string }>();
@@ -80,6 +82,7 @@ function guest(options: { piece?: number; stale?: string } = {}) {
   };
   const port: AgentPort = {
     send(bytes) {
+      if (!running) return;
       // (a 0xFF the agent drops, as qemu-ga does: its parser starts over)
       pending += decoder.decode(bytes.filter((b) => b !== 0xff));
       for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n")) {
@@ -95,7 +98,7 @@ function guest(options: { piece?: number; stale?: string } = {}) {
       };
     },
   };
-  return { port, files, commands };
+  return { port, files, commands, start: () => (running = true) };
 }
 
 describe("Agent", () => {
@@ -105,6 +108,14 @@ describe("Agent", () => {
     await agent.ping();
     expect(g.commands).toEqual(["guest-sync-delimited", "guest-ping"]);
   });
+
+  it("says there is no agent when none answers, and finds it once it runs", async () => {
+    const g = guest({ absent: true });
+    const agent = new Agent(g.port);
+    await expect(agent.ping()).rejects.toThrow(/does not answer/);
+    g.start();
+    await expect(agent.ping()).resolves.toBeUndefined();
+  }, 10_000);
 
   it("runs a command and gives its exit code and output", async () => {
     const agent = new Agent(guest({ piece: 3 }).port);
