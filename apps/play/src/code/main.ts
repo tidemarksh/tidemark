@@ -111,6 +111,7 @@ create(document.body, {
     "workbench.startupEditor": "none",
     // (the workbench's chat asks for a GitHub account and takes the keyboard: the coding agents are in the terminal)
     "chat.disableAIFeatures": true,
+    "workbench.secondarySideBar.defaultVisibility": "hidden",
   },
   productConfiguration: { nameShort: "Tidemark", nameLong: "Tidemark code", applicationName: "tidemark" },
 });
