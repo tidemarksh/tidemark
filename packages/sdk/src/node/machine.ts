@@ -25,25 +25,29 @@ import { fetchOver } from "../http.ts";
 import type { GuestPort, Machine, MachineEvents, MachineOptions, MachineState, TerminalLike } from "../types.ts";
 import { makeDisk } from "./image.ts";
 
-/** Where this repository's build put the modules and kernels (the default `assets`). */
-const BUILT = new URL("../../../../", import.meta.url).pathname;
+/** Where this repository's build puts the modules and kernels, as the VM app serves them (the default `assets`). */
+const BUILT = new URL("../../../../apps/vm/public/", import.meta.url).pathname;
 
-/** The files a light kind runs on, below `assets` (as the build lays them out). */
-function files(assets: string, isa: string) {
-  const at = (dir: string, name: string) => join(assets, dir, name);
+/** The files a light kind runs on, below `assets` (as the VM app serves them). */
+export function lightFiles(assets: string, isa: string) {
+  const at = (path: string) => join(assets, path);
   return {
-    kernel32: at(`target/third_party/linux/${isa}`, "vmlinux.wasm"),
-    kernel64: at(`target/third_party/linux/${isa}`, "vmlinux-64.wasm"),
-    engine32: at(`apps/vm/public/engine/${isa}`, "engine.wasm"),
-    engine64: at(`apps/vm/public/engine/${isa}`, "engine-64.wasm"),
-    devices32: at("apps/vm/public/user", "devices.wasm"),
-    devices64: at("apps/vm/public/user", "devices-64.wasm"),
-    imageTools: at("apps/vm/public/x86_64-q35", "tidemark.wasm"),
+    kernel32: at(`user/${isa}/vmlinux.wasm`),
+    kernel64: at(`user/${isa}/vmlinux-64.wasm`),
+    engine32: at(`engine/${isa}/engine.wasm`),
+    engine64: at(`engine/${isa}/engine-64.wasm`),
+    devices32: at("user/devices.wasm"),
+    devices64: at("user/devices-64.wasm"),
+    imageTools: at("x86_64-q35/tidemark.wasm"),
   };
 }
 
+/** A program's machine's network: its card's address, and the network (with DHCP, DNS and the gateway at .1). */
+export const MAC = "52:54:00:12:34:56";
+export const SUBNET = { base: 0x0a00_0200, prefix: 24 };
+
 /** The size of the disk in `file` as the guest sees it: a qcow2 image's (its header says), else the file's. */
-function diskBytes(file: string): number {
+export function diskBytes(file: string): number {
   const head = Buffer.alloc(32);
   const fd = openSync(file, "r");
   const n = readSync(fd, head, 0, 32, 0);
@@ -82,7 +86,7 @@ export async function createMachine(options: MachineOptions & { name?: string })
   const isa = /^(x86_64|aarch64)-light$/.exec(options.kind)?.[1];
   if (isa === undefined)
     throw new Error(`${options.kind}: a program runs light machines only (x86_64-light, aarch64-light)`);
-  const f = files(options.assets ?? BUILT, isa);
+  const f = lightFiles(options.assets ?? BUILT, isa);
   const scratch = join(tmpdir(), `tidemark-${process.pid}-${crypto.randomUUID().slice(0, 8)}`);
   mkdirSync(scratch, { recursive: true });
   const disks: { file: string; bytes: number }[] = [];
@@ -195,10 +199,8 @@ class NodeMachine implements Machine {
       commandLine: "console=hvc0 root=/dev/vda1 ro",
       disks: this.disks,
       seed: this.seed,
-      nics: [{ mac: "52:54:00:12:34:56", network: "tidemark" }],
-      networks: [
-        { id: "tidemark", base: 0x0a00_0200, prefix: 24, services: true, internet: true, leases: new Uint8Array(0) },
-      ],
+      nics: [{ mac: MAC, network: "tidemark" }],
+      networks: [{ id: "tidemark", ...SUBNET, services: true, internet: true, leases: new Uint8Array(0) }],
       relay: { url: relay, user: "", password: "" },
       saveTo: saved ?? undefined,
       restore,

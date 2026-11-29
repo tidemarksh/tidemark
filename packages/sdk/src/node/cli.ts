@@ -5,10 +5,53 @@
 //
 // --data keeps the machine's disk in FILE (made from the image the first time); without it the disk goes when the
 // machine stops. The user (default `dev`, password `dev`) may use sudo.
+//
+// `tidemark prepare`: a prepared machine for a page to resume instead of booting (prepare.ts), written to DIR.
+//
+//   tidemark prepare --image FILE|URL --http-port PORT --out DIR [--arch x86_64|aarch64] [--cpus N] [--mem MIB]
+//                    [--disk GIB]
+//
+// The image boots on a light machine until an HTTP server answers on PORT, and is suspended there. qemu-img compresses
+// its disk.
 
 import { parseArgs } from "node:util";
 
 import { createMachine } from "./machine.ts";
+import { prepare } from "./prepare.ts";
+
+const say = (text: string) => process.stderr.write(`[tidemark] ${text}\n`);
+
+if (process.argv[2] === "prepare") {
+  const { values: p } = parseArgs({
+    args: process.argv.slice(3),
+    options: {
+      image: { type: "string" },
+      "http-port": { type: "string" },
+      out: { type: "string" },
+      arch: { type: "string", default: process.arch === "arm64" ? "aarch64" : "x86_64" },
+      cpus: { type: "string", default: "4" },
+      mem: { type: "string", default: "4096" },
+      disk: { type: "string", default: "16" },
+    },
+  });
+  if (p.image === undefined || p["http-port"] === undefined || p.out === undefined) {
+    say("tidemark prepare --image FILE|URL --http-port PORT --out DIR [--arch A] [--cpus N] [--mem MIB] [--disk GIB]");
+    process.exit(2);
+  }
+  const started = Date.now();
+  await prepare({
+    image: p.image,
+    kind: p.arch === "aarch64" ? "aarch64-light" : "x86_64-light",
+    cpus: Number(p.cpus),
+    memoryMib: Number(p.mem),
+    diskGib: Number(p.disk),
+    httpPort: Number(p["http-port"]),
+    out: p.out,
+    log: say,
+  });
+  say(`prepared in ${p.out} (${Math.round((Date.now() - started) / 1000)} s)`);
+  process.exit(0);
+}
 
 const { values: o } = parseArgs({
   options: {
@@ -25,8 +68,6 @@ const arch = o.arch === "aarch64" ? "aarch64" : "x86_64";
 const image =
   o.image ??
   `https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-${arch === "aarch64" ? "arm64" : "amd64"}.qcow2`;
-const say = (text: string) => process.stderr.write(`[tidemark] ${text}\n`);
-
 say("making the machine");
 const vm = await createMachine({
   kind: `${arch}-light`,
