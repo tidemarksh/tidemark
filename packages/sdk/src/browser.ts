@@ -191,14 +191,20 @@ async function whenClosed(change: () => Promise<void>): Promise<void> {
   }
 }
 
-/** A prepared machine's files of its own: its machine.json, and its memory and devices' state as they were prepared
- *  (copied to the saved state each time it is made ready). */
-const PREPARED = { machine: "prepared-machine.json", memory: "prepared-memory", state: "prepared-state" } as const;
+/** A prepared machine's files of its own: its machine.json, its memory and devices' state as they were prepared
+ *  (copied to the saved state each time it is made ready), and the id of its disk as it was prepared (an image of the
+ *  store, copied to its disk each time). */
+const PREPARED = {
+  machine: "prepared-machine.json",
+  memory: "prepared-memory",
+  state: "prepared-state",
+  disk: "prepared-disk",
+} as const;
 
 /**
- * A prepared machine, made as its machine.json says, ready to resume where it was prepared: each time, its disk made
- * again from the prepared one and its saved state copied from what was prepared (nothing is fetched again). A
- * machine.json that changed since (prepared again) makes it anew.
+ * A prepared machine, made as its machine.json says, ready to resume where it was prepared: each time, its disk and
+ * its saved state copied from what was prepared (nothing is fetched or converted again). A machine.json that changed
+ * since (prepared again) makes it anew.
  */
 async function prepared(
   options: PreparedOptions,
@@ -224,8 +230,8 @@ async function prepared(
   const diskUrl = new URL(m.disk.file, at).href;
   const relay = options.relay ? { url: options.relay, user: "", password: "" } : null;
   if (relay !== null) writeRelaySettings(relay);
-  const ready = async (config: VmConfig, image: string, lock: VmLock) => {
-    const disk = await diskFromImage(store, tools, image, `${name} disk`, m.disk.bytes, () => {});
+  const ready = async (config: VmConfig, prepared: string, lock: VmLock) => {
+    const disk = await store.copyImage(prepared, `${name} disk`);
     const again = { ...config, disks: [disk.id] };
     await store.updateVm(again);
     for (const [from, to] of [
@@ -239,26 +245,30 @@ async function prepared(
   };
 
   const kept = (await store.listVms()).find((vm) => vm.config.name === name);
-  const keptImage = (await store.listImages()).find((i) => i.source.type === "url" && i.source.url === diskUrl);
   if (kept !== undefined) {
     const lock = await lockOf(kept.config.id);
     const was = await (await store.readVmFile(kept.config.id, PREPARED.machine))?.text();
+    const preparedDisk = await (await store.readVmFile(kept.config.id, PREPARED.disk))?.text();
     // (its disk as it was left goes: the machine starts from the prepared one)
     const left = { ...kept.config, disks: [] };
     await store.updateVm(left);
     for (const disk of kept.config.disks) await whenClosed(() => store.deleteImage(disk));
-    if (was === said && keptImage !== undefined) return ready(left, keptImage.id, lock);
+    const images = await store.listImages();
+    if (was === said && images.some((i) => i.id === preparedDisk)) return ready(left, preparedDisk!, lock);
     // (prepared again since: made anew)
+    if (preparedDisk !== undefined) await store.deleteImage(preparedDisk);
     await store.deleteVm(kept.config.id);
     lock.release();
     for (const nic of kept.config.nics) await store.deleteNetwork(nic.network);
   }
-  if (keptImage !== undefined) await store.deleteImage(keptImage.id);
 
   // (the guest's address is of the network it was prepared on: a network of its own, as that one)
   const network = { ...newNetworkConfig(crypto.randomUUID(), name, []), subnet: m.subnet, internet: relay !== null };
   await store.createNetwork(network);
+  // (the disk as it was prepared, converted once; the image as it came goes)
   const image = await store.importImage("cloud", { url: diskUrl });
+  const preparedDisk = await diskFromImage(store, tools, image.id, `${name} as prepared`, m.disk.bytes, () => {});
+  await store.deleteImage(image.id);
   const id = crypto.randomUUID();
   const config: VmConfig = {
     ...newVmConfig(id, name, kind),
@@ -278,8 +288,9 @@ async function prepared(
     PREPARED.memory,
     encoded ? memory.body! : memory.body!.pipeThrough(new DecompressionStream("gzip")),
   );
+  await store.writeVmFile(id, PREPARED.disk, new TextEncoder().encode(preparedDisk.id));
   await store.writeVmFile(id, PREPARED.machine, new TextEncoder().encode(said));
-  return ready(config, image.id, lock);
+  return ready(config, preparedDisk.id, lock);
 }
 
 class PageMachine implements Machine {

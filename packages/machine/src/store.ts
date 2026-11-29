@@ -354,6 +354,17 @@ export class VmStore {
   }
 
   /** Record a disk's new size (after it was grown). */
+  /** A copy of an image, its bytes as they are, under `name`. */
+  async copyImage(id: string, name: string): Promise<ImageMeta> {
+    const from = (await this.listImages()).find((image) => image.id === id);
+    const data = await this.readImage(id);
+    if (from === undefined || data === undefined) throw new StoreError(`There is no image ${id}.`);
+    return this.addImage(from.kind, name, from.source, async ({ directory, file }) => {
+      await directory.write(file, data.stream());
+      return from.sizeBytes;
+    });
+  }
+
   async setImageSize(id: string, sizeBytes: number): Promise<void> {
     const directory = await (await this.imagesDirectory()).directory(id);
     const meta = directory === undefined ? undefined : await readJson<ImageMeta>(directory, META);
