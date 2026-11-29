@@ -20,6 +20,8 @@ import {
   type MachineKind,
   SUSPEND_FILES,
   newNetworkConfig,
+  type VmLock,
+  waitVmLock,
 } from "@tidemarksh/machine";
 import { createMachine as createSystemMachine, diskFromImage, hashPassword } from "@tidemarksh/system";
 import { UserMachine } from "@tidemarksh/user/machine";
@@ -55,11 +57,12 @@ export async function createMachine(options: (MachineOptions & { name?: string }
   const relay = options.relay ? { url: options.relay, user: "", password: "" } : null;
   if (relay !== null) writeRelaySettings(relay);
   const store = await VmStore.open();
-  const make = (config: VmConfig) => {
+  const make = async (config: VmConfig) => {
+    const lock = await lockOf(config.id);
     const running = kind.light
       ? new UserMachine(config, lightFiles(base, kind), store)
       : createSystemMachine(config, { files: machineFiles(base, kinds), store });
-    return new PageMachine(options.kind, running, config);
+    return new PageMachine(options.kind, running, config, lock);
   };
   if (options.name !== undefined) {
     const kept = (await store.listVms()).find((vm) => vm.config.name === options.name);
@@ -166,6 +169,14 @@ async function modulesDigest(files: LightFiles): Promise<string> {
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** The machine's lock while this page has it (as the VM app's tab holds it): a page that was just closed or loaded
+ *  again lets go of it in a moment. */
+async function lockOf(id: string): Promise<VmLock> {
+  const lock = await waitVmLock(id, 10_000);
+  if (lock === undefined) throw new Error("the machine is open in another tab");
+  return lock;
+}
+
 /** A prepared machine's files of its own: its machine.json, and its memory and devices' state as they were prepared
  *  (copied to the saved state each time it is made ready). */
 const PREPARED = { machine: "prepared-machine.json", memory: "prepared-memory", state: "prepared-state" } as const;
@@ -199,7 +210,7 @@ async function prepared(
   const diskUrl = new URL(m.disk.file, at).href;
   const relay = options.relay ? { url: options.relay, user: "", password: "" } : null;
   if (relay !== null) writeRelaySettings(relay);
-  const ready = async (config: VmConfig, image: string) => {
+  const ready = async (config: VmConfig, image: string, lock: VmLock) => {
     const disk = await diskFromImage(store, tools, image, `${name} disk`, m.disk.bytes, () => {});
     const again = { ...config, disks: [disk.id] };
     await store.updateVm(again);
@@ -210,20 +221,22 @@ async function prepared(
       await store.writeVmFile(config.id, to, (await store.readVmFile(config.id, from))!.stream());
     }
     await store.markSuspended(config.id);
-    return new PageMachine(m.kind, new UserMachine(again, files, store), again);
+    return new PageMachine(m.kind, new UserMachine(again, files, store), again, lock);
   };
 
   const kept = (await store.listVms()).find((vm) => vm.config.name === name);
   const keptImage = (await store.listImages()).find((i) => i.source.type === "url" && i.source.url === diskUrl);
   if (kept !== undefined) {
+    const lock = await lockOf(kept.config.id);
     const was = await (await store.readVmFile(kept.config.id, PREPARED.machine))?.text();
     // (its disk as it was left goes: the machine starts from the prepared one)
     const left = { ...kept.config, disks: [] };
     await store.updateVm(left);
     for (const disk of kept.config.disks) await store.deleteImage(disk);
-    if (was === said && keptImage !== undefined) return ready(left, keptImage.id);
+    if (was === said && keptImage !== undefined) return ready(left, keptImage.id, lock);
     // (prepared again since: made anew)
     await store.deleteVm(kept.config.id);
+    lock.release();
     for (const nic of kept.config.nics) await store.deleteNetwork(nic.network);
   }
   if (keptImage !== undefined) await store.deleteImage(keptImage.id);
@@ -241,6 +254,7 @@ async function prepared(
     nics: [{ network: network.id, mac: m.mac }],
   };
   await store.createVm(config);
+  const lock = await lockOf(id);
   await store.writeVmFile(id, PREPARED.state, new Uint8Array(await (await fetch(new URL(m.state, at))).arrayBuffer()));
   // (gzipped: a server may send it as it is, or say it is gzip-encoded, which the browser undoes itself)
   const memory = await fetch(new URL(m.memory, at));
@@ -251,7 +265,7 @@ async function prepared(
     encoded ? memory.body! : memory.body!.pipeThrough(new DecompressionStream("gzip")),
   );
   await store.writeVmFile(id, PREPARED.machine, new TextEncoder().encode(said));
-  return ready(config, image.id);
+  return ready(config, image.id, lock);
 }
 
 class PageMachine implements Machine {
@@ -261,6 +275,7 @@ class PageMachine implements Machine {
     readonly kind: string,
     private readonly running: Running,
     private readonly config: VmConfig,
+    private readonly lock: VmLock,
   ) {}
 
   get state(): MachineState {
@@ -361,5 +376,6 @@ class PageMachine implements Machine {
   dispose(): void {
     this.agent?.close();
     this.running.dispose();
+    this.lock.release();
   }
 }

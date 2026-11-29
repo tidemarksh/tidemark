@@ -29,6 +29,19 @@ export async function acquireVmLock(id: string): Promise<VmLock | undefined> {
   });
 }
 
+/** Take the machine's lock, waiting at most `ms` (a tab that held it may be closing); `undefined`: another tab still
+ *  holds it. */
+export async function waitVmLock(id: string, ms: number): Promise<VmLock | undefined> {
+  return new Promise((resolve) => {
+    navigator.locks
+      .request(LOCK_PREFIX + id, { signal: AbortSignal.timeout(ms) }, () => {
+        // The lock is held until the promise returned here settles.
+        return new Promise<void>((release) => resolve({ release: () => release() }));
+      })
+      .catch(() => resolve(undefined));
+  });
+}
+
 export interface VmStatus {
   id: string;
   state: MachineState;
