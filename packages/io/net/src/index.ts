@@ -81,6 +81,10 @@ interface NetExports {
   tm_relay_message(ptr: number, len: number, now: number): void;
   tm_relay_take(buf: number, cap: number): number;
   tm_relay_status(): number;
+  tm_portal_open(k: number, port: number, now: number): number;
+  tm_portal_send(conn: number, ptr: number, len: number, now: number): void;
+  tm_portal_close(conn: number, now: number): void;
+  tm_portal_take(buf: number, cap: number): number;
   tm_relay_reason(code: number, buf: number, cap: number): number;
 }
 
@@ -124,6 +128,24 @@ function takes(mac: Uint8Array, frame: Uint8Array): boolean {
 
 /** Sends what waits for the relay (set once the relay's connection exists). */
 let relayFlush: () => void = () => {};
+/** What came for the page's portal connections, posted to it. */
+let portalFlush: () => void = () => {};
+
+/** The page's connections to the guest's TCP ports (the portal), on a MessagePort between the page and the network
+ *  thread: the page asks to open one (`req` names the asking), sends on it and ends it; the thread says which
+ *  connection it opened (-1: none: the machine has no card going out, or its guest has sent nothing yet), and passes
+ *  on what the guest sends and its end. */
+export type PortalRequest =
+  | { op: "open"; req: number; port: number }
+  | { op: "send"; conn: number; data: Uint8Array }
+  | { op: "close"; conn: number };
+export type PortalEvent =
+  | { op: "opened"; req: number; conn: number }
+  | { op: "data"; conn: number; data: Uint8Array }
+  | { op: "end"; conn: number };
+
+/** Room for one piece of a portal connection's data. */
+const PORTAL_ROOM = 64 * 1024;
 
 export async function runNetwork(
   x: NetExports,
@@ -134,6 +156,7 @@ export async function runNetwork(
   log: (text: string) => void,
   keep: (network: string, leases: Uint8Array) => void,
   linked: (link: RelayLink) => void,
+  portal: MessagePort | null,
 ): Promise<never> {
   const bytes = (ptr: number, len: number) => new Uint8Array(memory.buffer, ptr >>> 0, len);
   const frameBuf = x.tm_alloc(FRAME_ROOM) >>> 0;
@@ -325,8 +348,41 @@ export async function runNetwork(
     setInterval(() => {
       x.tm_gw_pump(Date.now());
       flush();
+      portalFlush();
     }, GATEWAY_TICK_MS);
     relayFlush = flush;
+
+    // The portal: the page's connections to the guest behind the first card that goes out.
+    if (portal !== null) {
+      const card = outward[0].k;
+      const portalBuf = x.tm_alloc(PORTAL_ROOM) >>> 0;
+      portalFlush = () => {
+        for (;;) {
+          const n = x.tm_portal_take(portalBuf, PORTAL_ROOM);
+          if (n < 0) break;
+          const piece = bytes(portalBuf, n).slice();
+          const conn = new DataView(piece.buffer).getUint32(0, true);
+          if (piece[4] === 1) {
+            const data = piece.slice(5);
+            portal.postMessage({ op: "data", conn, data } satisfies PortalEvent, [data.buffer]);
+          } else portal.postMessage({ op: "end", conn } satisfies PortalEvent);
+        }
+      };
+      portal.onmessage = ({ data: m }: MessageEvent<PortalRequest>) => {
+        if (m.op === "open") {
+          const conn = x.tm_portal_open(card, m.port, Date.now());
+          portal.postMessage({ op: "opened", req: m.req, conn } satisfies PortalEvent);
+        } else if (m.op === "send") {
+          for (let at = 0; at < m.data.length; at += PORTAL_ROOM) {
+            const piece = m.data.subarray(at, at + PORTAL_ROOM);
+            bytes(portalBuf, piece.length).set(piece);
+            x.tm_portal_send(m.conn, portalBuf, piece.length, Date.now());
+          }
+        } else x.tm_portal_close(m.conn, Date.now());
+        flush();
+        portalFlush();
+      };
+    }
   }
 
   // What the cards send: to the network, to this tab's other cards on it, and to the services if this tab serves it.
@@ -348,6 +404,7 @@ export async function runNetwork(
         // (what goes out to the internet is the card's gateway's, not the network's)
         if (gateways.has(card.k) && x.tm_gw_frame(card.k, frameBuf, n, Date.now()) === 1) {
           relayFlush();
+          portalFlush();
           continue;
         }
         const frame = bytes(frameBuf, n).slice();

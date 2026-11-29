@@ -2,6 +2,11 @@
 //! (`tm_netstack::gateway`), and one connection to the relay (Wisp) whose streams carry the gateways' connections. The
 //! network thread owns the relay's WebSocket: it passes every message in (`tm_relay_message`), sends what
 //! `tm_relay_take` gives, and calls `tm_gw_pump` often (the gateways' TCP has timers).
+//!
+//! The page's own connections to a guest's ports (the portal) go through the same gateways: `tm_portal_open`,
+//! `tm_portal_send`, `tm_portal_close`, and what comes back through `tm_portal_take`.
+
+use std::collections::VecDeque;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -26,6 +31,12 @@ struct State {
     out: Vec<Vec<u8>>,
     /// the Wisp session, as `tm_relay_status` gives it
     status: u32,
+    /// the page's connections to guests: (card, the gateway's flow) -> connection, and back; what came for the page
+    /// (a connection's data, or None for its end)
+    portal: HashMap<(u32, u32), u32>,
+    conns: HashMap<u32, (u32, u32)>,
+    next_conn: u32,
+    portal_out: VecDeque<(u32, Option<Vec<u8>>)>,
 }
 
 /// `tm_relay_status`: the session is being set up (or there is none)
@@ -77,6 +88,10 @@ pub unsafe extern "C" fn tm_gw_start(
         flows: HashMap::new(),
         out: Vec::new(),
         status: SETTING_UP,
+        portal: HashMap::new(),
+        conns: HashMap::new(),
+        next_conn: 1,
+        portal_out: VecDeque::new(),
     });
     let g = Gateway::new(
         base.into(),
@@ -206,6 +221,8 @@ fn pump(s: &mut State, now: u64) -> Vec<(u32, Vec<u8>)> {
             flows,
             out,
             status,
+            portal,
+            portal_out,
             ..
         } = s;
         for (&k, g) in gateways.iter_mut() {
@@ -216,9 +233,27 @@ fn pump(s: &mut State, now: u64) -> Vec<(u32, Vec<u8>)> {
                     _ => 0,
                 }
             };
-            g.poll(now, waiting);
+            g.poll(now, |flow| {
+                if portal.contains_key(&(k, flow)) {
+                    WAITING
+                } else {
+                    waiting(flow)
+                }
+            });
             while let Some(a) = g.next_action() {
                 moved = true;
+                // (a connection the page opened to the guest: its data and its end are the page's)
+                match &a {
+                    Action::Send { id, data } if portal.contains_key(&(k, *id)) => {
+                        portal_out.push_back((portal[&(k, *id)], Some(data.clone())));
+                        continue;
+                    }
+                    Action::Close { id } if portal.contains_key(&(k, *id)) => {
+                        portal_out.push_back((portal[&(k, *id)], None));
+                        continue;
+                    }
+                    _ => {}
+                }
                 let Some(c) = client.as_mut() else {
                     // (no relay now: the connection fails at once)
                     if let Action::Open { id, .. } = a {
@@ -302,6 +337,101 @@ fn pump(s: &mut State, now: u64) -> Vec<(u32, Vec<u8>)> {
         }
     }
     frames
+}
+
+/// Connect to TCP `port` of the guest behind card `k`: the connection's number; -1: the card has no gateway, or its
+/// guest has not been heard from yet.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_portal_open(k: u32, port: u32, now: f64) -> i32 {
+    let frames = {
+        let mut guard = STATE.lock().unwrap();
+        let Some(s) = guard.as_mut() else { return -1 };
+        let Some(flow) = s
+            .gateways
+            .get_mut(&k)
+            .and_then(|g| g.connect_guest(port as u16, now as u64))
+        else {
+            return -1;
+        };
+        let conn = s.next_conn;
+        s.next_conn = s.next_conn.wrapping_add(1).max(1);
+        s.portal.insert((k, flow), conn);
+        s.conns.insert(conn, (k, flow));
+        let frames = pump(s, now as u64);
+        (conn, frames)
+    };
+    give(frames.1);
+    frames.0 as i32
+}
+
+/// Bytes the page sends on connection `conn`.
+///
+/// # Safety
+/// `ptr..ptr + len` is memory of this module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_portal_send(conn: u32, ptr: *const u8, len: usize, now: f64) {
+    let data = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let frames = {
+        let mut guard = STATE.lock().unwrap();
+        let Some(s) = guard.as_mut() else { return };
+        let Some(&(k, flow)) = s.conns.get(&conn) else {
+            return;
+        };
+        if let Some(g) = s.gateways.get_mut(&k) {
+            g.data(flow, data, now as u64);
+        }
+        pump(s, now as u64)
+    };
+    give(frames);
+}
+
+/// The page ends connection `conn` (its side, after what it sent).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_portal_close(conn: u32, now: f64) {
+    let frames = {
+        let mut guard = STATE.lock().unwrap();
+        let Some(s) = guard.as_mut() else { return };
+        let Some((k, flow)) = s.conns.remove(&conn) else {
+            return;
+        };
+        s.portal.remove(&(k, flow));
+        if let Some(g) = s.gateways.get_mut(&k) {
+            g.closed(flow, true);
+        }
+        pump(s, now as u64)
+    };
+    give(frames);
+}
+
+/// What came for the page on its connections, one piece at a time, copied to `buf` (room for `cap`): the
+/// connection's number (4 bytes, little-endian), 1 and its data, or 2 for its end; the length. -1: nothing.
+///
+/// # Safety
+/// `buf` and `cap` are memory of this module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_portal_take(buf: *mut u8, cap: usize) -> i32 {
+    let mut guard = STATE.lock().unwrap();
+    let Some(s) = guard.as_mut() else { return -1 };
+    let Some((conn, piece)) = s.portal_out.pop_front() else {
+        return -1;
+    };
+    let mut m = conn.to_le_bytes().to_vec();
+    match piece {
+        Some(data) => {
+            // (a piece larger than the room goes in parts)
+            let room = cap.saturating_sub(5);
+            m.push(1);
+            if data.len() > room {
+                m.extend_from_slice(&data[..room]);
+                s.portal_out.push_front((conn, Some(data[room..].to_vec())));
+            } else {
+                m.extend_from_slice(&data);
+            }
+        }
+        None => m.push(2),
+    }
+    unsafe { std::ptr::copy_nonoverlapping(m.as_ptr(), buf, m.len()) };
+    m.len() as i32
 }
 
 /// The relay's Wisp session: `SETTING_UP` (0), `READY` | version, or `REFUSED` | close reason.
