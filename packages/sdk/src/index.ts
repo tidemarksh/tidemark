@@ -16,3 +16,4 @@ export type {
   TerminalLike,
 } from "./types.ts";
 export { createMachine } from "./browser.ts";
+export { type GuestWebSocket, connectWebSocket } from "./websocket.ts";
