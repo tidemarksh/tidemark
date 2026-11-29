@@ -1,7 +1,17 @@
 // Machines in a Node.js program: light machines (Linux programs on the kernel built for WebAssembly), their disks
 // files of this computer, the internet through the relay inside the process (or one given), threads as the page's.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -30,6 +40,15 @@ function files(assets: string, isa: string) {
     devices64: at("apps/vm/public/user", "devices-64.wasm"),
     imageTools: at("apps/vm/public/x86_64-q35", "tidemark.wasm"),
   };
+}
+
+/** The size of the disk in `file` as the guest sees it: a qcow2 image's (its header says), else the file's. */
+function diskBytes(file: string): number {
+  const head = Buffer.alloc(32);
+  const fd = openSync(file, "r");
+  const n = readSync(fd, head, 0, 32, 0);
+  closeSync(fd);
+  return n === 32 && head.readUInt32BE(0) === 0x514649fb ? Number(head.readBigUInt64BE(24)) : statSync(file).size;
 }
 
 /** A disk image's file: one of this computer's, or one fetched once into ~/.cache/tidemark. */
@@ -69,11 +88,11 @@ export async function createMachine(options: MachineOptions & { name?: string })
   const disks: { file: string; bytes: number }[] = [];
   for (const [k, d] of (options.disks ?? []).entries()) {
     if (typeof d.image === "object" && "saved" in d.image) {
-      disks.push({ file: d.image.saved, bytes: statSync(d.image.saved).size });
+      disks.push({ file: d.image.saved, bytes: diskBytes(d.image.saved) });
       continue;
     }
     if (d.keepAt !== undefined && existsSync(d.keepAt)) {
-      disks.push({ file: d.keepAt, bytes: statSync(d.keepAt).size });
+      disks.push({ file: d.keepAt, bytes: diskBytes(d.keepAt) });
       continue;
     }
     const file = d.keepAt ?? join(scratch, `disk-${k}.qcow2`);
