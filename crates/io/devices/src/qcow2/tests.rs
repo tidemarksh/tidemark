@@ -654,3 +654,124 @@ fn source_reads_what_qemu_img_makes() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A base image of `size` bytes holding `pattern(seed, ..)` in its first `filled` bytes.
+fn base(size: u64, filled: usize, seed: u64) -> Qcow2<MemStorage> {
+    let mut b = Qcow2::create(MemStorage::default(), size).unwrap();
+    b.write(0, &pattern(seed, filled)).unwrap();
+    b.flush().unwrap();
+    b
+}
+
+#[test]
+fn an_image_over_a_backing_image_reads_it_where_it_holds_nothing() {
+    let cs = 1usize << DEFAULT_CLUSTER_BITS;
+    let below = pattern(7, 4 * cs);
+    let mut o = Qcow2::create_over(MemStorage::default(), 1 << 30, "base").unwrap();
+    assert_eq!(o.backing_name(), Some("base"));
+    let mut buf = vec![0u8; 4 * cs];
+    assert!(
+        o.read(0, &mut buf).is_err(),
+        "no backing image is given yet"
+    );
+    o.set_backing(Box::new(base(1 << 30, 4 * cs, 7)));
+    o.read(0, &mut buf).unwrap();
+    assert_eq!(buf, below);
+    // a write to part of a cluster keeps the rest of it from the backing image
+    o.write(cs as u64 + 100, &[0xaa; 50]).unwrap();
+    o.read(0, &mut buf).unwrap();
+    let mut want = below.clone();
+    want[cs + 100..cs + 150].fill(0xaa);
+    assert_eq!(buf, want);
+    // a discarded cluster and zeroed ones read as zeros, not as the backing image
+    o.discard(2 * cs as u64, cs as u64).unwrap();
+    o.write_zeroes(3 * cs as u64, cs as u64, true).unwrap();
+    o.write_zeroes(100, 10, false).unwrap();
+    o.read(0, &mut buf).unwrap();
+    want[2 * cs..4 * cs].fill(0);
+    want[100..110].fill(0);
+    assert_eq!(buf, want);
+    // the base is not written
+    let b = o.take_backing().unwrap();
+    let mut b = b;
+    let mut seen = vec![0u8; 4 * cs];
+    b.read(0, &mut seen).unwrap();
+    assert_eq!(seen, below);
+    // opened again: it names its backing image, and reads the same with it
+    o.flush().unwrap();
+    let mut o = Qcow2::open(o.into_storage()).unwrap();
+    assert_eq!(o.backing_name(), Some("base"));
+    o.set_backing(Box::new(base(1 << 30, 4 * cs, 7)));
+    o.read(0, &mut buf).unwrap();
+    assert_eq!(buf, want);
+    assert_eq!(o.check().unwrap(), CheckReport::default());
+}
+
+#[test]
+fn past_a_smaller_backing_image_an_image_reads_zeros() {
+    let mut o = Qcow2::create_over(MemStorage::default(), 1 << 30, "small").unwrap();
+    o.set_backing(Box::new(base(1 << 20, 1 << 20, 3)));
+    let mut buf = vec![1u8; 4096];
+    o.read((1 << 20) - 2048, &mut buf).unwrap();
+    assert_eq!(&buf[..2048], &pattern(3, 1 << 20)[(1 << 20) - 2048..]);
+    assert!(buf[2048..].iter().all(|&b| b == 0));
+}
+
+#[test]
+fn qemu_img_reads_an_image_over_another_as_we_do() {
+    let Some(qemu_img) = std::env::var_os("QEMU_IMG") else {
+        eprintln!("QEMU_IMG is not set: skipped");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("tm-qcow2-over-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let open = |name: &str| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(dir.join(name))
+            .unwrap()
+    };
+    let size = 64u64 << 20;
+    let mut b = Qcow2::create(open("base.qcow2"), size).unwrap();
+    b.write(0, &pattern(5, 8 << 20)).unwrap();
+    b.flush().unwrap();
+    let mut o = Qcow2::create_over(open("over.qcow2"), size, "base.qcow2").unwrap();
+    o.set_backing(Box::new(b));
+    let mut rng = Rng(11);
+    for step in 0..200u64 {
+        let at = rng.below(size);
+        let len = (1 + rng.below(200_000)).min(size - at);
+        match rng.below(6) {
+            0 => o
+                .discard(at & !65535, 65536.min(size - (at & !65535)))
+                .unwrap(),
+            1 => o.write_zeroes(at, len, rng.below(2) == 0).unwrap(),
+            _ => o.write(at, &pattern(100 + step, len as usize)).unwrap(),
+        }
+    }
+    o.flush().unwrap();
+    let mut ours = vec![0u8; size as usize];
+    o.read(0, &mut ours).unwrap();
+    let raw = dir.join("theirs.raw");
+    let out = std::process::Command::new(&qemu_img)
+        .arg("convert")
+        .args(["-O", "raw"])
+        .arg(dir.join("over.qcow2"))
+        .arg(&raw)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let theirs = std::fs::read(&raw).unwrap();
+    assert!(
+        ours == theirs,
+        "qemu-img reads the image over its backing image otherwise"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

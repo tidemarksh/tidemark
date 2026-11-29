@@ -8,7 +8,11 @@
 //!
 //! - It reads and writes the active image: data clusters, clusters that read as zeros, discards that give clusters
 //!   back. Freed clusters are used again, and the file is shortened when its end is free.
-//! - It refuses, rather than guesses, what it does not implement: backing files, internal snapshots, compressed and
+//! - An image may be over another (its backing file, named in its header): it holds only the clusters written to it,
+//!   and reads the rest from the image below, which its user opens and gives it ([`Qcow2::set_backing`]). The image
+//!   below is never written: a cluster's first write takes the rest of the cluster from it, and a cluster discarded or
+//!   zeroed is marked as reading zeros (rather than given back, which would show the image below again).
+//! - It refuses, rather than guesses, what it does not implement: internal snapshots, compressed and
 //!   encrypted clusters, external data files, extended L2 entries, reference counts other than 16 bits, version 2.
 //!   Images made elsewhere are read by [`Source`] (which takes versions 2 and 3 and compressed clusters) and written
 //!   anew in this form when they are imported.
@@ -206,7 +210,7 @@ struct RefBlock {
 /// What an L2 entry says about its cluster of the virtual disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mapping {
-    /// No cluster: reads as zeros (there is no backing file).
+    /// No cluster: reads as the image below (zeros with none).
     Unallocated,
     /// Reads as zeros; `Some`: a cluster of the file is still kept for it.
     Zero(Option<u64>),
@@ -252,7 +256,32 @@ pub struct Qcow2<S: Storage> {
     pending_free: Vec<u64>,
     /// something was written to the storage since it was last flushed
     unflushed: bool,
+    /// the name of the image this one is over, and that image once given
+    backing_name: Option<String>,
+    backing: Option<Box<dyn Backing>>,
 }
+
+/// The image an image is over (its backing file): read where the image holds nothing of its own.
+pub trait Backing: Send {
+    /// The size of its virtual disk (past it, the image over it reads zeros).
+    fn size(&self) -> u64;
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<()>;
+}
+
+impl<S: Storage + Send> Backing for Qcow2<S> {
+    fn size(&self) -> u64 {
+        Qcow2::size(self)
+    }
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        Qcow2::read(self, offset, buf)
+    }
+}
+
+/// Where a new image's header keeps the name of its backing file: after the header and the end of its (no)
+/// extensions, as QEMU puts it.
+const BACKING_NAME_AT: u64 = HEADER_LENGTH as u64 + 8;
+/// The longest backing file name (as QEMU's).
+const MAX_BACKING_NAME: usize = 1023;
 
 /// The bytes start a qcow2 image (of any version).
 pub fn is_qcow2(head: &[u8]) -> bool {
@@ -266,7 +295,22 @@ impl<S: Storage> Qcow2<S> {
     }
 
     /// A new, empty image with clusters of `1 << cluster_bits` bytes.
-    pub fn create_with(mut storage: S, size: u64, cluster_bits: u32) -> Result<Self> {
+    pub fn create_with(storage: S, size: u64, cluster_bits: u32) -> Result<Self> {
+        Self::create_image(storage, size, cluster_bits, None)
+    }
+
+    /// A new image of `size` bytes over the image named `backing` (which [`set_backing`](Self::set_backing) gives):
+    /// it holds nothing yet, and reads as that image.
+    pub fn create_over(storage: S, size: u64, backing: &str) -> Result<Self> {
+        Self::create_image(storage, size, DEFAULT_CLUSTER_BITS, Some(backing))
+    }
+
+    fn create_image(
+        mut storage: S,
+        size: u64,
+        cluster_bits: u32,
+        backing: Option<&str>,
+    ) -> Result<Self> {
         if size == 0 || !size.is_multiple_of(512) || size > MAX_SIZE {
             return Err(Error::Unsupported(format!(
                 "a disk of {size} bytes (it must be a positive multiple of 512)"
@@ -310,6 +354,15 @@ impl<S: Storage> Qcow2<S> {
         header[96..100].copy_from_slice(&REFCOUNT_ORDER.to_be_bytes());
         header[100..104].copy_from_slice(&HEADER_LENGTH.to_be_bytes());
         // (the header extensions end at once: the bytes after the header are zero, the end-of-extensions marker)
+        if let Some(name) = backing {
+            let at = BACKING_NAME_AT as usize;
+            if name.is_empty() || name.len() > MAX_BACKING_NAME || at + name.len() > cs as usize {
+                return Err(Error::Unsupported(format!("a backing file named {name:?}")));
+            }
+            header[8..16].copy_from_slice(&BACKING_NAME_AT.to_be_bytes());
+            header[16..20].copy_from_slice(&(name.len() as u32).to_be_bytes());
+            header[at..at + name.len()].copy_from_slice(name.as_bytes());
+        }
 
         let mut table = vec![0u8; (rt_clusters * cs) as usize];
         table[0..8].copy_from_slice(&refblock_offset.to_be_bytes());
@@ -360,9 +413,26 @@ impl<S: Storage> Qcow2<S> {
         {
             return Err(Error::Corrupt(format!("a header of {header_length} bytes")));
         }
-        if be64(&h, 8) != 0 {
-            return Err(Error::Unsupported("a backing file".into()));
-        }
+        let backing_name = match (be64(&h, 8), be32(&h, 16) as usize) {
+            (0, _) => None,
+            (at, len) => {
+                if len == 0
+                    || len > MAX_BACKING_NAME
+                    || at
+                        .checked_add(len as u64)
+                        .is_none_or(|e| e > cs.min(file_len))
+                {
+                    return Err(Error::Corrupt(format!(
+                        "a backing file name of {len} bytes at {at:#x}"
+                    )));
+                }
+                let mut name = vec![0u8; len];
+                storage.read_at(at, &mut name)?;
+                Some(String::from_utf8(name).map_err(|_| {
+                    Error::Unsupported("a backing file name that is not UTF-8".into())
+                })?)
+            }
+        };
         if be32(&h, 32) != 0 {
             return Err(Error::Unsupported("encryption".into()));
         }
@@ -469,6 +539,8 @@ impl<S: Storage> Qcow2<S> {
             free_hint: 0,
             pending_free: Vec::new(),
             unflushed: false,
+            backing_name,
+            backing: None,
         };
         // Features this implementation does not keep up to date (bitmaps, raw external data) are dropped, as the
         // format asks of a writer that does not know them, before anything is written.
@@ -487,6 +559,40 @@ impl<S: Storage> Qcow2<S> {
     /// The bytes the file takes.
     pub fn file_size(&self) -> u64 {
         self.file_len
+    }
+
+    /// The name of the image this one is over (its backing file), if any.
+    pub fn backing_name(&self) -> Option<&str> {
+        self.backing_name.as_deref()
+    }
+
+    /// Give the image the one it is over (named by [`backing_name`](Self::backing_name)).
+    pub fn set_backing(&mut self, backing: Box<dyn Backing>) {
+        self.backing = Some(backing);
+    }
+
+    /// Take back the image this one is over.
+    pub fn take_backing(&mut self) -> Option<Box<dyn Backing>> {
+        self.backing.take()
+    }
+
+    /// Bytes of the image below at `offset` (zeros past its end, or with none below).
+    fn read_below(&mut self, offset: u64, out: &mut [u8]) -> Result<()> {
+        let Some(name) = &self.backing_name else {
+            out.fill(0);
+            return Ok(());
+        };
+        let Some(below) = self.backing.as_mut() else {
+            return Err(Error::Unsupported(format!(
+                "reading without the image below ({name:?}), which was not given"
+            )));
+        };
+        let n = below.size().saturating_sub(offset).min(out.len() as u64) as usize;
+        if n > 0 {
+            below.read(offset, &mut out[..n])?;
+        }
+        out[n..].fill(0);
+        Ok(())
     }
 
     /// Give the storage back, without flushing.
@@ -758,7 +864,10 @@ impl<S: Storage> Qcow2<S> {
             let out = &mut buf[done..done + n as usize];
             match self.mapping(cluster)? {
                 Mapping::Data(at) => self.storage.read_at(at + inner, out)?,
-                Mapping::Unallocated | Mapping::Zero(_) => out.fill(0),
+                Mapping::Unallocated => {
+                    self.read_below((cluster << self.cluster_bits) + inner, out)?
+                }
+                Mapping::Zero(_) => out.fill(0),
             }
             done += n as usize;
         }
@@ -781,18 +890,22 @@ impl<S: Storage> Qcow2<S> {
                     self.storage.write_at(at, &whole)?;
                     self.set_mapping(cluster, at | COPIED)?;
                 }
-                Mapping::Unallocated | Mapping::Zero(None) => {
+                mapping @ (Mapping::Unallocated | Mapping::Zero(None)) => {
+                    // the whole cluster (it may hold old bytes, or not be in the file yet): the rest of it as it
+                    // read, from the image below or zeros
+                    let mut whole = Vec::new();
+                    if n != cs {
+                        whole = vec![0u8; cs as usize];
+                        if mapping == Mapping::Unallocated {
+                            self.read_below(cluster << self.cluster_bits, &mut whole)?;
+                        }
+                        whole[inner as usize..(inner + n) as usize].copy_from_slice(piece);
+                    }
                     // (the table first: the file then holds each table before the clusters it maps)
                     self.ensure_l2_table(cluster)?;
                     let at = self.allocate()? * cs;
-                    if n == cs {
-                        self.storage.write_at(at, piece)?;
-                    } else {
-                        // the whole cluster: it may hold old bytes, or not be in the file yet
-                        let mut whole = vec![0u8; cs as usize];
-                        whole[inner as usize..(inner + n) as usize].copy_from_slice(piece);
-                        self.storage.write_at(at, &whole)?;
-                    }
+                    self.storage
+                        .write_at(at, if n == cs { piece } else { &whole })?;
                     self.set_mapping(cluster, at | COPIED)?;
                 }
             }
@@ -807,10 +920,13 @@ impl<S: Storage> Qcow2<S> {
     pub fn write_zeroes(&mut self, offset: u64, len: u64, unmap: bool) -> Result<()> {
         self.check_range(offset, len)?;
         let cs = self.cluster_size;
+        let below = self.backing_name.is_some();
         for (cluster, inner, n) in self.pieces(offset, len) {
             let mapping = self.mapping(cluster)?;
             if n == cs {
                 match mapping {
+                    // (over an image, a cluster that holds nothing reads as that image: it is marked)
+                    Mapping::Unallocated if below => self.set_mapping(cluster, ZERO)?,
                     Mapping::Unallocated | Mapping::Zero(None) => {}
                     Mapping::Zero(Some(at)) | Mapping::Data(at) => {
                         if unmap {
@@ -824,25 +940,31 @@ impl<S: Storage> Qcow2<S> {
             } else if let Mapping::Data(at) = mapping {
                 self.storage.write_at(at + inner, &vec![0u8; n as usize])?;
                 self.unflushed = true;
+            } else if mapping == Mapping::Unallocated && below {
+                self.write(
+                    (cluster << self.cluster_bits) + inner,
+                    &vec![0u8; n as usize],
+                )?;
             }
         }
         Ok(())
     }
 
     /// The guest no longer needs `len` bytes at `offset`: the whole clusters among them are given back (and read as
-    /// zeros); parts of clusters are left as they are.
+    /// zeros: over an image, they are marked so); parts of clusters are left as they are.
     pub fn discard(&mut self, offset: u64, len: u64) -> Result<()> {
         self.check_range(offset, len)?;
         let cs = self.cluster_size;
+        let gone = if self.backing_name.is_some() { ZERO } else { 0 };
         for (cluster, _, n) in self.pieces(offset, len) {
             if n != cs {
                 continue;
             }
             match self.mapping(cluster)? {
-                Mapping::Unallocated => {}
-                Mapping::Zero(None) => self.set_mapping(cluster, 0)?,
+                Mapping::Unallocated if gone == 0 => {}
+                Mapping::Unallocated | Mapping::Zero(None) => self.set_mapping(cluster, gone)?,
                 Mapping::Zero(Some(at)) | Mapping::Data(at) => {
-                    self.set_mapping(cluster, 0)?;
+                    self.set_mapping(cluster, gone)?;
                     self.pending_free.push(at / cs);
                 }
             }
