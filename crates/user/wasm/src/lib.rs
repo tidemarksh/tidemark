@@ -132,6 +132,9 @@ impl WriteObserver for ToldEngine {
 }
 
 /// The devices' messages, to the CPUs: the number's bit in the CPU's area, the CPU woken, its program stopped.
+/// The machine was restored: its network cards ask the guest to announce itself when its messages can be taken.
+static RESTORED: AtomicBool = AtomicBool::new(false);
+
 struct ToCpus;
 
 impl Msi for ToCpus {
@@ -359,7 +362,13 @@ pub extern "C" fn tm_u_make(ram: u64, cpus: u32) {
 /// Where the CPUs' areas are in the guest's memory (the kernel's `wasm_cpu_areas`).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_u_areas(at: u64) {
-    machine().areas.store(at, SeqCst);
+    let m = machine();
+    m.areas.store(at, SeqCst);
+    if RESTORED.swap(false, SeqCst) {
+        for n in m.bus.lock().unwrap().nets_mut() {
+            n.announce(&mut ToCpus);
+        }
+    }
 }
 
 /// Write the machine's device tree at `at` in the guest's memory (at most `room` bytes): the memory, the CPUs, the
@@ -868,10 +877,9 @@ pub extern "C" fn tm_u_restore(at: *const u8, len: usize) -> u32 {
         return 0;
     }
     bus.restore(saved, &m.mem);
-    // (the network it is on now has not seen the guest: its cards ask it to announce itself)
-    for n in bus.nets_mut() {
-        n.announce(&mut ToCpus);
-    }
+    // (the network it is on now has not seen the guest: its cards ask it to announce itself, once the CPUs' areas
+    // take their messages: tm_u_areas)
+    RESTORED.store(true, SeqCst);
     1
 }
 
