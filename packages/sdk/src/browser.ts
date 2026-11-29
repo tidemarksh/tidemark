@@ -177,6 +177,20 @@ async function lockOf(id: string): Promise<VmLock> {
   return lock;
 }
 
+/** Do `change` to files a page that was just closed or loaded again may still have open: the browser closes its
+ *  threads' files a moment after it lets go of the machine's lock. Tried again for at most 10 s. */
+async function whenClosed(change: () => Promise<void>): Promise<void> {
+  for (let waited = 0; ; waited += 250) {
+    try {
+      await change();
+      return;
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === "NoModificationAllowedError") || waited >= 10_000) throw e;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+}
+
 /** A prepared machine's files of its own: its machine.json, and its memory and devices' state as they were prepared
  *  (copied to the saved state each time it is made ready). */
 const PREPARED = { machine: "prepared-machine.json", memory: "prepared-memory", state: "prepared-state" } as const;
@@ -232,7 +246,7 @@ async function prepared(
     // (its disk as it was left goes: the machine starts from the prepared one)
     const left = { ...kept.config, disks: [] };
     await store.updateVm(left);
-    for (const disk of kept.config.disks) await store.deleteImage(disk);
+    for (const disk of kept.config.disks) await whenClosed(() => store.deleteImage(disk));
     if (was === said && keptImage !== undefined) return ready(left, keptImage.id, lock);
     // (prepared again since: made anew)
     await store.deleteVm(kept.config.id);
