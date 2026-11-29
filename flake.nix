@@ -140,6 +140,24 @@
           # EDK2's GCC toolchain finds the AArch64 compiler by this prefix
           GCC_AARCH64_PREFIX = pkgs.pkgsCross.aarch64-multiplatform.stdenv.cc.targetPrefix;
         };
+
+        # the Code OSS task (cargo xtask code-oss): the Node.js its release builds with, and what its native modules
+        # (built by its install, though the web bundle does not use them) compile and link with
+        code-oss = pkgs.mkShell {
+          packages = [
+            rust
+            pkgs.git
+            pkgs.nodejs_24
+            pkgs.python3
+            pkgs.pkg-config
+            pkgs.gnumake
+            pkgs.gcc
+            pkgs.libsecret
+            pkgs.krb5
+            pkgs.libx11
+            pkgs.libxkbfile
+          ];
+        };
       };
     };
 }

@@ -1,0 +1,15 @@
+# How `cargo xtask code-oss` builds Code OSS's web workbench (Visual Studio Code's open source, MIT) for the demo's
+# editor (apps/play/code.html): the project fetched at a fixed commit into target/, installed with the pnpm and built
+# with the Node.js its release names (`nix develop .#code-oss` has the Node.js, and what its native modules build
+# with; pnpm comes through npx), its `vscode-web-min` bundle copied to apps/play/public/code-oss/.
+
+[source]
+name = "Code OSS"
+url = "https://github.com/microsoft/vscode.git"
+# its tag 1.148.0
+commit = "661626d0e72f97806550790a98fb87116c9db825"
+about = "1.148.0"
+
+# the Node.js major version and the pnpm its release builds with (.nvmrc, package.json's packageManager)
+node = "24"
+pnpm = "12.16.0"

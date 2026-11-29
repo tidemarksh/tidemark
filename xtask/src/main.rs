@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod bindings;
+mod code_oss;
 mod gpu;
 mod guest;
 mod linux;
@@ -16,6 +17,7 @@ fn main() -> ExitCode {
         Some("bindings") => bindings::bindings(),
         Some("third-party") => third_party::third_party(std::env::args().nth(2).as_deref()),
         Some("linux") => linux::linux(std::env::args().nth(2).as_deref()),
+        Some("code-oss") => code_oss::code_oss(),
         None | Some("help" | "-h" | "--help") => {
             print_usage();
             ExitCode::SUCCESS
@@ -44,6 +46,8 @@ fn print_usage() {
          third-party  build the external projects the browser side uses (third_party/<project>/build.toml;\n             \
          the project and its toolchain fetched) into apps/vm/public/third_party/<project>/;\n             \
          `third-party <project>` builds one\n  \
+         code-oss     build Code OSS's web workbench (third_party/code-oss/build.toml) into apps/play/public/code-oss/,\n             \
+         for the demo's editor (in `nix develop .#code-oss`)\n  \
          linux        build the Linux kernel for wasm of the program product for each instruction set\n             \
          (third_party/linux/build.toml) into target/third_party/linux/<isa>/vmlinux.wasm; `linux <isa>` builds one\n  \
          bindings     make the Rust bindings of C headers (crates/io/gpu/*/bindings.toml) with bindgen; committed"
