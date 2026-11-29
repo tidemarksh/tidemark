@@ -3,7 +3,9 @@
 use tm_cpu_aarch64::ArchState;
 use tm_devices::fw_cfg::Content;
 use tm_devices::virtio::scsi::VirtioScsi;
-use tm_devices::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioInput, VirtioNet};
+use tm_devices::virtio::{
+    VirtioBlk, VirtioConsole, VirtioGpu, VirtioInput, VirtioNet, VirtioSerial,
+};
 use tm_engine_api::Region;
 use tm_machine::{Boot, Build, Config, Host, Screen};
 use tm_memory::PhysMem;
@@ -112,6 +114,10 @@ impl Build for Virt {
         let bar = virt.pci.next_bar();
         virt.pci
             .add(Function::Console(VirtioConsole::new(bar, 80, 24)));
+        // the guest agent's port (last: a machine saved before it had the port restores every other device, by
+        // order)
+        let bar = virt.pci.next_bar();
+        virt.pci.add(Function::Serial(VirtioSerial::new(bar)));
         let (cpus, ram_mib) = (cfg.cpus, cfg.ram >> 20);
         // (the arguments a device tree dumped for diagnosis carries)
         #[cfg(not(target_family = "wasm"))]

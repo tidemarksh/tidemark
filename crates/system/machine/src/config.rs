@@ -103,6 +103,12 @@ pub trait Host: Send {
     /// console input available now (does not block)
     fn console_in(&mut self, buf: &mut [u8]) -> usize;
     fn random(&mut self) -> u64;
+    /// What the guest agent (qemu-ga, on the machine's port `org.qemu.guest_agent.0`) wrote.
+    fn agent_out(&mut self, _b: &[u8]) {}
+    /// What the host has for the guest agent now (does not block).
+    fn agent_in(&mut self, _buf: &mut [u8]) -> usize {
+        0
+    }
     /// The firmware's debug log, a line at a time (where the machine kind has one).
     fn firmware_log(&mut self, _line: &str) {}
 }

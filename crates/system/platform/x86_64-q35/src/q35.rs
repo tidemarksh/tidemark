@@ -29,7 +29,9 @@ use tm_devices::ahci::Ahci;
 use tm_devices::mc146818::Rtc;
 use tm_devices::ns16550::Uart;
 use tm_devices::vga::StdVga;
-use tm_devices::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioNet, VirtioTablet};
+use tm_devices::virtio::{
+    VirtioBlk, VirtioConsole, VirtioGpu, VirtioNet, VirtioSerial, VirtioTablet,
+};
 use tm_devices::{Msi, Signal};
 use tm_machine::pci::{Bus, Function};
 use tm_machine::smbios;
@@ -67,6 +69,8 @@ pub mod slot {
     pub const TABLET: u32 = 0x03;
     /// the virtio console (Proxmox's slot for its virtio-serial device, `qga0`)
     pub const CONSOLE: u32 = 0x08;
+    /// the guest agent's port (a virtio serial device)
+    pub const AGENT: u32 = 0x09;
     pub const DISK0: u32 = 0x0a;
     pub const MAX_DISKS: usize = 6;
     pub const SEED: u32 = 0x10;
@@ -295,6 +299,11 @@ impl Q35 {
                     slot::CONSOLE as u8,
                     Function::Console(VirtioConsole::new(default_bar(slot::CONSOLE), 80, 24)),
                 );
+                // (last: a machine saved before it had the port restores every other device, by order)
+                bus.add(
+                    slot::AGENT as u8,
+                    Function::Serial(VirtioSerial::new(default_bar(slot::AGENT))),
+                );
                 bus
             },
             ahci: Ahci::new(cds, AHCI_BAR_DEFAULT, signal.clone()),
@@ -454,6 +463,20 @@ impl Q35 {
         {
             let o = std::mem::take(&mut c.out);
             self.host.console_out(&o);
+        }
+        // the guest agent's port
+        let n = self.host.agent_in(&mut buf);
+        let Q35 {
+            pci, mem, lapic, ..
+        } = self;
+        if let Some(a) = pci.serial_mut() {
+            if n > 0 {
+                a.send(&buf[..n], mem, lapic);
+            }
+            if !a.out.is_empty() {
+                let o = std::mem::take(&mut a.out);
+                self.host.agent_out(&o);
+            }
         }
         // (a VirGL GPU: what the GPU worker finished is answered)
         let Q35 {

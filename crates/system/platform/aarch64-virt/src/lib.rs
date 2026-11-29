@@ -300,6 +300,17 @@ impl Virt {
             if !out.is_empty() {
                 host.console_out(&out);
             }
+            // the guest agent's port
+            let n = host.agent_in(&mut buf);
+            let mem = self.mem.clone();
+            if let Some(a) = self.pci.bus.serial_mut() {
+                if n > 0 && !self.frozen {
+                    a.send(&buf[..n], &mem, &mut pci::NoMsi);
+                }
+                if !a.out.is_empty() {
+                    host.agent_out(&std::mem::take(&mut a.out));
+                }
+            }
             self.host = Some(host);
         }
         if self.frozen {

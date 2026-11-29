@@ -1,5 +1,5 @@
 //! The program product's devices as one wasm module for the browser (`cargo xtask wasm user` writes
-//! `packages/webui/public/user/devices.wasm`, and `devices-64.wasm` for a 64-bit guest memory): io's devices
+//! `apps/vm/public/user/devices.wasm`, and `devices-64.wasm` for a 64-bit guest memory): io's devices
 //! (`tm_devices`) on a PCI bus behind an ECAM window, as Linux's generic PCI host finds them (`pci-host-ecam-generic`), in
 //! the device tree this module writes for the kernel; their messages (MSI-X) go to the CPUs (the kernel's
 //! arch/wasm/kernel/msi.c); a thread of its own serves the disks.
@@ -21,7 +21,7 @@ use tm_devices::pci::{Bus, Function};
 use tm_devices::qcow2::{Qcow2, Storage};
 use tm_devices::virtio::input::InputKind;
 use tm_devices::virtio::scsi::{ScsiDone, VirtioScsi, execute_read};
-use tm_devices::virtio::{self, VirtioBlk, VirtioGpu, VirtioInput, VirtioNet};
+use tm_devices::virtio::{self, VirtioBlk, VirtioGpu, VirtioInput, VirtioNet, VirtioSerial};
 use tm_devices::{Disk, Msi, RawDisk, ReadOnlyDisk, Signal, ecam, fdt::Fdt};
 use tm_engine_api::{MapChange, PhysMem, Region, WriteObserver};
 use tm_memory::guest;
@@ -180,7 +180,7 @@ fn or32(at: u64, bits: u64) {
 }
 
 /// A network card with the MAC address of the 6 bytes at `mac` in this module's memory (before `tm_u_make`; in their
-/// order: card 0, 1, ...). Its frames go through the network thread (packages/runtime's `net-thread.ts` on this
+/// order: card 0, 1, ...). Its frames go through the network thread (`packages/io/net` on this
 /// module's `tm_net_*`, `tm_services_*`, `tm_gw_*` and `tm_relay_*`: `tm_net_host`), as the system product's.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_u_nic(mac: *const u8) {
@@ -334,6 +334,9 @@ pub extern "C" fn tm_u_make(ram: u64, cpus: u32) {
             k += 1;
         }
     }
+    // the guest agent's port (last: a machine saved before it had the port restores every other device, by order)
+    let bar = MMIO + k as u64 * virtio::BAR_SIZE;
+    bus.add(k as u8 + 1, Function::Serial(VirtioSerial::new(bar)));
     tm_net_host::set_cards(tm_net_host::Cards {
         take: nic_take,
         give: nics_give,
@@ -639,6 +642,36 @@ pub extern "C" fn tm_u_key(bytes: u32, len: u32) {
     if let Some(k) = input(&mut bus, InputKind::Keyboard) {
         k.key(&b[..len.min(4) as usize], &m.mem, &mut ToCpus);
     }
+}
+
+/// `len` bytes at `at` for the guest agent (qemu-ga, on the port `org.qemu.guest_agent.0`).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_agent_send(at: *const u8, len: usize) {
+    let m = machine();
+    let mut bus = m.bus.lock().unwrap();
+    if FROZEN.load(SeqCst) {
+        return;
+    }
+    // SAFETY: the page wrote `len` bytes at `at` (`tm_alloc`)
+    let bytes = unsafe { std::slice::from_raw_parts(at, len) };
+    if let Some(a) = bus.serial_mut() {
+        a.send(bytes, &m.mem, &mut ToCpus);
+    }
+}
+
+/// What the guest agent wrote, up to `cap` bytes into `at`: how many.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_agent_take(at: *mut u8, cap: usize) -> usize {
+    let m = machine();
+    let mut bus = m.bus.lock().unwrap();
+    let Some(a) = bus.serial_mut() else {
+        return 0;
+    };
+    let n = a.out.len().min(cap);
+    // SAFETY: the page gave `cap` bytes at `at` (`tm_alloc`)
+    unsafe { std::ptr::copy_nonoverlapping(a.out.as_ptr(), at, n) };
+    a.out.drain(..n);
+    n
 }
 
 /// Serve the disks on the calling thread (a thread of its own), for as long as the machine runs: their requests

@@ -33,6 +33,12 @@ impl Host for WasmHost {
     fn console_in(&mut self, buf: &mut [u8]) -> usize {
         crate::console_in(buf)
     }
+    fn agent_out(&mut self, b: &[u8]) {
+        crate::agent_out(b)
+    }
+    fn agent_in(&mut self, buf: &mut [u8]) -> usize {
+        crate::agent_in(buf)
+    }
     fn random(&mut self) -> u64 {
         crate::random()
     }

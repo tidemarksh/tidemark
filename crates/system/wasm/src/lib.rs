@@ -1,9 +1,9 @@
 //! The machine as one wasm module per machine kind: the crate built with that kind's feature (`x86_64-q35`,
-//! `aarch64-virt`; `cargo xtask wasm` puts each in `packages/webui/public/<kind>/tidemark.wasm`). Every module exports
+//! `aarch64-virt`; `cargo xtask wasm` puts each in `apps/vm/public/<kind>/tidemark.wasm`). Every module exports
 //! the same `tm_*` functions ([`entry`]), so the host drives each the same way. It runs on its instruction set's
 //! engine, a module of its own on the same guest memory ([`engine`]).
 //!
-//! The host (`packages/runtime`) instantiates the module once per thread, all on one shared memory: a Worker per
+//! The host (`packages/system`) instantiates the module once per thread, all on one shared memory: a Worker per
 //! processor (`tm_run_cpu`), one that looks at the devices every millisecond (`tm_poll`), and one that serves the
 //! disk (`tm_run_disk`). The first instance builds the machine (`tm_boot`). Everything the machine needs from outside
 //! comes through the `host_*` imports, which every instance has, and the `engine` imports (the engine's instance on
@@ -41,6 +41,10 @@ unsafe extern "C" {
     fn host_console_out(ptr: *const u8, len: usize);
     /// console input available now: copies up to `len` bytes, returns how many
     fn host_console_in(ptr: *mut u8, len: usize) -> usize;
+    /// what the guest agent (qemu-ga) wrote
+    fn host_agent_out(ptr: *const u8, len: usize);
+    /// what the page has for the guest agent now: copies up to `len` bytes, returns how many
+    fn host_agent_in(ptr: *mut u8, len: usize) -> usize;
     /// 32 random bits
     fn host_random() -> u32;
     fn host_log(ptr: *const u8, len: usize);
@@ -71,6 +75,14 @@ pub(crate) fn console_out(b: &[u8]) {
 
 pub(crate) fn console_in(buf: &mut [u8]) -> usize {
     unsafe { host_console_in(buf.as_mut_ptr(), buf.len()) }
+}
+
+pub(crate) fn agent_out(b: &[u8]) {
+    unsafe { host_agent_out(b.as_ptr(), b.len()) }
+}
+
+pub(crate) fn agent_in(buf: &mut [u8]) -> usize {
+    unsafe { host_agent_in(buf.as_mut_ptr(), buf.len()) }
 }
 
 pub(crate) fn random() -> u64 {
