@@ -8,6 +8,8 @@ export type ImageRequest = { id: number } & (
   | { op: "load"; wasmUrl: string }
   /** a new, empty image of `size` bytes */
   | { op: "create"; path: string[]; size: number }
+  /** a new image of `size` bytes over the image named `below` (its backing file) */
+  | { op: "over"; path: string[]; size: number; below: string }
   /** a raw or qcow2 disk image from a file the user picked, written anew in this format; replies its size */
   | { op: "import"; path: string[]; file: File }
   /** make the image `size` bytes (never smaller) */
@@ -167,6 +169,15 @@ async function handle(request: ImageRequest): Promise<number | string | ArrayBuf
       if (x().tm_image_close() !== 1) throw failed("the image cannot be flushed");
       closeFiles();
       return undefined;
+    case "over": {
+      await open(request.path, true);
+      const name = new TextEncoder().encode(request.below);
+      bytes(buffer, name.length).set(name);
+      if (x().tm_image_create_over(request.size, buffer, name.length) !== 1) throw failed("the image cannot be made");
+      if (x().tm_image_close() !== 1) throw failed("the image cannot be flushed");
+      closeFiles();
+      return undefined;
+    }
     case "import":
       return importImage(request.id, request.path, request.file);
     case "grow": {

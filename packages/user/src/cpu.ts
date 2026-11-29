@@ -105,6 +105,10 @@ async function start(s: CpuStart) {
   };
   for (const bytes of s.disks) dx.tm_u_disk(BigInt(bytes));
   for (const bytes of s.cds) dx.tm_u_cd(BigInt(bytes));
+  s.below.names.forEach((name, k) => {
+    const n = new TextEncoder().encode(name);
+    dx.tm_u_below(s.below.at + k, inDevices(n), n.length);
+  });
   for (const mac of s.nics) dx.tm_u_nic(inDevices(new Uint8Array(mac.split(":").map((b) => parseInt(b, 16)))));
   if (s.seed.length > 0 && dx.tm_u_seed(inDevices(s.seed), s.seed.length) === 0)
     post({ kind: "log", text: "the cloud-init seed's files do not fit a volume" });

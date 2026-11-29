@@ -139,6 +139,15 @@ export class UserMachine implements Machine {
         if (iso === undefined) throw new Error(`the ISO image (${id}) is no longer in the storage`);
         return { file: this.store.imageDataPath(iso.id).join("/"), bytes: iso.sizeBytes };
       });
+      // the images the disks are over, and theirs (by their ids, which the disks name them by)
+      const below: { name: string; file: string; bytes: number }[] = [];
+      const under = (id: string | undefined) => {
+        const image = images.find((i) => i.id === id);
+        if (image === undefined || below.some((b) => b.name === image.id)) return;
+        below.push({ name: image.id, file: this.store.imageDataPath(image.id).join("/"), bytes: image.sizeBytes });
+        under(image.below);
+      };
+      for (const id of this.config.disks) under(images.find((i) => i.id === id)?.below);
       const networks = await this.networks();
       // a suspended machine goes on from its saved state (as the system product's: SUSPEND_FILES)
       const id = this.config.id;
@@ -180,6 +189,7 @@ export class UserMachine implements Machine {
           );
         },
         disks,
+        below,
         cds,
         seed: cloudInitFiles(this.config).map((file) => ({ name: file.name, data: this.encoder.encode(file.data) })),
         nics: this.config.nics.map((nic) => ({ mac: nic.mac, network: nic.network })),

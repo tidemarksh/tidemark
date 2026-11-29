@@ -14,8 +14,9 @@ port.listen((m) => {
 
 async function serve(s: DiskStart) {
   const files: SyncFile[] = [];
-  // (the disks' images, then the CD/DVD drives': storage 0, 1, ... in the devices' module)
-  for (const d of [...s.disks, ...s.cds]) files.push(await open(d));
+  // (the disks' images, then the CD/DVD drives', then the images the disks are over: storage 0, 1, ... in the
+  // devices' module)
+  for (const d of [...s.disks, ...s.cds, ...s.below]) files.push(await open(d));
   const engine = new EngineThread(s.engine.module, s.engineMemory, s.guest, s.engine.shared, s.engineRoom, [], log);
   const devices = devicesInstance(s.devices, s.guest, engine.exports, s.devicesRoom, files, log);
   if (devices.exports.tm_u_run_disk() !== 0) log("the disks' thread stopped: an image could not be used");

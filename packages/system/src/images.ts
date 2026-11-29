@@ -135,6 +135,23 @@ export function hashPassword(wasmUrl: string, password: string): Promise<string>
   );
 }
 
+/** A new disk over the disk `below` (a qcow2 backing file): it reads as that one, holds only what is written to it,
+ *  and `below` is not written. It takes no time and little room. */
+export async function diskOver(store: VmStore, wasmUrl: string, below: string, name: string): Promise<ImageMeta> {
+  const base = (await store.listImages()).find((image) => image.id === below);
+  if (base === undefined) throw new Error("The disk below is no longer in the storage.");
+  return store.addImage(
+    "disk",
+    name,
+    { type: "new" },
+    async ({ path }) => {
+      await withTools(wasmUrl, (tools) => tools.ask({ op: "over", path, size: base.sizeBytes, below }));
+      return base.sizeBytes;
+    },
+    below,
+  );
+}
+
 /** Make a disk `sizeBytes` large (never smaller). It fails while a machine runs on the disk. */
 export async function growDisk(store: VmStore, wasmUrl: string, id: string, sizeBytes: number): Promise<void> {
   await withTools(wasmUrl, (tools) => tools.ask({ op: "grow", path: store.imageDataPath(id), size: sizeBytes }));

@@ -30,6 +30,8 @@ export interface ImageMeta {
   sizeBytes: number;
   source: ImageSource;
   createdAt: string;
+  /** a disk over another (a qcow2 backing file): the image it reads where it holds nothing of its own */
+  below?: string;
 }
 
 export interface ImageSummary extends ImageMeta {
@@ -301,13 +303,14 @@ export class VmStore {
     name: string,
     source: ImageSource,
     fill: (target: { path: string[]; directory: StoreDirectory; file: string }) => Promise<number>,
+    below?: string,
   ): Promise<ImageMeta> {
     const id = crypto.randomUUID();
     const images = await this.imagesDirectory();
     const directory = (await images.directory(id, { create: true }))!;
     try {
       const sizeBytes = await fill({ path: this.imageDataPath(id), directory, file: DATA });
-      const meta: ImageMeta = { id, kind, name, sizeBytes, source, createdAt: now() };
+      const meta: ImageMeta = { id, kind, name, sizeBytes, source, createdAt: now(), ...(below ? { below } : {}) };
       // meta.json is written last: an image that stops halfway leaves nothing behind in listImages.
       await writeJson(directory, META, meta);
       return meta;
@@ -354,17 +357,6 @@ export class VmStore {
   }
 
   /** Record a disk's new size (after it was grown). */
-  /** A copy of an image, its bytes as they are, under `name`. */
-  async copyImage(id: string, name: string): Promise<ImageMeta> {
-    const from = (await this.listImages()).find((image) => image.id === id);
-    const data = await this.readImage(id);
-    if (from === undefined || data === undefined) throw new StoreError(`There is no image ${id}.`);
-    return this.addImage(from.kind, name, from.source, async ({ directory, file }) => {
-      await directory.write(file, data.stream());
-      return from.sizeBytes;
-    });
-  }
-
   async setImageSize(id: string, sizeBytes: number): Promise<void> {
     const directory = await (await this.imagesDirectory()).directory(id);
     const meta = directory === undefined ? undefined : await readJson<ImageMeta>(directory, META);
@@ -381,6 +373,8 @@ export class VmStore {
     const image = (await this.listImages()).find((summary) => summary.id === id);
     if (image === undefined) return;
     if (image.usedBy.length > 0) throw new StoreError(`"${image.name}" is attached to a machine.`);
+    const over = (await this.listImages()).find((other) => other.below === id);
+    if (over !== undefined) throw new StoreError(`"${over.name}" is over "${image.name}".`);
     await (await this.imagesDirectory()).remove(id);
   }
 

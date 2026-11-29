@@ -5,6 +5,7 @@ export {
   type RawTarget,
   createDisk,
   diskFromImage,
+  diskOver,
   exportDiskRaw,
   growDisk,
   hashPassword,

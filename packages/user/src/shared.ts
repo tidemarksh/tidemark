@@ -109,6 +109,8 @@ export interface CpuStart {
   commandLine: string;
   /** the disks' sizes, and the cloud-init seed's files packed as the devices take them (none: empty) */
   disks: number[];
+  /** the images the disks are over, by their names: the storages from `at` on */
+  below: { at: number; names: string[] };
   /** the CD/DVD drives: the size of the image each holds (0: empty) */
   cds: number[];
   seed: Uint8Array;
@@ -174,6 +176,8 @@ export interface DiskStart {
   devices: ModuleParts;
   devicesRoom: ThreadRoom;
   disks: DiskImage[];
+  /** the images the disks are over (opened after the drives') */
+  below: DiskImage[];
   /** the images the CD/DVD drives hold, in the drives' order (an empty drive has none) */
   cds: DiskImage[];
 }

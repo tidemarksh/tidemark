@@ -54,6 +54,27 @@ pub extern "C" fn tm_image_create(size: f64) -> i32 {
     }
 }
 
+/// Make storage 0 a new image of `size` bytes over the image named by `len` bytes at `name` (its backing file), and
+/// open it. 1: done; 0: failed (logged).
+///
+/// # Safety
+/// `name..name + len` is memory of this module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_image_create_over(size: f64, name: *const u8, len: usize) -> i32 {
+    let name =
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(name, len) }).into_owned();
+    match Qcow2::create_over(HostStorage(0), size as u64, &name) {
+        Ok(image) => {
+            *IMAGE.lock().unwrap() = Some(image);
+            1
+        }
+        Err(e) => {
+            log(&format!("create over {name}: {e}"));
+            0
+        }
+    }
+}
+
 /// Open the image in storage 0. Its size in bytes; -1: it cannot be used (logged).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_image_open() -> f64 {

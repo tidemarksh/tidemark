@@ -61,6 +61,8 @@ export interface BootOptions {
   devices64: WebAssembly.Module;
   /** the disks, in order (the first is /dev/vda) */
   disks?: DiskImage[];
+  /** the images the disks are over (their qcow2 backing files), by the names the disks give them */
+  below?: (DiskImage & { name: string })[];
   /** the CD/DVD drives (virtio SCSI), in order (the first is /dev/sr0), each with the image it holds, or empty */
   cds?: (DiskImage | null)[];
   /** the cloud-init seed's files (NoCloud: meta-data, user-data, ...), a read-only disk after the others */
@@ -176,6 +178,7 @@ export function boot(o: BootOptions): Machine {
   };
   const disks = o.disks ?? [];
   const cds = o.cds ?? [];
+  const below = o.below ?? [];
   const nics = o.nics ?? [];
   const screen = o.screen ?? null;
   // the page's connections to the guest's ports, through the network's thread
@@ -319,6 +322,7 @@ export function boot(o: BootOptions): Machine {
           devicesRoom: m.devicesRooms[0],
           disks,
           cds: cds.filter((c) => c !== null),
+          below,
         } satisfies DiskStart);
         for (let n = 0; n < COMPILERS; n++)
           helper({ kind: "compiler", n, engine, engineMemory, guest: memory, mods: toCpus[n] }, toCpus[n]);
@@ -367,6 +371,7 @@ export function boot(o: BootOptions): Machine {
       commandLine: o.commandLine ?? "",
       disks: disks.map((d) => d.bytes),
       cds: cds.map((c) => c?.bytes ?? 0),
+      below: { at: disks.length + cds.filter((c) => c !== null).length, names: below.map((b) => b.name) },
       seed,
       nics: nics.map((n) => n.mac),
       screen: screen === null ? null : { threeD: screen.threeD, pool, renderers: o.renderers !== undefined },

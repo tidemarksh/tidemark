@@ -223,6 +223,41 @@ pub extern "C" fn tm_u_disk(bytes: u64) {
     DISKS.lock().unwrap().push(bytes);
 }
 
+/// The images disks are over (their backing files), each a storage after the disks' and the drives': the image named
+/// by `len` bytes at `name` is `storage`.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_below(storage: u32, name: *const u8, len: usize) {
+    // SAFETY: the page wrote `len` bytes at `name` (`tm_alloc`)
+    let name =
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(name, len) }).into_owned();
+    BELOW.lock().unwrap().push((name, storage));
+}
+
+/// The images below the disks: their names and storages.
+static BELOW: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+
+/// Open the qcow2 image in `storage`, and the images it is over, each from the storage of its name.
+fn open_qcow2(storage: u32, depth: u32) -> Result<Qcow2<HostStorage>, String> {
+    let mut image = Qcow2::open(HostStorage(storage)).map_err(|e| e.to_string())?;
+    if let Some(name) = image.backing_name() {
+        let below = BELOW
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|&(_, s)| s);
+        let Some(below) = below else {
+            return Err(format!("the image it is over ({name}) is not given"));
+        };
+        // (a chain that comes round again would never end)
+        if depth > 16 {
+            return Err("its images below are more than 16 deep".into());
+        }
+        image.set_backing(Box::new(open_qcow2(below, depth + 1)?));
+    }
+    Ok(image)
+}
+
 /// The cloud-init seed (NoCloud): its files, `len` bytes at `packed` in this module's memory, each its name's length
 /// and name, its length and bytes (lengths 32-bit little-endian), as the system product's machine takes them; a FAT
 /// volume labelled CIDATA of them is a read-only disk after the others (before `tm_u_make`). 0: they do not fit a
@@ -726,7 +761,7 @@ pub extern "C" fn tm_u_run_disk() -> i32 {
         let mut magic = [0u8; 4];
         let qcow2 = probe.read_at(0, &mut magic).is_ok() && &magic == b"QFI\xfb";
         let image: Box<dyn Disk> = if qcow2 {
-            match Qcow2::open(HostStorage(k as u32)) {
+            match open_qcow2(k as u32, 0) {
                 Ok(i) if i.size() == bytes => Box::new(i),
                 Ok(i) => {
                     log(&format!("disk {k} holds {} bytes, not {bytes}", i.size()));
