@@ -1,0 +1,32 @@
+# @tidemarksh/sdk to npm when a version's tag (v0.1.0) is pushed: npm's trusted publishing (this workflow is the
+# package's trusted publisher on npmjs.com; no token), with provenance. The tag must be the package's version, and the
+# modules of that version must be on the hosted site first (the package reads them there).
+name: npm
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - run: pnpm install --frozen-lockfile
+      - name: The tag is the package's version
+        run: test "v$(node -p 'require("./packages/sdk/package.json").version')" = "$GITHUB_REF_NAME"
+      - name: The modules of this version are on the hosted site
+        run: curl -fsSI "https://assets.tidemark.sh/$GITHUB_REF_NAME/machines.json"
+      - run: pnpm --filter @tidemarksh/sdk build
+      - run: npm publish --access public
+        working-directory: packages/sdk/dist
