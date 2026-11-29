@@ -3,7 +3,7 @@
 
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
 
 import { madeCloudInitFiles } from "@tidemarksh/machine";
@@ -77,6 +77,7 @@ export async function createMachine(options: MachineOptions & { name?: string })
       continue;
     }
     const file = d.keepAt ?? join(scratch, `disk-${k}.qcow2`);
+    mkdirSync(dirname(file), { recursive: true });
     const bytes = await makeDisk(f.imageTools, await imageFile(d.image, scratch), file, (d.sizeGib ?? 0) * 2 ** 30);
     disks.push({ file, bytes });
   }
