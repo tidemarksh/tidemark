@@ -821,7 +821,7 @@ impl<A: Arch> World<A> {
             self.space.log(&format!(
                 "engine: kept {} modules, {} KiB of units (kernel {} KiB, user {} KiB); idle, dropped now: {} modules, \
                  {} KiB; the store's end at {} MiB; {} units dropped as idle; {} recipes holding {} MiB; the arena's \
-                 blocks {} MiB, tables of entries {} MiB; {} modules alive",
+                 blocks {} MiB, tables of entries {} MiB; {} modules alive; {} slots of {} taken",
                 modules.len(),
                 (kernel + user) >> 10,
                 kernel >> 10,
@@ -834,7 +834,9 @@ impl<A: Arch> World<A> {
                 held >> 20,
                 self.arena_used[0].load(Ordering::SeqCst) >> 20,
                 self.arena_used[1].load(Ordering::SeqCst) >> 20,
-                self.alive.load(Ordering::Relaxed)
+                self.alive.load(Ordering::Relaxed),
+                self.slots.lock().unwrap().len(),
+                layout::GLUE_BASE
             ));
         }
     }
