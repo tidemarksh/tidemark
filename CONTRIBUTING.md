@@ -21,7 +21,7 @@ cargo xtask firmware      # UEFI firmware (in nix develop .#firmware)
 cargo xtask third-party   # virglrenderer and Mesa
 cargo xtask linux         # light machine kernels
 pnpm dev                  # development server
-pnpm build                # static files in target/webui
+pnpm build                # static files in target/vm
 ```
 
 `tm-run` (`tools/run`) runs a machine in the terminal.
@@ -63,7 +63,7 @@ One change per commit. Message: `type(scope): summary`.
 
 - type: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `style`, `build`, `chore`
 - scope: the area (`engine`, `isa-x86_64`, `isa-aarch64`, `platform`, `devices`, `gpu`, `user`, `linux`, `runtime`,
-  `webui`, `browser`, ...)
+  `vm`, `sdk`, `browser`, ...)
 
 The body explains why. For performance or memory changes, include what you measured and how.
 

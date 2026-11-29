@@ -1,4 +1,4 @@
-//! The guest OpenGL renderer, for the machine tab's GPU worker (`packages/runtime/src/vm/virgl.ts`): virglrenderer
+//! The guest OpenGL renderer, for the machine tab's GPU worker (`packages/io/display/src/virgl.ts`): virglrenderer
 //! (`third_party/virglrenderer`) started on a WebGL2 context of the worker's canvas, inside the VM's own memory, run
 //! from the ring the virtio GPU fills (`tm_gpu_link`). The worker drives it (only a worker can wait for the device and
 //! hand pictures to the page): it calls the entry's turn whenever the device rings or a fence or a picture is due,

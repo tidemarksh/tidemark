@@ -1,5 +1,7 @@
 packages:
   - "packages/*"
+  - "packages/io/*"
+  - "apps/*"
 
 minimumReleaseAgeExclude:
   - "@solidjs/router@2.0.1"

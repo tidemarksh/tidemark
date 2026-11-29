@@ -3,11 +3,11 @@
 ## Screen
 
 A machine's module writes its screen state to memory (`crates/io/devices/src/screen.rs`), and the page draws it
-(`packages/display/src/view.ts`). Keys are sent as scan codes by position (`keymap.ts`); the mouse is a tablet.
+(`packages/io/display/src/view.ts`). Keys are sent as scan codes by position (`keymap.ts`); the mouse is a tablet.
 
 ## 3D
 
-The virtio GPU's 3D commands run in a **GPU worker** in the machine's tab (`packages/display/src/gpu-worker.ts`):
+The virtio GPU's 3D commands run in a **GPU worker** in the machine's tab (`packages/io/display/src/gpu-worker.ts`):
 
 - OpenGL: virglrenderer, compiled with Emscripten, draws with WebGL2 (`crates/io/gpu/virgl`). The guest uses Mesa's
   virgl driver.

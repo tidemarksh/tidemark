@@ -1,6 +1,6 @@
 # How `cargo xtask wasm` makes the guest Vulkan renderer's module: this crate built for wasm (a static library, the
 # driver and its shader compiler within), linked with Emscripten together with vkr and Mesa's libraries (built by `cargo xtask third-party`)
-# and Emscripten's WebGPU port, into packages/webui/public/<out>, with the notices beside it.
+# and Emscripten's WebGPU port, into apps/vm/public/<out>, with the notices beside it.
 
 out = "gpu/venus/venus.mjs"
 libraries = [

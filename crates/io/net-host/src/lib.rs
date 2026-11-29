@@ -1,4 +1,4 @@
-//! A machine's network in a browser tab, for its module's network thread (packages/runtime's `net-thread.ts`): the
+//! A machine's network in a browser tab, for its module's network thread (`packages/io/net`): the
 //! frames out of and into the module's cards ([`set_cards`], [`wake`]), the services of the networks the tab serves,
 //! and the guests' internet through the relay. Its functions are the module's exports (`tm_net_*`, `tm_services_*`,
 //! `tm_gw_*`, `tm_relay_*`); it imports the page's `host_log` and `host_notify`.

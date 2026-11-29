@@ -6,8 +6,8 @@
   "scripts": {
     "check": "vp check",
     "test": "vp test",
-    "dev": "vp run --filter @tidemarksh/webui dev",
-    "build": "vp run --filter @tidemarksh/webui build"
+    "dev": "vp run --filter @tidemarksh/vm dev",
+    "build": "vp run --filter @tidemarksh/vm build"
   },
   "devDependencies": {
     "typescript": "7.0.2",

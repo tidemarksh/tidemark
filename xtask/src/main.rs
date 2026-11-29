@@ -33,16 +33,16 @@ fn print_usage() {
         "usage: cargo xtask <command>\n\n\
          commands:\n  \
          wasm       build the machine's wasm module for each machine kind (each feature of crates/system/wasm)\n             \
-         into packages/webui/public/<kind>/tidemark.wasm, with what the kind offers (machine.json) and the\n             \
+         into apps/vm/public/<kind>/tidemark.wasm, with what the kind offers (machine.json) and the\n             \
          list of kinds (machines.json); the engine's for each instruction set (each feature of\n             \
-         crates/engine/wasm) into packages/webui/public/engine/<isa>/engine.wasm (`wasm engine`: only these;\n             \
-         `wasm user`: these and the program product's devices, packages/webui/public/user/devices.wasm);\n             \
+         crates/engine/wasm) into apps/vm/public/engine/<isa>/engine.wasm (`wasm engine`: only these;\n             \
+         `wasm user`: these and the program product's devices, apps/vm/public/user/devices.wasm);\n             \
          and the GPU renderers'\n             \
          modules (crates/io/gpu/*/module.toml, linking the third_party libraries)\n  \
          firmware   build the UEFI firmware of each machine kind (third_party/edk2/<kind>.toml) into\n             \
-         packages/webui/public/<kind>/firmware/; `firmware <kind>` builds one\n  \
+         apps/vm/public/<kind>/firmware/; `firmware <kind>` builds one\n  \
          third-party  build the external projects the browser side uses (third_party/<project>/build.toml;\n             \
-         the project and its toolchain fetched) into packages/webui/public/third_party/<project>/;\n             \
+         the project and its toolchain fetched) into apps/vm/public/third_party/<project>/;\n             \
          `third-party <project>` builds one\n  \
          linux        build the Linux kernel for wasm of the program product for each instruction set\n             \
          (third_party/linux/build.toml) into target/third_party/linux/<isa>/vmlinux.wasm; `linux <isa>` builds one\n  \
@@ -98,8 +98,8 @@ fn wasm(only: Option<&str>) -> ExitCode {
     rustflags.extend(hidden.rustflags());
     let rustflags = rustflags.join("\x1f");
     // (served by the web UI as static files; built, never committed)
-    let out = root.join("packages/webui/public");
-    std::fs::create_dir_all(&out).expect("create packages/webui/public");
+    let out = root.join("apps/vm/public");
+    std::fs::create_dir_all(&out).expect("create apps/vm/public");
     // one module per machine kind: the same crate with that kind's feature
     let kinds = if engine_only {
         Vec::new()
@@ -154,7 +154,7 @@ fn wasm(only: Option<&str>) -> ExitCode {
                 .join(", ")
         );
         std::fs::write(out.join("machines.json"), list).expect("write machines.json");
-        println!("packages/webui/public/machines.json: {}", kinds.join(", "));
+        println!("apps/vm/public/machines.json: {}", kinds.join(", "));
     }
     // one engine's module per instruction set: the same crate with that instruction set's feature
     for isa in features(&root, "crates/engine/wasm/Cargo.toml") {
@@ -541,10 +541,7 @@ fn firmware(only: Option<&str>) -> ExitCode {
             return ExitCode::FAILURE;
         }
         let build = src.join("Build").join(&t.edk2.build).join("RELEASE_GCC");
-        let out = root
-            .join("packages/webui/public")
-            .join(&t.name)
-            .join("firmware");
+        let out = root.join("apps/vm/public").join(&t.name).join("firmware");
         // (the files are replaced in place, and only the stale ones removed: a development server that serves the
         // directory keeps seeing it)
         std::fs::create_dir_all(out.join("LICENSES")).expect("create the firmware's directory");
@@ -674,7 +671,7 @@ fn build_download(root: &Path, hidden: &Hidden, out: &Path) -> bool {
     let built = root.join("target/wasm/wasm32-wasip1/release/tm_download_wasm.wasm");
     std::fs::copy(&built, out.join("tidemark-download.wasm")).expect("copy the download module");
     println!(
-        "packages/webui/public/tidemark-download.wasm: {} bytes",
+        "apps/vm/public/tidemark-download.wasm: {} bytes",
         std::fs::metadata(&built).unwrap().len()
     );
     true

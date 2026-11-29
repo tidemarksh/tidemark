@@ -1,11 +1,12 @@
 # Architecture
 
 ```
-packages/webui                 the app
-packages/runtime               machines (system)      packages/user    light machines (user)
-crates/system                                         crates/user
-crates/io, packages/display, packages/net             devices, GPU, networks, relay (shared)
-crates/engine, packages/engine                        the engine
+apps/vm                         the app
+packages/system    machines (system)   packages/user    light machines (user)
+crates/system                          crates/user
+packages/machine                       what both products' machines share: configuration, storage, networks
+crates/io, packages/io                 devices, GPU, networks, relay (shared)
+crates/engine, packages/engine         the engine
 ```
 
 The engine supports x86-64 and AArch64; RISC-V is planned ([adding-an-instruction-set.md](adding-an-instruction-set.md)).
@@ -32,41 +33,42 @@ _light machines_.
 
 ## Directories
 
-| Path                                  | Contents                                                |
-| ------------------------------------- | ------------------------------------------------------- |
-| `crates/engine/api`                   | the interface between the engine and a product          |
-| `crates/engine/memory`                | guest memory                                            |
-| `crates/engine/core`                  | dispatcher, translation threads, store of built modules |
-| `crates/engine/cpu/<isa>`             | a CPU: state, semantics, system part, translation       |
-| `crates/engine/wasm`                  | the engine as a wasm module, one per instruction set    |
-| `crates/io/devices`                   | devices, PCI, device tree, qcow2                        |
-| `crates/io/gpu`                       | GPU renderers and their bindings                        |
-| `crates/io/netstack`                  | DHCP, DNS and gateway of a virtual network              |
-| `crates/io/net-host`                  | network cards on the page's networks                    |
-| `crates/io/relay`, `relay-proto`      | the relay server and the Wisp protocol                  |
-| `crates/io/download`, `download-wasm` | downloads through the relay                             |
-| `crates/system/machine`               | what every machine kind provides                        |
-| `crates/system/vmm`                   | processor threads and the files thread                  |
-| `crates/system/platform/<kind>`       | a machine kind (`x86_64-q35`, `aarch64-virt`)           |
-| `crates/system/wasm`                  | the machine as a wasm module, one per kind              |
-| `crates/user/wasm`                    | the light machines' devices as a wasm module            |
-| `packages/engine`                     | the engine's JavaScript                                 |
-| `packages/display`                    | screen, input, GPU worker                               |
-| `packages/net`                        | the network thread                                      |
-| `packages/runtime`                    | the machines' page: workers, storage                    |
-| `packages/user`                       | the light machines' page                                |
-| `packages/webui`                      | the app                                                 |
-| `packages/portal`                     | opening guest servers in the browser (not built yet)    |
-| `third_party/<project>`               | EDK2, Mesa, virglrenderer, LLVM, Linux, and our patches |
-| `tests`                               | golden, native, browser and light machine tests         |
-| `tools`                               | `tm-run` and a wasmtime host for translated code        |
-| `xtask`                               | `cargo xtask`                                           |
+| Path                                  | Contents                                                                                             |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `crates/engine/api`                   | the interface between the engine and a product                                                       |
+| `crates/engine/memory`                | guest memory                                                                                         |
+| `crates/engine/core`                  | dispatcher, translation threads, store of built modules                                              |
+| `crates/engine/cpu/<isa>`             | a CPU: state, semantics, system part, translation                                                    |
+| `crates/engine/wasm`                  | the engine as a wasm module, one per instruction set                                                 |
+| `crates/io/devices`                   | devices, PCI, device tree, qcow2                                                                     |
+| `crates/io/gpu`                       | GPU renderers and their bindings                                                                     |
+| `crates/io/netstack`                  | DHCP, DNS and gateway of a virtual network                                                           |
+| `crates/io/net-host`                  | network cards on the page's networks                                                                 |
+| `crates/io/relay`, `relay-proto`      | the relay server and the Wisp protocol                                                               |
+| `crates/io/download`, `download-wasm` | downloads through the relay                                                                          |
+| `crates/system/machine`               | what every machine kind provides                                                                     |
+| `crates/system/vmm`                   | processor threads and the files thread                                                               |
+| `crates/system/platform/<kind>`       | a machine kind (`x86_64-q35`, `aarch64-virt`)                                                        |
+| `crates/system/wasm`                  | the machine as a wasm module, one per kind                                                           |
+| `crates/user/wasm`                    | the light machines' devices as a wasm module                                                         |
+| `packages/engine`                     | the engine's JavaScript                                                                              |
+| `packages/io/display`                 | screen, input, GPU worker                                                                            |
+| `packages/io/net`                     | the network thread                                                                                   |
+| `packages/machine`                    | what both products' machines share: the machine's interface, configuration, storage, networks, relay |
+| `packages/system`                     | machines: workers on the machine kind's module, disk image tools                                     |
+| `packages/user`                       | light machines                                                                                       |
+| `apps/vm`                             | the app                                                                                              |
+| `packages/portal`                     | opening guest servers in the browser (not built yet)                                                 |
+| `third_party/<project>`               | EDK2, Mesa, virglrenderer, LLVM, Linux, and our patches                                              |
+| `tests`                               | golden, native, browser and light machine tests                                                      |
+| `tools`                               | `tm-run` and a wasmtime host for translated code                                                     |
+| `xtask`                               | `cargo xtask`                                                                                        |
 
 ## Rules
 
 - Dependencies go one way, and Cargo enforces it. `crates/engine` depends on nothing else in the project.
   `crates/io` depends only on the engine's `api` and `memory`. `crates/system` and `crates/user` don't depend on
-  each other. In TypeScript, the app reaches machines only through `runtime` and `user`.
+  each other. In TypeScript, `system` and `user` depend on `machine`, not on each other.
 - The engine and the shared parts don't know which product uses them. A product's needs become engine capabilities,
   not product names.
 - Instruction-set code lives in `crates/engine/cpu/<isa>`, machine-kind code in `crates/system/platform/<kind>`.

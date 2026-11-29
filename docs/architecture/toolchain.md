@@ -5,15 +5,15 @@ versions.
 
 ## `cargo xtask`
 
-| Command                 | Builds                                                                  |
-| ----------------------- | ----------------------------------------------------------------------- |
-| `wasm`                  | machine, engine and GPU renderer modules, into `packages/webui/public/` |
-| `wasm engine`           | engine modules                                                          |
-| `wasm user`             | engine modules and the light machine devices module                     |
-| `firmware [kind]`       | UEFI firmware                                                           |
-| `third-party [project]` | virglrenderer and Mesa                                                  |
-| `linux [isa]`           | light machine kernels                                                   |
-| `bindings`              | the `*-sys` crates' bindings                                            |
+| Command                 | Builds                                                           |
+| ----------------------- | ---------------------------------------------------------------- |
+| `wasm`                  | machine, engine and GPU renderer modules, into `apps/vm/public/` |
+| `wasm engine`           | engine modules                                                   |
+| `wasm user`             | engine modules and the light machine devices module              |
+| `firmware [kind]`       | UEFI firmware                                                    |
+| `third-party [project]` | virglrenderer and Mesa                                           |
+| `linux [isa]`           | light machine kernels                                            |
+| `bindings`              | the `*-sys` crates' bindings                                     |
 
 Build paths are stripped from the output.
 

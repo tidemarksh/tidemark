@@ -1,4 +1,4 @@
-// A machine of the program product as the web UI drives a machine (packages/runtime's `Machine`): made from the same
+// A machine of the program product as the web UI drives a machine (packages/machine's `Machine`): made from the same
 // settings (`VmConfig`) and the same storage (`VmStore`: the images, the networks and their leases) as the system
 // product's, started with the program product's kernel for wasm (third_party/linux) instead of firmware. The disks are
 // the machine's images in the origin's private file system (raw or qcow2, as the system product imports them), the
@@ -17,7 +17,7 @@ import {
   cloudInitFiles,
   parseSubnet,
   readRelaySettings,
-} from "@tidemarksh/runtime";
+} from "@tidemarksh/machine";
 import { type ScreenSource, ScreenView, scanCodes, startGpu, vulkanOffered } from "@tidemarksh/display";
 import { type Machine as Running, boot } from "./index.ts";
 import type { NetworkStart } from "@tidemarksh/net";

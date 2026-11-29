@@ -1,0 +1,25 @@
+{
+  "name": "@tidemarksh/vm",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "preview": "vp preview"
+  },
+  "dependencies": {
+    "@lucide/solid": "1.77.0",
+    "@solidjs/router": "2.0.1",
+    "@solidjs/web": "2.0.3",
+    "@tidemarksh/machine": "workspace:*",
+    "@tidemarksh/system": "workspace:*",
+    "@tidemarksh/user": "workspace:*",
+    "@wterm/dom": "0.6.0",
+    "solid-js": "2.0.3"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.1"
+  }
+}

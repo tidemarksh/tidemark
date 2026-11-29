@@ -2,7 +2,7 @@
 
 ## Threads
 
-Each running machine has its own tab (`packages/runtime/src/tabs.ts`), with these workers on shared memory:
+Each running machine has its own tab (`packages/machine/src/tabs.ts`), with these workers on shared memory:
 
 - one thread per processor
 - the engine's translation thread and four compile threads
@@ -22,10 +22,10 @@ Shared memory needs cross-origin isolation. The development server sets the head
 
 ## Storage
 
-Machines, disks and saved states are kept in OPFS (`store.ts`, `vm/images.ts`, `vm/saved-state.ts`). Nothing is
+Machines, disks and saved states are kept in OPFS (`packages/machine/src/store.ts`, `packages/system/src/images.ts`, `packages/system/src/saved-state.ts`). Nothing is
 uploaded.
 
 ## The app
 
-`packages/webui` is built with Solid and Vite+. It uses machines only through `@tidemarksh/runtime` and
+`apps/vm` is built with Solid and Vite+. It uses machines only through `@tidemarksh/machine`, `@tidemarksh/system` and
 `@tidemarksh/user`, and reads each kind's `machine.json`.

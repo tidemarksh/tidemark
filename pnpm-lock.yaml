@@ -18,40 +18,7 @@ importers:
         specifier: 1.7.0
         version: 1.7.0(@vitest/ui@5.1.0(vitest@5.1.0))(typescript@7.0.2)
 
-  packages/display: {}
-
-  packages/engine: {}
-
-  packages/net: {}
-
-  packages/runtime:
-    dependencies:
-      '@tidemarksh/display':
-        specifier: workspace:*
-        version: link:../display
-      '@tidemarksh/engine':
-        specifier: workspace:*
-        version: link:../engine
-      '@tidemarksh/net':
-        specifier: workspace:*
-        version: link:../net
-
-  packages/user:
-    dependencies:
-      '@tidemarksh/display':
-        specifier: workspace:*
-        version: link:../display
-      '@tidemarksh/engine':
-        specifier: workspace:*
-        version: link:../engine
-      '@tidemarksh/net':
-        specifier: workspace:*
-        version: link:../net
-      '@tidemarksh/runtime':
-        specifier: workspace:*
-        version: link:../runtime
-
-  packages/webui:
+  apps/vm:
     dependencies:
       '@lucide/solid':
         specifier: 1.77.0
@@ -62,12 +29,15 @@ importers:
       '@solidjs/web':
         specifier: 2.0.3
         version: 2.0.3(solid-js@2.0.3)
-      '@tidemarksh/runtime':
+      '@tidemarksh/machine':
         specifier: workspace:*
-        version: link:../runtime
+        version: link:../../packages/machine
+      '@tidemarksh/system':
+        specifier: workspace:*
+        version: link:../../packages/system
       '@tidemarksh/user':
         specifier: workspace:*
-        version: link:../user
+        version: link:../../packages/user
       '@wterm/dom':
         specifier: 0.6.0
         version: 0.6.0
@@ -78,6 +48,48 @@ importers:
       '@solidjs/vite-plugin':
         specifier: 3.0.1
         version: 3.0.1(@solidjs/web@2.0.3(solid-js@2.0.3))(@voidzero-dev/vite-plus-core@8.3.8000(typescript@7.0.2))(solid-js@2.0.3)
+
+  packages/engine: {}
+
+  packages/io/display: {}
+
+  packages/io/net: {}
+
+  packages/machine:
+    dependencies:
+      '@tidemarksh/net':
+        specifier: workspace:*
+        version: link:../io/net
+
+  packages/system:
+    dependencies:
+      '@tidemarksh/display':
+        specifier: workspace:*
+        version: link:../io/display
+      '@tidemarksh/engine':
+        specifier: workspace:*
+        version: link:../engine
+      '@tidemarksh/machine':
+        specifier: workspace:*
+        version: link:../machine
+      '@tidemarksh/net':
+        specifier: workspace:*
+        version: link:../io/net
+
+  packages/user:
+    dependencies:
+      '@tidemarksh/display':
+        specifier: workspace:*
+        version: link:../io/display
+      '@tidemarksh/engine':
+        specifier: workspace:*
+        version: link:../engine
+      '@tidemarksh/machine':
+        specifier: workspace:*
+        version: link:../machine
+      '@tidemarksh/net':
+        specifier: workspace:*
+        version: link:../io/net
 
 packages:
 

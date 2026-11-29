@@ -48,10 +48,7 @@ fn root() -> PathBuf {
 /// What a machine kind runs: its instruction set's name for itself (uname -m), the image's name, the firmware.
 fn machine(kind: &str) -> (&'static str, &'static str, PathBuf, PathBuf) {
     // (where `cargo xtask firmware` puts each machine kind's firmware)
-    let fw = root()
-        .join("packages/webui/public")
-        .join(kind)
-        .join("firmware");
+    let fw = root().join("apps/vm/public").join(kind).join("firmware");
     let (code, vars) = (fw.join("code.fd"), fw.join("vars.fd"));
     match kind {
         "x86_64-q35" => ("x86_64", "debian-13-genericcloud-amd64.qcow2", code, vars),

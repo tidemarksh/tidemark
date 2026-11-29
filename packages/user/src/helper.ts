@@ -1,6 +1,6 @@
 // A thread of the engine's own: the one that translates (`tm_translate`, for as long as the machine runs), or one of
 // those that compile translated code ahead of the processors (`compileAhead`), as the system product's machine has
-// them (packages/runtime/src/vm/worker.ts).
+// them (packages/system/src/worker.ts).
 import { EngineThread, compileAhead } from "@tidemarksh/engine";
 import type { HelperStart } from "./shared.ts";
 import { parentPort } from "./port.ts";

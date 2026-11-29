@@ -1,4 +1,4 @@
-//! The guest Vulkan renderer, for the machine tab's GPU worker (`packages/runtime/src/vm/venus.ts`): virglrenderer's
+//! The guest Vulkan renderer, for the machine tab's GPU worker (`packages/io/display/src/venus.ts`): virglrenderer's
 //! Venus renderer (vkr, `third_party/virglrenderer`) on this repository's Vulkan driver over the browser's WebGPU
 //! (`tm-gpu-vulkan`), in a room of the VM's memory (`room`, as the OpenGL renderer), run from the link the virtio GPU
 //! fills (`tm_gpu_link`). The memory it shares with the guest is the pool's the link names, which the device places at

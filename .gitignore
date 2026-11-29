@@ -4,7 +4,7 @@ node_modules/
 /design/
 
 # What `cargo xtask wasm`, `firmware` and `third-party` build for the web UI to serve: built, never committed
-/packages/webui/public/
+/apps/vm/public/
 
 # Session exports of the coding tool
 /dsh-tui-export-*.md

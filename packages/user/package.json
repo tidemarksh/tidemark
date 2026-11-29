@@ -11,7 +11,7 @@
   "dependencies": {
     "@tidemarksh/display": "workspace:*",
     "@tidemarksh/engine": "workspace:*",
-    "@tidemarksh/net": "workspace:*",
-    "@tidemarksh/runtime": "workspace:*"
+    "@tidemarksh/machine": "workspace:*",
+    "@tidemarksh/net": "workspace:*"
   }
 }

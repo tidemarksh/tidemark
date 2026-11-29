@@ -2,7 +2,7 @@
 //! each), which runs the user programs on the engine (x86-64's, 32-bit x86's, AArch64's), booted in Node.js
 //! (tests/user/boot.mjs) and in browsers (tests/user/browser). It needs the kernels (`cargo xtask linux`, into
 //! target/third_party/linux/<isa>/), the engine's and the devices' modules (`cargo xtask wasm user`, into
-//! packages/webui/public/): as for a machine, a guest's memory of at most 4 GiB is a 32-bit memory with vmlinux.wasm
+//! apps/vm/public/): as for a machine, a guest's memory of at most 4 GiB is a 32-bit memory with vmlinux.wasm
 //! and engine.wasm, a larger one a 64-bit memory with vmlinux-64.wasm and engine-64.wasm.
 //!
 //! The small tests' first process is a static program (tests/user/*.c) in an initramfs the test writes with
@@ -38,7 +38,7 @@ fn engines() -> PathBuf {
 
 /// The engine's modules for instruction set `isa`.
 fn engines_of(isa: &str) -> PathBuf {
-    let dir = root().join(format!("packages/webui/public/engine/{isa}"));
+    let dir = root().join(format!("apps/vm/public/engine/{isa}"));
     assert!(
         dir.join("engine.wasm").exists() && dir.join("engine-64.wasm").exists(),
         "{}: build the engine's modules with `cargo xtask wasm engine`",
@@ -128,7 +128,7 @@ fn empty() -> PathBuf {
 }
 
 fn devices() -> PathBuf {
-    let dir = root().join("packages/webui/public/user");
+    let dir = root().join("apps/vm/public/user");
     assert!(
         dir.join("devices.wasm").exists() && dir.join("devices-64.wasm").exists(),
         "{}: build the devices' modules with `cargo xtask wasm user`",
@@ -663,7 +663,7 @@ fn cloud_machine(
         format!("instance-id: \"user-{name}-{id}\"\n"),
     )
     .unwrap();
-    // (as the system product's page makes it: packages/runtime/src/config.ts, madeCloudInitFiles)
+    // (as the system product's page makes it: packages/machine/src/config.ts, madeCloudInitFiles)
     std::fs::write(
         seed.join("user-data"),
         format!(
