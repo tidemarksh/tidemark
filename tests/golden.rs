@@ -72,7 +72,6 @@ mod x86_64 {
             &is_terminal,
             &leaves(entry),
             &mut read32,
-            &|_| true,
         )
         .unwrap_or_else(|| panic!("nothing found at {entry:#x}"));
         assert!(

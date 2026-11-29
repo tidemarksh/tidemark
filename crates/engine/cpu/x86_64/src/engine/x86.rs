@@ -534,19 +534,13 @@ fn run_blocks(
                 at,
                 &v.own.interp.raw[b.raw as usize..b.raw as usize + b.bytes as usize],
             );
-        if !valid {
-            if !v
+        if !valid
+            && !v
                 .own
                 .interp
                 .build(slot, pa, rip, cpl, &v.rt.mem, at, is_sys_cached)
-            {
-                return (n, call, n > 0 && !arrived, None);
-            }
-            // (where code has run: a translation leaves out what has not)
-            let b = v.own.interp.table[slot];
-            for i in &v.own.interp.insns[b.first as usize..b.first as usize + b.n as usize] {
-                v.ran(b.pa + i.ip().wrapping_sub(b.rip));
-            }
+        {
+            return (n, call, n > 0 && !arrived, None);
         }
         let b = &mut v.own.interp.table[slot];
         if arrived {
@@ -693,15 +687,7 @@ pub(super) fn discover(
         Some(i)
     };
     let mut read32 = |va: u64| snap.read32(va);
-    unit::discover(
-        orig,
-        more,
-        &mut decode,
-        &is_terminal,
-        leaves,
-        &mut read32,
-        &|va| snap.ran(va),
-    )
+    unit::discover(orig, more, &mut decode, &is_terminal, leaves, &mut read32)
 }
 
 /// The targets the unit's code calls or jumps to outside itself (sorted), and of those, the ones it calls.
