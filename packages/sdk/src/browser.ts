@@ -140,8 +140,23 @@ class PageMachine implements Machine {
     return this.running.state;
   }
 
+  /** Settles once the machine runs (a light machine's own start settles when it stops). */
   start(): Promise<void> {
-    return this.running.start(this.config);
+    return new Promise((resolve, reject) => {
+      const off = this.running.onState((state) => {
+        if (state === "running") {
+          off();
+          resolve();
+        } else if (state === "error") {
+          off();
+          reject(new Error("the machine could not start (its log says why)"));
+        }
+      });
+      this.running.start(this.config).catch((e: unknown) => {
+        off();
+        reject(e instanceof Error ? e : new Error(String(e)));
+      });
+    });
   }
 
   shutdown(): Promise<void> {
