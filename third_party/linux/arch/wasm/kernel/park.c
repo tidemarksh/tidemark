@@ -15,7 +15,10 @@
  * interruptible or idle wait, which ends at its park point), for at most 2
  * s, then parks itself. CPU 0's idle loop, with every other CPU held in
  * theirs, finds every task parked and asks the page to save the machine
- * (wasm_host_snapshot): the memory, the devices, the clock. A restored
+ * (wasm_host_snapshot): the memory, the devices, the clock. A task an
+ * interrupt wakes meanwhile runs to its park point first (a held CPU lets it
+ * run); once the other CPUs are frozen, CPU 0 looks again; a machine whose
+ * tasks keep waking, or whose CPUs do not stop, for 2 s is not saved. A restored
  * machine enters wasm_resume_start (kernel/cpu.S) on CPU 0's idle task:
  * every task's stack is gone; the other CPUs start again in their idle
  * loops, and the parked tasks are woken.
@@ -46,6 +49,8 @@ static atomic_t wasm_frozen = ATOMIC_INIT(0);
 static u32 wasm_saving;
 /* the page asked (from CPU 0's interrupt) */
 static bool wasm_park_asked;
+/* when the last step gives up (the page's clock, ns) */
+static u64 wasm_final_until;
 static struct task_struct *wasm_parkd_task;
 
 void wasm_user_restart(void *regs);
@@ -165,6 +170,7 @@ static void wasm_park_cycle(void)
 		schedule_timeout_idle(msecs_to_jiffies(10));
 	}
 	/* this one too: CPU 0's idle loop saves the machine */
+	WRITE_ONCE(wasm_final_until, wasm_host_time_ns() + 2 * NSEC_PER_SEC);
 	WRITE_ONCE(wasm_park_final, true);
 	wasm_park_point(wasm_parkd_restart, NULL);
 }
@@ -205,41 +211,82 @@ void wasm_park_request(void)
 		wake_up_process(wasm_parkd_task);
 }
 
-/* CPU 0, every task parked: every other CPU held, then the page saves the machine */
-static void wasm_save_machine(void)
+/* the first task that is not parked (NULL: none) */
+static struct task_struct *wasm_unparked(void)
 {
-	u64 until = wasm_host_time_ns() + 2 * NSEC_PER_SEC;
 	struct task_struct *g, *t;
-	bool all = true;
-	int r;
 
-	while (atomic_read(&wasm_held) < (int)num_online_cpus() - 1) {
-		wasm_take_pending();
-		if (wasm_host_time_ns() > until) {
-			pr_warn("wasm: the machine was not saved: a CPU did not stop\n");
-			r = -EBUSY;
-			goto out;
-		}
-		cpu_relax();
-	}
-	rcu_read_lock();
 	for_each_process_thread(g, t)
 		if (!wasm_task_parked(t))
-			all = false;
-	rcu_read_unlock();
-	/* (a task woke meanwhile: the next time round) */
-	if (!all)
-		return;
-	/* the other CPUs take no interrupts while the memory is copied */
-	__atomic_store_n(&wasm_saving, 1, __ATOMIC_SEQ_CST);
-	while (atomic_read(&wasm_frozen) < (int)num_online_cpus() - 1)
-		cpu_relax();
-	r = wasm_host_snapshot();
-	if (r)
-		pr_warn("wasm: the machine was not saved (%d)\n", r);
+			return t;
+	return NULL;
+}
+
+/* the other CPUs take interrupts again */
+static void wasm_thaw(void)
+{
 	__atomic_store_n(&wasm_saving, 0, __ATOMIC_SEQ_CST);
 	__builtin_wasm_memory_atomic_notify((int *)&wasm_saving, -1);
-out:
+}
+
+/*
+ * CPU 0, every task parked: every other CPU held, then frozen, then the page
+ * saves the machine. A task that woke meanwhile runs to its park point first:
+ * on another CPU, which stops holding to run it; on this one, which returns to
+ * its idle loop to run it (and comes back here).
+ */
+static void wasm_save_machine(void)
+{
+	char comm[TASK_COMM_LEN] = "";
+	struct task_struct *t;
+	int r;
+
+	for (;;) {
+		bool frozen = false;
+
+		if (atomic_read(&wasm_held) == (int)num_online_cpus() - 1) {
+			rcu_read_lock();
+			t = wasm_unparked();
+			rcu_read_unlock();
+			if (!t) {
+				/* the other CPUs take no interrupts while the memory is copied */
+				__atomic_store_n(&wasm_saving, 1, __ATOMIC_SEQ_CST);
+				while (!frozen && atomic_read(&wasm_held) ==
+						      (int)num_online_cpus() - 1)
+					frozen = atomic_read(&wasm_frozen) ==
+						 (int)num_online_cpus() - 1;
+				/* (frozen, nothing changes: a task that woke before is seen now) */
+				if (frozen) {
+					rcu_read_lock();
+					t = wasm_unparked();
+					rcu_read_unlock();
+				}
+				if (frozen && !t) {
+					r = wasm_host_snapshot();
+					if (r)
+						pr_warn("wasm: the machine was not saved (%d)\n", r);
+					wasm_thaw();
+					break;
+				}
+				wasm_thaw();
+			}
+		}
+		if (wasm_host_time_ns() > READ_ONCE(wasm_final_until)) {
+			rcu_read_lock();
+			t = wasm_unparked();
+			if (t)
+				get_task_comm(comm, t);
+			rcu_read_unlock();
+			pr_warn("wasm: the machine was not saved: %s\n",
+				t ? comm : "a CPU did not stop");
+			r = -EBUSY;
+			break;
+		}
+		if (need_resched())
+			return;
+		wasm_take_pending();
+		cpu_relax();
+	}
 	wasm_unpark_all();
 	wasm_host_saved(r);
 }
@@ -260,6 +307,9 @@ static void wasm_hold(void)
 			continue;
 		}
 		wasm_take_pending();
+		/* (a task woke here: it runs to its park point first) */
+		if (need_resched())
+			break;
 		__builtin_wasm_memory_atomic_wait32((int *)pending, 0, 1000000);
 	}
 	atomic_dec(&wasm_held);
