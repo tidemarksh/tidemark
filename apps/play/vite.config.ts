@@ -11,6 +11,11 @@ export default defineConfig({
   preview: { headers: isolation },
   // the machines' modules, firmware and kernels, as the VM app serves them
   publicDir: "../vm/public",
-  build: { target: "es2023", outDir: "../../target/play", emptyOutDir: true },
+  build: {
+    target: "es2023",
+    outDir: "../../target/play",
+    emptyOutDir: true,
+    rollupOptions: { input: { main: "index.html", code: "code.html" } },
+  },
   worker: { format: "es" },
 });
