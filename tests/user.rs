@@ -741,7 +741,8 @@ fn debian_on_four_cpus_with_the_network() {
 /// Debian (the Python workload's image) with a screen and two CD/DVD drives, one holding Debian's netinst ISO
 /// (TM_IMAGES) and one empty: the virtio GPU's frame buffer is the kernel's console on a 1280x800 screen, the tablet and
 /// the keyboard are there and a key reaches the keyboard's events, and the ISO reads as it is (its volume descriptor's
-/// bytes, its files mounted).
+/// bytes, its files mounted). Then the machine is saved (Suspend) and goes on from its save: the screen shows again,
+/// the ISO still reads the same, and a key still arrives.
 #[test]
 #[ignore = "needs the workloads' images (TM_WORKLOADS), the ISO (TM_IMAGES), the kernels and the modules built"]
 fn debian_has_a_screen_and_cd_drives() {
@@ -770,7 +771,23 @@ fn debian_has_a_screen_and_cd_drives() {
             .unwrap();
         String::from_utf8(out.stdout).unwrap()[..16].to_string()
     };
-    let machine = serde_json::json!({
+    // what the guest reads of the screen's devices, the drives and the keyboard (a key's event: `tag` before it)
+    let look = |tag: &str| {
+        format!(
+            "echo FB $(cat /sys/class/graphics/fb0/name); grep -h Name /proc/bus/input/devices | tr '\\n' ' '; echo; \
+             lsblk -d -n -o NAME,TYPE,RM /dev/sr0 /dev/sr1 | tr -s ' ' | sed 's/^/DRIVE /'; \
+             echo PVD $(dd if=/dev/sr0 bs=2048 skip=16 count=1 2>/dev/null | sha256sum | cut -c1-16); \
+             mount -o ro /dev/sr0 /mnt && echo INFO $(cat /mnt/.disk/info); umount /mnt; \
+             E=$(grep -l -i keyb /sys/class/input/event*/device/name | head -1 | cut -d/ -f5); \
+             (timeout 15 head -c 48 /dev/input/$E | od -An -tx1 | tr -d '\\n' | sed 's/^/{tag} /'; echo) & \
+             sleep 2; echo SEND''KEY\n"
+        )
+    };
+    let saved = serde_json::json!({
+        "memory": dir.join("memory").display().to_string(),
+        "state": dir.join("state").display().to_string(),
+    });
+    let first = serde_json::json!({
         "mib": 2000,
         "cpus": 2,
         "commandLine": "console=tty0 console=hvc0 root=/dev/vda1 ro",
@@ -778,40 +795,63 @@ fn debian_has_a_screen_and_cd_drives() {
         "cds": [{ "file": iso.display().to_string(), "bytes": std::fs::metadata(&iso).unwrap().len() }, null],
         "screen": { "threeD": false },
         "seed": seed,
+        "saveTo": saved,
         "script": [
             { "wait": "cloud-init.target", "type": "" },
             { "wait": "login:", "type": "alice\n" },
             { "wait": "Password:", "type": format!("{PASSWORD}\n") },
             { "wait": "$ ", "type": "sudo -i\n" },
-            { "wait": "# ", "type": "echo FB $(cat /sys/class/graphics/fb0/name); grep -h Name /proc/bus/input/devices \
-                | tr '\\n' ' '; echo; lsblk -d -n -o NAME,TYPE,RM /dev/sr0 /dev/sr1 | tr -s ' ' | sed 's/^/DRIVE /'; \
-                echo PVD $(dd if=/dev/sr0 bs=2048 skip=16 count=1 2>/dev/null | sha256sum | cut -c1-16); \
-                mount -o ro /dev/sr0 /mnt && echo INFO $(cat /mnt/.disk/info); umount /mnt; \
-                E=$(grep -l -i keyb /sys/class/input/event*/device/name | head -1 | cut -d/ -f5); \
-                (timeout 15 head -c 48 /dev/input/$E | od -An -tx1 | tr -d '\\n' | sed 's/^/KEYEV /'; echo) & \
-                sleep 2; echo SEND''KEY\n" },
+            { "wait": "# ", "type": look("KEYEV") },
             // (A, pressed and released, as scan code set 1)
             { "wait": "SENDKEY", "keys": [[0x1e, 1], [0x9e, 1]] },
-            { "wait": "KEYEV", "type": "echo SCREEN''DONE\n" },
-            { "wait": "SCREENDONE", "button": "power" },
+            { "wait": "KEYEV", "type": "sleep 1; echo SAVING\n" },
+            { "wait": "\nSAVING", "suspend": true },
         ],
     });
-    let (console, _) = boot_machine(machine);
-    std::fs::write(dir.join("debian.log"), &console).unwrap();
+    let (console, _) = boot_machine(first.clone());
+    std::fs::write(dir.join("first.log"), &console).unwrap();
+    // (EV_KEY, KEY_A, pressed)
+    let pressed = "01 00 1e 00 01 00 00 00";
+    for what in [
+        "[host] screen: 1280x800",
+        "FB virtio_gpudrmfb",
+        "N: Name=\"Tidemark tablet\" N: Name=\"Tidemark keyboard\"",
+        "DRIVE sr0 rom 1",
+        "DRIVE sr1 rom 1",
+        &format!("PVD {pvd}"),
+        "INFO Debian GNU/Linux 13",
+        pressed,
+        "the machine stopped: saved",
+    ] {
+        has(&console, what);
+    }
+    let mut second = first;
+    second.as_object_mut().unwrap().remove("saveTo");
+    second["restore"] = saved;
+    second["script"] = serde_json::json!([
+        { "wait": "wasm: the machine was restored", "type": "\n" },
+        { "wait": "# ", "type": look("AGAINEV") },
+        { "wait": "SENDKEY", "keys": [[0x1e, 1], [0x9e, 1]] },
+        { "wait": "AGAINEV", "type": "echo SCREEN''DONE\n" },
+        { "wait": "SCREENDONE", "button": "power" },
+    ]);
+    let (console, _) = boot_machine(second);
+    std::fs::write(dir.join("second.log"), &console).unwrap();
     let _ = std::fs::remove_file(&image);
     has(&console, "[host] screen: 1280x800");
-    has(&console, "FB virtio_gpudrmfb");
-    has(
-        &console,
-        "N: Name=\"Tidemark tablet\" N: Name=\"Tidemark keyboard\"",
-    );
-    has(&console, "DRIVE sr0 rom 1");
-    has(&console, "DRIVE sr1 rom 1");
     has(&console, &format!("PVD {pvd}"));
     has(&console, "INFO Debian GNU/Linux 13");
-    // (EV_KEY, KEY_A, pressed)
-    has(&console, "01 00 1e 00 01 00 00 00");
+    assert!(
+        console
+            .lines()
+            .any(|l| l.contains("AGAINEV") && l.contains(pressed)),
+        "no key after the restore:\n{console}"
+    );
     has(&console, "the machine stopped: the kernel powered off");
+    assert!(
+        !console.contains("WARNING:") && !console.contains("BUG:"),
+        "{console}"
+    );
 }
 
 /// Docker on Debian (the Python workload's image) on 4 CPUs with a network card: Debian's docker.io installs from the
