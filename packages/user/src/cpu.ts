@@ -178,6 +178,17 @@ async function start(s: CpuStart) {
     // (the page stops the machine)
     return new Promise<number>(() => {});
   };
+  // A VirGL GPU's renderers: the page starts them, and the kernel starts once they say they run (or cannot). The kernel
+  // asks the GPU for its capability sets as it boots (at a fifth of a second) and gives up after 5 seconds, which the
+  // renderers' start in the GPU worker may take: the system product's machines boot their firmware first.
+  if (s.screen?.threeD && s.screen.renderers) {
+    const links = [dx.tm_u_gpu_link() >>> 0, dx.tm_u_gpu_vulkan_link() >>> 0];
+    post({ kind: "gpu", link: links[0], vulkan: links[1] });
+    await renderersStarted(
+      s.devices.memory,
+      links.filter((l) => l !== 0),
+    );
+  }
   const k = kernelOn(s, engine, devices.exports, snapshot);
   dx.tm_u_areas(k.wasm_cpu_areas());
   post({ kind: "places", areas: Number(k.wasm_cpu_areas()), changed: Number(k.wasm_timer_changed()) });
@@ -211,6 +222,29 @@ function run(task: Promise<unknown>) {
 }
 
 /** This thread's instance of the kernel, with the page's functions, the engine's and the devices'. */
+/** A link's state word (tm_gpu_link::word::STATE) and its values: the renderer starts, runs, or cannot. */
+const LINK_STATE = 3;
+const LINK_STARTING = 0;
+const LINK_FAILED = 2;
+/** How long the kernel waits for the renderers' start (ms), before it boots without them. */
+const RENDERERS_MOST = 60_000;
+
+/** Until each renderer whose link is at one of `links` (in the devices' memory) runs, or says it cannot. */
+async function renderersStarted(memory: WebAssembly.Memory, links: number[]): Promise<void> {
+  const t = performance.now();
+  for (const link of links) {
+    const state = new Int32Array(memory.buffer, link, LINK_STATE + 1);
+    while (Atomics.load(state, LINK_STATE) === LINK_STARTING) {
+      if (performance.now() - t > RENDERERS_MOST) {
+        post({ kind: "log", text: "3D: the renderers did not start: the guest boots without them" });
+        return;
+      }
+      await new Promise((f) => setTimeout(f, 20));
+    }
+    if (Atomics.load(state, LINK_STATE) === LINK_FAILED) post({ kind: "log", text: "3D: a renderer could not start" });
+  }
+}
+
 /** The start of a VirGL GPU's renderer's room in the devices' memory. */
 const VIRGL_BASE = 64 << 20;
 

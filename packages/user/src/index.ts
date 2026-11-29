@@ -87,14 +87,12 @@ export interface BootOptions {
    *  if `vulkan`), the tablet and the keyboard; none: the console only */
   screen?: { threeD: boolean; vulkan?: boolean } | null;
   /** where the screen's words are (in `devices`, the devices' module's memory: the 2D screen's pixels are there too;
-   *  the 3D's are the GPU worker's), a VirGL GPU's link for its worker (0: none), and its Vulkan renderer's (0: none) */
-  shown?: (screen: {
-    devices: WebAssembly.Memory;
-    guest: WebAssembly.Memory;
-    at: number;
-    link: number;
-    vulkan: number;
-  }) => void;
+   *  the 3D's are the GPU worker's) */
+  shown?: (screen: { devices: WebAssembly.Memory; guest: WebAssembly.Memory; at: number }) => void;
+  /** start a VirGL GPU's renderers (a browser's GPU worker) on the devices' memory, with the device's link and the
+   *  Vulkan renderer's (0: not offered); the kernel boots once they run. None: no renderers (the guest's 3D does not
+   *  start) */
+  renderers?: (gpu: { devices: WebAssembly.Memory; guest: WebAssembly.Memory; link: number; vulkan: number }) => void;
   /** a cpio archive (newc): the first root file system */
   initramfs?: Uint8Array;
   /** where the threads are not a browser's Web Workers (Node.js): how to start one (none: Web Workers) */
@@ -277,7 +275,7 @@ export function boot(o: BootOptions): Machine {
           t.onmessage = ({ data }) => {
             const n = data as ScreenMessage | { kind: "log"; text: string };
             if (n.kind === "log") log(n.text);
-            else o.shown?.({ devices: devices.memory, guest: memory, at: n.at, link: n.link, vulkan: n.vulkan });
+            else o.shown?.({ devices: devices.memory, guest: memory, at: n.at });
           };
           t.postMessage({
             kind: "start",
@@ -311,6 +309,8 @@ export function boot(o: BootOptions): Machine {
         saving = undefined;
         if (m.ok) end("saved");
         done?.({ ok: m.ok, why: m.why });
+      } else if (m.kind === "gpu") {
+        o.renderers?.({ devices: devices.memory, guest: memory, link: m.link, vulkan: m.vulkan });
       } else if (m.kind === "places") {
         areas = m.areas;
         changed = m.changed;
@@ -349,7 +349,7 @@ export function boot(o: BootOptions): Machine {
       cds: cds.map((c) => c?.bytes ?? 0),
       seed,
       nics: nics.map((n) => n.mac),
-      screen: screen === null ? null : { threeD: screen.threeD, pool },
+      screen: screen === null ? null : { threeD: screen.threeD, pool, renderers: o.renderers !== undefined },
       input,
       save: o.saveTo ?? null,
       restore: o.restore ?? null,

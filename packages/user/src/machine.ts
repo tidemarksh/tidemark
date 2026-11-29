@@ -183,12 +183,12 @@ export class UserMachine implements Machine {
         screen: this.config.display === "screen" ? { threeD: virgl, vulkan: await vulkanOffered(virgl, log) } : null,
         shown: (s) => {
           this.shown = { memory: s.devices, guest: s.guest, at: s.at };
-          if (s.link !== 0) {
-            const parts = { memory: s.devices, guest: s.guest, link: s.link, vulkan: s.vulkan };
-            this.gpu = startGpu({ ...parts, virgl: this.files.virgl, venus: this.files.venus }, log, (p) =>
-              this.view.show(p),
-            );
-          }
+        },
+        renderers: (g) => {
+          const parts = { memory: g.devices, guest: g.guest, link: g.link, vulkan: g.vulkan };
+          this.gpu = startGpu({ ...parts, virgl: this.files.virgl, venus: this.files.venus }, log, (p) =>
+            this.view.show(p),
+          );
         },
         disks,
         cds,

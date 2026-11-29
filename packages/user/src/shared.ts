@@ -115,8 +115,9 @@ export interface CpuStart {
   /** the network cards' MAC addresses ("52:54:00:12:34:56"), in their order */
   nics: string[];
   /** the screen (a virtio GPU, with 3D if `threeD`, and the guest's Vulkan with a pool of `pool` bytes after the RAM
-   *  if it is not 0; the tablet and the keyboard), or none */
-  screen: { threeD: boolean; pool: number } | null;
+   *  if it is not 0; the tablet and the keyboard), or none; `renderers`: the page runs the 3D's renderers (a
+   *  browser), which the kernel waits for */
+  screen: { threeD: boolean; pool: number; renderers: boolean } | null;
   input: SharedArrayBuffer;
   /** where the machine's state goes when it is saved (Suspend: its memory, and the rest), and the state it starts
    *  from instead of booting (the memory's file and the state's bytes) */
@@ -190,13 +191,10 @@ export interface ScreenStart {
   events: SharedArrayBuffer;
 }
 
-/** What the screen's thread tells the page: where the screen's words are, a VirGL GPU's link (0: none), and its
- *  Vulkan renderer's (0: the guest's Vulkan is not offered). */
+/** What the screen's thread tells the page: where the screen's words are. */
 export interface ScreenMessage {
   kind: "screen";
   at: number;
-  link: number;
-  vulkan: number;
 }
 
 /** The guest's Vulkan's pool (the renderer's blobs), after the RAM in the guest's memory, as the system product's
@@ -260,6 +258,9 @@ export type CpuMessage =
       devicesRooms: ThreadRoom[];
     }
   | { kind: "places"; areas: number; changed: number }
+  /** a VirGL GPU's links (the Vulkan renderer's 0: not offered): the page starts its renderers, which the kernel waits
+   *  for */
+  | { kind: "gpu"; link: number; vulkan: number }
   | { kind: "start-cpu"; cpu: number; idle: bigint; resume: boolean }
   /** a saved machine's memory and devices are taken (its files may go) */
   | { kind: "restored" }

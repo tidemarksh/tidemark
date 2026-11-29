@@ -19,12 +19,7 @@ const LOOK_MS = 16;
 function serve(s: ScreenStart) {
   const engine = new EngineThread(s.engine.module, s.engineMemory, s.guest, s.engine.shared, s.engineRoom, [], log);
   const dx = devicesInstance(s.devices, s.guest, engine.exports, s.devicesRoom, [], log).exports;
-  port.post({
-    kind: "screen",
-    at: dx.tm_u_display() >>> 0,
-    link: dx.tm_u_gpu_link() >>> 0,
-    vulkan: dx.tm_u_gpu_vulkan_link() >>> 0,
-  });
+  port.post({ kind: "screen", at: dx.tm_u_display() >>> 0 });
   const ring = new Int32Array(s.events);
   for (;;) {
     const written = Atomics.load(ring, E.WRITE);
