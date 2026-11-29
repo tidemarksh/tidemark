@@ -6,12 +6,15 @@
  * as a processor's access would fault it in, and the walk is made again. Like
  * the processor, the walk sets the entry's accessed and dirty bits, or faults
  * where it has none to set (wasm_user_pte_access: the instruction set's).
+ * A page outside the RAM (a device's memory a program maps: remap_pfn_range)
+ * is where the engine's map places it, as the program's own access finds it.
  */
 #include <linux/mm.h>
 #include <linux/mmap_lock.h>
 #include <linux/pgtable.h>
 #include <linux/sched.h>
 #include <linux/uaccess.h>
+#include <asm/engine.h>
 
 static void *wasm_user_page(unsigned long addr, bool write)
 {
@@ -39,6 +42,11 @@ static void *wasm_user_page(unsigned long addr, bool write)
 	/* (what the program's access would pass: the instruction set's, asm/pgtable-isa.h) */
 	if (!wasm_user_pte_access(ptep, pte, write))
 		return NULL;
+	if (unlikely(!pfn_valid(pte_pfn(pte)))) {
+		u64 at = tm_engine_locate(PFN_PHYS(pte_pfn(pte)), PAGE_SIZE);
+
+		return at == U64_MAX ? NULL : (void *)(unsigned long)at + offset_in_page(addr);
+	}
 	return __va(PFN_PHYS(pte_pfn(pte))) + offset_in_page(addr);
 }
 

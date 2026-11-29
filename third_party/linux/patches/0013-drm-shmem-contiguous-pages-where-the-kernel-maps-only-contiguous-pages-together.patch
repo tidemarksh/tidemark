@@ -1,0 +1,112 @@
+drm/shmem: contiguous pages where the kernel maps only contiguous pages together
+
+A kernel whose own memory is not translated (FLAT_VMALLOC: the wasm
+architecture, arch/wasm, the Tidemark project's) can map only contiguous
+pages together: vmap() of scattered pages fails. A shmem GEM object's pages
+are the shmem file's, scattered, so the kernel could not map one, and the
+fbdev emulation's framebuffer could not be made (-ENOMEM): no console on a
+virtio GPU's screen.
+
+On such a kernel an object gets one block of the page allocator's, split
+into its pages, when there is a block as large (up to MAX_PAGE_ORDER); a
+larger object gets the file's pages as before, which programs (mmap) and the
+device (the scatter list) reach page by page. The pages are freed as they
+were got. Other kernels are as they were.
+
+diff --git a/drivers/gpu/drm/drm_gem_shmem_helper.c b/drivers/gpu/drm/drm_gem_shmem_helper.c
+index d654a22a3..af1ba0d66 100644
+--- a/drivers/gpu/drm/drm_gem_shmem_helper.c
++++ b/drivers/gpu/drm/drm_gem_shmem_helper.c
+@@ -229,6 +229,40 @@ void drm_gem_shmem_free(struct drm_gem_shmem_object *shmem)
+ }
+ EXPORT_SYMBOL_GPL(drm_gem_shmem_free);
+ 
++#ifdef CONFIG_FLAT_VMALLOC
++/*
++ * A kernel that maps only contiguous pages together (FLAT_VMALLOC: vmap()
++ * of scattered pages fails) gives an object contiguous pages when the page
++ * allocator has a block as large, so that the kernel can map it (the fbdev
++ * emulation's framebuffer); a larger object gets the shmem file's pages,
++ * which programs and the device reach page by page. NULL: none.
++ */
++static struct page **drm_gem_shmem_contiguous_pages(struct drm_gem_object *obj)
++{
++	unsigned long i, n = obj->size >> PAGE_SHIFT;
++	unsigned int order = get_order(obj->size);
++	struct page **pages, *block;
++
++	if (order > MAX_PAGE_ORDER)
++		return NULL;
++	pages = kvmalloc_array(n, sizeof(*pages), GFP_KERNEL);
++	if (!pages)
++		return NULL;
++	block = alloc_pages(GFP_KERNEL | __GFP_ZERO | __GFP_NOWARN, order);
++	if (!block) {
++		kvfree(pages);
++		return NULL;
++	}
++	/* (each page its own, as the file's are: the rest of the block goes back) */
++	split_page(block, order);
++	for (i = 0; i < n; i++)
++		pages[i] = block + i;
++	for (; i < 1UL << order; i++)
++		__free_page(block + i);
++	return pages;
++}
++#endif
++
+ static int drm_gem_shmem_get_pages_locked(struct drm_gem_shmem_object *shmem)
+ {
+ 	struct drm_gem_object *obj = &shmem->base;
+@@ -239,7 +273,14 @@ static int drm_gem_shmem_get_pages_locked(struct drm_gem_shmem_object *shmem)
+ 	if (refcount_inc_not_zero(&shmem->pages_use_count))
+ 		return 0;
+ 
++#ifdef CONFIG_FLAT_VMALLOC
++	pages = drm_gem_shmem_contiguous_pages(obj);
++	shmem->pages_contiguous = pages != NULL;
++	if (!pages)
++		pages = drm_gem_get_pages(obj);
++#else
+ 	pages = drm_gem_get_pages(obj);
++#endif
+ 	if (IS_ERR(pages)) {
+ 		drm_dbg_kms(obj->dev, "Failed to get pages (%ld)\n",
+ 			    PTR_ERR(pages));
+@@ -281,6 +322,15 @@ void drm_gem_shmem_put_pages_locked(struct drm_gem_shmem_object *shmem)
+ 			set_pages_array_wb(shmem->pages, obj->size >> PAGE_SHIFT);
+ #endif
+ 
++#ifdef CONFIG_FLAT_VMALLOC
++		if (shmem->pages_contiguous) {
++			unsigned long i;
++
++			for (i = 0; i < obj->size >> PAGE_SHIFT; i++)
++				__free_page(shmem->pages[i]);
++			kvfree(shmem->pages);
++		} else
++#endif
+ 		drm_gem_put_pages(obj, shmem->pages,
+ 				  shmem->pages_mark_dirty_on_put,
+ 				  shmem->pages_mark_accessed_on_put);
+diff --git a/include/drm/drm_gem_shmem_helper.h b/include/drm/drm_gem_shmem_helper.h
+index bcbb92f3f..ff5e304a5 100644
+--- a/include/drm/drm_gem_shmem_helper.h
++++ b/include/drm/drm_gem_shmem_helper.h
+@@ -98,6 +98,16 @@ struct drm_gem_shmem_object {
+ 	 */
+ 	bool pages_mark_accessed_on_put : 1;
+ 
++#ifdef CONFIG_FLAT_VMALLOC
++	/**
++	 * @pages_contiguous:
++	 *
++	 * The pages are one block of the page allocator's, not the shmem
++	 * file's (a kernel that maps only contiguous pages together).
++	 */
++	bool pages_contiguous : 1;
++#endif
++
+ 	/**
+ 	 * @map_wc: map object write-combined (instead of using shmem defaults).
+ 	 */

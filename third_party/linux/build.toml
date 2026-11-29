@@ -35,4 +35,5 @@ patches = [
   "patches/0010-sched-entry-tasks-that-stay-on-their-cpu.patch",
   "patches/0011-park-points-for-an-architecture-that-saves-the-machine-where-every-task-state-is-in-memory.patch",
   "patches/0012-compat-i386-alignment-of-64-bit-members-by-compat-for-u64-alignment.patch",
+  "patches/0013-drm-shmem-contiguous-pages-where-the-kernel-maps-only-contiguous-pages-together.patch",
 ]

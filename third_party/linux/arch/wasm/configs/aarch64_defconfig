@@ -23,3 +23,11 @@ CONFIG_DEBUG_INFO_NONE=y
 # Modules of Debian's that make devices when they load (and are loaded only when asked): built in, none at the start.
 CONFIG_CMDLINE="brd.rd_nr=0 zram.num_devices=0 null_blk.nr_devices=0 scsi_debug.add_host=0 scsi_debug.fake_rw=1 bonding.max_bonds=0 dummy.numdummies=0 ifb.numifbs=0 sch_teql.max_equalizers=0"
 CONFIG_CMDLINE_EXTEND=y
+# The screen, as the system product's machines have it: a virtio GPU (Linux's DRM driver, its framebuffer for the
+# console) with the tablet and keyboard (virtio input). Debian's cloud kernel has no DRM: its machines have no screen.
+CONFIG_DRM=y
+CONFIG_DRM_VIRTIO_GPU=y
+CONFIG_DRM_FBDEV_EMULATION=y
+CONFIG_FRAMEBUFFER_CONSOLE=y
+CONFIG_VIRTIO_INPUT=y
+CONFIG_INPUT_EVDEV=y

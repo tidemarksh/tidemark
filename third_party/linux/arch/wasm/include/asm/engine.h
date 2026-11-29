@@ -13,12 +13,6 @@
 
 #define WASM_ENGINE(name) __attribute__((import_module("engine"), import_name(#name)))
 
-/*
- * this thread's processor `k`, in the state of `len` bytes at its shared
- * place; it runs programs on their registers in place (the instruction set's
- * kernel/engine.c)
- */
-WASM_ENGINE(tm_vcpu_make) u32 tm_vcpu_make(u32 k, u32 len);
 /* stop processor `k`'s program (any thread; reason 1: at once, as an interrupt would) */
 WASM_ENGINE(tm_vcpu_kick) void tm_vcpu_kick(u32 k, u32 reason);
 /* nonzero: the page has things for this thread, which it can hand over only outside the modules */
@@ -30,6 +24,12 @@ WASM_ENGINE(tm_vcpu_flush) void tm_vcpu_flush(u32 kind, u64 addr);
 #define TM_FLUSH_PAGE		2
 /* the kernel wrote guest-physical addr..addr + len (translated code there is no longer what it was) */
 WASM_ENGINE(tm_engine_written) void tm_engine_written(u64 addr, u64 len);
+/*
+ * where guest-physical addr..addr + len is in linear memory, as the engine's
+ * map has it (a device's memory placed besides the RAM: a GPU's blob in its
+ * host visible region); U64_MAX: not memory
+ */
+WASM_ENGINE(tm_engine_locate) u64 tm_engine_locate(u64 addr, u64 len);
 
 /* tm_engine_api::Exit::code */
 #define TM_EXIT_HALTED		0
