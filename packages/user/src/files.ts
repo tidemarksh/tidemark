@@ -105,12 +105,18 @@ async function openOpfs(path: string, create: boolean): Promise<File> {
 
 /** The pieces of a saved machine's state file: its header (JSON) and the devices' state. */
 export interface SavedState {
-  version: 1;
+  version: 2;
   /** the machine's clock when it was saved (ns), its CPUs and its memory's size */
   clock: string;
   cpus: number;
   bytes: number;
+  /** the memory file holds the memory's pieces of `PIECE` bytes that are not zeros, one after another: their
+   *  numbers (the rest are zeros) */
+  pieces: number[];
 }
+
+/** The size of a piece of saved memory. */
+export const PIECE = 1 << 20;
 
 /** The state file: the header's length (32-bit little-endian), the header, the devices' state. */
 export function packState(header: SavedState, devices: Uint8Array): Uint8Array {
@@ -125,6 +131,6 @@ export function packState(header: SavedState, devices: Uint8Array): Uint8Array {
 export function unpackState(bytes: Uint8Array): { header: SavedState; devices: Uint8Array } {
   const n = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
   const header = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + n))) as SavedState;
-  if (header.version !== 1) throw new Error(`a saved state of version ${String(header.version)}`);
+  if (header.version !== 2) throw new Error(`a saved state of version ${String(header.version)}`);
   return { header, devices: bytes.subarray(4 + n) };
 }

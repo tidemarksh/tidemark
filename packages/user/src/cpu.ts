@@ -7,7 +7,7 @@
 // (JavaScript Promise Integration: arch/wasm/kernel/process.c); a task stays on the CPU whose thread holds its stack.
 import { EngineThread, engineMemory, rooms } from "@tidemarksh/engine";
 import { type Devices, devicesInstance } from "./devices.ts";
-import { openFile, packState, unpackState } from "./files.ts";
+import { PIECE, openFile, packState, unpackState } from "./files.ts";
 import {
   type CpuMessage,
   type CpuSecondary,
@@ -72,12 +72,12 @@ async function start(s: CpuStart) {
       throw new Error(
         `the saved machine had ${saved.header.cpus} CPUs and ${saved.header.bytes} bytes of memory, not ${s.cpus} and ${memory.buffer.byteLength}`,
       );
+    // (its pieces that are not zeros, one after another; the memory is zeros elsewhere)
     const f = await openFile(s.restore.memory);
-    const CHUNK = 16 << 20;
-    for (let at = 0; at < saved.header.bytes; at += CHUNK) {
-      const n = Math.min(CHUNK, saved.header.bytes - at);
-      if (!f.read(at, new Uint8Array(memory.buffer, at, n))) throw new Error("the saved memory is shorter than it was");
-    }
+    saved.header.pieces.forEach((piece, k) => {
+      if (!f.read(k * PIECE, new Uint8Array(memory.buffer, piece * PIECE, PIECE)))
+        throw new Error("the saved memory is shorter than it was");
+    });
     f.close();
   }
   const engine = new EngineThread(s.engine.module, engineMemory(), memory, s.engine.shared, null, s.mods, log);
@@ -161,16 +161,17 @@ async function start(s: CpuStart) {
     const clockNs = clock(s.origin, s.stood)();
     const bytes = memory.buffer.byteLength;
     const f = await openFile(s.save.memory, true);
-    f.truncate(bytes);
-    const CHUNK = 1 << 20;
-    for (let at = 0; at < bytes; at += CHUNK) {
-      const n = Math.min(CHUNK, bytes - at);
-      const words = new BigUint64Array(memory.buffer, at, n / 8);
-      if (words.some((w) => w !== 0n)) f.write(at, new Uint8Array(memory.buffer, at, n));
+    f.truncate(0);
+    const pieces: number[] = [];
+    for (let piece = 0; piece < bytes / PIECE; piece++) {
+      if (new BigUint64Array(memory.buffer, piece * PIECE, PIECE / 8).some((w) => w !== 0n)) {
+        f.write(pieces.length * PIECE, new Uint8Array(memory.buffer, piece * PIECE, PIECE));
+        pieces.push(piece);
+      }
     }
     f.close();
     const st = await openFile(s.save.state, true);
-    const packed = packState({ version: 1, clock: clockNs.toString(), cpus: s.cpus, bytes }, devicesState);
+    const packed = packState({ version: 2, clock: clockNs.toString(), cpus: s.cpus, bytes, pieces }, devicesState);
     st.truncate(0);
     st.write(0, packed);
     st.close();
