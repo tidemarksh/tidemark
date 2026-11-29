@@ -70,10 +70,12 @@ export async function createMachine(options: MachineOptions & { name?: string })
         (i) => i.kind === as && i.source.type === "url" && i.source.url === source,
       );
       if (kept !== undefined) return kept.id;
+      // (an image of this page's own site is fetched directly; another site's through the relay, which needs no CORS)
+      const url = new URL(source, location.href);
       const image =
-        relay !== null
+        relay !== null && url.origin !== location.origin
           ? await downloadThroughRelay(store, `${base}tidemark-download.wasm`, relay, as, source, () => {})
-          : await store.importImage(as, { url: source });
+          : await store.importImage(as, { url: url.href });
       return image.id;
     }
     const file = source instanceof Blob ? source : new Blob([source as BlobPart]);
