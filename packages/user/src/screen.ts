@@ -45,6 +45,7 @@ function serve(s: ScreenStart) {
     }
     Atomics.store(ring, E.READ, written);
     if (s.screen) dx.tm_u_screen_look(Atomics.load(ring, E.WIDTH), Atomics.load(ring, E.HEIGHT));
+    dx.tm_u_look(performance.now());
     Atomics.wait(ring, E.WRITE, written, LOOK_MS);
   }
 }

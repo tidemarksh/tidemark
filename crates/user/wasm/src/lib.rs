@@ -134,6 +134,10 @@ impl WriteObserver for ToldEngine {
 /// The devices' messages, to the CPUs: the number's bit in the CPU's area, the CPU woken, its program stopped.
 /// The machine was restored: its network cards ask the guest to announce itself when its messages can be taken.
 static RESTORED: AtomicBool = AtomicBool::new(false);
+/// The announcements still to ask for, and when the next is (ms, the page's clock): as QEMU's after a migration, a
+/// few, further apart each time (the network a page starts may take its first frames late).
+static ANNOUNCE: Mutex<(u32, f64)> = Mutex::new((0, 0.0));
+const ANNOUNCE_ROUNDS: u32 = 5;
 
 struct ToCpus;
 
@@ -362,13 +366,29 @@ pub extern "C" fn tm_u_make(ram: u64, cpus: u32) {
 /// Where the CPUs' areas are in the guest's memory (the kernel's `wasm_cpu_areas`).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_u_areas(at: u64) {
-    let m = machine();
-    m.areas.store(at, SeqCst);
+    machine().areas.store(at, SeqCst);
     if RESTORED.swap(false, SeqCst) {
-        for n in m.bus.lock().unwrap().nets_mut() {
-            n.announce(&mut ToCpus);
-        }
+        *ANNOUNCE.lock().unwrap() = (ANNOUNCE_ROUNDS, 0.0);
     }
+}
+
+/// The devices' look at the time (`now`, ms, the page's clock), as often as the screen's: a restored machine's cards
+/// ask the guest to announce itself again.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_look(now: f64) {
+    let mut a = ANNOUNCE.lock().unwrap();
+    let (left, next) = *a;
+    if left == 0 || now < next {
+        return;
+    }
+    for n in machine().bus.lock().unwrap().nets_mut() {
+        n.announce(&mut ToCpus);
+    }
+    // (50 ms, then 100 ms longer each time)
+    *a = (
+        left - 1,
+        now + 50.0 + 100.0 * (ANNOUNCE_ROUNDS - left) as f64,
+    );
 }
 
 /// Write the machine's device tree at `at` in the guest's memory (at most `room` bytes): the memory, the CPUs, the

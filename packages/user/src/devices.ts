@@ -30,6 +30,7 @@ export interface Devices {
   tm_u_pointer: (x: number, y: number, buttons: number) => void;
   tm_u_wheel: (steps: number) => void;
   tm_u_agent_room: () => number;
+  tm_u_look: (now: number) => void;
   tm_u_agent_send: (at: number, len: number) => number;
   tm_u_agent_take: (at: number, cap: number) => number;
   tm_u_areas: (at: bigint) => void;
