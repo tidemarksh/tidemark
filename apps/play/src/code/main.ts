@@ -12,7 +12,11 @@ const params = new URLSearchParams(location.search);
 const starting = document.querySelector<HTMLElement>("#starting")!;
 const step = document.querySelector<HTMLElement>("#step")!;
 const shown = document.querySelector<HTMLElement>("#console")!;
-const say = (text: string) => (step.textContent = text);
+// (each step and when it began, in the console too)
+const say = (text: string) => {
+  step.textContent = text;
+  console.info(`[code] ${(performance.now() / 1000).toFixed(1)} s: ${text}`);
+};
 
 say("making the machine (the first time, it is fetched)");
 const vm = await createMachine({
@@ -92,6 +96,7 @@ const webSocketFactory = {
 };
 
 offConsole();
+say("the editor runs");
 starting.remove();
 create(document.body, {
   remoteAuthority: AUTHORITY,
