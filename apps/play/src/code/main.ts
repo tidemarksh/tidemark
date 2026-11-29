@@ -11,7 +11,9 @@ const PORT = 8000;
 const AUTHORITY = `tidemark:${PORT}`;
 const params = new URLSearchParams(location.search);
 const starting = document.querySelector<HTMLElement>("#starting")!;
-const say = (text: string) => (starting.textContent = text);
+const step = document.querySelector<HTMLElement>("#step")!;
+const shown = document.querySelector<HTMLElement>("#console")!;
+const say = (text: string) => (step.textContent = text);
 
 say("making the machine (the first time, its image is fetched)");
 const vm = await createMachine({
@@ -23,6 +25,14 @@ const vm = await createMachine({
   cloudInit: { user: USER, password: USER },
   relay: params.get("relay") ?? "ws://127.0.0.1:8765/",
   assets: `${location.origin}/vm/`,
+});
+// (the machine's console while it starts: its last lines, without the terminal's control sequences)
+let lines = "";
+const decoder = new TextDecoder();
+const CONTROL = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, "g");
+const offConsole = vm.on("console", (bytes) => {
+  lines = (lines + decoder.decode(bytes).replace(CONTROL, "").replaceAll("\r", "")).slice(-4000);
+  shown.textContent = lines.split("\n").slice(-24).join("\n");
 });
 say("starting the machine");
 await vm.start();
@@ -116,6 +126,7 @@ const webSocketFactory = {
   },
 };
 
+offConsole();
 starting.remove();
 create(document.body, {
   remoteAuthority: AUTHORITY,
