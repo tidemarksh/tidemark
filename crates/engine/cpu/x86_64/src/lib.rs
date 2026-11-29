@@ -1,6 +1,7 @@
 //! x86-64 as the guest sees it.
 //!
-//! Nothing in this crate depends on how an execution engine represents guest code or guest state.
+//! The state and the instructions' meaning do not depend on how an execution engine represents guest code; the
+//! translating engine's side of x86 is here too ([`engine`]).
 //!
 //! - [`arch::ArchState`]: the state a guest can observe.
 //! - [`ops::Ops`] and `sem*`: the meaning of the instructions, written once against an operation interface that a

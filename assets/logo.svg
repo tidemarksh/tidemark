@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-20 -27 180 180" role="img" aria-label="tidemark">
+  <rect x="-20" y="-27" width="180" height="180" fill="#ffffff"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="5">
+    <rect x="0" y="0" width="140" height="96" rx="8" stroke="#2d2d2d"/>
+    <path d="M56 96 V112 M84 96 V112 M44 113 H96" stroke="#2d2d2d"/>
+    <path d="M22 30 H74" stroke="#e9a23b" stroke-width="6"/>
+    <path d="M22 54 q12 -10 24 0 t24 0 t24 0 t24 0" stroke="#38a3a5"/>
+    <path d="M22 72 q12 -10 24 0 t24 0 t24 0 t24 0" stroke="#22577a"/>
+  </g>
+</svg>
