@@ -9,6 +9,7 @@ export * from "./host.ts";
 export * from "./machine.ts";
 export * from "./network.ts";
 export * from "./relay.ts";
+export * from "./screen.ts";
 export * from "./storage.ts";
 export * from "./store.ts";
 export * from "./tabs.ts";

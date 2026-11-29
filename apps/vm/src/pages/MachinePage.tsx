@@ -5,7 +5,14 @@ import { WTerm } from "@wterm/dom";
 import "@wterm/dom/src/terminal.css";
 import { useParams } from "@solidjs/router";
 import { For, Loading, Show, createMemo, createSignal, createStore, onSettled, useContext } from "solid-js";
-import { type Machine, type MachineState, type VmSummary, VmStatusChannel, acquireVmLock } from "@tidemarksh/machine";
+import {
+  type Machine,
+  type MachineState,
+  type VmSummary,
+  VmStatusChannel,
+  acquireVmLock,
+  attachScreen,
+} from "@tidemarksh/machine";
 import { createMachine } from "@tidemarksh/system";
 
 import { UserMachine } from "@tidemarksh/user/machine";
@@ -166,7 +173,7 @@ function MachineView(props: { vm: VmSummary }) {
           if (command === "suspend") void running.suspend();
         }),
       );
-      running.display.attach(canvas!);
+      cleanups.push(attachScreen(running, canvas!));
       showDisplay(running);
       running.console.resize(terminal.cols, terminal.rows);
       setState(running.state);
@@ -275,31 +282,6 @@ function MachineView(props: { vm: VmSummary }) {
   const paste = async () => {
     const text = await navigator.clipboard.readText();
     machine?.console.write(encoder.encode(text));
-  };
-
-  // (motion of the captured pointer not yet sent: what is left of a pixel after scaling to the screen)
-  let rest = { x: 0, y: 0 };
-  const pointer = (event: PointerEvent) => {
-    if (machine === undefined || canvas === undefined) return;
-    const box = canvas.getBoundingClientRect();
-    if (document.pointerLockElement === canvas) {
-      // the guest takes motion only (a PS/2 mouse): the browser's Esc lets the pointer go
-      rest = {
-        x: rest.x + (event.movementX * canvas.width) / box.width,
-        y: rest.y + (event.movementY * canvas.height) / box.height,
-      };
-      const [dx, dy] = [Math.trunc(rest.x), Math.trunc(rest.y)];
-      rest = { x: rest.x - dx, y: rest.y - dy };
-      machine.input.move(dx, dy, event.buttons);
-      return;
-    }
-    if (!machine.display.absolutePointer) {
-      if (event.type === "pointerdown") void canvas.requestPointerLock();
-      return;
-    }
-    const x = Math.round(((event.clientX - box.left) * canvas.width) / box.width);
-    const y = Math.round(((event.clientY - box.top) * canvas.height) / box.height);
-    machine.input.pointer(x, y, event.buttons);
   };
 
   return (
@@ -411,19 +393,6 @@ function MachineView(props: { vm: VmSummary }) {
           class={["screen", { hidden: view() !== "screen" }]}
           tabindex={0}
           ref={(element) => (canvas = element)}
-          onKeyDown={(event) => {
-            event.preventDefault();
-            machine?.input.key(event.code, true);
-          }}
-          onKeyUp={(event) => {
-            event.preventDefault();
-            machine?.input.key(event.code, false);
-          }}
-          onPointerMove={pointer}
-          onPointerDown={pointer}
-          onPointerUp={pointer}
-          onWheel={(event) => machine?.input.wheel(event.deltaY)}
-          onBlur={() => machine?.input.releaseAll()}
         />
         <div class={["terminal", { hidden: view() !== "terminal" }]} ref={(element) => (terminalHost = element)} />
       </div>
