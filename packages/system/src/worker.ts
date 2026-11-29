@@ -244,6 +244,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
       (line) => post({ type: "log", text: line }),
       (network, leases) => post({ type: "leases", network, leases }),
       (link) => post({ type: "relay", link }),
+      start.portal,
     );
     return;
   }

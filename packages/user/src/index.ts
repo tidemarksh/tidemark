@@ -6,7 +6,7 @@
 // thread, and where the console goes.
 import { COMPILERS, SHARED_BYTES, type ThreadRoom, engineShared } from "@tidemarksh/engine";
 import type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/net";
-import { AGENT_RING_BYTES, agentPut } from "@tidemarksh/machine";
+import { AGENT_RING_BYTES, type GuestConnection, Portal, agentPut } from "@tidemarksh/machine";
 import { unpackState } from "./files.ts";
 import {
   type CpuMessage,
@@ -108,6 +108,8 @@ export interface Machine {
   width: 32 | 64;
   /** settles when the machine stops, with why */
   stopped: Promise<string>;
+  /** connect to the guest's TCP `port` (the portal's way to the guest's servers) */
+  connect: (port: number) => Promise<GuestConnection>;
   /** bytes for the guest agent (qemu-ga, on the port `org.qemu.guest_agent.0`); what it writes */
   agentSend: (bytes: Uint8Array) => void;
   onAgent: (listener: (bytes: Uint8Array) => void) => () => void;
@@ -176,6 +178,9 @@ export function boot(o: BootOptions): Machine {
   const cds = o.cds ?? [];
   const nics = o.nics ?? [];
   const screen = o.screen ?? null;
+  // the page's connections to the guest's ports, through the network's thread
+  const portalChannel = new MessageChannel();
+  const portal = new Portal(portalChannel.port1);
   // the guest agent's bytes: to the screen's thread through a ring (what does not fit waits), from it in messages
   const agent = new SharedArrayBuffer(AGENT_RING_BYTES);
   let agentPending: number[] = [];
@@ -264,18 +269,22 @@ export function boot(o: BootOptions): Machine {
             else if (n.kind === "leases") o.keep?.(n.network, n.leases);
             else o.linked?.(n.link);
           };
-          net.postMessage({
-            kind: "start",
-            guest: memory,
-            engine,
-            engineMemory,
-            engineRoom: m.engineRooms[3 + cpus - 1],
-            devices,
-            devicesRoom: m.devicesRooms[cpus],
-            nics,
-            networks: o.networks ?? [],
-            relay: o.relay ?? null,
-          } satisfies NetStart);
+          net.postMessage(
+            {
+              kind: "start",
+              guest: memory,
+              engine,
+              engineMemory,
+              engineRoom: m.engineRooms[3 + cpus - 1],
+              devices,
+              devicesRoom: m.devicesRooms[cpus],
+              nics,
+              networks: o.networks ?? [],
+              relay: o.relay ?? null,
+              portal: portalChannel.port2,
+            } satisfies NetStart,
+            [portalChannel.port2],
+          );
         }
         {
           const t = thread(o, "screen");
@@ -465,6 +474,8 @@ export function boot(o: BootOptions): Machine {
         Atomics.notify(paused, 0);
       }
     },
+    connect: (port) =>
+      nics.length > 0 ? portal.connect(port) : Promise.reject(new Error("the machine has no network card")),
     agentSend: (bytes) => {
       agentPending.push(...bytes);
       const feed = () => {

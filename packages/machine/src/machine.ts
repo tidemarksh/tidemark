@@ -14,6 +14,7 @@ export type MachineState =
   | "stopping"
   | "error";
 
+import type { GuestConnection } from "./portal.ts";
 import type { RelayLink } from "@tidemarksh/net";
 
 export type { RelayLink };
@@ -76,6 +77,8 @@ export interface Machine {
   sendCtrlAltDel(): void;
   readonly console: MachineConsole;
   readonly agent: AgentPort;
+  /** Connect to the guest's TCP `port` (the portal's way to the guest's servers). */
+  connect(port: number): Promise<GuestConnection>;
   readonly display: MachineDisplay;
   readonly input: MachineInput;
   dispose(): void;
@@ -225,8 +228,11 @@ export class FakeMachine implements Machine {
     if (this.currentState === "running") this.print("\r\n[Ctrl+Alt+Del]\r\n" + PROMPT);
   }
 
-  // (a stand-in runs no guest: no agent answers)
+  // (a stand-in runs no guest: no agent answers, no port is reached)
   readonly agent: AgentPort = { send: () => {}, onData: () => () => {} };
+  connect(): Promise<GuestConnection> {
+    return Promise.reject(new Error("a stand-in machine has no guest to connect to"));
+  }
 
   readonly console: MachineConsole = {
     onOutput: (listener) => this.output.on(listener),

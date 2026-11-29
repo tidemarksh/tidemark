@@ -224,6 +224,8 @@ export interface NetStart {
   nics: NicStart[];
   networks: NetworkStart[];
   relay: { url: string; user: string; password: string } | null;
+  /** the page's end of the portal is the other end of this port */
+  portal: MessagePort;
 }
 
 /** What the network's thread tells the page. */

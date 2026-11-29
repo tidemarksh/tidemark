@@ -19,6 +19,7 @@ import {
   parseSubnet,
   readRelaySettings,
   type LightFiles,
+  type GuestConnection,
 } from "@tidemarksh/machine";
 import { type ScreenSource, ScreenView, scanCodes, startGpu, vulkanOffered } from "@tidemarksh/display";
 import { type Machine as Running, boot } from "./index.ts";
@@ -297,6 +298,11 @@ export class UserMachine implements Machine {
 
   sendCtrlAltDel(): void {
     this.running?.ctrlAltDel();
+  }
+
+  connect(port: number): Promise<GuestConnection> {
+    if (this.running === undefined) return Promise.reject(new Error("the machine does not run"));
+    return this.running.connect(port);
   }
 
   readonly agent: AgentPort = {

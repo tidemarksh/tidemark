@@ -130,6 +130,8 @@ export interface ThreadStart extends Common, ThreadRoom {
   cpu: number;
   /** a processor's thread: a port from each thread that compiles ahead, which sends it the modules it makes */
   mods: MessagePort[];
+  /** the network's thread: the page's end of the portal is the other end of this port */
+  portal: MessagePort | null;
   module: WebAssembly.Module;
   /** the machine's module's memory (32-bit) */
   memory: WebAssembly.Memory;

@@ -27,5 +27,6 @@ async function serve(s: NetStart) {
     log,
     (network, leases) => post({ kind: "leases", network, leases }),
     (link) => post({ kind: "relay", link }),
+    s.portal,
   );
 }

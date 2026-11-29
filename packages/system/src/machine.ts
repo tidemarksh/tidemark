@@ -23,6 +23,8 @@ import {
   type MachineState,
   type RelayLink,
   type MachineFiles,
+  type GuestConnection,
+  Portal,
 } from "@tidemarksh/machine";
 import { ScreenView, scanCodes, startGpu, vulkanOffered } from "@tidemarksh/display";
 import {
@@ -388,11 +390,19 @@ export class VmMachine implements Machine {
           const role = roles[n];
           if (role === "disk") this.diskOpen = true;
           const mods = role === "cpu" ? this.cpuPorts[n + 1] : [];
+          // (the network's thread holds the other end of the page's portal)
+          let portal: MessagePort | null = null;
+          if (role === "net") {
+            const channel = new MessageChannel();
+            this.portal = new Portal(channel.port1);
+            portal = channel.port2;
+          }
           this.spawn().postMessage(
             {
               role,
               cpu: n + 1,
               mods,
+              portal,
               module: message.module,
               memory: message.memory,
               guest: message.guest,
@@ -402,7 +412,7 @@ export class VmMachine implements Machine {
               ...room,
               ...common,
             } satisfies ThreadStart,
-            mods,
+            portal === null ? mods : [...mods, portal],
           );
         });
         // the threads that compile translated code ahead
@@ -656,6 +666,14 @@ export class VmMachine implements Machine {
         (picture) => this.view.show(picture),
       ),
     );
+  }
+
+  /** the page's connections to the guest's ports, once the network's thread runs */
+  private portal: Portal | undefined;
+
+  connect(port: number): Promise<GuestConnection> {
+    if (this.portal === undefined) return Promise.reject(new Error("the machine has no network card, or does not run"));
+    return this.portal.connect(port);
   }
 
   readonly agent: AgentPort = {
