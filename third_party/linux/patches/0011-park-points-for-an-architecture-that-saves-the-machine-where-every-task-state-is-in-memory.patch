@@ -18,7 +18,8 @@ point (patch 0009) as it is.
 The loops (kthreadd's and kthread_worker_fn's are in patch 0009):
 rcu_gp_kthread, the OOM reaper, kswapd, ksmd, kcompactd,
 khungtaskd, khvcd, kdevtmpfs, kauditd, jbd2, psimon, pktgen and aoe's
-threads: those of a booted Debian (with its modules built in).
+threads: those of a booted Debian (with its modules built in); and a SCSI
+host's error handler (a CD/DVD drive's, virtio SCSI).
 
 Elsewhere the hooks are empty and nothing changes.
 
@@ -412,3 +413,24 @@ diff --git a/drivers/block/aoe/aoecmd.c b/drivers/block/aoe/aoecmd.c
  			remove_wait_queue(k->waitq, &wait);
  		} else
  			cond_resched();
+diff --git a/drivers/scsi/scsi_error.c b/drivers/scsi/scsi_error.c
+--- a/drivers/scsi/scsi_error.c
++++ b/drivers/scsi/scsi_error.c
+@@ -2371,6 +2371,7 @@ int scsi_error_handler(void *data)
+ 	 * disables signal delivery for the created thread.
+ 	 */
+ 	while (true) {
++		kthread_park_point();
+ 		/*
+ 		 * The sequence in kthread_stop() sets the stop flag first
+ 		 * then wakes the process.  To avoid missed wakeups, the task
+@@ -2387,7 +2388,8 @@ int scsi_error_handler(void *data)
+ 				shost_printk(KERN_INFO, shost,
+ 					     "scsi_eh_%d: sleeping\n",
+ 					     shost->host_no));
+-			schedule();
++			if (!kthread_park_pending())
++				schedule();
+ 			continue;
+ 		}
+ 
