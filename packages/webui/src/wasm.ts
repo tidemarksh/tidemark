@@ -42,6 +42,8 @@ export function lightFiles(kind: MachineKind): UserFiles {
     engine64: `${BASE}engine/${kind.isa}/engine-64.wasm`,
     devices32: `${BASE}user/devices.wasm`,
     devices64: `${BASE}user/devices-64.wasm`,
+    virgl: `${BASE}gpu/virgl/virgl.mjs`,
+    venus: `${BASE}gpu/venus/venus.mjs`,
   };
 }
 

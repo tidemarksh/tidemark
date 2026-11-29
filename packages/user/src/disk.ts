@@ -1,4 +1,4 @@
-// The disks' thread: it serves the disks' requests against their images (the devices' module's `tm_u_run_disk`, for
+// The disks' thread: it serves the disks' requests and the CD/DVD drives' reads against their images (the devices' module's `tm_u_run_disk`, for
 // as long as the machine runs), as the system product's files thread does. An image is a file: in Node.js, of the
 // file system; in a browser, of the origin's private file system (OPFS), through a synchronous access handle.
 import { EngineThread } from "@tidemarksh/engine";
@@ -14,7 +14,8 @@ port.listen((m) => {
 
 async function serve(s: DiskStart) {
   const files: SyncFile[] = [];
-  for (const d of s.disks) files.push(await open(d));
+  // (the disks' images, then the CD/DVD drives': storage 0, 1, ... in the devices' module)
+  for (const d of [...s.disks, ...s.cds]) files.push(await open(d));
   const engine = new EngineThread(s.engine.module, s.engineMemory, s.guest, s.engine.shared, s.engineRoom, [], log);
   const devices = devicesInstance(s.devices, s.guest, engine.exports, s.devicesRoom, files, log);
   if (devices.exports.tm_u_run_disk() !== 0) log("the disks' thread stopped: an image could not be used");

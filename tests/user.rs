@@ -738,6 +738,82 @@ fn debian_on_four_cpus_with_the_network() {
     has(&console, "the machine stopped: the kernel powered off");
 }
 
+/// Debian (the Python workload's image) with a screen and two CD/DVD drives, one holding Debian's netinst ISO
+/// (TM_IMAGES) and one empty: the virtio GPU's frame buffer is the kernel's console on a 1280x800 screen, the tablet and
+/// the keyboard are there and a key reaches the keyboard's events, and the ISO reads as it is (its volume descriptor's
+/// bytes, its files mounted).
+#[test]
+#[ignore = "needs the workloads' images (TM_WORKLOADS), the ISO (TM_IMAGES), the kernels and the modules built"]
+fn debian_has_a_screen_and_cd_drives() {
+    let images =
+        PathBuf::from(std::env::var("TM_WORKLOADS").expect("TM_WORKLOADS: the workloads' images"));
+    let iso = PathBuf::from(std::env::var("TM_IMAGES").expect("TM_IMAGES: the ISO"))
+        .join("debian-13.8.0-amd64-netinst.iso");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debian-screen");
+    let (image, bytes, seed) = cloud_machine(&images, "wl-py.raw", &dir, "screen");
+    // the ISO's primary volume descriptor (sector 16, 2048 bytes), as the guest should read it
+    let pvd = {
+        use std::io::{Read, Seek};
+        let mut f = std::fs::File::open(&iso).unwrap();
+        f.seek(std::io::SeekFrom::Start(16 * 2048)).unwrap();
+        let mut b = vec![0u8; 2048];
+        f.read_exact(&mut b).unwrap();
+        let out = Command::new("sha256sum")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write;
+                c.stdin.take().unwrap().write_all(&b)?;
+                c.wait_with_output()
+            })
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()[..16].to_string()
+    };
+    let machine = serde_json::json!({
+        "mib": 2000,
+        "cpus": 2,
+        "commandLine": "console=tty0 console=hvc0 root=/dev/vda1 ro",
+        "disks": [{ "file": image.display().to_string(), "bytes": bytes }],
+        "cds": [{ "file": iso.display().to_string(), "bytes": std::fs::metadata(&iso).unwrap().len() }, null],
+        "screen": { "threeD": false },
+        "seed": seed,
+        "script": [
+            { "wait": "cloud-init.target", "type": "" },
+            { "wait": "login:", "type": "alice\n" },
+            { "wait": "Password:", "type": format!("{PASSWORD}\n") },
+            { "wait": "$ ", "type": "sudo -i\n" },
+            { "wait": "# ", "type": "echo FB $(cat /sys/class/graphics/fb0/name); grep -h Name /proc/bus/input/devices \
+                | tr '\\n' ' '; echo; lsblk -d -n -o NAME,TYPE,RM /dev/sr0 /dev/sr1 | tr -s ' ' | sed 's/^/DRIVE /'; \
+                echo PVD $(dd if=/dev/sr0 bs=2048 skip=16 count=1 2>/dev/null | sha256sum | cut -c1-16); \
+                mount -o ro /dev/sr0 /mnt && echo INFO $(cat /mnt/.disk/info); umount /mnt; \
+                E=$(grep -l -i keyb /sys/class/input/event*/device/name | head -1 | cut -d/ -f5); \
+                (timeout 15 head -c 48 /dev/input/$E | od -An -tx1 | tr -d '\\n' | sed 's/^/KEYEV /'; echo) & \
+                sleep 2; echo SEND''KEY\n" },
+            // (A, pressed and released, as scan code set 1)
+            { "wait": "SENDKEY", "keys": [[0x1e, 1], [0x9e, 1]] },
+            { "wait": "KEYEV", "type": "echo SCREEN''DONE\n" },
+            { "wait": "SCREENDONE", "button": "power" },
+        ],
+    });
+    let (console, _) = boot_machine(machine);
+    std::fs::write(dir.join("debian.log"), &console).unwrap();
+    let _ = std::fs::remove_file(&image);
+    has(&console, "[host] screen: 1280x800");
+    has(&console, "FB virtio_gpudrmfb");
+    has(
+        &console,
+        "N: Name=\"Tidemark tablet\" N: Name=\"Tidemark keyboard\"",
+    );
+    has(&console, "DRIVE sr0 rom 1");
+    has(&console, "DRIVE sr1 rom 1");
+    has(&console, &format!("PVD {pvd}"));
+    has(&console, "INFO Debian GNU/Linux 13");
+    // (EV_KEY, KEY_A, pressed)
+    has(&console, "01 00 1e 00 01 00 00 00");
+    has(&console, "the machine stopped: the kernel powered off");
+}
+
 /// Docker on Debian (the Python workload's image) on 4 CPUs with a network card: Debian's docker.io installs from the
 /// internet through the relay, its daemon runs, and containers run: alpine (pulled through the relay), its network
 /// (NAT through the bridge to the internet) and its cgroup (v2), and nginx with a published port that answers.

@@ -105,9 +105,14 @@ export interface CpuStart {
   commandLine: string;
   /** the disks' sizes, and the cloud-init seed's files packed as the devices take them (none: empty) */
   disks: number[];
+  /** the CD/DVD drives: the size of the image each holds (0: empty) */
+  cds: number[];
   seed: Uint8Array;
   /** the network cards' MAC addresses ("52:54:00:12:34:56"), in their order */
   nics: string[];
+  /** the screen (a virtio GPU, with 3D if `threeD`, and the guest's Vulkan with a pool of `pool` bytes after the RAM
+   *  if it is not 0; the tablet and the keyboard), or none */
+  screen: { threeD: boolean; pool: number } | null;
   input: SharedArrayBuffer;
   /** where the machine's state goes when it is saved (Suspend: its memory, and the rest), and the state it starts
    *  from instead of booting (the memory's file and the state's bytes) */
@@ -164,7 +169,44 @@ export interface DiskStart {
   devices: ModuleParts;
   devicesRoom: ThreadRoom;
   disks: DiskImage[];
+  /** the images the CD/DVD drives hold, in the drives' order (an empty drive has none) */
+  cds: DiskImage[];
 }
+
+/** The screen's thread (screen.ts): it gives the devices' module the user's keys and pointer (from the page's ring,
+ *  `INPUT_EVENTS`) and the screen size the page would like, and has it publish what the screen shows. */
+export interface ScreenStart {
+  kind: "start";
+  guest: WebAssembly.Memory;
+  engine: EngineParts;
+  engineMemory: WebAssembly.Memory;
+  engineRoom: ThreadRoom;
+  devices: ModuleParts;
+  devicesRoom: ThreadRoom;
+  events: SharedArrayBuffer;
+}
+
+/** What the screen's thread tells the page: where the screen's words are, a VirGL GPU's link (0: none), and its
+ *  Vulkan renderer's (0: the guest's Vulkan is not offered). */
+export interface ScreenMessage {
+  kind: "screen";
+  at: number;
+  link: number;
+  vulkan: number;
+}
+
+/** The guest's Vulkan's pool (the renderer's blobs), after the RAM in the guest's memory, as the system product's
+ *  (tm_machine::VULKAN_POOL). */
+export const VULKAN_POOL = 512 * 2 ** 20;
+
+/** The ring of the user's keys and pointer (an Int32Array on a SharedArrayBuffer): the events read and written, the
+ *  screen size the page would like (width, height), then `COUNT` events of `SIZE` words: what it is, and three words. */
+export const INPUT_EVENTS = { READ: 0, WRITE: 1, WIDTH: 2, HEIGHT: 3, FIRST: 4, SIZE: 4, COUNT: 1024 } as const;
+export const INPUT_EVENTS_BYTES = (INPUT_EVENTS.FIRST + INPUT_EVENTS.SIZE * INPUT_EVENTS.COUNT) * 4;
+/** a key (its scan code set 1 bytes, their number), the pointer (x, y, buttons), the wheel (steps) */
+export const EVENT_KEY = 1;
+export const EVENT_POINTER = 2;
+export const EVENT_WHEEL = 3;
 
 /** The network's thread: the cards' frames, their networks' services and the relay, as the system product's
  *  (@tidemarksh/net on the devices' module). */

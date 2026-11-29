@@ -20,6 +20,15 @@ export interface Devices {
   tm_u_nic: (mac: number) => void;
   tm_u_seed: (at: number, len: number) => number;
   tm_u_make: (ram: bigint, cpus: number) => void;
+  tm_u_cd: (bytes: bigint) => void;
+  tm_u_screen: (threeD: number, pool: bigint) => void;
+  tm_u_gpu_vulkan_link: () => number;
+  tm_u_display: () => number;
+  tm_u_screen_look: (width: number, height: number) => void;
+  tm_u_gpu_link: () => number;
+  tm_u_key: (bytes: number, len: number) => void;
+  tm_u_pointer: (x: number, y: number, buttons: number) => void;
+  tm_u_wheel: (steps: number) => void;
   tm_u_areas: (at: bigint) => void;
   tm_u_device_tree: (
     at: bigint,

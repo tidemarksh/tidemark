@@ -19,9 +19,11 @@ use std::time::Duration;
 
 use tm_devices::pci::{Bus, Function};
 use tm_devices::qcow2::{Qcow2, Storage};
-use tm_devices::virtio::{self, VirtioBlk, VirtioNet};
+use tm_devices::virtio::input::InputKind;
+use tm_devices::virtio::scsi::{ScsiDone, VirtioScsi, execute_read};
+use tm_devices::virtio::{self, VirtioBlk, VirtioGpu, VirtioInput, VirtioNet};
 use tm_devices::{Disk, Msi, RawDisk, ReadOnlyDisk, Signal, ecam, fdt::Fdt};
-use tm_engine_api::{PhysMem, Region, WriteObserver};
+use tm_engine_api::{MapChange, PhysMem, Region, WriteObserver};
 use tm_memory::guest;
 
 use storage::HostStorage;
@@ -29,6 +31,7 @@ use storage::HostStorage;
 #[link(wasm_import_module = "engine")]
 unsafe extern "C" {
     fn tm_engine_written(addr: u64, len: u64);
+    fn tm_engine_change(kind: u32, a: u64, b: u64, c: u64) -> u32;
     fn tm_vcpu_kick(k: u32, reason: u32);
 }
 
@@ -76,6 +79,10 @@ struct Machine {
     areas: AtomicU64,
     /// disk requests the disks' thread took and has not completed
     in_flight: AtomicU32,
+    /// the CD/DVD drives: the size of the image each holds (none: empty)
+    cds: Vec<Option<u64>>,
+    /// the RAM's bytes, at 0 (the store's first part)
+    ram: u64,
 }
 
 static MACHINE: OnceLock<Machine> = OnceLock::new();
@@ -85,6 +92,15 @@ static FROZEN: AtomicBool = AtomicBool::new(false);
 static DISKS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static NICS: Mutex<Vec<[u8; 6]>> = Mutex::new(Vec::new());
 static SEED: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+/// The CD/DVD drives (`tm_u_cd`): each the size of the image it holds, or none (empty).
+static CDS: Mutex<Vec<Option<u64>>> = Mutex::new(Vec::new());
+/// The machine has a screen (`tm_u_screen`): its GPU offers 3D (VirGL) if this is true, and the guest's Vulkan (Venus)
+/// with a pool of these bytes (0: none).
+static SCREEN: Mutex<Option<(bool, u64)>> = Mutex::new(None);
+
+/// Where the GPU's host visible region is (the guest's Vulkan maps the renderer's blobs there): the upper half of the
+/// PCI window, aligned to its size.
+const WINDOW: u64 = MMIO + MMIO_SIZE / 2;
 
 fn machine() -> &'static Machine {
     MACHINE.get().expect("tm_u_make has not run")
@@ -96,6 +112,20 @@ struct ToldEngine;
 impl WriteObserver for ToldEngine {
     fn written(&self, addr: u64, len: u64) {
         unsafe { tm_engine_written(addr, len) }
+    }
+
+    /// The engine's port on the guest's memory has a map of its own (in its module): it makes the same change (a
+    /// GPU's blob placed in its host visible window, or taken out), so that programs reach the blob through it.
+    fn map_changed(&self, change: MapChange) {
+        let (kind, a, b, c) = match change {
+            MapChange::Map(r) => (0, r.guest, r.len, r.offset),
+            MapChange::Unmap(offset) => (1, offset, 0, 0),
+            MapChange::Place(r) => (2, r.guest, r.len, r.offset),
+            MapChange::Remove(guest) => (3, guest, 0, 0),
+        };
+        if unsafe { tm_engine_change(kind, a, b, c) } == 0 {
+            log(&format!("the engine's map did not take {change:?}"));
+        }
     }
 }
 
@@ -152,7 +182,9 @@ fn or32(at: u64, bits: u64) {
 /// module's `tm_net_*`, `tm_services_*`, `tm_gw_*` and `tm_relay_*`: `tm_net_host`), as the system product's.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_u_nic(mac: *const u8) {
-    let mac: [u8; 6] = unsafe { std::slice::from_raw_parts(mac, 6) }.try_into().unwrap();
+    let mac: [u8; 6] = unsafe { std::slice::from_raw_parts(mac, 6) }
+        .try_into()
+        .unwrap();
     NICS.lock().unwrap().push(mac);
 }
 
@@ -213,14 +245,33 @@ pub extern "C" fn tm_u_seed(packed: *const u8, len: usize) -> u32 {
     }
 }
 
-/// Make the machine's devices for `cpus` CPUs and a RAM of `ram` bytes at 0 in the guest's memory: a virtio disk for
-/// each disk given (device 1 on), the seed's, then a virtio network card for each card given, each's BAR in the
+/// A CD/DVD drive, before `tm_u_make`, holding an image of `bytes` (0: empty): a virtio SCSI host with its drive, as
+/// the system product's AArch64 machine has them. The images are the storage after the disks' (their order).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_cd(bytes: u64) {
+    CDS.lock().unwrap().push((bytes > 0).then_some(bytes));
+}
+
+/// The machine has a screen, before `tm_u_make`: a virtio GPU (with 3D, VirGL, if `three_d` is 1: the page's GPU
+/// worker renders it; and with a pool of `pool` bytes, the guest's Vulkan, Venus: the pool is after the RAM in the
+/// guest's memory, its blobs mapped in the GPU's host visible region), the tablet and the keyboard (virtio input), as
+/// the system product's AArch64 machine has them.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_screen(three_d: u32, pool: u64) {
+    *SCREEN.lock().unwrap() = Some((three_d == 1, if three_d == 1 { pool } else { 0 }));
+}
+
+/// Make the machine's devices for `cpus` CPUs and a RAM of `ram` bytes at 0 in the guest's memory (then the Vulkan
+/// pool, if the screen has one): a virtio disk for each disk given (device 1 on), the seed's, a virtio network card for
+/// each card given, the CD/DVD drives, then the screen's devices if it has one (`tm_u_screen`), each's BAR in the
 /// window above the ECAM's.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_u_make(ram: u64, cpus: u32) {
+    let screen = *SCREEN.lock().unwrap();
+    let pool = screen.map_or(0, |(_, pool)| pool);
     let mem = PhysMem::in_guest_memory(
         0,
-        ram,
+        ram + pool,
         vec![Region {
             guest: 0,
             len: ram,
@@ -248,8 +299,38 @@ pub extern "C" fn tm_u_make(ram: u64, cpus: u32) {
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(tm_net_host::wake);
     for mac in std::mem::take(&mut *NICS.lock().unwrap()) {
         let bar = MMIO + k as u64 * virtio::BAR_SIZE;
-        bus.add(k as u8 + 1, Function::Net(VirtioNet::new(mac, bar, wake.clone())));
+        bus.add(
+            k as u8 + 1,
+            Function::Net(VirtioNet::new(mac, bar, wake.clone())),
+        );
         k += 1;
+    }
+    let cds = std::mem::take(&mut *CDS.lock().unwrap());
+    for &image in &cds {
+        let bar = MMIO + k as u64 * virtio::BAR_SIZE;
+        bus.add(
+            k as u8 + 1,
+            Function::Scsi(VirtioScsi::new(image, signal.clone(), bar)),
+        );
+        k += 1;
+    }
+    if let Some((three_d, pool)) = screen {
+        let mut venus = (pool > 0).then(|| tm_devices::virtio::gpu::Venus {
+            mem: mem.clone(),
+            pool_offset: ram,
+            pool,
+            window: WINDOW,
+        });
+        for which in 0..3 {
+            let bar = MMIO + k as u64 * virtio::BAR_SIZE;
+            let f = match which {
+                0 => Function::Gpu(VirtioGpu::new(bar, 1280, 800, three_d, venus.take())),
+                1 => Function::Input(VirtioInput::new(bar)),
+                _ => Function::Input(VirtioInput::keyboard(bar)),
+            };
+            bus.add(k as u8 + 1, f);
+            k += 1;
+        }
     }
     tm_net_host::set_cards(tm_net_host::Cards {
         take: nic_take,
@@ -261,6 +342,8 @@ pub extern "C" fn tm_u_make(ram: u64, cpus: u32) {
         signal,
         disks,
         seed,
+        cds,
+        ram,
         cpus,
         areas: AtomicU64::new(0),
         in_flight: AtomicU32::new(0),
@@ -292,7 +375,7 @@ pub extern "C" fn tm_u_device_tree(
     let m = machine();
     let args = unsafe { std::str::from_utf8(std::slice::from_raw_parts(args, len)) }.unwrap_or("");
     let seed = unsafe { std::slice::from_raw_parts(seed, seed_len) };
-    let ram = m.mem.store_len();
+    let ram = m.ram;
     let mut f = Fdt::new();
     f.begin("");
     f.u32s("#address-cells", &[2]);
@@ -412,6 +495,143 @@ pub extern "C" fn tm_u_mmio_write(addr: u64, size: u32, value: u64) {
     bus.mmio_write(addr, size, value, &m.mem, &mut ToCpus);
 }
 
+fn gpu(bus: &mut Bus) -> Option<&mut VirtioGpu> {
+    bus.devices.iter_mut().find_map(|d| match &mut d.function {
+        Function::Gpu(g) => Some(g),
+        _ => None,
+    })
+}
+
+fn input(bus: &mut Bus, kind: InputKind) -> Option<&mut VirtioInput> {
+    bus.devices.iter_mut().find_map(|d| match &mut d.function {
+        Function::Input(i) if i.kind() == kind => Some(i),
+        _ => None,
+    })
+}
+
+/// What the scanout shows: (width, height, bytes a line, where its first pixel is, on the GPU worker's canvas).
+fn shown(g: &VirtioGpu) -> Option<(u32, u32, u32, u64, bool)> {
+    if let Some((w, h)) = g.screen_3d() {
+        return Some((w, h, w * 4, 0, true));
+    }
+    let (w, h, stride, at) = g.screen()?;
+    Some((w, h, stride, at as u64, false))
+}
+
+/// Where the screen's words are (`tm_devices::screen`), which the page draws from.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_display() -> *const AtomicU32 {
+    tm_devices::screen::words()
+}
+
+/// The screen's look, as often as the page draws (its screen thread): the size the page would like (`width` x
+/// `height`, 0: none), what the GPU worker did (3D), and the screen's words for the page.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_screen_look(width: u32, height: u32) {
+    let m = machine();
+    let mut bus = m.bus.lock().unwrap();
+    if FROZEN.load(SeqCst) {
+        return;
+    }
+    let tablet = input(&mut bus, InputKind::Tablet).is_some_and(|t| t.in_use()) as u32;
+    let Some(g) = gpu(&mut bus) else {
+        return;
+    };
+    if tm_devices::screen::preferred_changed(width, height) {
+        g.set_preferred(width, height, &mut ToCpus);
+    }
+    g.poll(&m.mem, &mut ToCpus);
+    let seen = shown(g);
+    let (c, image) = g.cursor();
+    let cursor = [c.shape, c.visible as u32, c.hot_x, c.hot_y, image as u32, 1];
+    tm_devices::screen::publish_display(
+        seen.map(
+            |(width, height, stride, at, on_gpu)| tm_devices::screen::Shown {
+                width,
+                height,
+                stride,
+                at,
+                in_guest: false,
+                bpp: 32,
+                on_gpu,
+            },
+        ),
+        tablet,
+        cursor,
+    );
+}
+
+/// The words the GPU shares with the page's GPU worker's Vulkan renderer, or 0 if the machine does not offer the
+/// guest's Vulkan.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_gpu_vulkan_link() -> usize {
+    let mut bus = machine().bus.lock().unwrap();
+    gpu(&mut bus)
+        .and_then(|g| g.vulkan_link())
+        .map_or(0, |p| p as usize)
+}
+
+/// The words a VirGL GPU shares with the page's GPU worker (its OpenGL renderer), or 0 if the machine has none.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_gpu_link() -> usize {
+    let mut bus = machine().bus.lock().unwrap();
+    gpu(&mut bus)
+        .and_then(|g| g.link())
+        .map_or(0, |p| p as usize)
+}
+
+/// The user's pointer at (`x`, `y`) in the screen's pixels, with these buttons (bit 0 left, 1 right, 2 middle): to
+/// the tablet, once its driver runs.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_pointer(x: i32, y: i32, buttons: u32) {
+    let m = machine();
+    let mut bus = m.bus.lock().unwrap();
+    if FROZEN.load(SeqCst) {
+        return;
+    }
+    let size = gpu(&mut bus)
+        .and_then(|g| shown(g))
+        .map_or((1280, 800), |s| (s.0, s.1));
+    if let Some(t) = input(&mut bus, InputKind::Tablet).filter(|t| t.in_use()) {
+        t.pointer(
+            x.max(0) as u32,
+            y.max(0) as u32,
+            size,
+            buttons,
+            &m.mem,
+            &mut ToCpus,
+        );
+    }
+}
+
+/// The wheel turned `steps` (positive: toward the user).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_wheel(steps: i32) {
+    let m = machine();
+    let mut bus = m.bus.lock().unwrap();
+    if FROZEN.load(SeqCst) {
+        return;
+    }
+    if let Some(t) = input(&mut bus, InputKind::Tablet).filter(|t| t.in_use()) {
+        t.wheel(-steps, &m.mem, &mut ToCpus);
+    }
+}
+
+/// A key from the user: `len` (up to 4) scan code set 1 bytes, the first in the lowest byte of `bytes` (as the page
+/// sends them): to the keyboard.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_key(bytes: u32, len: u32) {
+    let m = machine();
+    let mut bus = m.bus.lock().unwrap();
+    if FROZEN.load(SeqCst) {
+        return;
+    }
+    let b = bytes.to_le_bytes();
+    if let Some(k) = input(&mut bus, InputKind::Keyboard) {
+        k.key(&b[..len.min(4) as usize], &m.mem, &mut ToCpus);
+    }
+}
+
 /// Serve the disks on the calling thread (a thread of its own), for as long as the machine runs: their requests
 /// (raised by a queue's notification) run against the images, and their completion interrupts the driver. The
 /// images are storage 0, 1, ... (qcow2 or raw: the page's `host_storage_*`).
@@ -443,6 +663,18 @@ pub extern "C" fn tm_u_run_disk() -> i32 {
     if let Some(v) = &m.seed {
         images.push(Box::new(ReadOnlyDisk(v.clone())));
     }
+    // the CD/DVD drives' images (raw, as an ISO is), the storage after the disks'; none for an empty drive
+    let mut next = m.disks.len() as u32;
+    let mut cds: Vec<Option<Box<dyn Disk>>> = m
+        .cds
+        .iter()
+        .map(|image| {
+            image.map(|_| {
+                next += 1;
+                Box::new(RawDisk(HostStorage(next - 1))) as Box<dyn Disk>
+            })
+        })
+        .collect();
     loop {
         if FROZEN.load(SeqCst) {
             m.signal.wait(Duration::from_millis(100));
@@ -463,8 +695,44 @@ pub extern "C" fn tm_u_run_disk() -> i32 {
             m.in_flight.fetch_add(n as u32, SeqCst);
             taken
         };
+        // the CD/DVD drives' reads (each drive's, in the order of the drives)
+        let reads = {
+            let mut bus = m.bus.lock().unwrap();
+            let mut reads = Vec::new();
+            for (k, host) in bus.scsis_mut().enumerate() {
+                for mut r in host.take_reads() {
+                    r.drive = k;
+                    reads.push(r);
+                }
+            }
+            m.in_flight.fetch_add(reads.len() as u32, SeqCst);
+            reads
+        };
+        if !reads.is_empty() {
+            let done: Vec<ScsiDone> = reads
+                .iter()
+                .filter_map(|r| {
+                    let image = cds.get_mut(r.drive)?.as_mut()?;
+                    let (d, e) = execute_read(r, &m.mem, image.as_mut());
+                    if let Some(e) = e {
+                        log(&format!("CD/DVD drive {}: {e}", r.drive));
+                    }
+                    Some(d)
+                })
+                .collect();
+            let mut bus = m.bus.lock().unwrap();
+            let mut hosts: Vec<&mut VirtioScsi> = bus.scsis_mut().collect();
+            for d in &done {
+                if let Some(h) = hosts.get_mut(d.drive) {
+                    h.complete(&m.mem, std::slice::from_ref(d), &mut ToCpus);
+                }
+            }
+            m.in_flight.fetch_sub(reads.len() as u32, SeqCst);
+        }
         if requests.iter().all(|(_, r)| r.is_empty()) {
-            m.signal.wait(Duration::from_millis(100));
+            if reads.is_empty() {
+                m.signal.wait(Duration::from_millis(100));
+            }
             continue;
         }
         for (dev, reqs) in requests {
@@ -492,13 +760,18 @@ pub extern "C" fn tm_u_run_disk() -> i32 {
 }
 
 /// The devices' state, saved with the machine (Suspend: every CPU stopped), at `tm_u_saved`: its length; 0: not now
-/// (a disk request is in flight). From then the devices change nothing in the guest's memory (`FROZEN`).
+/// (a disk request is in flight); `u32::MAX`: not at all while the GPU's renderer holds the guest's 3D (what it keeps
+/// in the browser's GPU is not part of the state, as for the system product's machine). From then the devices change
+/// nothing in the guest's memory (`FROZEN`).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_u_save() -> u32 {
     let m = machine();
-    let bus = m.bus.lock().unwrap();
+    let mut bus = m.bus.lock().unwrap();
     if m.in_flight.load(SeqCst) != 0 {
         return 0;
+    }
+    if gpu(&mut bus).is_some_and(|g| g.renderer_in_use()) {
+        return u32::MAX;
     }
     FROZEN.store(true, SeqCst);
     let mut out = Vec::new();

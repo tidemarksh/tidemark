@@ -24,6 +24,13 @@ import {
   IRQ_SUSPEND,
   INPUT_HEAD,
   INPUT_TAIL,
+  EVENT_KEY,
+  EVENT_POINTER,
+  EVENT_WHEEL,
+  INPUT_EVENTS,
+  INPUT_EVENTS_BYTES,
+  type ScreenMessage,
+  type ScreenStart,
   IRQ_PAUSE,
   PAUSE_BYTES,
   PAUSE_SINCE,
@@ -31,6 +38,7 @@ import {
   AREA_PAUSED,
   AREA_BYTES,
   MAX_32,
+  VULKAN_POOL,
   STORE_PIECES,
   type Spawn,
   type Thread,
@@ -51,6 +59,8 @@ export interface BootOptions {
   devices64: WebAssembly.Module;
   /** the disks, in order (the first is /dev/vda) */
   disks?: DiskImage[];
+  /** the CD/DVD drives (virtio SCSI), in order (the first is /dev/sr0), each with the image it holds, or empty */
+  cds?: (DiskImage | null)[];
   /** the cloud-init seed's files (NoCloud: meta-data, user-data, ...), a read-only disk after the others */
   seed?: { name: string; data: Uint8Array }[];
   /** the network cards (their MAC addresses and networks), the networks they are on, and the relay to the internet,
@@ -72,6 +82,18 @@ export interface BootOptions {
   mib: number;
   cpus?: number;
   commandLine?: string;
+  /** the screen: a virtio GPU (with 3D, VirGL, if `threeD`: the page's GPU worker renders it; and the guest's Vulkan
+   *  if `vulkan`), the tablet and the keyboard; none: the console only */
+  screen?: { threeD: boolean; vulkan?: boolean } | null;
+  /** where the screen's words are (in `devices`, the devices' module's memory: the 2D screen's pixels are there too;
+   *  the 3D's are the GPU worker's), a VirGL GPU's link for its worker (0: none), and its Vulkan renderer's (0: none) */
+  shown?: (screen: {
+    devices: WebAssembly.Memory;
+    guest: WebAssembly.Memory;
+    at: number;
+    link: number;
+    vulkan: number;
+  }) => void;
   /** a cpio archive (newc): the first root file system */
   initramfs?: Uint8Array;
   spawn: Spawn;
@@ -93,6 +115,12 @@ export interface Machine {
   ctrlAltDel: () => void;
   /** stop at once, as a pulled power cord (`stopped` settles with "stopped") */
   stop: () => void;
+  /** a key (its scan code set 1 bytes, up to 4, the first in the lowest byte; their number), the pointer at (x, y) in
+   *  the screen's pixels with these buttons, the wheel; and the screen size the page would like */
+  key: (bytes: number, len: number) => void;
+  pointer: (x: number, y: number, buttons: number) => void;
+  wheel: (steps: number) => void;
+  preferSize: (width: number, height: number) => void;
   /** Pause: every CPU holds where it is and the guest's clock stands still; and on again */
   pause: () => void;
   resume: () => void;
@@ -102,7 +130,9 @@ export interface Machine {
 
 export function boot(o: BootOptions): Machine {
   const cpus = o.cpus ?? 1;
-  const bytes = o.mib * 2 ** 20;
+  // (the guest's Vulkan's pool after the RAM: the memory holds both)
+  const pool = o.screen?.threeD && o.screen.vulkan ? VULKAN_POOL : 0;
+  const bytes = o.mib * 2 ** 20 + pool;
   const width = bytes > MAX_32 ? 64 : 32;
   const pages = bytes / 65536;
   const memory =
@@ -116,7 +146,7 @@ export function boot(o: BootOptions): Machine {
       : new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
   // the guest's RAM, then the place the kernel and the engine share (counted in the machine's size, as the system
   // product counts it)
-  const ram = bytes - cpus * SHARED_BYTES;
+  const ram = o.mib * 2 ** 20 - cpus * SHARED_BYTES;
 
   // the initramfs at the top of the RAM, on a page of its own
   let initrdAt = 0;
@@ -129,11 +159,31 @@ export function boot(o: BootOptions): Machine {
   const engine: EngineParts = { module: width === 64 ? o.engine64 : o.engine32, shared: engineShared(STORE_PIECES) };
   const devices = {
     module: width === 64 ? o.devices64 : o.devices32,
-    // (as large as the module was linked to start with: 64 MiB)
-    memory: new WebAssembly.Memory({ initial: 1024, maximum: 65536, shared: true }),
+    // (as large as the module was linked to start with: 64 MiB; with a VirGL GPU, up to the end of its renderer's room
+    // [64 MiB, 256 MiB), and with the guest's Vulkan up to the end of the Vulkan renderer's [256 MiB, 512 MiB), which
+    // the module's allocator then never uses, as the system product's)
+    memory: new WebAssembly.Memory({
+      initial: pool > 0 ? 8192 : o.screen?.threeD ? 4096 : 1024,
+      maximum: 65536,
+      shared: true,
+    }),
   };
   const disks = o.disks ?? [];
+  const cds = o.cds ?? [];
   const nics = o.nics ?? [];
+  const screen = o.screen ?? null;
+  // the user's keys and pointer for the screen's thread
+  const events = new SharedArrayBuffer(INPUT_EVENTS_BYTES);
+  const eventRing = new Int32Array(events);
+  const event = (kind: number, a: number, b: number, c: number) => {
+    const w = Atomics.load(eventRing, INPUT_EVENTS.WRITE);
+    // (a full ring drops the event)
+    if (((w - Atomics.load(eventRing, INPUT_EVENTS.READ)) | 0) >= INPUT_EVENTS.COUNT) return;
+    const at = INPUT_EVENTS.FIRST + (w & (INPUT_EVENTS.COUNT - 1)) * INPUT_EVENTS.SIZE;
+    eventRing.set([kind, a, b, c], at);
+    Atomics.store(eventRing, INPUT_EVENTS.WRITE, (w + 1) | 0);
+    Atomics.notify(eventRing, INPUT_EVENTS.WRITE);
+  };
   // the seed's files packed: for each, its name's length and name, its length and bytes (32-bit little-endian)
   const seed = pack((o.seed ?? []).flatMap((f) => [new TextEncoder().encode(f.name), f.data]));
   const input = new SharedArrayBuffer(INPUT_AT + INPUT_BYTES);
@@ -219,6 +269,25 @@ export function boot(o: BootOptions): Machine {
             relay: o.relay ?? null,
           } satisfies NetStart);
         }
+        if (screen !== null) {
+          const t = o.spawn(new URL("./screen.ts", import.meta.url));
+          threads.push(t);
+          t.onmessage = ({ data }) => {
+            const n = data as ScreenMessage | { kind: "log"; text: string };
+            if (n.kind === "log") log(n.text);
+            else o.shown?.({ devices: devices.memory, guest: memory, at: n.at, link: n.link, vulkan: n.vulkan });
+          };
+          t.postMessage({
+            kind: "start",
+            guest: memory,
+            engine,
+            engineMemory,
+            engineRoom: m.engineRooms[3 + cpus],
+            devices,
+            devicesRoom: m.devicesRooms[cpus + 1],
+            events,
+          } satisfies ScreenStart);
+        }
         helper({ kind: "translate", engine, engineMemory, guest: memory, room: m.engineRooms[0] });
         disk.postMessage({
           kind: "start",
@@ -229,6 +298,7 @@ export function boot(o: BootOptions): Machine {
           devices,
           devicesRoom: m.devicesRooms[0],
           disks,
+          cds: cds.filter((c) => c !== null),
         } satisfies DiskStart);
         for (let n = 0; n < COMPILERS; n++)
           helper({ kind: "compiler", n, engine, engineMemory, guest: memory, mods: toCpus[n] }, toCpus[n]);
@@ -274,8 +344,10 @@ export function boot(o: BootOptions): Machine {
       initrdSize,
       commandLine: o.commandLine ?? "",
       disks: disks.map((d) => d.bytes),
+      cds: cds.map((c) => c?.bytes ?? 0),
       seed,
       nics: nics.map((n) => n.mac),
+      screen: screen === null ? null : { threeD: screen.threeD, pool },
       input,
       save: o.saveTo ?? null,
       restore: o.restore ?? null,
@@ -379,6 +451,13 @@ export function boot(o: BootOptions): Machine {
         Atomics.store(paused, 0, 0);
         Atomics.notify(paused, 0);
       }
+    },
+    key: (bytes, len) => event(EVENT_KEY, bytes, len, 0),
+    pointer: (x, y, buttons) => event(EVENT_POINTER, x, y, buttons),
+    wheel: (steps) => event(EVENT_WHEEL, steps, 0, 0),
+    preferSize: (width, height) => {
+      Atomics.store(eventRing, INPUT_EVENTS.WIDTH, width);
+      Atomics.store(eventRing, INPUT_EVENTS.HEIGHT, height);
     },
     powerButton: () => raise(IRQ_POWER),
     ctrlAltDel: () => raise(IRQ_CTRL_ALT_DEL),

@@ -208,6 +208,377 @@ async fn a_light_machine_boots_an_existing_disk() {
     std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
 }
 
+/// A light machine with a screen (a VirtIO-GPU, the tablet and the keyboard): the screen shows the kernel's console
+/// and a login prompt on tty1, and what is typed on the screen's keyboard reaches it (alice logs in there and makes a
+/// file, which the terminal sees).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the images (TM_IMAGES), the dev server, the light kernels built"]
+async fn a_light_machine_has_a_screen() {
+    let (_, image, _) = machine("x86_64-q35");
+    // (one the screen's keys can type: letters and digits)
+    let password = "screenkeys1";
+    let (web, dir) = browser("light-screen", "x86_64-light").await;
+    let id = web
+        .create(&NewMachine {
+            card: "Linux, light",
+            image: &images().join(image),
+            name: "light-screen",
+            kind: "x86_64-light",
+            display: "VirtIO-GPU",
+            password: Some(password),
+            size: None,
+            cpus: None,
+            user_data: None,
+        })
+        .await;
+    let m = web.open_machine(&id, &dir).await;
+    m.start().await;
+    m.wait_line("the login prompt", Duration::from_secs(1800), |l| {
+        l.contains(" login:")
+    })
+    .await;
+    let mut lit = false;
+    for _ in 0..60 {
+        lit = m.screen_lit().await;
+        if lit {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    m.screenshot(&dir.join("screen.png")).await;
+    assert!(lit, "the screen shows nothing");
+    // on the terminal first: alice's password is set once she can log in (cloud-init sets it)
+    m.click("Terminal").await;
+    m.login("alice", password).await;
+    // on the screen: tty1's login, and a file
+    m.click("Screen").await;
+    m.keys("alice\n").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    m.keys(&format!("{password}\n")).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    m.keys("touch screenkeys\n").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    m.screenshot(&dir.join("typed.png")).await;
+    m.click("Terminal").await;
+    let typed = m.run(1, "ls ~/screenkeys", Duration::from_secs(120)).await;
+    m.expect(
+        "x86_64-light: keys on the screen",
+        typed,
+        ["/home/alice/screenkeys"],
+    )
+    .await;
+    std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
+}
+
+/// A light machine of `kind` (its system kind's image: Debian's cloud image) with a VirGL GPU, started on the machine
+/// tab with `parameters`, alice logged in on the terminal and `packages` installed (through the relay): Tidemark's own
+/// kernel has the GPU's driver, so there is no other kernel to install, as `on_the_generic_kernel` does.
+async fn on_a_light_machine(
+    kind: &str,
+    system: &str,
+    test: &str,
+    packages: &str,
+    parameters: &[&str],
+) -> (Web, PathBuf, Machine) {
+    let (_, image, _) = machine(system);
+    let (web, dir) = browser(test, kind).await;
+    let name = format!("{test}-{kind}");
+    let id = web
+        .create(&NewMachine {
+            card: "Linux, light",
+            image: &images().join(image),
+            name: &name,
+            kind,
+            display: "VirGL GPU",
+            password: Some(PASSWORD),
+            size: None,
+            cpus: None,
+            user_data: None,
+        })
+        .await;
+    let m = web.open_machine_with(&id, &dir, parameters).await;
+    m.click("Terminal").await;
+    m.start().await;
+    m.wait_line("the login prompt", Duration::from_secs(1800), |l| {
+        l.contains(" login:")
+    })
+    .await;
+    m.login("alice", PASSWORD).await;
+    let installed = m
+        .run(
+            1,
+            &format!(
+                "sudo apt-get update -qq > /dev/null 2>&1; \
+                 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {packages} > /dev/null 2>&1; echo APT $?"
+            ),
+            Duration::from_secs(3600),
+        )
+        .await;
+    m.expect(&format!("{kind}: the packages"), installed, ["APT 0"])
+        .await;
+    (web, dir, m)
+}
+
+/// The light machines' kinds, and the system kinds whose images they boot.
+const LIGHT: [(&str, &str); 2] = [
+    ("x86_64-light", "x86_64-q35"),
+    ("aarch64-light", "aarch64-virt"),
+];
+
+/// A light machine's 3D (a VirGL GPU: the guest's OpenGL, rendered by the page's GPU worker), as `virgl_draws` for the
+/// system product's machines: Mesa's renderer is virgl, kmscube draws on the screen, glmark2 gives a score, and the
+/// renderer's recorded GL state agrees with WebGL's. A machine that has used 3D is not saved (what the renderer keeps
+/// is in the browser's GPU): Suspend says so, and the machine goes on.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the images (TM_IMAGES), the dev server and the relay, the light kernels built, and takes long"]
+async fn a_light_machine_draws_3d() {
+    for (kind, system) in LIGHT {
+        let (_web, dir, m) = on_a_light_machine(
+            kind,
+            system,
+            "light-3d",
+            "kmscube mesa-utils glmark2-es2-drm",
+            &["virgl-check"],
+        )
+        .await;
+        let renderer = m
+            .run(
+                2,
+                "ls /dev/dri | tr '\\n' ' '; echo; \
+                 sudo eglinfo -B -p gbm 2>&1 | grep -m1 'OpenGL ES profile renderer'",
+                Duration::from_secs(300),
+            )
+            .await;
+        assert!(
+            renderer.len() == 2 && renderer[0].contains("card0") && renderer[1].contains("virgl"),
+            "{kind}: the GPU: {renderer:?}"
+        );
+        // kmscube on the screen: a screenshot while it draws
+        m.line("clear; sudo timeout 20 kmscube > /tmp/kms.log 2>&1; echo KMS-DONE")
+            .await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        m.click("Screen").await;
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        m.screenshot(&dir.join("kmscube.png")).await;
+        let drawn = m.screen_samples(8).await;
+        m.click("Terminal").await;
+        m.wait_line("kmscube's end", Duration::from_secs(120), |l| {
+            l == "KMS-DONE"
+        })
+        .await;
+        assert!(
+            drawn.iter().collect::<std::collections::HashSet<_>>().len() > 4,
+            "{kind}: kmscube drew nothing on the screen: {drawn:x?}"
+        );
+        let glmark = m
+            .run(
+                3,
+                "sudo glmark2-es2-drm -b build:duration=5 -b texture:duration=5 2>&1 | grep -a 'glmark2 Score'",
+                Duration::from_secs(900),
+            )
+            .await;
+        let score: u32 = glmark
+            .last()
+            .and_then(|l| l.rsplit(' ').next())
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        assert!(score > 0, "{kind}: glmark2: {glmark:?}");
+        // (Suspend is refused, and the machine goes on)
+        m.click("Suspend").await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let log = m.log().await;
+        std::fs::write(dir.join("log.txt"), &log).unwrap();
+        assert!(
+            log.contains("kept in the browser's GPU"),
+            "{kind}: a machine that used 3D was saved, or said nothing"
+        );
+        m.wait_status("Running", Duration::from_secs(60)).await;
+        let differs: Vec<&str> = log
+            .lines()
+            .filter(|l| l.contains("differs from WebGL's"))
+            .collect();
+        assert!(
+            differs.is_empty(),
+            "{kind}: the recorded GL state: {differs:?}"
+        );
+        m.line("sudo poweroff").await;
+        m.wait_status("Stopped", Duration::from_secs(300)).await;
+        eprintln!("{kind}: {}; glmark2 {score}", renderer[1]);
+    }
+}
+
+/// A light machine's Vulkan (the virtio GPU's Venus, the machine tab's `vulkan` parameter), as `vulkan_draws` for the
+/// system product's machines: the kernel takes the device's blobs, context init and host visible region, Mesa's Venus
+/// driver finds the renderer's device, vkdraw (built in the guest) draws the same pictures as with lavapipe, writes
+/// them to files from mapped memory (the kernel's copy from a page of the host visible region), reads and writes
+/// mapped memory at the speed of the guest's RAM (its blob placed in the region, in the engine's map) and uploads
+/// 256 MiB through it, and vkcube turns on the screen through weston's GL.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the images (TM_IMAGES), the dev server and the relay, the light kernels built, and takes long"]
+async fn a_light_machine_runs_vulkan() {
+    for (kind, system) in LIGHT {
+        let (_web, dir, m) = on_a_light_machine(
+            kind,
+            system,
+            "light-vulkan",
+            "mesa-vulkan-drivers vulkan-tools gcc libvulkan-dev weston seatd",
+            &["vulkan", "venus-debug"],
+        )
+        .await;
+        let features = m
+            .run(
+                3,
+                "sudo dmesg -t | grep -aE '\\[drm\\] (features|number of cap sets)' | head -6",
+                Duration::from_secs(300),
+            )
+            .await;
+        let info = m
+            .run(
+                4,
+                "sudo VN_DEBUG=init,result vulkaninfo --summary 2>&1 | grep -aE 'MESA-VIRTIO|deviceName|driverName|ERROR' | head -40",
+                Duration::from_secs(900),
+            )
+            .await;
+        m.upload("vkdraw.c", include_bytes!("../guest/vkdraw.c"))
+            .await;
+        let built = m
+            .run(
+                5,
+                "cc -O1 -o vkdraw vkdraw.c -lvulkan -lm 2>&1 | tail -3; echo built $?",
+                Duration::from_secs(600),
+            )
+            .await;
+        let copies = m
+            .run(
+                6,
+                "sudo ./vkdraw copies Venus v.rgba 2>&1 | tail -3; ./vkdraw copies llvmpipe l.rgba > /dev/null 2>&1; \
+                 ./vkdraw compare l.rgba v.rgba",
+                Duration::from_secs(900),
+            )
+            .await;
+        let cube = m
+            .run(
+                7,
+                "sudo ./vkdraw cube Venus vc.rgba 2>&1 | tail -3; ./vkdraw cube llvmpipe lc.rgba > /dev/null 2>&1; \
+                 ./vkdraw compare lc.rgba vc.rgba",
+                Duration::from_secs(900),
+            )
+            .await;
+        let linear = m
+            .run(
+                8,
+                "sudo ./vkdraw linear Venus vl.rgba 2>&1 | tail -3; ./vkdraw compare vc.rgba vl.rgba",
+                Duration::from_secs(900),
+            )
+            .await;
+        let window = m
+            .run(
+                9,
+                "sudo ./vkdraw window Venus 2>&1 | tail -1; ./vkdraw window llvmpipe 2>/dev/null | tail -1",
+                Duration::from_secs(600),
+            )
+            .await;
+        let upload = m
+            .run(
+                10,
+                "sudo ./vkdraw upload Venus 2>&1 | tail -1; ./vkdraw upload llvmpipe 2>/dev/null | tail -1",
+                Duration::from_secs(1200),
+            )
+            .await;
+        let weston = m
+            .run(
+                11,
+                "sudo mkdir -p -m 700 /tmp/xdg; \
+                 (sudo env XDG_RUNTIME_DIR=/tmp/xdg weston --backend=drm --renderer=gl --shell=kiosk \
+                 > /tmp/weston.log 2>&1 &); sleep 30; sudo ls /tmp/xdg; grep -c 'dmabuf support' /tmp/weston.log",
+                Duration::from_secs(300),
+            )
+            .await;
+        m.line(
+            "sudo env XDG_RUNTIME_DIR=/tmp/xdg WAYLAND_DISPLAY=wayland-1 VN_DEBUG=wsi timeout 600 \
+             vkcube --wsi wayland --c 100000 > /tmp/vkcube.log 2>&1 &",
+        )
+        .await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let first = m.screen_samples(16).await;
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let second = m.screen_samples(16).await;
+        let changed = first.iter().zip(&second).filter(|(a, b)| a != b).count();
+        let colors = {
+            let mut c = second.clone();
+            c.sort_unstable();
+            c.dedup();
+            c.len()
+        };
+        let vkcube = m
+            .run(
+                12,
+                "sudo tail -5 /tmp/vkcube.log; sudo pkill vkcube; echo stopped",
+                Duration::from_secs(120),
+            )
+            .await;
+        let log = m.log().await;
+        std::fs::write(dir.join("log.txt"), &log).unwrap();
+        eprintln!(
+            "{kind}: the kernel: {features:?}\n{kind}: vulkaninfo: {info:?}\n{kind}: built: {built:?}\n{kind}: copies: {copies:?}\n{kind}: cube: {cube:?}\n{kind}: linear: {linear:?}\n{kind}: window: {window:?}\n{kind}: upload: {upload:?}\n{kind}: weston: {weston:?}\n{kind}: vkcube: {vkcube:?}, {changed} of 256 samples changed in 20 s, {colors} colours"
+        );
+        let kernel_ok = features
+            .iter()
+            .any(|l| l.contains("+resource_blob") && l.contains("+host_visible"))
+            && features.iter().any(|l| l.contains("+context_init"));
+        let device_ok = info.iter().any(|l| l.contains("Tidemark WebGPU"));
+        let copies_ok = copies
+            .iter()
+            .any(|l| l.starts_with("differ 0 of 4096 max 0"));
+        let cube_ok = cube.iter().any(|l| {
+            let w: Vec<&str> = l.split(' ').collect();
+            w.len() == 8
+                && w[0] == "differ"
+                && w[1].parse::<u32>().is_ok_and(|n| n < 65536 / 200)
+                && w[7].parse::<u32>().is_ok_and(|n| n > 65536 / 10)
+        });
+        let linear_ok = linear
+            .iter()
+            .any(|l| l.starts_with("differ 0 of 65536 max 0"));
+        let screen_ok = changed > 20 && colors > 8;
+        let window_ok = window
+            .first()
+            .and_then(|l| window_costs(l))
+            .is_some_and(|(w, r)| w < 200 && r < 200);
+        let upload_ok = upload
+            .first()
+            .is_some_and(|l| l.starts_with("upload:") && l.ends_with("same"));
+        keep_on_failure(
+            kernel_ok
+                && device_ok
+                && copies_ok
+                && cube_ok
+                && linear_ok
+                && screen_ok
+                && window_ok
+                && upload_ok,
+            &dir,
+        )
+        .await;
+        assert!(
+            kernel_ok,
+            "{kind}: the kernel's view of the GPU: {features:?}"
+        );
+        assert!(device_ok, "{kind}: vulkaninfo: {info:?}");
+        assert!(copies_ok, "{kind}: clears and copies: {built:?} {copies:?}");
+        assert!(cube_ok, "{kind}: the cube: {cube:?}");
+        assert!(linear_ok, "{kind}: the linear image: {linear:?}");
+        assert!(window_ok, "{kind}: mapped memory's cost: {window:?}");
+        assert!(upload_ok, "{kind}: the upload: {upload:?}");
+        assert!(
+            screen_ok,
+            "{kind}: vkcube on the screen: {changed} samples changed, {colors} colours; {weston:?} {vkcube:?}"
+        );
+        m.line("sudo poweroff").await;
+        m.wait_status("Stopped", Duration::from_secs(300)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES), the dev server and the relay, and takes long"]
 async fn a_cloud_machine_works() {

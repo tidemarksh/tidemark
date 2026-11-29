@@ -397,7 +397,7 @@ function Hardware(props: { vm: VmSummary }) {
               onRemove={(index) => editor.change((d) => void d.nics.splice(index, 1))}
             />
           </fieldset>
-          <fieldset class="field" hidden={machineKind(editor.draft.machine).light}>
+          <fieldset class="field">
             <legend>CD/DVD drives</legend>
             <CdromEditor
               cdroms={editor.draft.cdroms}
@@ -405,19 +405,17 @@ function Hardware(props: { vm: VmSummary }) {
               onChange={(apply) => editor.change((d) => apply(d.cdroms))}
             />
           </fieldset>
-          <Show when={!machineKind(editor.draft.machine).light}>
-            <DisplayField
-              kind={machineKind(editor.draft.machine)}
-              display={editor.draft.display}
-              screenDevice={editor.draft.screenDevice}
-              onChange={(display, screenDevice) =>
-                editor.change((d) => {
-                  d.display = display;
-                  d.screenDevice = screenDevice;
-                })
-              }
-            />
-          </Show>
+          <DisplayField
+            kind={machineKind(editor.draft.machine)}
+            display={editor.draft.display}
+            screenDevice={editor.draft.screenDevice}
+            onChange={(display, screenDevice) =>
+              editor.change((d) => {
+                d.display = display;
+                d.screenDevice = screenDevice;
+              })
+            }
+          />
           <SaveBar editor={editor} />
         </fieldset>
       )}

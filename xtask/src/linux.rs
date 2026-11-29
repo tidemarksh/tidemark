@@ -241,7 +241,7 @@ fn build(root: &Path, src: &Path, isa: &str, base: &Path) -> bool {
         "name": name,
         "description": format!("{name} Linux on Tidemark's own Linux kernel, without a PC emulated"),
         "firmware": [],
-        "screens": [],
+        "screens": ["virtio", "virgl"],
         "cpuModels": [],
         "cpuModel": "",
         "cpuFeatures": [],

@@ -79,6 +79,7 @@ pub struct NewMachine<'a> {
     pub image: &'a Path,
     pub name: &'a str,
     pub kind: &'a str,
+    /// the Display field's choice, as the dialog shows it ("VirGL GPU"); "": the dialog's own
     pub display: &'a str,
     pub password: Option<&'a str>,
     pub size: Option<&'a str>,
@@ -291,7 +292,7 @@ impl Web {
                    tm.fill(tm.field(d, "Name"), {name:?});
                    tm.click("button", "Advanced", d);
                    await new Promise((f) => setTimeout(f, 300));
-                   // (a light machine has no machine kind to choose but its instruction set's, and no screen)
+                   // (a light machine has no machine kind to choose but its instruction set's)
                    const machine = tm.field(d, "Machine") ?? tm.field(d, "Instruction set");
                    if (machine) tm.fill(machine, {kind:?});
                    await new Promise((f) => setTimeout(f, 300));
@@ -306,7 +307,8 @@ impl Web {
                      tm.fill(tm.field(d, "vCPUs"), "{cpus}");
                      tm.fill(tm.field(d, "Memory (MiB)"), "2000");
                    }}
-                   const display = tm.field(d, "Display");
+                   // (no display named: the dialog's own choice)
+                   const display = {display:?} === "" ? null : tm.field(d, "Display");
                    if (display) {{
                      const option = [...display.options].find((o) => o.textContent.trim() === {display:?});
                      tm.fill(display, option.value);

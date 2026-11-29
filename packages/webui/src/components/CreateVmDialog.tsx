@@ -949,19 +949,19 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
                   />
                 </fieldset>
 
-                <Show when={!light()}>
-                  <div class="field-row">
-                    <DisplayField
-                      kind={kind()}
-                      display={draft.display}
-                      screenDevice={draft.screenDevice}
-                      onChange={(display, screenDevice) =>
-                        setDraft((d) => {
-                          d.display = display;
-                          d.screenDevice = screenDevice;
-                        })
-                      }
-                    />
+                <div class="field-row">
+                  <DisplayField
+                    kind={kind()}
+                    display={draft.display}
+                    screenDevice={draft.screenDevice}
+                    onChange={(display, screenDevice) =>
+                      setDraft((d) => {
+                        d.display = display;
+                        d.screenDevice = screenDevice;
+                      })
+                    }
+                  />
+                  <Show when={!light()}>
                     <label class="field">
                       <span>Operating system</span>
                       <select
@@ -972,8 +972,10 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
                         <option value="other">Other</option>
                       </select>
                     </label>
-                  </div>
+                  </Show>
+                </div>
 
+                <Show when={!light()}>
                   <GuestDataFields
                     fwCfg={draft.fwCfg}
                     smbiosStrings={draft.smbiosStrings}

@@ -18,6 +18,7 @@ import {
   parseSubnet,
   readRelaySettings,
 } from "@tidemarksh/runtime";
+import { type ScreenSource, ScreenView, scanCodes, startGpu, vulkanOffered } from "@tidemarksh/display";
 import { type Machine as Running, boot } from "./index.ts";
 import type { NetworkStart } from "@tidemarksh/net";
 
@@ -29,6 +30,10 @@ export interface UserFiles {
   engine64: string;
   devices32: string;
   devices64: string;
+  /** the guest OpenGL renderer's module and the Vulkan renderer's (a VirGL GPU's: the GPU worker runs them), their wasm
+   *  beside them */
+  virgl: string;
+  venus: string;
 }
 
 /** The kernel's arguments when the settings give none: its console, and the first disk's first partition as the root
@@ -75,12 +80,21 @@ export class UserMachine implements Machine {
   private link: RelayLink | null = null;
   private running: Running | undefined;
   private readonly encoder = new TextEncoder();
+  /** what the screen is drawn from while the machine runs (`boot`'s `shown`), and the GPU worker of a VirGL GPU */
+  private shown: ScreenSource | undefined;
+  private gpu: Worker | undefined;
+  private readonly view = new ScreenView(() => (this.running === undefined ? undefined : this.shown));
+  /** the keys held down (released when the page loses focus) */
+  private readonly down = new Set<string>();
 
   constructor(
     private config: VmConfig,
     private readonly files: UserFiles,
     private readonly store: VmStore,
-  ) {}
+  ) {
+    (this.display as { present: boolean }).present = config.display === "screen";
+    Object.defineProperty(this.display, "absolutePointer", { get: () => this.view.absolutePointer });
+  }
 
   get state(): MachineState {
     return this.currentState;
@@ -116,6 +130,7 @@ export class UserMachine implements Machine {
   async start(config?: VmConfig): Promise<void> {
     if (this.currentState !== "stopped" && this.currentState !== "error" && this.currentState !== "suspended") return;
     if (config !== undefined) this.config = config;
+    (this.display as { present: boolean }).present = this.config.display === "screen";
     this.setState("starting");
     try {
       const f = this.files;
@@ -127,6 +142,13 @@ export class UserMachine implements Machine {
         const disk = images.find((image) => image.id === id);
         if (disk === undefined) throw new Error(`the disk (${id}) is no longer in the storage`);
         return { file: this.store.imageDataPath(disk.id).join("/"), bytes: disk.sizeBytes };
+      });
+      // the CD/DVD drives, as the system product's
+      const cds = this.config.cdroms.map((id) => {
+        if (id === null) return null;
+        const iso = images.find((image) => image.id === id);
+        if (iso === undefined) throw new Error(`the ISO image (${id}) is no longer in the storage`);
+        return { file: this.store.imageDataPath(iso.id).join("/"), bytes: iso.sizeBytes };
       });
       const networks = await this.networks();
       // a suspended machine goes on from its saved state (as the system product's: SUSPEND_FILES)
@@ -143,6 +165,8 @@ export class UserMachine implements Machine {
       this.setLink(
         this.config.nics.length > 0 && networks.some((n) => n.internet) && relay === null ? { state: "unset" } : null,
       );
+      const log = (text: string) => this.logs.emit(text);
+      const virgl = this.config.screenDevice === "virgl";
       const running = boot({
         kernel32,
         kernel64,
@@ -152,8 +176,22 @@ export class UserMachine implements Machine {
         devices64,
         mib: this.config.memoryMib,
         cpus: this.config.cpu.count,
-        commandLine: this.config.kernelBoot?.cmdline || DEFAULT_COMMAND_LINE,
+        // (with a screen, the kernel's messages also go to its console, tty0; the terminal stays the main one)
+        commandLine:
+          this.config.kernelBoot?.cmdline ||
+          (this.config.display === "screen" ? `console=tty0 ${DEFAULT_COMMAND_LINE}` : DEFAULT_COMMAND_LINE),
+        screen: this.config.display === "screen" ? { threeD: virgl, vulkan: await vulkanOffered(virgl, log) } : null,
+        shown: (s) => {
+          this.shown = { memory: s.devices, guest: s.guest, at: s.at };
+          if (s.link !== 0) {
+            const parts = { memory: s.devices, guest: s.guest, link: s.link, vulkan: s.vulkan };
+            this.gpu = startGpu({ ...parts, virgl: this.files.virgl, venus: this.files.venus }, log, (p) =>
+              this.view.show(p),
+            );
+          }
+        },
         disks,
+        cds,
         seed: cloudInitFiles(this.config).map((file) => ({ name: file.name, data: this.encoder.encode(file.data) })),
         nics: this.config.nics.map((nic) => ({ mac: nic.mac, network: nic.network })),
         networks,
@@ -173,6 +211,9 @@ export class UserMachine implements Machine {
       const why = await running.stopped;
       if (this.running !== running) return;
       this.running = undefined;
+      this.shown = undefined;
+      this.gpu?.terminate();
+      this.gpu = undefined;
       this.setLink(null);
       this.logs.emit(`The machine stopped: ${why}.`);
       if (why === "saved") {
@@ -277,24 +318,42 @@ export class UserMachine implements Machine {
     resize: () => {},
   };
 
-  /** No screen yet: the console is the text terminal. */
+  /** The screen: a virtio GPU's, drawn as the system product's (the devices' module publishes what it shows). */
   readonly display: MachineDisplay = {
     present: false,
     absolutePointer: true,
-    attach: () => {},
-    requestSize: () => {},
-    screenshot: () => Promise.reject(new Error("this machine has no screen")),
+    attach: (canvas) => this.view.attach(canvas),
+    // (the guest is told the screen prefers this size)
+    requestSize: (width, height) => this.running?.preferSize(Math.round(width), Math.round(height)),
+    screenshot: () => this.view.screenshot(),
   };
 
+  /** The keyboard and the tablet (virtio input). There is no mouse to move: the tablet takes the pointer's place. */
   readonly input: MachineInput = {
-    key: () => {},
-    pointer: () => {},
+    key: (code, down) => {
+      const bytes = scanCodes(code, down);
+      if (down) this.down.add(code);
+      else this.down.delete(code);
+      // (up to 4 bytes an event; Pause's 6 go in two)
+      for (let k = 0; k < bytes.length; k += 4) {
+        const part = bytes.slice(k, k + 4);
+        this.running?.key(
+          part.reduce((v, b, i) => v | (b << (8 * i)), 0),
+          part.length,
+        );
+      }
+    },
+    pointer: (x, y, buttons) => this.running?.pointer(Math.round(x), Math.round(y), buttons),
     move: () => {},
-    wheel: () => {},
-    releaseAll: () => {},
+    wheel: (delta) => this.running?.wheel(Math.sign(delta)),
+    releaseAll: () => {
+      for (const code of Array.from(this.down)) this.input.key(code, false);
+    },
   };
 
   dispose(): void {
+    this.view.detach();
+    this.gpu?.terminate();
     this.running?.stop();
     this.running = undefined;
   }

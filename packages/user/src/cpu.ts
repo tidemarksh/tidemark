@@ -83,21 +83,32 @@ async function start(s: CpuStart) {
   const engine = new EngineThread(s.engine.module, engineMemory(), memory, s.engine.shared, null, s.mods, log);
   const make = engine.exports as unknown as EngineMake;
   make.tm_engine_region(0n, BigInt(s.ram), 0n);
+  // (the guest's Vulkan's pool is the store's after the RAM: its blobs are placed in the GPU's window as they are mapped)
+  const pool = s.screen?.pool ?? 0;
   // (the operating system, the kernel, is outside the processors)
-  const sharedAt = make.tm_engine_make(s.cpus, BigInt(s.ram), 1);
+  const sharedAt = make.tm_engine_make(s.cpus, BigInt(s.ram + pool), 1);
 
   // The devices, and the device tree: below the initramfs (or at the top of the RAM), on pages of its own.
   const devices = devicesInstance(s.devices, memory, engine.exports, null, [], log);
   const dx = devices.exports;
+  // (a VirGL GPU's renderer lives in [64 MiB, 256 MiB) of the devices' memory, and the Vulkan renderer in
+  // [256 MiB, 512 MiB): their allocator's first chunk must end below them, as for the system product's module)
+  if (s.screen?.threeD) {
+    const heapEnd = ((devices.raw as Record<string, WebAssembly.Global>).__heap_end.value as number) >>> 0;
+    if (heapEnd > VIRGL_BASE)
+      throw new Stop(`the devices' memory leaves no room for the 3D renderer (their heap ends at ${heapEnd})`);
+  }
   const inDevices = (b: Uint8Array) => {
     const at = dx.tm_alloc(Math.max(b.length, 1)) >>> 0;
     new Uint8Array(s.devices.memory.buffer, at, b.length).set(b);
     return at;
   };
   for (const bytes of s.disks) dx.tm_u_disk(BigInt(bytes));
+  for (const bytes of s.cds) dx.tm_u_cd(BigInt(bytes));
   for (const mac of s.nics) dx.tm_u_nic(inDevices(new Uint8Array(mac.split(":").map((b) => parseInt(b, 16)))));
   if (s.seed.length > 0 && dx.tm_u_seed(inDevices(s.seed), s.seed.length) === 0)
     post({ kind: "log", text: "the cloud-init seed's files do not fit a volume" });
+  if (s.screen !== null) dx.tm_u_screen(s.screen.threeD ? 1 : 0, BigInt(s.screen.pool));
   dx.tm_u_make(BigInt(s.ram), s.cpus);
   if (saved !== null) {
     if (dx.tm_u_restore(inDevices(saved.devices), saved.devices.length) === 0)
@@ -127,17 +138,25 @@ async function start(s: CpuStart) {
   post({
     kind: "engine",
     engineMemory: engine.memory,
-    engineRooms: engine.rooms(3 + s.cpus),
+    // (the translator, the watcher, the disks, the other CPUs, the network, the screen)
+    engineRooms: engine.rooms(4 + s.cpus),
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    devicesRooms: rooms(devices.raw as Record<string, any>, 1 + s.cpus),
+    // (the disks, the other CPUs, the network, the screen)
+    devicesRooms: rooms(devices.raw as Record<string, any>, 2 + s.cpus),
   });
 
   // Saving the machine (every task parked, the other CPUs held: arch/wasm/kernel/park.c): its memory (the pieces
   // that are not zeros), its devices' state, its clock; then the page stops it.
   const snapshot = async (): Promise<number> => {
+    refused = "";
     if (s.save === null) return -95;
-    const len = dx.tm_u_save();
+    const len = dx.tm_u_save() >>> 0;
     if (len === 0) return -16;
+    if (len === 0xffffffff) {
+      refused =
+        "the guest uses 3D (OpenGL through the VirGL GPU), which is kept in the browser's GPU, not in the machine's state";
+      return -95;
+    }
     const devicesState = new Uint8Array(s.devices.memory.buffer, dx.tm_u_saved() >>> 0, len).slice();
     const clockNs = clock(s.origin, s.stood)();
     const bytes = memory.buffer.byteLength;
@@ -192,6 +211,12 @@ function run(task: Promise<unknown>) {
 }
 
 /** This thread's instance of the kernel, with the page's functions, the engine's and the devices'. */
+/** The start of a VirGL GPU's renderer's room in the devices' memory. */
+const VIRGL_BASE = 64 << 20;
+
+/** Why the last save could not be made (the devices' module said), when the kernel tells the page it could not. */
+let refused = "";
+
 function kernelOn(
   s: {
     memory: WebAssembly.Memory;
@@ -265,7 +290,11 @@ function kernelOn(
     saved: (result: number) => {
       if (result === 0) return;
       dx.tm_u_thaw();
-      post({ kind: "saved", ok: false, why: `the kernel could not stop everything (${result})` });
+      post({
+        kind: "saved",
+        ok: false,
+        why: refused || `the kernel could not stop everything (${result})`,
+      });
     },
     // a task that started again on another CPU: its stack here is never resumed
     drop_stack: (task: bigint) => void waiting.delete(task),
