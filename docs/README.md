@@ -2,5 +2,6 @@
 
 - [Using the app](vm/README.md)
 - [Running a relay](hosting/relay.md)
-- [The SDK and the `tidemark` command](sdk/README.md)
+- [The SDK](sdk/README.md)
+- [The `tidemark` command](cli/README.md)
 - [Architecture](architecture/README.md)
