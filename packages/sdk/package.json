@@ -5,7 +5,10 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "node": "./src/node/index.ts",
+      "default": "./src/index.ts"
+    }
   },
   "dependencies": {
     "@tidemarksh/machine": "workspace:*",

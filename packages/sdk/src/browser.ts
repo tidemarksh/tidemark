@@ -20,6 +20,7 @@ import {
 import { createMachine as createSystemMachine, diskFromImage, hashPassword } from "@tidemarksh/system";
 import { UserMachine } from "@tidemarksh/user/machine";
 
+import { AGENT_CONFIG } from "./agent-config.ts";
 import { Agent, type ExecOptions, type ExecResult } from "./agent.ts";
 import { fetchOver } from "./http.ts";
 import type {
@@ -34,10 +35,6 @@ import type {
 
 const GIB = 2 ** 30;
 const encoder = new TextEncoder();
-
-/** What the guest agent needs in a cloud image's first boot: the package, and the service started (later boots
- *  start it when its port appears). */
-const AGENT_CONFIG = "packages:\n  - qemu-guest-agent\nruncmd:\n  - [systemctl, start, qemu-guest-agent]\n";
 
 /** Make a machine, kept in this browser's storage. `options.assets` is where the kinds' modules, firmware and kernels
  *  are served (the app's base URL: `https://vm.tidemark.sh/` serves them). */

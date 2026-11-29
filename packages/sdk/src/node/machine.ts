@@ -1,0 +1,271 @@
+// Machines in a Node.js program: light machines (Linux programs on the kernel built for WebAssembly), their disks
+// files of this computer, the internet through the relay inside the process (or one given), threads as the page's.
+
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { Worker } from "node:worker_threads";
+
+import { madeCloudInitFiles } from "@tidemarksh/machine";
+import { type Machine as Running, boot } from "@tidemarksh/user";
+
+import { AGENT_CONFIG } from "../agent-config.ts";
+import { Agent, type ExecOptions, type ExecResult } from "../agent.ts";
+import { fetchOver } from "../http.ts";
+import type { GuestPort, Machine, MachineEvents, MachineOptions, MachineState, TerminalLike } from "../types.ts";
+import { makeDisk } from "./image.ts";
+
+/** Where this repository's build put the modules and kernels (the default `assets`). */
+const BUILT = new URL("../../../../", import.meta.url).pathname;
+
+/** The files a light kind runs on, below `assets` (as the build lays them out). */
+function files(assets: string, isa: string) {
+  const at = (dir: string, name: string) => join(assets, dir, name);
+  return {
+    kernel32: at(`target/third_party/linux/${isa}`, "vmlinux.wasm"),
+    kernel64: at(`target/third_party/linux/${isa}`, "vmlinux-64.wasm"),
+    engine32: at(`apps/vm/public/engine/${isa}`, "engine.wasm"),
+    engine64: at(`apps/vm/public/engine/${isa}`, "engine-64.wasm"),
+    devices32: at("apps/vm/public/user", "devices.wasm"),
+    devices64: at("apps/vm/public/user", "devices-64.wasm"),
+    imageTools: at("apps/vm/public/x86_64-q35", "tidemark.wasm"),
+  };
+}
+
+/** A disk image's file: one of this computer's, or one fetched once into ~/.cache/tidemark. */
+async function imageFile(source: string | Blob | Uint8Array, scratch: string): Promise<string> {
+  if (typeof source !== "string") {
+    const file = join(scratch, `image-${crypto.randomUUID()}`);
+    writeFileSync(file, source instanceof Blob ? new Uint8Array(await source.arrayBuffer()) : source);
+    return file;
+  }
+  if (!/^https?:/.test(source)) return source;
+  const cache = join(homedir(), ".cache/tidemark");
+  mkdirSync(cache, { recursive: true });
+  const file = join(cache, basename(new URL(source).pathname));
+  try {
+    statSync(file);
+    return file;
+  } catch {
+    // fetched below
+  }
+  const response = await fetch(source);
+  if (!response.ok) throw new Error(`${source}: ${response.status}`);
+  writeFileSync(`${file}.part`, new Uint8Array(await response.arrayBuffer()));
+  const { renameSync } = await import("node:fs");
+  renameSync(`${file}.part`, file);
+  return file;
+}
+
+/** A light machine of `options.kind` (`x86_64-light`, `aarch64-light`). Its disks made from images are files that go
+ *  when the machine is disposed, but those `keepAt` names; a disk given as `{ saved: path }` is that file. */
+export async function createMachine(options: MachineOptions & { name?: string }): Promise<Machine> {
+  const isa = /^(x86_64|aarch64)-light$/.exec(options.kind)?.[1];
+  if (isa === undefined)
+    throw new Error(`${options.kind}: a program runs light machines only (x86_64-light, aarch64-light)`);
+  const f = files(options.assets ?? BUILT, isa);
+  const scratch = join(tmpdir(), `tidemark-${process.pid}-${crypto.randomUUID().slice(0, 8)}`);
+  mkdirSync(scratch, { recursive: true });
+  const disks: { file: string; bytes: number }[] = [];
+  for (const [k, d] of (options.disks ?? []).entries()) {
+    if (typeof d.image === "object" && "saved" in d.image) {
+      disks.push({ file: d.image.saved, bytes: statSync(d.image.saved).size });
+      continue;
+    }
+    if (d.keepAt !== undefined && existsSync(d.keepAt)) {
+      disks.push({ file: d.keepAt, bytes: statSync(d.keepAt).size });
+      continue;
+    }
+    const file = d.keepAt ?? join(scratch, `disk-${k}.qcow2`);
+    const bytes = await makeDisk(f.imageTools, await imageFile(d.image, scratch), file, (d.sizeGib ?? 0) * 2 ** 30);
+    disks.push({ file, bytes });
+  }
+  const config = { id: crypto.randomUUID(), name: options.name ?? "tidemark" };
+  const seed: { name: string; data: Uint8Array }[] = [];
+  const ci = options.cloudInit;
+  if (ci !== undefined) {
+    const made = madeCloudInitFiles(config, {
+      user: ci.user ?? "",
+      // (cloud-init takes a password as it is, or hashed)
+      passwordHash: ci.password ?? null,
+      sshKeys: ci.sshKeys ?? [],
+      custom: { userData: null, metaData: null, networkConfig: null, vendorData: null },
+    });
+    const enc = new TextEncoder();
+    seed.push({ name: "meta-data", data: enc.encode(ci.metaData ?? made.metaData) });
+    seed.push({ name: "user-data", data: enc.encode(ci.userData ?? made.userData + AGENT_CONFIG) });
+    if (ci.networkConfig) seed.push({ name: "network-config", data: enc.encode(ci.networkConfig) });
+  }
+  const module = (file: string) => new WebAssembly.Module(readFileSync(file));
+  const parts = {
+    kernel32: module(f.kernel32),
+    kernel64: module(f.kernel64),
+    engine32: module(f.engine32),
+    engine64: module(f.engine64),
+    devices32: module(f.devices32),
+    devices64: module(f.devices64),
+  };
+  return new NodeMachine(options, parts, disks, seed, () => rmSync(scratch, { recursive: true, force: true }));
+}
+
+/** Node.js's worker_threads, as the page's threads: each the light machine's script by its name. */
+function spawn(script: string) {
+  const w = new Worker(new URL("./thread.ts", import.meta.url), { workerData: { script } });
+  const t = {
+    postMessage: (m: unknown, transfer?: Transferable[]) => w.postMessage(m, transfer as never),
+    onmessage: null as ((event: { data: unknown }) => void) | null,
+    terminate: () => void w.terminate(),
+  };
+  w.on("message", (data) => t.onmessage?.({ data }));
+  return t;
+}
+
+type Listeners = { [E in keyof MachineEvents]: Set<(value: MachineEvents[E]) => void> };
+
+class NodeMachine implements Machine {
+  readonly kind: string;
+  private current: MachineState = "stopped";
+  private running: Running | undefined;
+  private agent: Agent | undefined;
+  private readonly listeners: Listeners = { state: new Set(), console: new Set(), log: new Set() };
+  private readonly typed = new Set<(bytes: Uint8Array) => void>();
+
+  constructor(
+    private readonly options: MachineOptions,
+    private readonly parts: Pick<
+      Parameters<typeof boot>[0],
+      "kernel32" | "kernel64" | "engine32" | "engine64" | "devices32" | "devices64"
+    >,
+    private readonly disks: { file: string; bytes: number }[],
+    private readonly seed: { name: string; data: Uint8Array }[],
+    private readonly cleanUp: () => void,
+  ) {
+    this.kind = options.kind;
+  }
+
+  get state(): MachineState {
+    return this.current;
+  }
+
+  private set(state: MachineState): void {
+    this.current = state;
+    for (const l of this.listeners.state) l(state);
+  }
+
+  async start(): Promise<void> {
+    if (this.running !== undefined) return;
+    this.set("starting");
+    const encoder = new TextEncoder();
+    const relay = this.options.relay ?? "inprocess:";
+    const running = boot({
+      ...this.parts,
+      mib: this.options.memoryMib ?? 2048,
+      cpus: this.options.cpus ?? 2,
+      commandLine: "console=hvc0 root=/dev/vda1 ro",
+      disks: this.disks,
+      seed: this.seed,
+      nics: [{ mac: "52:54:00:12:34:56", network: "tidemark" }],
+      networks: [
+        { id: "tidemark", base: 0x0a00_0200, prefix: 24, services: true, internet: true, leases: new Uint8Array(0) },
+      ],
+      relay: { url: relay, user: "", password: "" },
+      spawn,
+      console: (text: string) => {
+        const bytes = encoder.encode(text);
+        for (const l of this.listeners.console) l(bytes);
+      },
+      log: (text: string) => {
+        for (const l of this.listeners.log) l(text);
+      },
+    } as Parameters<typeof boot>[0]);
+    this.running = running;
+    this.set("running");
+    void running.stopped.then(() => {
+      if (this.running !== running) return;
+      this.running = undefined;
+      this.agent?.close();
+      this.agent = undefined;
+      this.set("stopped");
+    });
+  }
+
+  shutdown(): Promise<void> {
+    const running = this.running;
+    if (running === undefined) return Promise.resolve();
+    running.powerButton();
+    return running.stopped.then(() => {});
+  }
+
+  stop(): void {
+    this.running?.stop();
+  }
+
+  pause(): void {
+    this.running?.pause();
+    if (this.running !== undefined) this.set("paused");
+  }
+
+  resume(): void {
+    this.running?.resume();
+    if (this.running !== undefined) this.set("running");
+  }
+
+  async suspend(): Promise<void> {
+    throw new Error("a program's machine is not suspended yet");
+  }
+
+  attachTerminal(terminal: TerminalLike): () => void {
+    const out = (bytes: Uint8Array) => terminal.write(bytes);
+    this.listeners.console.add(out);
+    const encoder = new TextEncoder();
+    const typed = terminal.onData((data) => this.running?.write(encoder.encode(data)));
+    return () => {
+      this.listeners.console.delete(out);
+      typed.dispose();
+    };
+  }
+
+  attachScreen(): () => void {
+    throw new Error("a screen is shown in a page");
+  }
+
+  private guest(): Agent {
+    const running = this.running;
+    if (running === undefined) throw new Error("the machine does not run");
+    return (this.agent ??= new Agent({ send: (b) => running.agentSend(b), onData: (l) => running.onAgent(l) }));
+  }
+
+  exec(path: string, args?: string[], options?: ExecOptions): Promise<ExecResult> {
+    return this.guest().exec(path, args, options);
+  }
+
+  readFile(path: string): Promise<Uint8Array> {
+    return this.guest().readFile(path);
+  }
+
+  writeFile(path: string, data: Uint8Array | string): Promise<void> {
+    return this.guest().writeFile(path, data);
+  }
+
+  port(number: number): GuestPort {
+    return {
+      fetch: async (path, init) => {
+        if (this.running === undefined) throw new Error("the machine does not run");
+        return fetchOver(await this.running.connect(number), number, path, init);
+      },
+    };
+  }
+
+  on<E extends keyof MachineEvents>(event: E, listener: (value: MachineEvents[E]) => void): () => void {
+    const set = this.listeners[event] as Set<(value: MachineEvents[E]) => void>;
+    set.add(listener);
+    return () => set.delete(listener);
+  }
+
+  dispose(): void {
+    this.agent?.close();
+    this.running?.stop();
+    this.running = undefined;
+    this.cleanUp();
+  }
+}

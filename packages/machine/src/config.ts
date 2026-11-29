@@ -447,7 +447,10 @@ export function cloudInitFiles(config: VmConfig): { name: string; data: string }
  * `package_upgrade` (cloud-init's default is not to upgrade; the machines cannot reach the internet yet), and the
  * machine's id as the instance id.
  */
-export function madeCloudInitFiles(config: VmConfig, ci: CloudInit): { metaData: string; userData: string } {
+export function madeCloudInitFiles(
+  config: Pick<VmConfig, "id" | "name">,
+  ci: CloudInit,
+): { metaData: string; userData: string } {
   const quote = (text: string) => JSON.stringify(text);
   const hostname =
     config.name

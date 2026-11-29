@@ -14,6 +14,8 @@ export interface DiskOptions {
   /** grow the disk to this size (the guest grows its file system: cloud-init does on boot) */
   sizeGib?: number;
   readOnly?: boolean;
+  /** in a program: the disk's file, made from the image the first time and kept (used as it is when it exists) */
+  keepAt?: string;
 }
 
 export interface CloudInitOptions {
