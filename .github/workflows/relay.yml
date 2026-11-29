@@ -1,0 +1,40 @@
+# The relay's image (crates/io/relay/Dockerfile) to ghcr.io/tidemarksh/relay when the relay changes on main, or when
+# asked: tagged with the commit and `latest`. The hosted relay runs it by digest.
+name: relay
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - crates/io/relay/**
+      - crates/io/relay-proto/**
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/relay.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: crates/io/relay/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/tidemarksh/relay:${{ github.sha }}
+            ghcr.io/tidemarksh/relay:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
