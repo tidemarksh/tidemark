@@ -80,7 +80,12 @@ export async function createMachine(options: MachineOptions & { name?: string })
   const cds: string[] = [];
   for (const [k, c] of (options.cds ?? []).entries()) cds.push(await keep(c, "iso", `${name} cd ${k}`));
 
-  const network = await store.ensureDefaultNetwork();
+  // (the machine's network goes out to the internet when there is a relay)
+  let network = await store.ensureDefaultNetwork();
+  if (relay !== null && !network.internet) {
+    network = { ...network, internet: true };
+    await store.updateNetwork(network);
+  }
   let config: VmConfig = {
     ...newVmConfig(id, name, kind),
     cpu: { model: kind.light ? "" : (options.cpuModel ?? kind.cpuModel), features: [], count: options.cpus ?? 2 },
