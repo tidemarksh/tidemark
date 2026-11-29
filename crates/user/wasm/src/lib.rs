@@ -98,9 +98,11 @@ static CDS: Mutex<Vec<Option<u64>>> = Mutex::new(Vec::new());
 /// with a pool of these bytes (0: none).
 static SCREEN: Mutex<Option<(bool, u64)>> = Mutex::new(None);
 
-/// Where the GPU's host visible region is (the guest's Vulkan maps the renderer's blobs there): the upper half of the
-/// PCI window, aligned to its size.
-const WINDOW: u64 = MMIO + MMIO_SIZE / 2;
+/// Where the GPU's host visible region is (the guest's Vulkan maps the renderer's blobs there, and programs reach them
+/// through their page tables): within the processors' 40-bit physical addresses, which the PCI window above the ECAM
+/// is not, at 512 GiB as the system product's AArch64 machine has it, in a PCI window of its own.
+const WINDOW: u64 = 1 << 39;
+const WINDOW_SIZE: u64 = tm_devices::virtio::gpu::WINDOW_SIZE;
 
 fn machine() -> &'static Machine {
     MACHINE.get().expect("tm_u_make has not run")
@@ -433,7 +435,7 @@ pub extern "C" fn tm_u_device_tree(
         "reg",
         &[(ECAM >> 32) as u32, ECAM as u32, 0, ECAM_SIZE as u32],
     );
-    // 64-bit memory, the same addresses on both sides
+    // 64-bit memory, the same addresses on both sides; then the GPU's host visible region, prefetchable
     f.u32s(
         "ranges",
         &[
@@ -444,6 +446,13 @@ pub extern "C" fn tm_u_device_tree(
             MMIO as u32,
             (MMIO_SIZE >> 32) as u32,
             MMIO_SIZE as u32,
+            0x4300_0000,
+            (WINDOW >> 32) as u32,
+            WINDOW as u32,
+            (WINDOW >> 32) as u32,
+            WINDOW as u32,
+            (WINDOW_SIZE >> 32) as u32,
+            WINDOW_SIZE as u32,
         ],
     );
     f.end();
