@@ -210,6 +210,15 @@ export class VmMachine implements Machine {
         if (disk === undefined) throw new Error(`the disk (${id}) is no longer in the storage`);
         return { path: this.store.imageDataPath(disk.id), bytes: disk.sizeBytes };
       });
+      // the images the disks are over, and theirs (by their ids, which the disks name them by)
+      const below: { path: string[]; name: string }[] = [];
+      const under = (id: string | undefined) => {
+        const image = images.find((i) => i.id === id);
+        if (image === undefined || below.some((b) => b.name === image.id)) return;
+        below.push({ path: this.store.imageDataPath(image.id), name: image.id });
+        under(image.below);
+      };
+      for (const id of this.config.disks) under(images.find((i) => i.id === id)?.below);
       // a suspended machine resumes from its saved state
       const restore = Boolean((await this.store.getVm(this.config.id))?.record.suspendedAt);
       if (restore) this.log("Resuming from the saved state.");
@@ -230,6 +239,7 @@ export class VmMachine implements Machine {
         smbiosStrings: this.config.smbiosStrings,
         engine: engineShared(STORE_PIECES),
         disks,
+        below,
         cds: this.config.cdroms.map((id) => {
           if (id === null) return null;
           const iso = images.find((image) => image.id === id);
@@ -352,6 +362,7 @@ export class VmMachine implements Machine {
       networks: first.networks,
       relay: first.relay,
       vars: first.vars,
+      below: first.below,
       ctl: first.ctl,
       input: first.input,
       events: first.events,

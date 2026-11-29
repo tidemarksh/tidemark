@@ -67,7 +67,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
   if (start.role === "disk") {
     // (the CD/DVD images after the disks, for the drives that hold one; then the variable store)
     const cdFiles = start.cds.filter((cd) => cd !== null);
-    for (const [k, file] of [...start.disks, ...cdFiles, start.vars].entries()) {
+    for (const [k, file] of [...start.disks, ...cdFiles, start.vars, ...start.below].entries()) {
       if (file === null) continue;
       try {
         files[k] = await openSyncHandle(file.path);
@@ -295,6 +295,12 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
       return;
     }
   }
+  // (the images the disks are over: the storages after the variable store's, by the names the disks give them)
+  const belowAt = first.disks.length + first.cds.filter((cd) => cd !== null).length + 1;
+  first.below.forEach((b, k) => {
+    const name = new TextEncoder().encode(b.name);
+    x.tm_below(belowAt + k, place(name), name.length);
+  });
   const booted = x.tm_boot(
     first.cpus,
     first.ramMib,

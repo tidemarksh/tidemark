@@ -237,25 +237,14 @@ pub extern "C" fn tm_u_below(storage: u32, name: *const u8, len: usize) {
 static BELOW: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
 
 /// Open the qcow2 image in `storage`, and the images it is over, each from the storage of its name.
-fn open_qcow2(storage: u32, depth: u32) -> Result<Qcow2<HostStorage>, String> {
-    let mut image = Qcow2::open(HostStorage(storage)).map_err(|e| e.to_string())?;
-    if let Some(name) = image.backing_name() {
-        let below = BELOW
-            .lock()
-            .unwrap()
+fn open_qcow2(storage: u32) -> Result<Qcow2<HostStorage>, tm_devices::qcow2::Error> {
+    let below = BELOW.lock().unwrap().clone();
+    Qcow2::open_chain(HostStorage(storage), &mut |name| {
+        below
             .iter()
             .find(|(n, _)| n == name)
-            .map(|&(_, s)| s);
-        let Some(below) = below else {
-            return Err(format!("the image it is over ({name}) is not given"));
-        };
-        // (a chain that comes round again would never end)
-        if depth > 16 {
-            return Err("its images below are more than 16 deep".into());
-        }
-        image.set_backing(Box::new(open_qcow2(below, depth + 1)?));
-    }
-    Ok(image)
+            .map(|&(_, s)| HostStorage(s))
+    })
 }
 
 /// The cloud-init seed (NoCloud): its files, `len` bytes at `packed` in this module's memory, each its name's length
@@ -761,7 +750,7 @@ pub extern "C" fn tm_u_run_disk() -> i32 {
         let mut magic = [0u8; 4];
         let qcow2 = probe.read_at(0, &mut magic).is_ok() && &magic == b"QFI\xfb";
         let image: Box<dyn Disk> = if qcow2 {
-            match open_qcow2(k as u32, 0) {
+            match open_qcow2(k as u32) {
                 Ok(i) if i.size() == bytes => Box::new(i),
                 Ok(i) => {
                     log(&format!("disk {k} holds {} bytes, not {bytes}", i.size()));

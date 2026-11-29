@@ -561,6 +561,41 @@ impl<S: Storage> Qcow2<S> {
         self.file_len
     }
 
+    /// Open the image in `storage` and the images it is over, down the chain: `below` gives the storage of an image
+    /// by the name the image above it names it by (none: not given).
+    pub fn open_chain(storage: S, below: &mut dyn FnMut(&str) -> Option<S>) -> Result<Self>
+    where
+        S: Send + 'static,
+    {
+        Self::open_chain_from(storage, below, 0)
+    }
+
+    fn open_chain_from(
+        storage: S,
+        below: &mut dyn FnMut(&str) -> Option<S>,
+        depth: u32,
+    ) -> Result<Self>
+    where
+        S: Send + 'static,
+    {
+        let mut image = Self::open(storage)?;
+        if let Some(name) = image.backing_name.clone() {
+            // (a chain that comes round again would never end)
+            if depth >= 16 {
+                return Err(Error::Unsupported(
+                    "images over others more than 16 deep".into(),
+                ));
+            }
+            let Some(s) = below(&name) else {
+                return Err(Error::Unsupported(format!(
+                    "the image it is over ({name}) is not given"
+                )));
+            };
+            image.set_backing(Box::new(Self::open_chain_from(s, below, depth + 1)?));
+        }
+        Ok(image)
+    }
+
     /// The name of the image this one is over (its backing file), if any.
     pub fn backing_name(&self) -> Option<&str> {
         self.backing_name.as_deref()

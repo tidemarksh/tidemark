@@ -343,10 +343,25 @@ pub extern "C" fn tm_run_cpu(k: u32) -> u32 {
     }
 }
 
+/// The images the disks are over (their backing files), each a storage after the variable store's: the image named
+/// by `len` bytes at `name` is `storage` (before `tm_run_disk`).
+///
+/// # Safety
+/// `name..name + len` is memory of this module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tm_below(storage: u32, name: *const u8, len: usize) {
+    let name =
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(name, len) }).into_owned();
+    BELOW.lock().unwrap().push((name, storage));
+}
+
+/// The images below the disks: their names and storages.
+static BELOW: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+
 /// Hold the machine's files on the calling thread until the machine stops, then flush them: the disk images are
-/// storage 0, 1, ... (the `host_storage_*` imports), the firmware's variable store the storage after them; the
-/// cloud-init seed is in memory. Returns 0; -1 if a file could not be used (the machine is then stopped, the reason
-/// logged).
+/// storage 0, 1, ... (the `host_storage_*` imports), the firmware's variable store the storage after them, the
+/// images the disks are over after it (`tm_below`); the cloud-init seed is in memory. Returns 0; -1 if a file could
+/// not be used (the machine is then stopped, the reason logged).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_run_disk() -> i32 {
     let v = vm();
@@ -356,8 +371,15 @@ pub extern "C" fn tm_run_disk() -> i32 {
         -1
     };
     let mut images = Vec::new();
+    let below = BELOW.lock().unwrap().clone();
     for (k, &bytes) in v.disks.iter().enumerate() {
-        match Qcow2::open(storage::HostStorage(k as u32)) {
+        let image = Qcow2::open_chain(storage::HostStorage(k as u32), &mut |name| {
+            below
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|&(_, s)| storage::HostStorage(s))
+        });
+        match image {
             Ok(image) if image.size() == bytes => images.push(image),
             Ok(image) => {
                 return fail(format!(
