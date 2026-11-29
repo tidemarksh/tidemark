@@ -1,122 +1,86 @@
 # The engine
 
-The engine runs a guest's processors: it keeps their state, runs their code and gives the rest of the machine the
-few points where it has to see them. It is a library (`crates/engine`); a product builds a machine around it and
-never looks inside.
+The engine runs the guest's processors. It is a library (`crates/engine`); products build machines around it
+without looking inside.
 
-## Its boundary
+## Interface
 
-`crates/engine/api` (`tm-engine-api`) is all a product sees, in the shape of KVM's interface:
+`crates/engine/api` follows KVM's shape:
 
-- An `Engine` makes guest RAM (`new_ram`) and the processors (`Vcpu`). `Vcpu::run` runs one until it has to stop,
-  and says why (`Exit`): it halted, the machine has to answer an access (a device, a port, a system register), it
-  was kicked, an instruction is not implemented (`Exit::Unsupported`: an honest stop, never a silent approximation),
-  or, for an operating system outside the processor, a system call or an exception (`Exit::Syscall`,
-  `Exit::Exception`).
-- A processor's state crosses the boundary only as its instruction set's state (`Isa::State`, serialisable), and
-  only while it is not running.
-- Devices, time and interrupts come from the machine through one handle per processor (`Isa::Machine`), each access
-  passed on once and in order.
-- A `Kick` (stop, or look at the interrupts) is honoured within a bounded amount of guest execution.
-- Nothing here depends on the instruction set: each one says what its state and its machine are by implementing
-  `Isa` (`tm-cpu-x86_64`, `tm-cpu-aarch64`).
+- `Engine` creates guest RAM (`new_ram`) and processors (`Vcpu`).
+- `Vcpu::run` runs a processor until it must stop and returns an `Exit`: halted, a device or register access for
+  the machine, a kick, an unsupported instruction, or (for an OS outside the processor) a system call or exception.
+- Processor state crosses the interface only as `Isa::State`, and only while the processor is stopped.
+- Devices, time and interrupts come from the machine through `Isa::Machine`, one per processor.
+- A `Kick` is honoured within a bounded amount of guest execution.
+
+Each instruction set implements `Isa` (`tm-cpu-x86_64`, `tm-cpu-aarch64`).
 
 ## Guest memory
 
-`crates/engine/memory` (`tm-memory`): guest RAM, and the one port through which everything outside the engine
-touches it (`PhysMem`). Devices' DMA, the page-table walker and the boot code read and write through the port, and
-every write through it is reported to the engine (`WriteObserver`): that is how the engine learns that code it
-translated may have changed.
+`crates/engine/memory`. Everything outside the engine (device DMA, the page-table walker, boot code) accesses guest
+RAM through `PhysMem`, which reports every write to the engine. That's how the engine learns that translated code
+may have changed.
 
-In the browser the bytes are a wasm memory of their own (the guest's memory: 64-bit when the guest has more than
-4 GiB), shared by every thread of the machine. Rust cannot point into another memory, so the port reaches it through
-a few functions on it. Natively (`tm-run`, the tests) it is a buffer of the process. The bytes are shared without
-locks, as real RAM is: two guest processors racing on a location is the guest's business. 16-byte
-compare-and-swaps (Arm's 128-bit store exclusive, x86's CMPXCHG16B) take a lock chosen by the address, since wasm
-has no 16-byte atomics.
+In the browser, guest RAM is its own shared wasm memory (64-bit above 4 GiB). Processors share it without locks.
+16-byte compare-and-swap takes a lock picked by address, since wasm has no 16-byte atomics.
 
 ## Two engines
 
-- **The reference** (`InterpEngine`, `core/src/interp.rs`): decodes and runs one instruction at a time through the
-  instruction set's semantics. It is the definition the other engine is compared with (`tests/native.rs`), and
-  what runs an instruction the translation does not handle.
-- **The translating engine** (`TranslatingEngine`, `core/src/dispatch.rs`): what the products run. The rest of
-  this file is about it.
+- `InterpEngine` runs one instruction at a time through the instruction set's semantics. It's the reference that
+  translated code is tested against.
+- `TranslatingEngine` (`core/src/dispatch.rs`) is what products use. The rest of this page describes it.
 
-## The translating engine
+## Translation
 
-### From interpreted to translated
+Code runs first in the instruction set's block interpreter. The dispatcher counts entries; after 64 calls, a
+function becomes a **unit**: the code reachable from its entry, plus places learned later (indirect jump targets,
+hot loop heads). A unit becomes one wasm function.
 
-Each processor runs its code first with the instruction set's **block interpreter**: basic blocks decoded once and
-kept, run from the decoded form. The dispatcher counts arrivals at the places code is entered (`HOT` = 64 arrivals
-of a call target make it hot). A hot place is the entry of a **unit**: a function of the guest, found by following
-its branches from the entry (jump tables included), with the places learned since (the targets of its indirect
-jumps, the heads of hot loops). The unit is translated into one wasm function.
+Each unit has a **slot**, keyed by the physical address of its entry and the privilege level. Translated code calls
+other units through their slots. There are 262,080 slots, and they are not reused yet; the engine logs how many are
+taken every minute.
 
-A **slot** names a unit, one per key (the physical address of its entry and the privilege level), up to 262,080.
-Translated code calls another unit through its slot (an index into the function table), so a slot is not given
-back today; the engine's minute line in the log says how many are taken.
+One thread translates for all processors and puts several units in each module. A **recipe** records what a unit
+was built from, so another processor with the same code mapped reuses the module instead of translating again.
 
-### Translating, shared between processors
+## Compiling ahead
 
-Units are translated on a thread of their own that translates for every processor; several units go into one
-module. What a unit was translated from is kept as a **recipe** (its entries, the pages and bytes it was made from,
-the module): another processor that wants the same unit takes the recipe when the same code is mapped there, and
-the module is compiled once for all.
+Module bytes go into the **store**, a buffer every thread can read. Four page threads (`packages/engine`) compile
+modules ahead and send them to every processor thread, so processors rarely wait for the browser's compiler.
 
-### The store and compiling ahead
+Each module has a **mark**, a word holding its generation and how many processor threads hold it compiled. Once all
+do, its bytes are freed from the store. When the module is dropped, the generation changes so nobody installs it
+again.
 
-A module's bytes go into the **store**, memory outside the engine's that every thread reads. Threads of the page
-(`packages/engine`, four of them) **compile modules ahead** of the processors and send the compiled module to every
-processor's thread, so a processor rarely waits for the browser's compiler. A module's **mark** is a word in the
-engine's memory holding its generation and how many processor threads hold it compiled: once every one does, its
-bytes in the store are not needed and their room is freed; once the module is gone, the mark's generation moves on
-and nobody installs it again.
+## Running translated code
 
-### Running translated code
+Each processor has a **block** in engine memory: its registers, words shared with translated code (why a unit
+left, attention requests), two tables of page translations (user and kernel, 262,144 entries each), call-target
+tables, and one cell per slot.
 
-Each processor has a **block** in the engine's memory: its context (the instruction set's registers, and the
-words translated code and the dispatcher share: why a unit left, requests for attention, the instruction to leave
-to the reference, ...), two tables of remembered page translations (user, kernel: 262,144 entries each), two tables
-of recent call targets, and a cell per slot (the epoch it was verified in, whether it ran).
+Memory accesses check the page translation table inline and call the runtime on a miss. A unit runs only if its
+pages are still mapped as when it was verified; a write to the page table base starts a new epoch.
 
-Translated code reads and writes guest memory through the remembered translations: a hit is an inline check and a
-load or store at the page's place in the guest's memory; a miss calls the runtime, which walks the page tables. A
-unit runs only if it was verified in the current mapping epoch (the pages it was made from are still mapped where
-it was made); a write to the page tables' base moves the epoch (kernel units on global pages keep theirs).
+When a unit leaves, it records why. If execution continues at a known entry, the dispatcher's short path enters it
+without rebuilding the processor state.
 
-A unit leaves for the dispatcher with a reason (`layout::why`): it returned, its function jumped somewhere it has
-no code for, an interrupt or a stop was asked for, an exception was raised, code was written. Where it goes on is
-often a known entry: the dispatcher's **short path** enters it without rebuilding the processor's state.
+## Changed code and unused code
 
-### Code that changes
+Pages that translated code came from are marked. A write to one kills the units made from it on every processor.
 
-The pages translated code was made from are marked. A write to one, by translated code, the reference or a device
-through `PhysMem`, kills the units made from it on every processor; a store that would change code the processor is
-running is not made in translated code but left to the reference, which writes and has the units dropped.
+A module whose units haven't run for 60 seconds is dropped, so the browser can free its memory. Code that runs
+again is translated again.
 
-### Dropping what is not used
+## In the browser
 
-A module none of whose units ran for 60 s is dropped (`IDLE_NS`): its recipes go, and each processor kills its units
-of it, so the browser can collect the module's bytes and machine code. Code that runs again is translated again.
+`crates/engine/wasm` builds one module per instruction set (`engine.wasm`, `engine-64.wasm` for 64-bit guest
+memory). A product's module drives it through `tm_engine_*` and `tm_vcpu_*` exports on the same guest memory. Every
+machine thread has its own instance. `packages/engine` compiles and installs translated code and runs the compile
+threads.
 
-## The engine as a wasm module
+## An OS outside the processors
 
-`crates/engine/wasm` builds the engine as one wasm module per instruction set (`engine.wasm`, and `engine-64.wasm`
-for a 64-bit guest memory). A product's module (the machine, `crates/system/wasm`; the light machines' kernel)
-drives it through its `tm_engine_*` and `tm_vcpu_*` exports, on the same guest memory; questions to the machine go
-through functions the page puts into the engine's table, and what does not fit a call's numbers through a shared
-place at the end of the guest's memory (`tm_engine_api::shared`).
-
-Every thread of a machine has an instance on the engine's memory: a processor's thread runs its processor, the
-translating thread runs `tm_translate`, and any thread that tells the engine something (a kick, a device's write)
-calls it. `packages/engine` is the page's side: it compiles translated code, installs it in each thread's function
-table, runs the threads that compile ahead and gives the engine its `host_*` imports.
-
-## An operating system outside the processors
-
-For light machines the operating system is not run by the processors: a Linux kernel built for wasm calls the
-engine to run a program, and the engine returns at the program's system call or exception, as a kernel's entry
-would be reached on hardware. The kernel tells the engine, when it makes a processor, where each of its tasks'
-registers are and the values of the control registers; the engine reads and writes the registers there in place.
-Nothing in the engine knows it is Linux.
+For light machines, the processors don't run the kernel. The kernel, compiled to wasm, asks the engine to run a
+program, and the engine returns at the program's next system call or exception. The kernel tells the engine where
+each task's registers are, and the engine uses them in place. The engine doesn't know the kernel is Linux.

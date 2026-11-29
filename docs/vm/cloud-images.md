@@ -1,19 +1,17 @@
 # Cloud images
 
-A cloud image is a disk with an operating system already installed, made to be set up on its first boot by
-cloud-init. **From a cloud image** makes the image a machine's disk (grown to the size chosen) and gives the
-machine a cloud-init seed (the NoCloud data source: a small disk labelled `CIDATA`).
+A cloud image is a preinstalled disk that cloud-init sets up on first boot. **From a cloud image** uses the image
+as the machine's disk, grows it to the size you pick, and attaches a cloud-init seed (NoCloud).
 
-## The seed
+## Seed
 
-Its four files are yours to write, and go as written: `user-data`, `meta-data`, `network-config`, `vendor-data`.
-The `user-data` and `meta-data` you leave empty are made from the user you give in **Create VM**: a user name, a
-password (kept only as a hash) and SSH keys, as Proxmox VE makes them.
+You can write `user-data`, `meta-data`, `network-config` and `vendor-data` yourself. If you leave `user-data` or
+`meta-data` empty, they are generated from the user name, password and SSH keys you enter, the same way Proxmox VE
+does it.
 
-## fw_cfg items and SMBIOS strings
+## fw_cfg and SMBIOS
 
-A machine can also be given:
+You can also pass:
 
-- **fw_cfg items** (`opt/...` names and their contents), as QEMU's `-fw_cfg`: Ignition (Fedora CoreOS, Flatcar)
-  and systemd's credentials read them;
-- **SMBIOS OEM strings** (type 11), as QEMU's `-smbios type=11`: systemd's credentials read them.
+- fw_cfg items, like QEMU's `-fw_cfg` (read by Ignition and systemd credentials)
+- SMBIOS OEM strings, like QEMU's `-smbios type=11` (read by systemd credentials)

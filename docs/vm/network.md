@@ -2,15 +2,14 @@
 
 ## Between machines
 
-On the **Networks** page you make virtual networks, and in a machine's settings you plug its network cards into
-them. Machines on the same network reach each other, in any tab of this browser: one tab serves each network with
-DHCP, DNS for the machines' names (under `tidemark.internal`) and a gateway.
+Create networks on the **Networks** page, and connect machines' network cards to them in each machine's settings.
+Machines on the same network can reach each other, across tabs. Each network has DHCP, DNS
+(`<name>.tidemark.internal`) and a gateway.
 
-## The internet
+## Internet
 
-A browser cannot open connections to the internet for a guest, so the app sends the guests' traffic through a
-**relay**, a small server you run or one you were given ([Running a relay](../hosting/relay.md)). Set its address
-(`wss://...`, or `ws://127.0.0.1:8765/` for one on your computer) on the **Networks** page.
+The browser can't connect to the internet for the guest, so traffic goes through a relay. Set its address on the
+**Networks** page: `ws://127.0.0.1:8765/` for one on your computer, or a `wss://` address. See
+[Running a relay](../hosting/relay.md).
 
-Through the relay, a guest has TCP and UDP to the internet. Ping (ICMP) to addresses outside the machine's network
-gets no answer: the relay does not carry it.
+TCP and UDP work. Ping to the internet does not.

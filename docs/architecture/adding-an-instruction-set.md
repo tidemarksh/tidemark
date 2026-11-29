@@ -1,56 +1,37 @@
 # Adding an instruction set
 
-What a new instruction set (RISC-V, `riscv64`) needs, in the order it can be built. Its name is the one Rust, QEMU
-and the guest's `uname -m` use; its machine kind is `riscv64-virt` (QEMU's `virt` board).
+The steps for RISC-V (`riscv64`, machine kind `riscv64-virt`).
 
-## 1. The CPU, run by the reference
+## 1. The CPU
 
-`crates/engine/cpu/riscv64` (`tm-cpu-riscv64`), laid out as [AArch64's](aarch64.md), without its `engine` module:
+Create `crates/engine/cpu/riscv64`, laid out like [AArch64](aarch64.md) but without `engine/`:
 
-- the state (`arch.rs`): RV64GC's registers, the privilege levels (M, S, U) and the CSRs, serialisable (a saved
-  machine keeps it);
-- decoding and the instructions' meaning, written once against an operation interface (`ops.rs`, `sem.rs`), with a
-  backend that performs them at once (`exec.rs`, the reference) and one that records what an instruction touches
-  (`probe.rs`);
-- the system part: exceptions and interrupts, the privileged instructions, the CSRs, Sv39 and Sv48 translation
-  (`mmu.rs`), SBI calls where the machine answers them;
-- `impl tm_engine_api::Isa`: what the engine's boundary needs of an instruction set ([engine.md](engine.md)), and
-  the processor's platform trait (what it asks of the machine);
-- tests of the instructions against QEMU's user mode, as AArch64's (`tests/qemu.rs`).
+- state: RV64GC registers, privilege levels, CSRs (serialisable)
+- decoding and semantics against an `ops.rs` interface, with `exec.rs` and `probe.rs`
+- exceptions, interrupts, privileged instructions, Sv39 and Sv48
+- `impl tm_engine_api::Isa` and the processor's platform trait
+- tests against QEMU's user mode
 
-With this, the reference engine (`InterpEngine`) runs the instruction set: nothing of the translating engine is
-needed yet.
+The reference engine can run it at this point.
 
-## 2. The machine kind
+## 2. The machine
 
-`crates/system/platform/riscv64-virt` ([machines.md](machines.md)): QEMU's `virt` address map, the interrupt
-controllers (PLIC or APLIC, ACLINT for the timers and the processors' interrupts), a 16550 UART, the generic PCI
-Express host, a device tree. The PCI bus, its ECAM window, the INTx lines and the device tree's writer are
-`crates/io/devices`' and are shared; its `state.rs` saves every device for Suspend. A feature for it in
-`crates/system/wasm` and `tools/run`.
+Create `crates/system/platform/riscv64-virt` ([machines.md](machines.md)) with QEMU's `virt` layout: PLIC or
+APLIC, ACLINT, 16550, PCI Express, a device tree. Use the shared PCI, ECAM and device tree code in
+`crates/io/devices`. Add a feature to `crates/system/wasm` and `tools/run`.
 
-## 3. The firmware
+## 3. Firmware
 
-OpenSBI (BSD-2-Clause) with EDK2's RISC-V virt platform or U-Boot, built by `cargo xtask firmware` from
-`third_party/<project>/<kind>.toml`.
+OpenSBI with EDK2 or U-Boot, built by `cargo xtask firmware`.
 
-## 4. Booting on the terminal
+## 4. Boot
 
-`tm-run --machine riscv64-virt --engine interp` boots Debian's riscv64 cloud image to a shell: the first goal. The
-native tests (`TM_NATIVE_MACHINES`, `TM_NATIVE_ENGINES=interp`) and, once the kind's module is built, the browser
-tests (`TM_BROWSER_MACHINES`) take the new kind.
+Goal: `tm-run --machine riscv64-virt --engine interp` boots Debian's riscv64 cloud image to a shell.
 
-## 5. The translation
+## 5. Translation
 
-The instruction set's side of the translating engine: its block interpreter, a unit's code found from its entry,
-one instruction as wasm, the runtime functions translated code calls, the context block to and from its state. The
-engine's shared translating code is being reworked: x86's translation ([x86_64.md](x86_64.md)) is the form the
-others follow, and what x86 and AArch64 do alike is being moved into the engine's shared code. A new instruction
-set's translation starts once that is done, and then writes only what is its own: its instructions as wasm, its
-registers' places, its flags if it had any (RISC-V has none).
+The translation code is being reworked so that what x86 and AArch64 share moves into the engine. Start this step
+after that. A new instruction set then only provides its instructions as wasm, its register layout, and its
+runtime functions.
 
-## Checks
-
-The same as every change ([CONTRIBUTING.md](../../CONTRIBUTING.md)), plus the instruction set's tests against QEMU
-and, from step 5, its golden translations (`tests/fixtures/riscv64`: `tests/fixtures/fns.c` compiled for it) and the
-native comparison of the reference with translated code.
+Add golden tests (`tests/fixtures/riscv64`) at this step.

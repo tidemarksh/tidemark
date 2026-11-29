@@ -1,18 +1,17 @@
 # Tests
 
-| Test                                           | What it checks                                                                                                                                                                                   | How to run it                                                                                                                                                 |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| unit tests                                     | each crate's parts                                                                                                                                                                               | `cargo test --workspace`                                                                                                                                      |
-| `tests/golden.rs`                              | the wasm the engine makes for fixed functions, pinned for every instruction set: a change to the engine's output shows                                                                           | part of `cargo test`; `TM_GOLDEN_PRINT=1 ... -- --nocapture` prints the new hashes after a change on purpose                                                  |
-| `tests/simd.rs`                                | the vector and floating-point operations translated x86 code computes itself give what the reference gives, bit for bit                                                                          | part of `cargo test`                                                                                                                                          |
-| `crates/engine/cpu/x86_64/src/native_tests.rs` | x86-64-v2's instructions against the processor the tests run on                                                                                                                                  | part of `cargo test` (on an x86-64 host with SSE4.2)                                                                                                          |
-| `crates/engine/cpu/aarch64/tests/qemu.rs`      | AArch64's EL0 instructions against QEMU's user mode                                                                                                                                              | part of `cargo test`, with `qemu-aarch64` and clang                                                                                                           |
-| `tests/native.rs`                              | a kernel booted with the interpreter and with translated code computes the same                                                                                                                  | `cargo build --release -p tm-run`, then `TM_IMAGES=<images> cargo test -p tm-tests --test native --release -- --ignored --nocapture`                          |
-| `tests/browser/`                               | the app in Chromium: machines from cloud images and ISOs, sizes, 3D (OpenGL, Vulkan), light machines; and measurements (the four workloads, an Ubuntu installation, a desktop, basic operations) | `TM_IMAGES=<images> cargo test -p tm-tests --test browser -- --ignored --nocapture --test-threads 1`, with the app's development server and the relay running |
-| `tests/user.rs`                                | light machines in Node.js and in browsers: programs of each instruction set, several processors, more than 4 GiB, Debian with the network, Suspend, Docker                                       | `cargo test -p tm-tests --test user --release -- --ignored --test-threads 1`, after `cargo xtask linux` and `cargo xtask wasm user`                           |
-| `pnpm test`                                    | the TypeScript's tests                                                                                                                                                                           | `pnpm test`                                                                                                                                                   |
+| Test                                           | Checks                                                             |
+| ---------------------------------------------- | ------------------------------------------------------------------ |
+| unit tests                                     | each crate                                                         |
+| `tests/golden.rs`                              | the wasm the engine emits for fixed functions                      |
+| `tests/simd.rs`                                | x86 SIMD in wasm matches the reference                             |
+| `crates/engine/cpu/x86_64/src/native_tests.rs` | x86-64-v2 instructions match the host processor                    |
+| `crates/engine/cpu/aarch64/tests/qemu.rs`      | AArch64 user instructions match QEMU                               |
+| `tests/native.rs`                              | the interpreter and translated code compute the same               |
+| `tests/browser/`                               | the app in Chromium: cloud images, ISOs, sizes, 3D, light machines |
+| `tests/user.rs`                                | light machines in Node.js and browsers                             |
+| `pnpm test`                                    | TypeScript                                                         |
 
-Each test file's head says which images and environment variables it needs (`TM_IMAGES`: Debian's cloud images,
-netinst ISOs, kernels and static busybox; `TM_WORKLOADS`: the four workloads' disks; ...). A browser test keeps its
-browser profile and screenshots under `target/browser/`; a profile of a machine with a large disk takes as much room,
-so remove the ones you are done with.
+The first five run with `cargo test --workspace`. The others need images and are ignored by default; each file's
+header shows how to run it. Browser tests keep their profiles in `target/browser/`. Delete them when done: a
+profile can be as large as the machine's disk.

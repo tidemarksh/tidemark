@@ -2,25 +2,19 @@
 
 ## Between machines
 
-A user makes virtual networks in the app and plugs machines' network cards (virtio) into them. A network spans the
-browser's tabs: frames go between them over a `BroadcastChannel`. One tab per network serves it
-(`crates/io/netstack`): DHCP, DNS for the machines' names under `tidemark.internal`, and a gateway that answers
-ping.
+Machines' network cards plug into virtual networks. Frames travel between tabs over a `BroadcastChannel`. One tab
+per network runs its DHCP, DNS (`*.tidemark.internal`) and gateway (`crates/io/netstack`).
 
-Each machine has a **network thread** (`packages/net`, with the module's side in `crates/io/net-host`): it moves
-frames between the machine's cards and the networks, runs the services of the networks this tab serves, and carries
-the guests' connections to the internet.
+Each machine has a network thread (`packages/net`, with `crates/io/net-host` on the module side).
 
-## To the internet: the relay
+## The relay
 
-A browser cannot open TCP or UDP connections, so the guests' internet goes through a **relay**: a small server that
-opens them on the guest's behalf (`crates/io/relay`, `tm-relay`). The page and the relay speak the Wisp protocol
-(`crates/io/relay-proto`, v1 and v2.1): many TCP and UDP streams over one WebSocket. The gateway ends the guest's
-TCP connections in the page and carries their bytes over Wisp streams; UDP datagrams go as they are.
+Browsers can't open TCP or UDP connections, so guest traffic to the internet goes through a relay
+(`crates/io/relay`). The page and the relay speak Wisp (`crates/io/relay-proto`), which carries many TCP and UDP
+streams over one WebSocket. The gateway terminates the guest's TCP connections and forwards the data.
 
-ICMP does not cross the relay: a ping to an address outside the machine's network gets no answer.
+ICMP is not forwarded, so ping to the internet gets no reply.
 
-The relay also carries downloads into the browser's storage (an image from a URL: `crates/io/download`, which
-speaks TLS and HTTP in the page over a Wisp stream).
+Downloads from URLs also go through the relay (`crates/io/download` speaks TLS and HTTP in the page).
 
-[Running a relay](../hosting/relay.md) says how to start one, and what it allows.
+See [Running a relay](../hosting/relay.md).

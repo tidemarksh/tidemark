@@ -1,12 +1,10 @@
-# Disks and storage
+# Disks
 
-The machines' disks are kept in the browser's storage (its origin-private file system), as qcow2 images: a disk
-takes room only for what the guest wrote. The browser may ask before it lets the app keep much.
+Disks are stored in the browser as qcow2 images and only take the space the guest has written.
 
-On the **Storage** page:
+On the **Storage** page you can:
 
-- **Import** a disk image (qcow2 or raw), an ISO, or a cloud image, from a file or from a URL (through the relay).
-- **Export** a disk, as qcow2 or raw, to use it elsewhere (QEMU reads both).
-- **Grow** a disk: it is made larger, never smaller; the guest grows its partition and file system itself
-  (cloud-init does it on boot).
-- Import **boot files** (a Linux kernel and an initial RAM disk) for a machine that starts a kernel directly.
+- import disk images (qcow2 or raw), ISOs and cloud images, from a file or a URL
+- export a disk as qcow2 or raw
+- grow a disk (the guest then grows its partition; cloud-init does this on boot)
+- import a Linux kernel and initrd as boot files

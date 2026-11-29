@@ -1,9 +1,7 @@
 # Suspend and Pause
 
-- **Pause** stops every processor where it is and the guest's clock with them; **Resume** goes on. The machine
-  stays in memory.
-- **Suspend** saves the machine (its memory and every device's state) to the browser's storage and stops it; the
-  next **Start** goes on from there, in a new tab or after the browser was closed. A suspended machine's memory takes
-  room in the storage only for what is not zeros.
+- **Pause** stops the processors and the guest clock. **Resume** continues.
+- **Suspend** saves the machine's memory and device state to the browser's storage and stops it. The next
+  **Start** continues from there, even after the browser was closed.
 
-Both work for every kind of machine, light machines included.
+Both work for every kind of machine.
