@@ -109,6 +109,8 @@ create(document.body, {
   configurationDefaults: {
     "workbench.colorTheme": "Default Dark Modern",
     "workbench.startupEditor": "none",
+    // (the workbench's chat asks for a GitHub account and takes the keyboard: the coding agents are in the terminal)
+    "chat.disableAIFeatures": true,
   },
   productConfiguration: { nameShort: "Tidemark", nameLong: "Tidemark code", applicationName: "tidemark" },
 });
