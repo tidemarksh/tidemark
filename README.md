@@ -11,7 +11,8 @@ Run unmodified x86-64 and AArch64 operating systems in your browser.
   disk image.
 - **Light machines**: Linux programs on a Linux kernel compiled to WebAssembly. No PC is emulated.
 
-Guest code is translated to WebAssembly. Only the relay for network traffic runs outside the browser.
+Guest code is translated to WebAssembly. Only the relay for network traffic runs outside the browser. RISC-V is
+planned.
 
 ## Features
 

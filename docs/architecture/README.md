@@ -8,6 +8,8 @@ crates/io, packages/display, packages/net             devices, GPU, networks, re
 crates/engine, packages/engine                        the engine
 ```
 
+The engine supports x86-64 and AArch64; RISC-V is planned ([adding-an-instruction-set.md](adding-an-instruction-set.md)).
+
 The code calls the two products `system` and `user`, as QEMU names its two modes. The app calls `user` machines
 _light machines_.
 
