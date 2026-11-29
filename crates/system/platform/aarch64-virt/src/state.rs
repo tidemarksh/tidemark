@@ -115,6 +115,10 @@ impl Virt {
         }
         let mem = self.mem.clone();
         self.pci.restore(s.pci, &mem);
+        // (the network it is on now has not seen the guest: its cards ask it to announce itself)
+        for n in self.pci.bus.nets_mut() {
+            n.announce(&mut crate::pci::NoMsi);
+        }
         self.changed();
         Ok(cpus)
     }

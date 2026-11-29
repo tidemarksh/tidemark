@@ -1,6 +1,9 @@
-//! The virtio network card (virtio 1.2, 5.1): one receive queue (0) and one transmit queue (1), the MAC address and
-//! the link status in its configuration. Frames go out and come in whole: no checksum
-//! offload, no segmentation offload, no mergeable receive buffers.
+//! The virtio network card (virtio 1.2, 5.1): one receive queue (0), one transmit queue (1) and the control queue (2),
+//! the MAC address and the link status in its configuration. Frames go out and come in whole: no checksum
+//! offload, no segmentation offload, no mergeable receive buffers. The control queue is for one command: the
+//! acknowledgement of an announcement. A restored machine's card asks its guest to announce itself
+//! ([`VirtioNet::announce`]), as a card does after a migration: the network the machine is on now has not seen the
+//! guest, which may send nothing for long (the page connects to the guest's servers at the address it announces).
 //!
 //! What the guest sends is kept in the card's outbox until the host takes it ([`VirtioNet::take`]); `wake` tells the
 //! host there is something. What arrives ([`VirtioNet::receive`]) goes into a buffer the guest made available; while
@@ -15,11 +18,20 @@ use tm_memory::PhysMem;
 
 const F_MAC: u64 = 1 << 5;
 const F_STATUS: u64 = 1 << 16;
+const F_CTRL_VQ: u64 = 1 << 17;
+const F_GUEST_ANNOUNCE: u64 = 1 << 21;
+const FEATURES: u64 = F_MAC | F_STATUS | F_CTRL_VQ | F_GUEST_ANNOUNCE;
 const S_LINK_UP: u16 = 1;
+const S_ANNOUNCE: u16 = 2;
+/// The control queue's command that acknowledges an announcement (its class and command), and its answers.
+const CTRL_ANNOUNCE_ACK: [u8; 2] = [3, 0];
+const CTRL_OK: u8 = 0;
+const CTRL_ERR: u8 = 1;
 /// The header in front of every frame (struct virtio_net_hdr with num_buffers: the size with VERSION_1).
 const HEADER: usize = 12;
 const RX: usize = 0;
 const TX: usize = 1;
+const CTRL: usize = 2;
 /// The most frames kept for the host to take, and kept waiting for a receive buffer.
 const OUTBOX: usize = 512;
 const WAITING: usize = 64;
@@ -37,6 +49,9 @@ pub struct VirtioNet {
     mac: [u8; 6],
     outbox: VecDeque<Vec<u8>>,
     waiting: VecDeque<Vec<u8>>,
+    /// the guest was asked to announce itself and has not acknowledged
+    #[serde(default)]
+    announcing: bool,
     #[serde(skip, default = "crate::virtio::net::no_wake")]
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -52,10 +67,11 @@ impl VirtioNet {
     /// frames.
     pub fn new(mac: [u8; 6], bar: u64, wake: Arc<dyn Fn() + Send + Sync>) -> VirtioNet {
         VirtioNet {
-            t: Transport::new(1, 0x02, 0x00, bar, F_MAC | F_STATUS, 2, 3),
+            t: Transport::new(1, 0x02, 0x00, bar, FEATURES, 3, 4),
             mac,
             outbox: VecDeque::new(),
             waiting: VecDeque::new(),
+            announcing: false,
             wake,
         }
     }
@@ -79,11 +95,21 @@ impl VirtioNet {
         self.t.cfg_write(reg, size, v)
     }
 
-    /// The configuration: the MAC address, the status (the link is up), one queue pair.
+    /// Ask the guest to announce itself (its driver sends gratuitous ARPs, then acknowledges), if its driver takes
+    /// announcements.
+    pub fn announce(&mut self, lapic: &mut dyn Msi) {
+        if self.t.driver_ok() && self.t.driver_features() & F_GUEST_ANNOUNCE != 0 {
+            self.announcing = true;
+            self.t.config_changed(lapic);
+        }
+    }
+
+    /// The configuration: the MAC address, the status (the link is up; an announcement is asked for), one queue pair.
     fn devcfg(&self) -> [u8; 12] {
         let mut c = [0u8; 12];
         c[..6].copy_from_slice(&self.mac);
-        c[6..8].copy_from_slice(&S_LINK_UP.to_le_bytes());
+        let status = S_LINK_UP | if self.announcing { S_ANNOUNCE } else { 0 };
+        c[6..8].copy_from_slice(&status.to_le_bytes());
         c[8..10].copy_from_slice(&1u16.to_le_bytes());
         c[10..12].copy_from_slice(&1500u16.to_le_bytes());
         c
@@ -110,6 +136,10 @@ impl VirtioNet {
                 self.transmit(mem, lapic);
                 true
             }
+            Some(Event::Notify(q)) if q as usize == CTRL => {
+                self.control(mem, lapic);
+                true
+            }
             Some(Event::Notify(_)) => {
                 while let Some(frame) = self.waiting.pop_front() {
                     if !self.deliver(&frame, mem, lapic) {
@@ -122,6 +152,7 @@ impl VirtioNet {
             Some(Event::Reset) => {
                 self.outbox.clear();
                 self.waiting.clear();
+                self.announcing = false;
                 true
             }
             Some(Event::None) => true,
@@ -154,6 +185,35 @@ impl VirtioNet {
         }
         if sent {
             (self.wake)();
+        }
+    }
+
+    /// The driver's commands: each its class and command first, its answer's byte last. The acknowledgement of an
+    /// announcement is taken; the rest are refused (the card offers no other).
+    fn control(&mut self, mem: &PhysMem, lapic: &mut dyn Msi) {
+        let mut any = false;
+        while let Some(head) = self.t.pop(mem, CTRL) {
+            let chain = self.t.chain(mem, CTRL, head);
+            let mut command = [0u8; 2];
+            if let Some(&(a, l, false)) = chain.first()
+                && l >= 2
+            {
+                let _ = mem.read(a, &mut command);
+            }
+            let ok = command == CTRL_ANNOUNCE_ACK;
+            if ok {
+                self.announcing = false;
+            }
+            let mut written = 0;
+            if let Some(&(a, _, _)) = chain.iter().rev().find(|c| c.2) {
+                let _ = mem.write(a, &[if ok { CTRL_OK } else { CTRL_ERR }]);
+                written = 1;
+            }
+            self.t.push_used(mem, CTRL, head, written);
+            any = true;
+        }
+        if any && self.t.wants_interrupt(mem, CTRL) {
+            self.t.interrupt(CTRL, lapic);
         }
     }
 
@@ -227,7 +287,7 @@ mod tests {
         mem.write(at, &b).unwrap();
     }
 
-    /// A driver sets the card up as Linux does: features, two queues, DRIVER_OK.
+    /// A driver sets the card up as Linux does: features, three queues, DRIVER_OK.
     fn set_up(mem: &PhysMem, wakes: &Arc<AtomicU32>) -> VirtioNet {
         let w = wakes.clone();
         let mut n = VirtioNet::new(
@@ -243,11 +303,11 @@ mod tests {
         };
         wr(0x14, 1, 1 | 2);
         wr(0x08, 4, 0);
-        wr(0x0c, 4, (F_MAC | F_STATUS) as u64);
+        wr(0x0c, 4, FEATURES);
         wr(0x08, 4, 1);
         wr(0x0c, 4, 1);
         wr(0x14, 1, 1 | 2 | 8);
-        for (q, base) in [(0u64, 0x1_0000u64), (1, 0x2_0000)] {
+        for (q, base) in [(0u64, 0x1_0000u64), (1, 0x2_0000), (2, 0x5_0000)] {
             wr(0x16, 2, q);
             wr(0x18, 2, 8);
             for (off, a) in [(0x20, base), (0x28, base + 0x1000), (0x30, base + 0x2000)] {
@@ -293,5 +353,35 @@ mod tests {
         mem.read(0x4_0000, &mut got).unwrap();
         assert_eq!(&got[HEADER..], &[0x11; 100]);
         assert_eq!(u16::from_le_bytes([got[10], got[11]]), 1, "num_buffers");
+    }
+
+    #[test]
+    fn a_restored_card_asks_the_guest_to_announce_itself() {
+        let mem = PhysMem::flat(1 << 20);
+        let wakes = Arc::new(AtomicU32::new(0));
+        let mut n = set_up(&mem, &wakes);
+        let generation = n.mmio_read(BAR + 0x15, 1);
+        n.announce(&mut NoMsi);
+        assert_eq!(
+            n.mmio_read(BAR + 0x2006, 2),
+            Some((S_LINK_UP | S_ANNOUNCE) as u64)
+        );
+        assert_ne!(
+            n.mmio_read(BAR + 0x15, 1),
+            generation,
+            "the configuration changed"
+        );
+        // the driver acknowledges: the command, then the byte of its answer
+        descriptor(&mem, 0x5_0000, 0x6_0000, 2, 1, 1);
+        descriptor(&mem, 0x5_0010, 0x6_1000, 1, 2, 0);
+        mem.write(0x6_0000, &CTRL_ANNOUNCE_ACK).unwrap();
+        mem.write(0x6_1000, &[0xff]).unwrap();
+        mem.write(0x5_1004, &0u16.to_le_bytes()).unwrap();
+        mem.write(0x5_1002, &1u16.to_le_bytes()).unwrap();
+        assert!(n.mmio_write(BAR + 0x3000 + 8, 2, 2, &mem, &mut NoMsi));
+        assert_eq!(n.mmio_read(BAR + 0x2006, 2), Some(S_LINK_UP as u64));
+        let mut answer = [0u8];
+        mem.read(0x6_1000, &mut answer).unwrap();
+        assert_eq!(answer, [CTRL_OK]);
     }
 }

@@ -868,6 +868,10 @@ pub extern "C" fn tm_u_restore(at: *const u8, len: usize) -> u32 {
         return 0;
     }
     bus.restore(saved, &m.mem);
+    // (the network it is on now has not seen the guest: its cards ask it to announce itself)
+    for n in bus.nets_mut() {
+        n.announce(&mut ToCpus);
+    }
     1
 }
 

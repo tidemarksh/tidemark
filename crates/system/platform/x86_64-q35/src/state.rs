@@ -151,6 +151,11 @@ impl Q35 {
         self.ahci.restore(s.ahci);
         let mem = self.mem.clone();
         self.pci.restore(s.pci, &mem);
+        // (the network it is on now has not seen the guest: its cards ask it to announce itself)
+        let Q35 { pci, lapic, .. } = self;
+        for n in pci.nets_mut() {
+            n.announce(lapic);
+        }
         self.pci_addr = s.pci_addr;
         self.reset_control = s.reset_control;
         self.port92 = s.port92;
