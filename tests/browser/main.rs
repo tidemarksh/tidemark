@@ -314,7 +314,10 @@ async fn on_a_light_machine(
             Duration::from_secs(3600),
         )
         .await;
-    m.expect(&format!("{kind}: the packages"), installed, ["APT 0"])
+    // (its last line: what the console shows meanwhile is on the same terminal, hvc0, as systemd's lines when a
+    // package makes it reload)
+    let last: Vec<String> = installed.last().cloned().into_iter().collect();
+    m.expect(&format!("{kind}: the packages"), last, ["APT 0"])
         .await;
     (web, dir, m)
 }
