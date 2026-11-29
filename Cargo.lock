@@ -1834,6 +1834,7 @@ name = "tm-cpu-x86_64"
 version = "0.1.0"
 dependencies = [
  "iced-x86",
+ "libc",
  "rustc_apfloat",
  "serde",
  "tm-engine",

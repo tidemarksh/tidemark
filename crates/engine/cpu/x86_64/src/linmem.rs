@@ -48,6 +48,24 @@ pub trait LinearMem {
         self.write(st, va, &new.to_le_bytes()[..size as usize], false)?;
         Ok(true)
     }
+    /// The 16 bytes at `va` (16-byte aligned) become `new` if they still are `old`, atomically with respect to the other
+    /// processors' 16-byte compare-and-swaps (CMPXCHG16B). `Ok(false)`: they are not `old`.
+    fn compare_exchange_16(
+        &mut self,
+        st: &ArchState,
+        va: u64,
+        old: u128,
+        new: u128,
+    ) -> Result<bool, Exception> {
+        // (one processor: nobody can come between)
+        let mut b = [0u8; 16];
+        self.read_for_write(st, va, &mut b)?;
+        if u128::from_le_bytes(b) != old {
+            return Ok(false);
+        }
+        self.write(st, va, &new.to_le_bytes(), false)?;
+        Ok(true)
+    }
     /// Check one access of `len` bytes without performing it.
     fn probe(
         &mut self,
@@ -197,6 +215,27 @@ impl<'a> LinearMem for WalkMem<'a> {
         if ps[1].1 != 0 {
             self.write_phys(ps[1].0, &data[n0..size as usize]);
         }
+        Ok(true)
+    }
+    fn compare_exchange_16(
+        &mut self,
+        st: &ArchState,
+        va: u64,
+        old: u128,
+        new: u128,
+    ) -> Result<bool, Exception> {
+        // (aligned: one page)
+        let ps = self.pieces(st, va, 16, Access::Write, false)?;
+        if let Ok(done) = self.mem.compare_exchange_16(ps[0].0, old, new) {
+            return Ok(done);
+        }
+        // a device: no atomicity to be had
+        let mut b = [0u8; 16];
+        self.read_phys(ps[0].0, &mut b);
+        if u128::from_le_bytes(b) != old {
+            return Ok(false);
+        }
+        self.write_phys(ps[0].0, &new.to_le_bytes());
         Ok(true)
     }
     fn probe(

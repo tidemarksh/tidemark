@@ -160,6 +160,48 @@ fn vops() -> Vec<VOp> {
     ];
     all.extend((0..16).map(CmpF32));
     all.extend((0..16).map(CmpF64));
+    // x86-64-v2's
+    all.extend([
+        MinS8,
+        MaxS8,
+        MinU16,
+        MaxU16,
+        MinS32,
+        MaxS32,
+        MinU32,
+        MaxU32,
+        Eq64,
+        Gt64S,
+        PackUs32To16,
+        Abs8,
+        Abs16,
+        Abs32,
+        Shufb,
+        MulS32x2,
+        MulHrsW,
+        Sign8,
+        Sign16,
+        Sign32,
+        MAddUbSw,
+        HAdd16,
+        HAddSat16,
+        HSub16,
+        HSubSat16,
+        HAdd32,
+        HSub32,
+    ]);
+    all.extend([0, 1, 5, 15, 16, 17, 31, 32, 255].map(Align));
+    all.extend([0, 1, 0x5a, 0xa5, 0xff].map(Blend16));
+    all.extend([0, 1, 5, 10, 15].map(Blend32));
+    all.extend([0, 1, 2, 3].map(Blend64));
+    for (from, to) in [(1, 2), (1, 4), (1, 8), (2, 4), (2, 8), (4, 8)] {
+        for signed in [false, true] {
+            all.push(Extend { from, to, signed });
+        }
+    }
+    for m in [0, 1, 2, 3, 4, 8, 9, 10, 11, 12] {
+        all.extend([RoundF32(m), RoundF64(m)]);
+    }
     all
 }
 

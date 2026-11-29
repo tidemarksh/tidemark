@@ -825,6 +825,20 @@ impl PhysMem {
     /// CMPXCHG16B), not to plain stores: wasm has no 16-byte atomics, so the 16 bytes are read, compared and written
     /// under a lock chosen by the address (from a small table shared by every processor's thread).
     pub fn compare_exchange_16(&self, addr: u64, old: u128, new: u128) -> Result<bool, NotRam> {
+        let done = self.compare_exchange_16_unobserved(addr, old, new)?;
+        if done && let Some(o) = &self.inner.observer {
+            o.written(addr, 16);
+        }
+        Ok(done)
+    }
+
+    /// [`PhysMem::compare_exchange_16`] without telling the observer (for the engine that is the observer).
+    pub fn compare_exchange_16_unobserved(
+        &self,
+        addr: u64,
+        old: u128,
+        new: u128,
+    ) -> Result<bool, NotRam> {
         use std::sync::atomic::{
             AtomicBool,
             Ordering::{Acquire, Relaxed, Release},
@@ -858,9 +872,6 @@ impl PhysMem {
             }
         }
         lock.store(false, Release);
-        if done && let Some(o) = &self.inner.observer {
-            o.written(addr, 16);
-        }
         Ok(done)
     }
 

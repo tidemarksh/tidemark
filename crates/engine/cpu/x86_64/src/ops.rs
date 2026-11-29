@@ -150,6 +150,84 @@ pub enum VOp {
     MAddWd,
     /// psadbw: per 64-bit half, the sum of the absolute byte differences (in the low 16 bits)
     SadBw,
+    // SSE3
+    /// addsubps / addsubpd: the even lanes a - b, the odd lanes a + b
+    AddSubF32,
+    AddSubF64,
+    /// haddps / haddpd / hsubps / hsubpd: the sums (differences) of adjacent lanes of a, then of b
+    HAddF32,
+    HAddF64,
+    HSubF32,
+    HSubF64,
+    // SSSE3
+    /// pshufb: each byte of b chooses a byte of a (its low 4 bits), or zero (its top bit)
+    Shufb,
+    /// phaddw / phaddd / phaddsw / phsubw / phsubd / phsubsw: adjacent lanes of a, then of b (s: signed saturation)
+    HAdd16,
+    HAdd32,
+    HAddSat16,
+    HSub16,
+    HSub32,
+    HSubSat16,
+    /// pmaddubsw: unsigned bytes of a times signed bytes of b, adjacent products added with signed saturation
+    MAddUbSw,
+    /// pmulhrsw: the signed 16x16 products, scaled by 2^-15 and rounded
+    MulHrsW,
+    /// psignb / psignw / psignd: a negated where b is negative, zero where b is zero
+    Sign8,
+    Sign16,
+    Sign32,
+    /// pabsb / pabsw / pabsd of b
+    Abs8,
+    Abs16,
+    Abs32,
+    /// palignr: the 32 bytes a:b (a high) shifted right by that many bytes, the low 16 kept
+    Align(u8),
+    // SSE4.1
+    /// pmuldq: signed 32x32->64 of lanes 0 and 2
+    MulS32x2,
+    MinS8,
+    MaxS8,
+    MinU16,
+    MaxU16,
+    MinS32,
+    MaxS32,
+    MinU32,
+    MaxU32,
+    /// pcmpeqq
+    Eq64,
+    /// packusdw
+    PackUs32To16,
+    /// pblendw / blendps / blendpd: lane k from b where bit k of the immediate is set, else from a
+    Blend16(u8),
+    Blend32(u8),
+    Blend64(u8),
+    /// pmovsx* / pmovzx*: the low lanes of b of `from` bytes, widened to `to` bytes
+    Extend {
+        from: u8,
+        to: u8,
+        signed: bool,
+    },
+    /// roundps / roundpd of b: the immediate's mode (bit 2: MXCSR's, which the model keeps at round to nearest even)
+    RoundF32(u8),
+    RoundF64(u8),
+    /// dpps / dppd: the products of the lanes in the immediate's high bits, summed, into the lanes of its low bits
+    DotF32(u8),
+    DotF64(u8),
+    /// mpsadbw: eight sums of absolute differences of four bytes
+    MpSadBw(u8),
+    /// phminposuw of b: the smallest unsigned word in lane 0, its index in lane 1
+    MinPosU16,
+    /// insertps with a register operand: a lane of b into a lane of a, then lanes zeroed (the immediate's fields)
+    InsertPs(u8),
+    // SSE4.2
+    /// pcmpgtq
+    Gt64S,
+    /// pcmpistri: lane 0 the index (ECX), lane 1 the arithmetic flags (CF ZF SF OF), of the immediate's comparison
+    /// of the strings a and b, each ending at its first zero element
+    PcmpIStrI(u8),
+    /// pcmpistrm: the mask (XMM0) of the same comparison
+    PcmpIStrM(u8),
 }
 
 /// Vector operations with an immediate.
@@ -210,6 +288,8 @@ pub enum FOp {
     /// cmpsd predicate in b's low 3 bits; a holds the left operand, the right operand is passed as the second value
     CmpPredF64,
     CmpPredF32,
+    /// crc32 (CRC-32C) of the low `n` bytes of b into the checksum a
+    Crc32(u8),
 }
 
 /// Operations too large to inline everywhere; both backends reach the same implementation.
@@ -222,6 +302,12 @@ pub enum Helper {
     DivRemS,
     Cpuid,
     Rdtsc,
+    /// cmpxchg16b: args the address, RAX, RDX, RBX, RCX -> 1 if the 16 bytes were RDX:RAX (they are RCX:RBX now),
+    /// 0 if not; outputs 0 and 1 the 16 bytes as they were. Atomic between processors; #GP(0) if not 16-byte aligned.
+    Cmpxchg16,
+    /// pcmpestri / pcmpestrm: args a lo, a hi, b lo, b hi, RAX, RDX, the immediate, the operand size (4 or 8) ->
+    /// the index (ECX); outputs 0 and 1 the mask (XMM0), 2 the arithmetic flags
+    PcmpEStr,
 }
 
 /// Control flow out of one instruction.

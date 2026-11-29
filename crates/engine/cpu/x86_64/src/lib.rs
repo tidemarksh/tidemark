@@ -31,6 +31,9 @@ pub mod step;
 pub mod sys;
 pub mod x87;
 
+#[cfg(all(test, target_arch = "x86_64", target_os = "linux"))]
+mod native_tests;
+
 pub use arch::ArchState;
 pub use effect::{Access, Exception, SysEffect};
 pub use linmem::{LinearMem, WalkMem};

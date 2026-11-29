@@ -166,7 +166,6 @@ pub fn is_sys(i: &Instruction) -> bool {
         | M::Wrgsbase
         | M::Vmcall
         | M::Vmmcall
-        | M::Cmpxchg16b
         | M::Lfs
         | M::Lgs
         | M::Lss => true,

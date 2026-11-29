@@ -20,7 +20,7 @@ pub use tm_engine::rt::Core;
 
 /// Offsets in the context block (one per vCPU, in linear memory).
 /// The runtime functions a unit imports (module "rt"), in order: names and signatures (exported as `rt_<name>`).
-pub const RT_IMPORTS: [(&str, &[wasm_encoder::ValType], &[wasm_encoder::ValType]); 11] = {
+pub const RT_IMPORTS: [(&str, &[wasm_encoder::ValType], &[wasm_encoder::ValType]); 12] = {
     use wasm_encoder::ValType::{I32, I64};
     [
         ("load", &[I64, I32], &[I64]),
@@ -34,13 +34,14 @@ pub const RT_IMPORTS: [(&str, &[wasm_encoder::ValType], &[wasm_encoder::ValType]
         ("vop", &[I32], &[]),
         ("fop", &[I32, I64, I64], &[I64]),
         ("cas", &[I64, I32, I64, I64], &[I32]),
+        ("cas16", &[I64, I64, I64, I64, I64], &[I64]),
     ]
 };
 
 /// The runtime functions with where they are in this process, for a native host (in the browser the page gives the
 /// module's exports `rt_*`).
 pub fn runtime() -> Vec<tm_engine::host::RtFn> {
-    let addrs: [*const (); 11] = [
+    let addrs: [*const (); 12] = [
         rt_load as *const (),
         rt_store as *const (),
         rt_load128 as *const (),
@@ -52,6 +53,7 @@ pub fn runtime() -> Vec<tm_engine::host::RtFn> {
         rt_vop as *const (),
         rt_fop as *const (),
         rt_cas as *const (),
+        rt_cas16 as *const (),
     ];
     RT_IMPORTS
         .iter()
@@ -151,6 +153,16 @@ fn rt() -> &'static mut Runtime {
 }
 
 impl Runtime {
+    /// CMPXCHG16B's results: the 16 bytes as they were in the scratch area (`helper_out`), 1 if they were equal.
+    fn cas16_out(&mut self, now: u128, eq: bool) -> u64 {
+        let p = self.ctx64(ctx::SCRATCH);
+        // SAFETY: the scratch area is 32 bytes of the context block
+        unsafe {
+            *p = now as u64;
+            *p.add(1) = (now >> 64) as u64;
+        }
+        eq as u64
+    }
     fn raise(&mut self, e: Exception) {
         self.pending = Some(e);
         unsafe { *self.ctx32(ctx::EXC) = 1 };
@@ -403,6 +415,61 @@ pub extern "C" fn rt_mulhi(a: u64, b: u64, signed: u32) -> u64 {
         (((a as i64 as i128) * (b as i64 as i128)) >> 64) as u64
     } else {
         (((a as u128) * (b as u128)) >> 64) as u64
+    }
+}
+
+/// CMPXCHG16B (`Helper::Cmpxchg16`): 1 if the 16 bytes at `addr` were `dx`:`ax` (they are `cx`:`bx` now), 0 if not;
+/// the 16 bytes as they were in the scratch area. Atomic with respect to the other processors' 16-byte
+/// compare-and-swaps.
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_cas16"))]
+pub extern "C" fn rt_cas16(addr: u64, ax: u64, dx: u64, bx: u64, cx: u64) -> u64 {
+    let r = rt();
+    if addr & 15 != 0 {
+        r.raise(Exception::new(Exception::GP, Some(0)));
+        return 0;
+    }
+    let ps = match r.pieces(addr, 16, Access::Write) {
+        Ok(ps) => ps,
+        Err(e) => {
+            r.raise(e);
+            return 0;
+        }
+    };
+    let (expected, new) = (
+        ax as u128 | (dx as u128) << 64,
+        bx as u128 | (cx as u128) << 64,
+    );
+    let pa = ps[0].0;
+    loop {
+        let mut b = [0u8; 16];
+        if r.mem.read(pa, &mut b).is_err() {
+            // a device: no atomicity to be had
+            if let Err(e) = r.read(addr, &mut b, Access::Write) {
+                r.raise(e);
+                return 0;
+            }
+            let now = u128::from_le_bytes(b);
+            if now == expected
+                && let Err(e) = r.write(addr, &new.to_le_bytes())
+            {
+                r.raise(e);
+            }
+            return r.cas16_out(now, now == expected);
+        }
+        let now = u128::from_le_bytes(b);
+        let eq = now == expected;
+        // (unequal, the bytes are written back as they were: their compare-and-swap with themselves says they were
+        // that at one moment)
+        if let Ok(true) = r
+            .mem
+            .compare_exchange_16_unobserved(pa, now, if eq { new } else { now })
+        {
+            if eq {
+                r.wrote(pa, 16);
+                r.tlb_fill(addr, 16, true);
+            }
+            return r.cas16_out(now, eq);
+        }
     }
 }
 

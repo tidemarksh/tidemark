@@ -271,6 +271,17 @@ pub fn fop_eval(op: FOp, a: u64, b: u64) -> u64 {
         },
         FOp::CmpPredF64 => f64_cmp_code(da, db),
         FOp::CmpPredF32 => f64_cmp_code(sa as f64, sb as f64),
+        FOp::Crc32(n) => {
+            // CRC-32C (Castagnoli), bit-reflected, without the inversions before and after
+            let mut c = a as u32;
+            for k in 0..n as u32 {
+                c ^= (b >> (8 * k)) as u8 as u32;
+                for _ in 0..8 {
+                    c = (c >> 1) ^ (0x82f6_3b78 & (c & 1).wrapping_neg());
+                }
+            }
+            c as u64
+        }
     }
 }
 
@@ -491,7 +502,393 @@ pub fn vop_eval(op: VOp, a: [u64; 2], b: [u64; 2]) -> [u64; 2] {
             }
             r
         }
+        AddSubF32 => {
+            let (x, y) = (lanes::<4>(a), lanes::<4>(b));
+            from_lanes::<4>(std::array::from_fn(|k| {
+                let f = if k % 2 == 0 { FOp::SubF32 } else { FOp::AddF32 };
+                fop_eval(f, x[k], y[k])
+            }))
+        }
+        AddSubF64 => [
+            fop_eval(FOp::SubF64, a[0], b[0]),
+            fop_eval(FOp::AddF64, a[1], b[1]),
+        ],
+        HAddF32 | HSubF32 => {
+            let f = if op == HAddF32 {
+                FOp::AddF32
+            } else {
+                FOp::SubF32
+            };
+            let (x, y) = (lanes::<4>(a), lanes::<4>(b));
+            from_lanes::<4>([
+                fop_eval(f, x[0], x[1]),
+                fop_eval(f, x[2], x[3]),
+                fop_eval(f, y[0], y[1]),
+                fop_eval(f, y[2], y[3]),
+            ])
+        }
+        HAddF64 | HSubF64 => {
+            let f = if op == HAddF64 {
+                FOp::AddF64
+            } else {
+                FOp::SubF64
+            };
+            [fop_eval(f, a[0], a[1]), fop_eval(f, b[0], b[1])]
+        }
+        Shufb => {
+            let (x, y) = (bytes_of(a), bytes_of(b));
+            of_bytes(std::array::from_fn(|k| {
+                if y[k] & 0x80 != 0 {
+                    0
+                } else {
+                    x[(y[k] & 15) as usize]
+                }
+            }))
+        }
+        HAdd16 | HAddSat16 | HSub16 | HSubSat16 => {
+            let (x, y) = (lanes::<8>(a), lanes::<8>(b));
+            let f = |p: u64, q: u64| -> u64 {
+                let (p, q) = (p as u16 as i16, q as u16 as i16);
+                (match op {
+                    HAdd16 => p.wrapping_add(q),
+                    HAddSat16 => p.saturating_add(q),
+                    HSub16 => p.wrapping_sub(q),
+                    _ => p.saturating_sub(q),
+                }) as u16 as u64
+            };
+            from_lanes::<8>(std::array::from_fn(|k| {
+                let v = if k < 4 { &x } else { &y };
+                f(v[2 * (k % 4)], v[2 * (k % 4) + 1])
+            }))
+        }
+        HAdd32 | HSub32 => {
+            let (x, y) = (lanes::<4>(a), lanes::<4>(b));
+            let f = |p: u64, q: u64| -> u64 {
+                (if op == HAdd32 {
+                    (p as u32).wrapping_add(q as u32)
+                } else {
+                    (p as u32).wrapping_sub(q as u32)
+                }) as u64
+            };
+            from_lanes::<4>([f(x[0], x[1]), f(x[2], x[3]), f(y[0], y[1]), f(y[2], y[3])])
+        }
+        MAddUbSw => {
+            let (x, y) = (bytes_of(a), bytes_of(b));
+            from_lanes::<8>(std::array::from_fn(|k| {
+                let p = x[2 * k] as i32 * y[2 * k] as i8 as i32;
+                let q = x[2 * k + 1] as i32 * y[2 * k + 1] as i8 as i32;
+                (p + q).clamp(-32768, 32767) as i16 as u16 as u64
+            }))
+        }
+        MulHrsW => m16(|x, y| {
+            let p = x as i16 as i32 * y as i16 as i32;
+            (((p >> 14) + 1) >> 1) as u16
+        }),
+        Sign8 => m8(|x, y| match (y as i8).signum() {
+            -1 => (x as i8).wrapping_neg() as u8,
+            0 => 0,
+            _ => x,
+        }),
+        Sign16 => m16(|x, y| match (y as i16).signum() {
+            -1 => (x as i16).wrapping_neg() as u16,
+            0 => 0,
+            _ => x,
+        }),
+        Sign32 => m32(|x, y| match (y as i32).signum() {
+            -1 => (x as i32).wrapping_neg() as u32,
+            0 => 0,
+            _ => x,
+        }),
+        Abs8 => m8(|_, y| (y as i8).unsigned_abs()),
+        Abs16 => m16(|_, y| (y as i16).unsigned_abs()),
+        Abs32 => m32(|_, y| (y as i32).unsigned_abs()),
+        Align(n) => {
+            // b is the low 16 of the 32 bytes, a the high
+            let (x, y) = (bytes_of(a), bytes_of(b));
+            of_bytes(std::array::from_fn(|k| {
+                let at = k + n as usize;
+                match at {
+                    0..16 => y[at],
+                    16..32 => x[at - 16],
+                    _ => 0,
+                }
+            }))
+        }
+        MulS32x2 => [
+            (a[0] as i32 as i64).wrapping_mul(b[0] as i32 as i64) as u64,
+            (a[1] as i32 as i64).wrapping_mul(b[1] as i32 as i64) as u64,
+        ],
+        MinS8 => m8(|x, y| (x as i8).min(y as i8) as u8),
+        MaxS8 => m8(|x, y| (x as i8).max(y as i8) as u8),
+        MinU16 => m16(|x, y| x.min(y)),
+        MaxU16 => m16(|x, y| x.max(y)),
+        MinS32 => m32(|x, y| (x as i32).min(y as i32) as u32),
+        MaxS32 => m32(|x, y| (x as i32).max(y as i32) as u32),
+        MinU32 => m32(|x, y| x.min(y)),
+        MaxU32 => m32(|x, y| x.max(y)),
+        Eq64 => [
+            if a[0] == b[0] { u64::MAX } else { 0 },
+            if a[1] == b[1] { u64::MAX } else { 0 },
+        ],
+        Gt64S => [
+            if (a[0] as i64) > (b[0] as i64) {
+                u64::MAX
+            } else {
+                0
+            },
+            if (a[1] as i64) > (b[1] as i64) {
+                u64::MAX
+            } else {
+                0
+            },
+        ],
+        PackUs32To16 => {
+            let (x, y) = (lanes::<4>(a), lanes::<4>(b));
+            from_lanes::<8>(std::array::from_fn(|k| {
+                let v = if k < 4 { x[k] } else { y[k - 4] } as u32 as i32;
+                v.clamp(0, 65535) as u64
+            }))
+        }
+        Blend16(m) => {
+            let (x, y) = (lanes::<8>(a), lanes::<8>(b));
+            from_lanes::<8>(std::array::from_fn(|k| {
+                if m >> k & 1 != 0 { y[k] } else { x[k] }
+            }))
+        }
+        Blend32(m) => {
+            let (x, y) = (lanes::<4>(a), lanes::<4>(b));
+            from_lanes::<4>(std::array::from_fn(|k| {
+                if m >> k & 1 != 0 { y[k] } else { x[k] }
+            }))
+        }
+        Blend64(m) => [
+            if m & 1 != 0 { b[0] } else { a[0] },
+            if m & 2 != 0 { b[1] } else { a[1] },
+        ],
+        Extend { from, to, signed } => {
+            let y = bytes_of(b);
+            let (from, to) = (from as usize, to as usize);
+            let mut r = [0u8; 16];
+            for k in 0..16 / to {
+                let mut v = 0u64;
+                for j in 0..from {
+                    v |= (y[k * from + j] as u64) << (8 * j);
+                }
+                if signed {
+                    v = sx(v, 8 * from as u32) as u64;
+                }
+                r[k * to..(k + 1) * to].copy_from_slice(&v.to_le_bytes()[..to]);
+            }
+            of_bytes(r)
+        }
+        RoundF32(m) => map2::<4>(a, b, |_, y| round_f32(y as u32, m) as u64),
+        RoundF64(m) => [round_f64(b[0], m), round_f64(b[1], m)],
+        DotF32(m) => {
+            let (x, y) = (lanes::<4>(a), lanes::<4>(b));
+            let p: [u64; 4] = std::array::from_fn(|k| {
+                if m >> (4 + k) & 1 != 0 {
+                    fop_eval(FOp::MulF32, x[k], y[k])
+                } else {
+                    0
+                }
+            });
+            let s = fop_eval(
+                FOp::AddF32,
+                fop_eval(FOp::AddF32, p[0], p[1]),
+                fop_eval(FOp::AddF32, p[2], p[3]),
+            );
+            from_lanes::<4>(std::array::from_fn(|k| if m >> k & 1 != 0 { s } else { 0 }))
+        }
+        DotF64(m) => {
+            let p: [u64; 2] = std::array::from_fn(|k| {
+                if m >> (4 + k) & 1 != 0 {
+                    fop_eval(FOp::MulF64, a[k], b[k])
+                } else {
+                    0
+                }
+            });
+            let s = fop_eval(FOp::AddF64, p[0], p[1]);
+            [
+                if m & 1 != 0 { s } else { 0 },
+                if m & 2 != 0 { s } else { 0 },
+            ]
+        }
+        MpSadBw(m) => {
+            let (x, y) = (bytes_of(a), bytes_of(b));
+            let (ao, bo) = (((m >> 2) & 1) as usize * 4, (m & 3) as usize * 4);
+            from_lanes::<8>(std::array::from_fn(|k| {
+                (0..4)
+                    .map(|j| (x[ao + k + j] as i32 - y[bo + j] as i32).unsigned_abs() as u64)
+                    .sum()
+            }))
+        }
+        MinPosU16 => {
+            let y = lanes::<8>(b);
+            let (mut at, mut min) = (0, y[0]);
+            for (k, &v) in y.iter().enumerate().skip(1) {
+                if v < min {
+                    (at, min) = (k as u64, v);
+                }
+            }
+            [min | at << 16, 0]
+        }
+        InsertPs(m) => {
+            let (x, y) = (lanes::<4>(a), lanes::<4>(b));
+            let mut r = x;
+            r[(m >> 4 & 3) as usize] = y[(m >> 6) as usize];
+            for (k, l) in r.iter_mut().enumerate() {
+                if m >> k & 1 != 0 {
+                    *l = 0;
+                }
+            }
+            from_lanes::<4>(r)
+        }
+        PcmpIStrI(m) | PcmpIStrM(m) => {
+            let (la, lb) = (pcmpstr_len(a, m), pcmpstr_len(b, m));
+            let (res, flags) = pcmpstr(a, b, la, lb, m);
+            if matches!(op, PcmpIStrI(_)) {
+                [pcmpstr_index(res, m), flags]
+            } else {
+                pcmpstr_mask(res, m)
+            }
+        }
     }
+}
+
+/// roundps / roundss of one lane (`imm`: the instruction's immediate; bit 2, MXCSR's mode, is round to nearest even
+/// here as everywhere in the model). A NaN comes back quiet.
+fn round_f32(x: u32, imm: u8) -> u32 {
+    let f = f32::from_bits(x);
+    if f.is_nan() {
+        return x | 0x0040_0000;
+    }
+    (match if imm & 4 != 0 { 0 } else { imm & 3 } {
+        0 => f.round_ties_even(),
+        1 => f.floor(),
+        2 => f.ceil(),
+        _ => f.trunc(),
+    })
+    .to_bits()
+}
+
+fn round_f64(x: u64, imm: u8) -> u64 {
+    let f = f64::from_bits(x);
+    if f.is_nan() {
+        return x | 0x0008_0000_0000_0000;
+    }
+    (match if imm & 4 != 0 { 0 } else { imm & 3 } {
+        0 => f.round_ties_even(),
+        1 => f.floor(),
+        2 => f.ceil(),
+        _ => f.trunc(),
+    })
+    .to_bits()
+}
+
+/// The length of a string of SSE4.2's string instructions with implicit lengths: its elements before the first
+/// zero one (bytes or words, as `imm` says), at most all of them.
+fn pcmpstr_len(x: [u64; 2], imm: u8) -> usize {
+    let b = bytes_of(x);
+    if imm & 1 != 0 {
+        (0..8)
+            .find(|&k| b[2 * k] == 0 && b[2 * k + 1] == 0)
+            .unwrap_or(8)
+    } else {
+        (0..16).find(|&k| b[k] == 0).unwrap_or(16)
+    }
+}
+
+/// The length of a string of the explicit-length forms (pcmpestri, pcmpestrm): the register's absolute value (as a
+/// `size`-byte signed number), at most the elements of a vector.
+pub fn pcmpstr_explicit_len(r: u64, size: u32, imm: u8) -> usize {
+    let n = if size == 8 {
+        (r as i64).unsigned_abs()
+    } else {
+        (r as i32).unsigned_abs() as u64
+    };
+    n.min(if imm & 1 != 0 { 8 } else { 16 }) as usize
+}
+
+/// The comparison of SSE4.2's string instructions (Intel SDM 4.1): the strings a (its first `la` elements) and b
+/// (`lb`), the immediate's format, aggregation and polarity. Returns IntRes2 and the arithmetic flags (CF: IntRes2
+/// is not zero, ZF: b is shorter than a vector, SF: a is, OF: IntRes2's bit 0).
+pub fn pcmpstr(a: [u64; 2], b: [u64; 2], la: usize, lb: usize, imm: u8) -> (u32, u64) {
+    let words = imm & 1 != 0;
+    let signed = imm & 2 != 0;
+    let upper = if words { 8 } else { 16 };
+    let (xa, xb) = (bytes_of(a), bytes_of(b));
+    let el = |x: &[u8; 16], k: usize| -> i32 {
+        if words {
+            let v = u16::from_le_bytes([x[2 * k], x[2 * k + 1]]);
+            if signed { v as i16 as i32 } else { v as i32 }
+        } else if signed {
+            x[k] as i8 as i32
+        } else {
+            x[k] as i32
+        }
+    };
+    let (va, vb) = (|i: usize| i < la, |j: usize| j < lb);
+    let mut r1 = 0u32;
+    for j in 0..upper {
+        let bit = match (imm >> 2) & 3 {
+            // equal any: b's element j is one of a's
+            0 => vb(j) && (0..upper).any(|i| va(i) && el(&xa, i) == el(&xb, j)),
+            // ranges: b's element j is in one of the ranges a's pairs of elements give
+            1 => {
+                vb(j)
+                    && (0..upper / 2).any(|k| {
+                        va(2 * k)
+                            && va(2 * k + 1)
+                            && el(&xb, j) >= el(&xa, 2 * k)
+                            && el(&xb, j) <= el(&xa, 2 * k + 1)
+                    })
+            }
+            // equal each: the elements j are equal (both invalid: true)
+            2 => match (va(j), vb(j)) {
+                (false, false) => true,
+                (true, true) => el(&xa, j) == el(&xb, j),
+                _ => false,
+            },
+            // equal ordered: a is found in b at element j (a's invalid elements match anything; b's do not)
+            _ => (0..upper - j).all(|k| !va(k) || (vb(j + k) && el(&xa, k) == el(&xb, j + k))),
+        };
+        r1 |= (bit as u32) << j;
+    }
+    let full = (1u32 << upper) - 1;
+    let r2 = match (imm >> 4) & 3 {
+        0 | 2 => r1,
+        1 => !r1 & full,
+        // negated in b's valid elements only
+        _ => r1 ^ ((1u32 << lb) - 1),
+    };
+    let flags = (r2 != 0) as u64
+        | ((lb < upper) as u64) << 6
+        | ((la < upper) as u64) << 7
+        | ((r2 & 1) as u64) << 11;
+    (r2, flags)
+}
+
+/// pcmpistri, pcmpestri: the index of IntRes2's lowest (or, imm's bit 6, highest) set bit, or the elements of a
+/// vector if there is none.
+pub fn pcmpstr_index(res: u32, imm: u8) -> u64 {
+    if res == 0 {
+        if imm & 1 != 0 { 8 } else { 16 }
+    } else if imm & 0x40 == 0 {
+        res.trailing_zeros() as u64
+    } else {
+        31 - res.leading_zeros() as u64
+    }
+}
+
+/// pcmpistrm, pcmpestrm: IntRes2 as bits, or (imm's bit 6) each bit widened to its element.
+pub fn pcmpstr_mask(res: u32, imm: u8) -> [u64; 2] {
+    if imm & 0x40 == 0 {
+        return [res as u64, 0];
+    }
+    let w = if imm & 1 != 0 { 2 } else { 1 };
+    of_bytes(std::array::from_fn(|k| {
+        if res >> (k / w) & 1 != 0 { 0xff } else { 0 }
+    }))
 }
 
 pub fn vimm_eval(op: VImm, a: [u64; 2], imm: u8) -> [u64; 2] {
@@ -945,6 +1342,61 @@ impl<'a, M: LinearMem> Ops for Exec<'a, M> {
                 .platform()
                 .tsc()
                 .wrapping_add(self.st.sys.tsc_offset),
+            Helper::Cmpxchg16 => {
+                let addr = args[0];
+                if addr & 15 != 0 {
+                    if self.fault.is_none() {
+                        self.fault = Some(Exception::new(Exception::GP, Some(0)));
+                    }
+                    return 0;
+                }
+                let expected = args[1] as u128 | (args[2] as u128) << 64;
+                let new = args[3] as u128 | (args[4] as u128) << 64;
+                // (unequal, the bytes are written back as they were: the compare-and-swap of them with themselves
+                // says they were that at one moment)
+                loop {
+                    let mut b = [0u8; 16];
+                    if let Err(e) = self.mem.read_for_write(self.st, addr, &mut b) {
+                        self.fault.get_or_insert(e);
+                        return 0;
+                    }
+                    let now = u128::from_le_bytes(b);
+                    let eq = now == expected;
+                    match self.mem.compare_exchange_16(
+                        self.st,
+                        addr,
+                        now,
+                        if eq { new } else { now },
+                    ) {
+                        Ok(true) => {
+                            self.out[0] = now as u64;
+                            self.out[1] = (now >> 64) as u64;
+                            return eq as u64;
+                        }
+                        Ok(false) => continue,
+                        Err(e) => {
+                            self.fault.get_or_insert(e);
+                            return 0;
+                        }
+                    }
+                }
+            }
+            Helper::PcmpEStr => {
+                let (a, b, imm, size) = (
+                    [args[0], args[1]],
+                    [args[2], args[3]],
+                    args[6] as u8,
+                    args[7] as u32,
+                );
+                let la = pcmpstr_explicit_len(args[4], size, imm);
+                let lb = pcmpstr_explicit_len(args[5], size, imm);
+                let (res, flags) = pcmpstr(a, b, la, lb, imm);
+                let mask = pcmpstr_mask(res, imm);
+                self.out[0] = mask[0];
+                self.out[1] = mask[1];
+                self.out[2] = flags;
+                pcmpstr_index(res, imm)
+            }
             _ => match divide(h, args[0], args[1], args[2], args[3] as u32) {
                 Some(v) => v,
                 None => {

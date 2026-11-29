@@ -616,6 +616,29 @@ pub fn exec<O: Ops>(o: &mut O, i: &Instruction) -> Flow<O::V, O::B> {
             o.set_flags(FlagKind::Explicit, 8, z, z, f, z);
             Flow::Next
         }
+        M::Cmpxchg16b => {
+            // RDX:RAX against m128: equal: m128 = RCX:RBX, ZF = 1; else RDX:RAX = m128, ZF = 0 (the helper writes the
+            // memory, atomically, either way)
+            let a = ea(o, i);
+            let (ax, dx, bx, cx) = (o.gpr(0), o.gpr(2), o.gpr(3), o.gpr(1));
+            let eq = o.helper(Helper::Cmpxchg16, &[a, ax, dx, bx, cx]);
+            let lo = o.helper_out(0);
+            let hi = o.helper_out(1);
+            let z = o.c(0);
+            let eqb = o.cmp(Cmp::Ne, eq, z);
+            let rax = o.select(eqb, ax, lo);
+            let rdx = o.select(eqb, dx, hi);
+            o.set_gpr(0, rax);
+            o.set_gpr(2, rdx);
+            let f = o.flags_merge();
+            let keep = o.c(!crate::flags::ZF);
+            let f = o.bin(Bin::And, f, keep);
+            let six = o.c(6);
+            let zf = o.bin(Bin::Shl, eq, six);
+            let f = o.bin(Bin::Or, f, zf);
+            o.set_flags(FlagKind::Explicit, 8, z, z, f, z);
+            Flow::Next
+        }
         M::Imul => imul(o, i),
         M::Mul => {
             let s = op_size(i, 0);

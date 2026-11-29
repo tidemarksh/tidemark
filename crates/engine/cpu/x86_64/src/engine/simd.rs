@@ -147,6 +147,198 @@ pub fn vop_inline(op: VOp, a: u32, b: u32, out: &mut Vec<W<'static>>) -> bool {
         SqrtF64 => out.extend([W::LocalGet(b), W::F64x2Sqrt]),
         CmpF32(p) => compare(out, a, b, p, false),
         CmpF64(p) => compare(out, a, b, p, true),
+        // x86-64-v2's
+        MinS8 => ab(out, W::I8x16MinS),
+        MaxS8 => ab(out, W::I8x16MaxS),
+        MinU16 => ab(out, W::I16x8MinU),
+        MaxU16 => ab(out, W::I16x8MaxU),
+        MinS32 => ab(out, W::I32x4MinS),
+        MaxS32 => ab(out, W::I32x4MaxS),
+        MinU32 => ab(out, W::I32x4MinU),
+        MaxU32 => ab(out, W::I32x4MaxU),
+        Eq64 => ab(out, W::I64x2Eq),
+        Gt64S => ab(out, W::I64x2GtS),
+        PackUs32To16 => ab(out, W::I16x8NarrowI32x4U),
+        // (wasm's absolute value of the most negative number is itself, as x86's read unsigned)
+        Abs8 => out.extend([W::LocalGet(b), W::I8x16Abs]),
+        Abs16 => out.extend([W::LocalGet(b), W::I16x8Abs]),
+        Abs32 => out.extend([W::LocalGet(b), W::I32x4Abs]),
+        // a byte of a for each byte of b: its low four bits, or zero for its top bit (swizzle gives zero from 16 up)
+        Shufb => out.extend([
+            W::LocalGet(a),
+            W::LocalGet(b),
+            W::V128Const(i128::from_le_bytes([0x8f; 16])),
+            W::V128And,
+            W::I8x16Swizzle,
+        ]),
+        Align(n) => {
+            // bytes n.. of b:a (a the high half)
+            let n = n as usize;
+            if n >= 32 {
+                out.push(W::V128Const(0));
+            } else if n >= 16 {
+                out.extend([W::LocalGet(a), W::V128Const(0)]);
+                out.push(W::I8x16Shuffle(std::array::from_fn(|k| (k + n - 16) as u8)));
+            } else {
+                out.extend([W::LocalGet(b), W::LocalGet(a)]);
+                out.push(W::I8x16Shuffle(std::array::from_fn(|k| (k + n) as u8)));
+            }
+        }
+        Blend16(m) | Blend32(m) | Blend64(m) => {
+            let w = match op {
+                Blend16(_) => 2,
+                Blend32(_) => 4,
+                _ => 8,
+            };
+            out.extend([W::LocalGet(a), W::LocalGet(b)]);
+            out.push(W::I8x16Shuffle(std::array::from_fn(|k| {
+                (k + if m >> (k / w) & 1 != 0 { 16 } else { 0 }) as u8
+            })));
+        }
+        Extend { from, to, signed } => {
+            out.push(W::LocalGet(b));
+            let mut at = from;
+            while at < to {
+                out.push(match (at, signed) {
+                    (1, true) => W::I16x8ExtendLowI8x16S,
+                    (1, false) => W::I16x8ExtendLowI8x16U,
+                    (2, true) => W::I32x4ExtendLowI16x8S,
+                    (2, false) => W::I32x4ExtendLowI16x8U,
+                    (_, true) => W::I64x2ExtendLowI32x4S,
+                    (_, false) => W::I64x2ExtendLowI32x4U,
+                });
+                at *= 2;
+            }
+        }
+        MulS32x2 => {
+            // the low halves of the 64-bit lanes sign-extended, multiplied (the product fits 64 bits)
+            for x in [a, b] {
+                out.extend([
+                    W::LocalGet(x),
+                    W::I32Const(32),
+                    W::I64x2Shl,
+                    W::I32Const(32),
+                    W::I64x2ShrS,
+                ]);
+            }
+            out.push(W::I64x2Mul);
+        }
+        MulHrsW => {
+            // wasm's rounding Q15 product saturates the one case x86's wraps: -32768 times -32768 (0x7fff, not
+            // 0x8000), which the exclusive or with that case's mask turns back
+            let min = W::V128Const(i128::from_le_bytes(
+                [0x00, 0x80].repeat(8).try_into().unwrap(),
+            ));
+            out.extend([
+                W::LocalGet(a),
+                W::LocalGet(b),
+                W::I16x8Q15MulrSatS,
+                W::LocalGet(a),
+                min.clone(),
+                W::I16x8Eq,
+                W::LocalGet(b),
+                min,
+                W::I16x8Eq,
+                W::V128And,
+                W::V128Xor,
+            ]);
+        }
+        Sign8 | Sign16 | Sign32 => {
+            let (sub, lt, ne) = match op {
+                Sign8 => (W::I8x16Sub, W::I8x16LtS, W::I8x16Ne),
+                Sign16 => (W::I16x8Sub, W::I16x8LtS, W::I16x8Ne),
+                _ => (W::I32x4Sub, W::I32x4LtS, W::I32x4Ne),
+            };
+            // -a where b < 0, a elsewhere; then zero where b is zero
+            out.extend([
+                W::V128Const(0),
+                W::LocalGet(a),
+                sub,
+                W::LocalGet(a),
+                W::LocalGet(b),
+                W::V128Const(0),
+                lt,
+                W::V128Bitselect,
+                W::LocalGet(b),
+                W::V128Const(0),
+                ne,
+                W::V128And,
+            ]);
+        }
+        MAddUbSw => {
+            // a's bytes unsigned, b's signed, in the even and the odd bytes of each 16-bit lane; their products fit
+            // 16 bits, the two of a lane are added with signed saturation
+            let even_a = [
+                W::LocalGet(a),
+                W::I32Const(8),
+                W::I16x8Shl,
+                W::I32Const(8),
+                W::I16x8ShrU,
+            ];
+            let even_b = [
+                W::LocalGet(b),
+                W::I32Const(8),
+                W::I16x8Shl,
+                W::I32Const(8),
+                W::I16x8ShrS,
+            ];
+            out.extend(even_a);
+            out.extend(even_b);
+            out.push(W::I16x8Mul);
+            out.extend([W::LocalGet(a), W::I32Const(8), W::I16x8ShrU]);
+            out.extend([W::LocalGet(b), W::I32Const(8), W::I16x8ShrS]);
+            out.extend([W::I16x8Mul, W::I16x8AddSatS]);
+        }
+        HAdd16 | HAddSat16 | HSub16 | HSubSat16 | HAdd32 | HSub32 => {
+            // the even lanes of a then of b, against the odd ones
+            let w = if matches!(op, HAdd32 | HSub32) { 4 } else { 2 };
+            let pick = |odd: usize| -> [u8; 16] {
+                std::array::from_fn(|k| {
+                    let lane = k / w;
+                    let from = if lane < 8 / w { 0 } else { 16 };
+                    (from + (2 * (lane % (8 / w)) + odd) * w + k % w) as u8
+                })
+            };
+            out.extend([W::LocalGet(a), W::LocalGet(b), W::I8x16Shuffle(pick(0))]);
+            out.extend([W::LocalGet(a), W::LocalGet(b), W::I8x16Shuffle(pick(1))]);
+            out.push(match op {
+                HAdd16 => W::I16x8Add,
+                HAddSat16 => W::I16x8AddSatS,
+                HSub16 => W::I16x8Sub,
+                HSubSat16 => W::I16x8SubSatS,
+                HAdd32 => W::I32x4Add,
+                _ => W::I32x4Sub,
+            });
+        }
+        RoundF32(m) | RoundF64(m) => {
+            // b rounded as the immediate says (its bit 2: MXCSR's mode, nearest here); a NaN comes back quieted
+            let f64 = matches!(op, RoundF64(_));
+            let mode = if m & 4 != 0 { 0 } else { m & 3 };
+            // (bitselect: the quieted b where b is a NaN, the rounded value elsewhere)
+            out.push(W::LocalGet(b));
+            out.extend(if f64 {
+                [splat64(QUIET64), W::V128Or]
+            } else {
+                [splat32(QUIET32), W::V128Or]
+            });
+            out.push(W::LocalGet(b));
+            out.push(match (mode, f64) {
+                (0, true) => W::F64x2Nearest,
+                (1, true) => W::F64x2Floor,
+                (2, true) => W::F64x2Ceil,
+                (_, true) => W::F64x2Trunc,
+                (0, false) => W::F32x4Nearest,
+                (1, false) => W::F32x4Floor,
+                (2, false) => W::F32x4Ceil,
+                (_, false) => W::F32x4Trunc,
+            });
+            out.extend([
+                W::LocalGet(b),
+                W::LocalGet(b),
+                if f64 { W::F64x2Ne } else { W::F32x4Ne },
+            ]);
+            out.push(W::V128Bitselect);
+        }
         _ => return false,
     }
     true
@@ -244,6 +436,8 @@ pub fn fop_inline(op: FOp, a: u32, b: u32, out: &mut Vec<W<'static>>) -> bool {
     // an f32 result as the low half of an i64
     let of32 = [W::I32ReinterpretF32, W::I64ExtendI32U];
     match op {
+        // (a loop over the bytes: the runtime's)
+        Crc32(_) => return false,
         AddF64 | SubF64 | MulF64 | DivF64 => {
             let w = match op {
                 AddF64 => W::F64Add,

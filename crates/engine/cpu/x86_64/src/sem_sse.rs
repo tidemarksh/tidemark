@@ -1,7 +1,7 @@
 //! SSE / SSE2 semantics (legacy encoding) written against `Ops`, and the dispatch to x87.
 
 use crate::flags::FlagKind;
-use crate::ops::{Bin, Cmp, FOp, Flow, Ops, Un, VImm, VOp};
+use crate::ops::{Bin, Cmp, FOp, Flow, Helper, Ops, Un, VImm, VOp};
 use crate::sem::{Loc, ea, get_reg, loc, op_size, put_reg};
 use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 
@@ -882,6 +882,330 @@ pub fn exec_sse<O: Ops>(o: &mut O, i: &Instruction) -> Flow<O::V, O::B> {
             let v = o.bin(Bin::Or, a, b);
             let x = o.x_from(v, z);
             o.set_xmm(xreg(i.op_register(0)), x);
+            Flow::Next
+        }
+        // SSE3
+        M::Addsubps => binv(o, i, VOp::AddSubF32),
+        M::Addsubpd => binv(o, i, VOp::AddSubF64),
+        M::Haddps => binv(o, i, VOp::HAddF32),
+        M::Haddpd => binv(o, i, VOp::HAddF64),
+        M::Hsubps => binv(o, i, VOp::HSubF32),
+        M::Hsubpd => binv(o, i, VOp::HSubF64),
+        M::Movddup => {
+            let v = src64(o, i, 1);
+            let x = o.x_from(v, v);
+            o.set_xmm(xreg(i.op_register(0)), x);
+            Flow::Next
+        }
+        M::Movsldup | M::Movshdup => {
+            let v = src128(o, i, 1);
+            let pick = if i.mnemonic() == M::Movsldup {
+                0xa0
+            } else {
+                0xf5
+            };
+            let x = o.vimm(VImm::Shuf32, v, pick);
+            o.set_xmm(xreg(i.op_register(0)), x);
+            Flow::Next
+        }
+        M::Lddqu | M::Movntdqa => {
+            let v = src128(o, i, 1);
+            o.set_xmm(xreg(i.op_register(0)), v);
+            Flow::Next
+        }
+        // SSSE3
+        M::Pshufb => binv(o, i, VOp::Shufb),
+        M::Phaddw => binv(o, i, VOp::HAdd16),
+        M::Phaddd => binv(o, i, VOp::HAdd32),
+        M::Phaddsw => binv(o, i, VOp::HAddSat16),
+        M::Phsubw => binv(o, i, VOp::HSub16),
+        M::Phsubd => binv(o, i, VOp::HSub32),
+        M::Phsubsw => binv(o, i, VOp::HSubSat16),
+        M::Pmaddubsw => binv(o, i, VOp::MAddUbSw),
+        M::Pmulhrsw => binv(o, i, VOp::MulHrsW),
+        M::Psignb => binv(o, i, VOp::Sign8),
+        M::Psignw => binv(o, i, VOp::Sign16),
+        M::Psignd => binv(o, i, VOp::Sign32),
+        M::Pabsb => binv(o, i, VOp::Abs8),
+        M::Pabsw => binv(o, i, VOp::Abs16),
+        M::Pabsd => binv(o, i, VOp::Abs32),
+        M::Palignr => binv(o, i, VOp::Align(i.immediate(2) as u8)),
+        // SSE4.1
+        M::Pmulld => binv(o, i, VOp::MulLo32),
+        M::Pmuldq => binv(o, i, VOp::MulS32x2),
+        M::Pminsb => binv(o, i, VOp::MinS8),
+        M::Pmaxsb => binv(o, i, VOp::MaxS8),
+        M::Pminuw => binv(o, i, VOp::MinU16),
+        M::Pmaxuw => binv(o, i, VOp::MaxU16),
+        M::Pminsd => binv(o, i, VOp::MinS32),
+        M::Pmaxsd => binv(o, i, VOp::MaxS32),
+        M::Pminud => binv(o, i, VOp::MinU32),
+        M::Pmaxud => binv(o, i, VOp::MaxU32),
+        M::Pcmpeqq => binv(o, i, VOp::Eq64),
+        M::Packusdw => binv(o, i, VOp::PackUs32To16),
+        M::Pblendw => binv(o, i, VOp::Blend16(i.immediate(2) as u8)),
+        M::Blendps => binv(o, i, VOp::Blend32(i.immediate(2) as u8 & 15)),
+        M::Blendpd => binv(o, i, VOp::Blend64(i.immediate(2) as u8 & 3)),
+        M::Pblendvb | M::Blendvps | M::Blendvpd => {
+            // the lanes whose top bit is set in XMM0 come from the source
+            let m = o.xmm(0);
+            let mask = match i.mnemonic() {
+                M::Pblendvb => {
+                    let z = o.vop(VOp::Xor, m, m);
+                    o.vop(VOp::Gt8S, z, m)
+                }
+                M::Blendvps => o.vimm(VImm::Sar32, m, 31),
+                _ => {
+                    let hi = o.vimm(VImm::Shuf32, m, 0xf5);
+                    o.vimm(VImm::Sar32, hi, 31)
+                }
+            };
+            let d = xreg(i.op_register(0));
+            let a = o.xmm(d);
+            let b = src128(o, i, 1);
+            let from_b = o.vop(VOp::And, mask, b);
+            let from_a = o.vop(VOp::AndNot, mask, a);
+            let r = o.vop(VOp::Or, from_a, from_b);
+            o.set_xmm(d, r);
+            Flow::Next
+        }
+        M::Ptest => {
+            // ZF: a AND b is zero; CF: (NOT a) AND b is zero
+            let a = o.xmm(xreg(i.op_register(0)));
+            let b = src128(o, i, 1);
+            let zero = |o: &mut O, x: O::X| {
+                let lo = o.x_lo(x);
+                let hi = o.x_hi(x);
+                let v = o.bin(Bin::Or, lo, hi);
+                let z = o.c(0);
+                let c = o.cmp(Cmp::Eq, v, z);
+                o.b2v(c)
+            };
+            let and = o.vop(VOp::And, a, b);
+            let zf = zero(o, and);
+            let andn = o.vop(VOp::AndNot, a, b);
+            let cf = zero(o, andn);
+            let six = o.c(6);
+            let zf = o.bin(Bin::Shl, zf, six);
+            let f = o.bin(Bin::Or, zf, cf);
+            let z = o.c(0);
+            o.set_flags(FlagKind::Explicit, 8, z, z, f, z);
+            Flow::Next
+        }
+        M::Pextrb | M::Pextrd | M::Pextrq | M::Extractps => {
+            let w: u64 = match i.mnemonic() {
+                M::Pextrb => 1,
+                M::Pextrq => 8,
+                _ => 4,
+            };
+            let x = o.xmm(xreg(i.op_register(1)));
+            let n = i.immediate(2) & (16 / w - 1);
+            let half = if n * w < 8 { o.x_lo(x) } else { o.x_hi(x) };
+            let s = o.c((n * w % 8) * 8);
+            let v = o.bin(Bin::Shr, half, s);
+            let v = if w < 8 {
+                let m = o.c(crate::flags::mask(w as u32));
+                o.bin(Bin::And, v, m)
+            } else {
+                v
+            };
+            match i.op_kind(0) {
+                OpKind::Register => {
+                    let (r, _, _) = crate::sem::gpr_info(i.op_register(0));
+                    put_reg(o, r, 8, false, v)
+                }
+                _ => {
+                    let a = ea(o, i);
+                    o.store(a, w as u32, v)
+                }
+            }
+            Flow::Next
+        }
+        M::Pinsrb | M::Pinsrd | M::Pinsrq => {
+            let w: u64 = match i.mnemonic() {
+                M::Pinsrb => 1,
+                M::Pinsrq => 8,
+                _ => 4,
+            };
+            let d = xreg(i.op_register(0));
+            let v = match loc(o, i, 1) {
+                Loc::Reg(r, _, _) => get_reg(o, r, 8, false),
+                Loc::Mem(a, _) => o.load(a, w as u32),
+                Loc::Imm(v, _) => o.c(v),
+            };
+            let v = if w < 8 {
+                let m = o.c(crate::flags::mask(w as u32));
+                o.bin(Bin::And, v, m)
+            } else {
+                v
+            };
+            let n = i.immediate(2) & (16 / w - 1);
+            let x = o.xmm(d);
+            let (lo, hi) = (o.x_lo(x), o.x_hi(x));
+            let high = n * w >= 8;
+            let sh = (n * w % 8) * 8;
+            let half = if high { hi } else { lo };
+            let keep = o.c(!(crate::flags::mask(w as u32) << sh));
+            let half = o.bin(Bin::And, half, keep);
+            let s = o.c(sh);
+            let v = o.bin(Bin::Shl, v, s);
+            let half = o.bin(Bin::Or, half, v);
+            let n2 = if high {
+                o.x_from(lo, half)
+            } else {
+                o.x_from(half, hi)
+            };
+            o.set_xmm(d, n2);
+            Flow::Next
+        }
+        M::Insertps => {
+            let d = xreg(i.op_register(0));
+            let a = o.xmm(d);
+            let imm = i.immediate(2) as u8;
+            // (from memory: the 32 bits there, whatever the source field says)
+            let (b, imm) = match i.op_kind(1) {
+                OpKind::Register => (o.xmm(xreg(i.op_register(1))), imm),
+                _ => {
+                    let at = ea(o, i);
+                    let v = o.load(at, 4);
+                    let z = o.c(0);
+                    (o.x_from(v, z), imm & 0x3f)
+                }
+            };
+            let r = o.vop(VOp::InsertPs(imm), a, b);
+            o.set_xmm(d, r);
+            Flow::Next
+        }
+        M::Pmovsxbw
+        | M::Pmovsxbd
+        | M::Pmovsxbq
+        | M::Pmovsxwd
+        | M::Pmovsxwq
+        | M::Pmovsxdq
+        | M::Pmovzxbw
+        | M::Pmovzxbd
+        | M::Pmovzxbq
+        | M::Pmovzxwd
+        | M::Pmovzxwq
+        | M::Pmovzxdq => {
+            let (from, to, signed) = match i.mnemonic() {
+                M::Pmovsxbw => (1, 2, true),
+                M::Pmovsxbd => (1, 4, true),
+                M::Pmovsxbq => (1, 8, true),
+                M::Pmovsxwd => (2, 4, true),
+                M::Pmovsxwq => (2, 8, true),
+                M::Pmovsxdq => (4, 8, true),
+                M::Pmovzxbw => (1, 2, false),
+                M::Pmovzxbd => (1, 4, false),
+                M::Pmovzxbq => (1, 8, false),
+                M::Pmovzxwd => (2, 4, false),
+                M::Pmovzxwq => (2, 8, false),
+                _ => (4, 8, false),
+            };
+            let b = src128(o, i, 1);
+            let r = o.vop(VOp::Extend { from, to, signed }, b, b);
+            o.set_xmm(xreg(i.op_register(0)), r);
+            Flow::Next
+        }
+        M::Roundps | M::Roundpd => {
+            let imm = i.immediate(2) as u8;
+            let b = src128(o, i, 1);
+            let op = if i.mnemonic() == M::Roundps {
+                VOp::RoundF32(imm)
+            } else {
+                VOp::RoundF64(imm)
+            };
+            let r = o.vop(op, b, b);
+            o.set_xmm(xreg(i.op_register(0)), r);
+            Flow::Next
+        }
+        M::Roundss | M::Roundsd => {
+            let imm = i.immediate(2) as u8;
+            let b = src128(o, i, 1);
+            let d = xreg(i.op_register(0));
+            if i.mnemonic() == M::Roundss {
+                let r = o.vop(VOp::RoundF32(imm), b, b);
+                let v = o.x_lo(r);
+                set_lo32(o, d, v)
+            } else {
+                let r = o.vop(VOp::RoundF64(imm), b, b);
+                let v = o.x_lo(r);
+                set_lo64(o, d, v)
+            }
+            Flow::Next
+        }
+        M::Dpps => binv(o, i, VOp::DotF32(i.immediate(2) as u8)),
+        M::Dppd => binv(o, i, VOp::DotF64(i.immediate(2) as u8 & 0x33)),
+        M::Mpsadbw => binv(o, i, VOp::MpSadBw(i.immediate(2) as u8 & 7)),
+        M::Phminposuw => {
+            let b = src128(o, i, 1);
+            let r = o.vop(VOp::MinPosU16, b, b);
+            o.set_xmm(xreg(i.op_register(0)), r);
+            Flow::Next
+        }
+        // SSE4.2
+        M::Pcmpgtq => binv(o, i, VOp::Gt64S),
+        M::Crc32 => {
+            let (r, size, _) = crate::sem::gpr_info(i.op_register(0));
+            let crc = get_reg(o, r, 4, false);
+            let n = op_size(i, 1);
+            let data = match loc(o, i, 1) {
+                Loc::Reg(g, s, h) => get_reg(o, g, s, h),
+                Loc::Mem(a, _) => o.load(a, n),
+                Loc::Imm(v, _) => o.c(v),
+            };
+            let v = o.fop(FOp::Crc32(n as u8), crc, data);
+            put_reg(o, r, size.max(4), false, v);
+            Flow::Next
+        }
+        M::Pcmpistri | M::Pcmpistrm => {
+            let imm = i.immediate(2) as u8;
+            let a = o.xmm(xreg(i.op_register(0)));
+            let b = src128(o, i, 1);
+            let ri = o.vop(VOp::PcmpIStrI(imm), a, b);
+            if i.mnemonic() == M::Pcmpistri {
+                let idx = o.x_lo(ri);
+                put_reg(o, 1, 8, false, idx);
+            } else {
+                let m = o.vop(VOp::PcmpIStrM(imm), a, b);
+                o.set_xmm(0, m);
+            }
+            let f = o.x_hi(ri);
+            let z = o.c(0);
+            o.set_flags(FlagKind::Explicit, 8, z, z, f, z);
+            Flow::Next
+        }
+        M::Pcmpestri | M::Pcmpestri64 | M::Pcmpestrm | M::Pcmpestrm64 => {
+            let imm = i.immediate(2) as u8;
+            let size = if matches!(i.mnemonic(), M::Pcmpestri64 | M::Pcmpestrm64) {
+                8
+            } else {
+                4
+            };
+            let a = o.xmm(xreg(i.op_register(0)));
+            let b = src128(o, i, 1);
+            let args = [
+                o.x_lo(a),
+                o.x_hi(a),
+                o.x_lo(b),
+                o.x_hi(b),
+                o.gpr(0),
+                o.gpr(2),
+                o.c(imm as u64),
+                o.c(size),
+            ];
+            let idx = o.helper(Helper::PcmpEStr, &args);
+            if matches!(i.mnemonic(), M::Pcmpestri | M::Pcmpestri64) {
+                put_reg(o, 1, 8, false, idx);
+            } else {
+                let lo = o.helper_out(0);
+                let hi = o.helper_out(1);
+                let m = o.x_from(lo, hi);
+                o.set_xmm(0, m);
+            }
+            let f = o.helper_out(2);
+            let z = o.c(0);
+            o.set_flags(FlagKind::Explicit, 8, z, z, f, z);
             Flow::Next
         }
         M::Ldmxcsr | M::Stmxcsr | M::Fxsave | M::Fxsave64 | M::Fxrstor | M::Fxrstor64 => {

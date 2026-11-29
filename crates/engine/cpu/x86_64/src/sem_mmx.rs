@@ -99,6 +99,14 @@ fn lanewise(m: Mnemonic) -> Option<VOp> {
         M::Pminsw => VOp::MinS16,
         M::Pmaxsw => VOp::MaxS16,
         M::Psadbw => VOp::SadBw,
+        M::Pmaddubsw => VOp::MAddUbSw,
+        M::Pmulhrsw => VOp::MulHrsW,
+        M::Psignb => VOp::Sign8,
+        M::Psignw => VOp::Sign16,
+        M::Psignd => VOp::Sign32,
+        M::Pabsb => VOp::Abs8,
+        M::Pabsw => VOp::Abs16,
+        M::Pabsd => VOp::Abs32,
         _ => return None,
     })
 }
@@ -149,6 +157,47 @@ pub fn exec_mmx<O: Ops>(o: &mut O, i: &Instruction) -> Flow<O::V, O::B> {
         let a = o.mm(d);
         o.mmx_state(false);
         let r = v64(o, op, a, b);
+        o.set_mm(d, r);
+        return Flow::Next;
+    }
+    // SSSE3's forms whose lanes are not the 128-bit ones' low half
+    let horizontal = match m {
+        M::Phaddw => Some(VOp::HAdd16),
+        M::Phaddd => Some(VOp::HAdd32),
+        M::Phaddsw => Some(VOp::HAddSat16),
+        M::Phsubw => Some(VOp::HSub16),
+        M::Phsubd => Some(VOp::HSub32),
+        M::Phsubsw => Some(VOp::HSubSat16),
+        _ => None,
+    };
+    if horizontal.is_some() || matches!(m, M::Pshufb | M::Palignr) {
+        let d = mmr(i.op_register(0));
+        let b = src(o, i, 1, 8);
+        let a = o.mm(d);
+        o.mmx_state(false);
+        let z = o.c(0);
+        let r = match horizontal {
+            // a's pairs, then b's: the low half of the 128-bit form on a:b
+            Some(op) => {
+                let x = o.x_from(a, b);
+                let zx = o.x_from(z, z);
+                let r = o.vop(op, x, zx);
+                o.x_lo(r)
+            }
+            // b's bytes choose among a's eight (their low 3 bits), or zero
+            None if m == M::Pshufb => {
+                let keep = o.c(0x8787_8787_8787_8787);
+                let b = o.bin(Bin::And, b, keep);
+                v64(o, VOp::Shufb, a, b)
+            }
+            // the 16 bytes a:b shifted right: the 128-bit form on b:a and zero
+            None => {
+                let x = o.x_from(b, a);
+                let zx = o.x_from(z, z);
+                let r = o.vop(VOp::Align(i.immediate(2) as u8), zx, x);
+                o.x_lo(r)
+            }
+        };
         o.set_mm(d, r);
         return Flow::Next;
     }

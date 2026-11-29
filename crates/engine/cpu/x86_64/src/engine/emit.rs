@@ -87,6 +87,7 @@ const F_SLOT: u32 = 7;
 const F_VOP: u32 = 8;
 const F_FOP: u32 = 9;
 const F_CAS: u32 = 10;
+const F_CAS16: u32 = 11;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TV {
@@ -1758,12 +1759,21 @@ impl<'a> Ops for Emitter<'a> {
         TV::C(0)
     }
     fn helper(&mut self, h: Helper, args: &[TV]) -> TV {
+        if h == Helper::Cmpxchg16 {
+            for a in &args[..5] {
+                self.push(*a);
+            }
+            self.e(W::Call(F_CAS16));
+            let v = self.set64();
+            self.after_rt();
+            return v;
+        }
         let k = match h {
             Helper::DivU => 0,
             Helper::DivRemU => 1,
             Helper::DivS => 2,
             Helper::DivRemS => 3,
-            Helper::Cpuid | Helper::Rdtsc => {
+            Helper::Cpuid | Helper::Rdtsc | Helper::PcmpEStr | Helper::Cmpxchg16 => {
                 self.unsupported = true;
                 return TV::C(0);
             }
@@ -3550,27 +3560,15 @@ pub fn emit(
 /// is in it: measured 2026-11-17, about 124 microseconds a module besides 3.8 microseconds per KiB.)
 pub fn module(fns: &[&Emitted], m: Memories) -> Vec<u8> {
     let shared_memory = m.shared;
-    use ValType::{I32, I64};
+    use ValType::I32;
     use wasm_encoder::{
         CodeSection, EntityType, ExportKind, ExportSection, FunctionSection, ImportSection,
         MemoryType, Module, RefType, TableType, TypeSection,
     };
     let mut types = TypeSection::new();
     types.ty().function([], [I32]);
-    let sigs: [(&[ValType], &[ValType]); 11] = [
-        (&[I64, I32], &[I64]),
-        (&[I64, I32, I64], &[]),
-        (&[I64], &[]),
-        (&[I64], &[]),
-        (&[I32, I32, I64, I64, I64, I64], &[I64]),
-        (&[I32, I64, I64, I64, I32], &[I64]),
-        (&[I64, I64, I32], &[I64]),
-        (&[I64], &[I32]),
-        (&[I32], &[]),
-        (&[I32, I64, I64], &[I64]),
-        (&[I64, I32, I64, I64], &[I32]),
-    ];
-    for (p, r) in sigs {
+    // the runtime functions' (types 1..)
+    for (_, p, r) in RT_IMPORTS {
         types.ty().function(p.iter().copied(), r.iter().copied());
     }
     // The types of the glue functions, by kind, up to the largest kind one of the functions calls
@@ -3650,7 +3648,7 @@ pub fn module(fns: &[&Emitted], m: Memories) -> Vec<u8> {
 }
 
 /// In a unit's module, the types of the glue functions it calls come after its own and the imports'.
-const FIRST_GLUE_TYPE: u32 = 12;
+const FIRST_GLUE_TYPE: u32 = 1 + RT_IMPORTS.len() as u32;
 
 /// The glue function for a load or a store that passes the flags record or not, and `n` general registers.
 fn glue_kind(store: bool, flags: bool, n: u32) -> u32 {
@@ -3697,20 +3695,8 @@ pub fn glue_modules(m: Memories) -> Vec<(u32, Vec<u8>)> {
     let header = || {
         let mut types = TypeSection::new();
         types.ty().function([], [I32]);
-        let sigs: [(&[ValType], &[ValType]); 11] = [
-            (&[I64, I32], &[I64]),
-            (&[I64, I32, I64], &[]),
-            (&[I64], &[]),
-            (&[I64], &[]),
-            (&[I32, I32, I64, I64, I64, I64], &[I64]),
-            (&[I32, I64, I64, I64, I32], &[I64]),
-            (&[I64, I64, I32], &[I64]),
-            (&[I64], &[I32]),
-            (&[I32], &[]),
-            (&[I32, I64, I64], &[I64]),
-            (&[I64, I32, I64, I64], &[I32]),
-        ];
-        for (p, r) in sigs {
+        // the runtime functions' (types 1..)
+        for (_, p, r) in RT_IMPORTS {
             types.ty().function(p.iter().copied(), r.iter().copied());
         }
         let mut imports = ImportSection::new();

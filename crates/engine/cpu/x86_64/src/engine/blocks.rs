@@ -1276,6 +1276,15 @@ impl<'a> LinearMem for TableMem<'a> {
         }
         self.walk.compare_exchange(st, va, size, old, new)
     }
+    fn compare_exchange_16(
+        &mut self,
+        st: &ArchState,
+        va: u64,
+        old: u128,
+        new: u128,
+    ) -> Result<bool, Exception> {
+        self.walk.compare_exchange_16(st, va, old, new)
+    }
     fn probe(
         &mut self,
         st: &ArchState,
