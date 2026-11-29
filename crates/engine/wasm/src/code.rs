@@ -101,6 +101,9 @@ impl tm_engine::host::Space for JsSpace {
     fn store_put(&self, at: u64, wasm: &[u8]) {
         unsafe { host_store_put(at as f64, wasm.as_ptr(), wasm.len()) }
     }
+    fn memory_bytes(&self) -> u64 {
+        (core::arch::wasm32::memory_size(0) as u64) << 16
+    }
     fn now_ns(&self) -> u64 {
         unsafe { host_now_ns() as u64 }
     }

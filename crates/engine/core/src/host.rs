@@ -65,6 +65,10 @@ pub trait Space: Send + Sync {
     fn store_freed(&self, _at: u64) {}
     /// Nanoseconds since some fixed moment (for how long a module has been idle).
     fn now_ns(&self) -> u64;
+    /// The size of the engine's memory, in bytes, where the host can tell (0 where it cannot): for the log.
+    fn memory_bytes(&self) -> u64 {
+        0
+    }
     /// A line for the machine's log.
     fn log(&self, line: &str) {
         eprintln!("{line}");
