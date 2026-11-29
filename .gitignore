@@ -14,3 +14,4 @@ node_modules/
 /dsh-tui-export-*.md
 # What `nix build` links
 /result
+/packages/sdk/dist/

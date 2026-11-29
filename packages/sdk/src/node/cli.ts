@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 // `tidemark`: a light machine in the terminal. Debian 13 (its cloud image, fetched once into ~/.cache/tidemark), its
 // console here, the internet through the relay inside this process. Ctrl-] quits.
 //

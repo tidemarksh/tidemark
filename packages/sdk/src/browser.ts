@@ -29,6 +29,7 @@ import { UserMachine } from "@tidemarksh/user/machine";
 import { AGENT_CONFIG } from "./agent-config.ts";
 import { Agent, type ExecOptions, type ExecResult } from "./agent.ts";
 import { fetchOver } from "./http.ts";
+import { HOSTED } from "./assets.ts";
 import type {
   DiskSource,
   GuestPort,
@@ -47,7 +48,7 @@ const encoder = new TextEncoder();
  *  disks as it left them: a page that loads again goes on with it). `options.assets` is where the kinds' modules,
  *  firmware and kernels are served (the app's base URL: `https://vm.tidemark.sh/` serves them). */
 export async function createMachine(options: (MachineOptions & { name?: string }) | PreparedOptions): Promise<Machine> {
-  const base = options.assets ?? new URL("./", location.href).href;
+  const base = options.assets ?? HOSTED ?? new URL("./", location.href).href;
   const [kinds, lightKinds] = await Promise.all([loadMachineKinds(base), loadLightKinds(base)]);
   if ("prepared" in options) return prepared(options, base, kinds, lightKinds);
   const kind = [...lightKinds, ...kinds].find((k) => k.kind === options.kind);

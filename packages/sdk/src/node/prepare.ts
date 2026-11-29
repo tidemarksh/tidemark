@@ -21,7 +21,7 @@ import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 
 import type { MachineKind } from "../types.ts";
-import { MAC, SUBNET, createMachine, diskBytes, lightFiles } from "./machine.ts";
+import { MAC, SUBNET, assetsDir, createMachine, diskBytes, lightFiles } from "./machine.ts";
 
 /** What machine.json says. */
 export interface PreparedMachine {
@@ -56,8 +56,6 @@ export interface PrepareOptions {
   assets?: string;
   log?: (text: string) => void;
 }
-
-const BUILT = new URL("../../../../apps/vm/public/", import.meta.url).pathname;
 
 /** The digest machine.json names the modules by. */
 export function modulesDigest(files: { kernel32: string; kernel64: string; devices32: string; devices64: string }) {
@@ -116,7 +114,7 @@ export async function prepare(o: PrepareOptions): Promise<PreparedMachine> {
     disk: { file: "disk.qcow2", bytes },
     memory: "memory.gz",
     state: "state",
-    modules: modulesDigest(lightFiles(o.assets ?? BUILT, isa)),
+    modules: modulesDigest(lightFiles(await assetsDir(o.assets, isa), isa)),
   };
   writeFileSync(join(o.out, "machine.json"), `${JSON.stringify(machine, null, 2)}\n`);
   return machine;

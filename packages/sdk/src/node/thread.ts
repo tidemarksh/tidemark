@@ -13,4 +13,6 @@ Object.assign(WebSocketOrRelay, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 
 globalThis.WebSocket = WebSocketOrRelay;
 
 const { script } = workerData as { script: string };
-await import(new URL(`../../../user/src/${script}.ts`, import.meta.url).href);
+// (the thread's script as this file is: TypeScript in the repository, JavaScript in the package)
+const ext = import.meta.url.endsWith(".ts") ? "ts" : "js";
+await import(new URL(`../../../user/src/${script}.${ext}`, import.meta.url).href);
