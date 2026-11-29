@@ -1,5 +1,6 @@
 // The editor: Code OSS in this page on the files of a light Debian machine, with its shells. The machine is the SDK's;
-// Code OSS asks for files and shells through two commands this page answers (the extension in ./extension).
+// Code OSS asks for files and shells through two commands this page answers (the extension in
+// public/tidemark-extension).
 import { type GuestConnection, createMachine } from "@tidemarksh/sdk";
 
 import shellServer from "./shell.py?raw";
@@ -20,6 +21,7 @@ const vm = await createMachine({
   disks: [{ image: params.get("image") ?? DEBIAN, sizeGib: 16 }],
   cloudInit: { user: USER, password: USER },
   relay: params.get("relay") ?? "ws://127.0.0.1:8765/",
+  assets: `${location.origin}/vm/`,
 });
 say("starting the machine");
 await vm.start();

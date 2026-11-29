@@ -40,6 +40,7 @@ const vm = await createMachine({
   disks: [{ image: params.get("image") ?? DEBIAN, sizeGib: 16 }],
   cloudInit: { user: "dev", password: "dev" },
   relay: params.get("relay") ?? "ws://127.0.0.1:8765/",
+  assets: `${location.origin}/vm/`,
 });
 vm.on("state", (state) => (status.textContent = state));
 vm.attachTerminal(terminal);

@@ -9,8 +9,8 @@ const isolation = {
 export default defineConfig({
   server: { headers: isolation },
   preview: { headers: isolation },
-  // the machines' modules, firmware and kernels, as the VM app serves them
-  publicDir: "../vm/public",
+  // (public/: the editor's Code OSS, built by `cargo xtask code-oss`, and its extension; the machines' modules,
+  // firmware and kernels in vm/, a link to the VM app's)
   build: {
     target: "es2023",
     outDir: "../../target/play",

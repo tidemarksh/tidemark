@@ -5,6 +5,7 @@ node_modules/
 
 # What `cargo xtask wasm`, `firmware` and `third-party` build for the web UI to serve: built, never committed
 /apps/vm/public/
+/apps/play/public/code-oss/
 
 # Session exports of the coding tool
 /dsh-tui-export-*.md
