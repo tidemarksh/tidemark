@@ -1,14 +1,21 @@
 # syntax=docker/dockerfile:1
 # The editor's disk image, for a light machine (its kernel is the machine's own: no kernel, no boot loader here).
-# Debian 13 with systemd, a developer's first tools, and Code OSS's server started as the user dev on port 8000; the
-# network by DHCP on any card; nothing else at boot. Booting it is all the page does. Built by image/build.sh.
+# Debian 13 with systemd, a developer's tools (Rust, Go, Python, Node.js, the coding agents) and Code OSS's server
+# started as the user dev on port 8000, with the languages' extensions; the network by DHCP on any card; nothing
+# else at boot. Booting it is all the page does. Built by image/build.sh.
 
 FROM debian:trixie AS system
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       systemd systemd-sysv systemd-resolved udev dbus iproute2 procps less \
-      sudo git build-essential curl ca-certificates python3 \
+      sudo git build-essential curl ca-certificates xz-utils python3 python3-venv \
+      rustc cargo golang-go gopls \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
+# Node.js 24 (Debian's 20 is past its end of life), and the coding agents
+ARG NODE=24.22.1
+RUN curl -fsSL "https://nodejs.org/dist/v$NODE/node-v$NODE-linux-x64.tar.xz" | tar -xJ -C /usr/local --strip-components=1 \
+ && npm install -g @anthropic-ai/claude-code @openai/codex @google/gemini-cli opencode-ai \
+ && npm cache clean --force
 ADD code-oss-server-linux-x64.tar.gz /opt/code-oss/
 COPY <<EOF /etc/systemd/system/code-oss.service
 [Unit]
@@ -35,8 +42,15 @@ EOF
 COPY <<EOF /etc/fstab
 /dev/vda1 / ext4 defaults,noatime 0 0
 EOF
-# dev: no password (nobody logs in), sudo without one
+# dev: no password (nobody logs in), sudo without one; the languages' extensions for the editor (from Open VSX: Code
+# OSS has no Marketplace), in dev's extensions of the server
 RUN useradd -m -s /bin/bash dev && passwd -l dev \
+ && for ext in rust-lang/rust-analyzer/linux-x64/0.4.3136 golang/Go/0.58.0 detachhead/basedpyright/1.40.2; do \
+      url=$(curl -fsSL "https://open-vsx.org/api/$ext" | python3 -c 'import json,sys; print(json.load(sys.stdin)["files"]["download"])'); \
+      curl -fsSL -o /tmp/ext.vsix "$url"; \
+      runuser -u dev -- /opt/code-oss/bin/code-server-oss --install-extension /tmp/ext.vsix; \
+      rm /tmp/ext.vsix; \
+    done \
  && echo 'dev ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/dev && chmod 440 /etc/sudoers.d/dev \
  && systemctl enable code-oss systemd-networkd systemd-resolved \
  && systemctl disable apt-daily.timer apt-daily-upgrade.timer
