@@ -1,0 +1,13 @@
+{
+  "name": "@tidemarksh/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11"
+  }
+}

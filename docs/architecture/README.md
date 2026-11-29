@@ -57,6 +57,7 @@ _light machines_.
 | `packages/machine`                    | what both products' machines share: the machine's interface, configuration, storage, networks, relay |
 | `packages/system`                     | machines: workers on the machine kind's module, disk image tools                                     |
 | `packages/user`                       | light machines                                                                                       |
+| `packages/sdk`                        | the SDK: machines in a page or in Node.js, and the `tidemark` command                                |
 | `apps/vm`                             | the app                                                                                              |
 | `packages/portal`                     | opening guest servers in the browser (not built yet)                                                 |
 | `third_party/<project>`               | EDK2, Mesa, virglrenderer, LLVM, Linux, and our patches                                              |
