@@ -1,6 +1,6 @@
 // The engine's side in the page: its wasm module on each thread of a machine (its own memory, the guest's memory, the
 // functions it imports), the code it translates compiled and put into its table, the threads that compile ahead, and
-// the compiled modules handed to every processor's thread. A product (the machine: `@tidemarksh/runtime`) makes one
+// the compiled modules handed to every processor's thread. A product (`@tidemarksh/system`, `@tidemarksh/user`) makes one
 // `EngineThread` on each of its threads, gives the product's module the engine's exports as its "engine" imports,
 // and connects the two (`connect`).
 
@@ -41,10 +41,16 @@ export interface EngineShared {
   words: SharedArrayBuffer;
 }
 
-/** The shared part of a machine's engine, with a store of `pieces` pieces. */
+/** How much a piece of the store grows by at a time. */
+const STORE_GROWTH = 16 << 20;
+
+/** The shared part of a machine's engine, with a store of `pieces` pieces. A piece starts empty and grows as modules
+ *  are put in it (`host_store_put`): the browser commits memory as a buffer grows, not for its largest size. (Measured
+ *  2026-11-29 on Windows, Omarchy on 2 processors after an hour: the tab had 10.9 GB committed and 3.1 GB in its working
+ *  set; the store's 3 GiB were committed while modules took 32 MiB of it.) */
 export function engineShared(pieces: number): EngineShared {
   return {
-    store: Array.from({ length: pieces }, () => new SharedArrayBuffer(STORE_PIECE)),
+    store: Array.from({ length: pieces }, () => new SharedArrayBuffer(0, { maxByteLength: STORE_PIECE })),
     compile: new SharedArrayBuffer(COMPILE.WORDS * 4),
     words: new SharedArrayBuffer(WORDS.COUNT * 4),
   };
@@ -68,6 +74,13 @@ export interface ModMessage {
 /** Whether the module of a mark lives: its word holds its generation (above 8 bits that count the threads holding it). */
 function lives(memory: WebAssembly.Memory, word: number, generation: number): boolean {
   return Atomics.load(new Int32Array(memory.buffer), word >>> 2) >>> 8 === generation;
+}
+
+/** The module of the mark lives, and not every one of the `cpus` processors' threads holds it compiled: its bytes are
+ *  still in the store (the engine frees their room once every thread holds it: `World::free_handed`). */
+function needed(memory: WebAssembly.Memory, word: number, generation: number, cpus: number): boolean {
+  const mark = Atomics.load(new Int32Array(memory.buffer), word >>> 2);
+  return mark >>> 8 === generation && (cpus === 0 || (mark & 0xff) < cpus);
 }
 
 /** Makes this thread's collector run while modules it let go have not been collected. V8 starts a collection only for
@@ -358,6 +371,16 @@ export class EngineThread {
       },
       host_store_bytes: () => this.shared.store.length * STORE_PIECE,
       host_store_put: (at: number, ptr: number, len: number) => {
+        // (several threads put modules: a piece another grew past what this one needs is long enough)
+        const piece = this.shared.store[Math.floor(at / STORE_PIECE)];
+        const end = (at % STORE_PIECE) + len;
+        while (piece.byteLength < end) {
+          try {
+            piece.grow(Math.min(STORE_PIECE, Math.ceil(end / STORE_GROWTH) * STORE_GROWTH));
+          } catch {
+            // grown by another thread meanwhile, past what this one asked for
+          }
+        }
         this.piece(at, len).set(this.bytes(ptr, len));
       },
       host_install: (index: number, at: number, len: number, word: number, generation: number) => {
@@ -512,13 +535,19 @@ export async function compileAhead(start: CompilerStart, log: (text: string) => 
       ring[e + 7] >>> 0,
       ring[e + 8],
     ];
-    // (a module gone already is not made: its room may hold another's bytes)
-    if (word !== 0 && !lives(start.memory, word, generation)) {
+    // (a module gone already is not made, nor one every processor's thread holds compiled: the room of its bytes is
+    // free then, and may hold another's)
+    if (word !== 0 && !needed(start.memory, word, generation, start.mods.length)) {
       Atomics.store(new Int32Array(start.memory.buffer), flag >>> 2, 1);
       continue;
     }
     try {
       const code = new Uint8Array(start.shared.store[piece], off, len).slice();
+      // (and the bytes were read before their room could be freed)
+      if (word !== 0 && !needed(start.memory, word, generation, start.mods.length)) {
+        Atomics.store(new Int32Array(start.memory.buffer), flag >>> 2, 1);
+        continue;
+      }
       const mod = new WebAssembly.Module(code);
       collector.hold(mod);
       // The module goes to every processor's thread before its code is made, and this thread waits (3 ms at most)
