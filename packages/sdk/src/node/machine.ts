@@ -253,6 +253,10 @@ class NodeMachine implements Machine {
         if (this.running === undefined) throw new Error("the machine does not run");
         return fetchOver(await this.running.connect(number), number, path, init);
       },
+      connect: () => {
+        if (this.running === undefined) return Promise.reject(new Error("the machine does not run"));
+        return this.running.connect(number);
+      },
     };
   }
 

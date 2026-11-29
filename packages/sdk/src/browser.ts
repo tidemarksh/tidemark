@@ -197,6 +197,7 @@ class PageMachine implements Machine {
   port(number: number): GuestPort {
     return {
       fetch: async (path, init) => fetchOver(await this.running.connect(number), number, path, init),
+      connect: () => this.running.connect(number),
     };
   }
 

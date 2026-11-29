@@ -1,5 +1,7 @@
 // The SDK's public types: what a page or a Node.js program builds a machine from, and what it does with one.
 
+import type { GuestConnection } from "@tidemarksh/machine";
+
 import type { ExecOptions, ExecResult } from "./agent.ts";
 
 /** A machine kind, as its `machine.json` names it: `x86_64-q35`, `aarch64-virt`, `x86_64-light`, `aarch64-light`. */
@@ -68,6 +70,8 @@ export interface TerminalLike {
 export interface GuestPort {
   /** HTTP to the port's server (one request a connection) */
   fetch(path: string, init?: RequestInit): Promise<Response>;
+  /** a TCP connection to it */
+  connect(): Promise<GuestConnection>;
 }
 
 export interface MachineEvents {

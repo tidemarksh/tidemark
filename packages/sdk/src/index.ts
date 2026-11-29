@@ -2,6 +2,7 @@
 // the guest, and their events.
 
 export { Agent, AgentError, type AgentPort, type ExecOptions, type ExecResult } from "./agent.ts";
+export type { GuestConnection } from "@tidemarksh/machine";
 export type {
   CloudInitOptions,
   DiskOptions,
