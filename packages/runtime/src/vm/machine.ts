@@ -18,7 +18,7 @@ import {
   type MachineState,
   type RelayLink,
 } from "../machine.ts";
-import { scanCodes } from "./keymap.ts";
+import { ScreenView, scanCodes, startGpu, vulkanOffered } from "@tidemarksh/display";
 import {
   CTL,
   END,
@@ -35,8 +35,6 @@ import {
   type NetworkStart,
   type ThreadStart,
   type VmMessage,
-  type GpuMessage,
-  type GpuStart,
 } from "./shared.ts";
 import { COMPILERS, engineShared } from "@tidemarksh/engine";
 
@@ -93,9 +91,12 @@ export class VmMachine implements Machine {
   /** the guest's memory (a frame buffer in VRAM is there) */
   private guest: WebAssembly.Memory | undefined;
   private displayAt: number | undefined;
-  private canvas: HTMLCanvasElement | undefined;
-  private frame = 0;
-  private image: ImageData | undefined;
+  /** the screen on the page's canvas */
+  private readonly view = new ScreenView(() =>
+    this.memory === undefined || this.guest === undefined || this.displayAt === undefined || this.workers.length === 0
+      ? undefined
+      : { memory: this.memory, guest: this.guest, at: this.displayAt },
+  );
   private wantSize: [number, number] | undefined;
   /** the keys held down, to let go of when the page loses the keyboard */
   private readonly down = new Set<string>();
@@ -109,10 +110,6 @@ export class VmMachine implements Machine {
   private gpuLink = 0;
   /** where the Vulkan renderer's link is in the VM's memory (0: the guest's Vulkan is not offered) */
   private vulkanLink = 0;
-  private picture: ImageBitmap | undefined;
-  private pictureShown: ImageBitmap | undefined;
-  /** the cursor last shown (see `showCursor`) */
-  private cursorKey = "";
   private link: RelayLink | null = null;
   private readonly links = new Emitter<RelayLink | null>();
   private endWaiting: number | undefined;
@@ -126,12 +123,7 @@ export class VmMachine implements Machine {
     // (a machine set to the text terminal has no screen device: the serial console is its only terminal)
     (this.display as { present: boolean }).present = config.display === "screen";
     // (the module's screen words say whether the guest's tablet driver runs)
-    Object.defineProperty(this.display, "absolutePointer", {
-      get: () => {
-        if (this.memory === undefined || this.displayAt === undefined || this.workers.length === 0) return true;
-        return new Uint32Array(this.memory.buffer, this.displayAt, 8)[7] !== 0;
-      },
-    });
+    Object.defineProperty(this.display, "absolutePointer", { get: () => this.view.absolutePointer });
   }
 
   get state(): MachineState {
@@ -249,7 +241,9 @@ export class VmMachine implements Machine {
           state: this.store.vmFilePath(this.config.id, SUSPEND_FILES.state),
         },
         restore,
-        vulkan: await this.vulkanOffered(),
+        vulkan: await vulkanOffered(this.config.display === "screen" && this.config.screenDevice === "virgl", (text) =>
+          this.log(text),
+        ),
         describe: Number(new URLSearchParams(location.search).get("describe") ?? 0) || 0,
       });
     } catch (error) {
@@ -631,156 +625,17 @@ export class VmMachine implements Machine {
     if (this.ctl !== undefined) Atomics.notify(this.ctl, CTL.TICK);
   }
 
-  /** Draw what the guest shows, once a frame: the screen's words (from the module) say the mode and where the first
-   *  pixel is; the pixels (32 bits, blue first) are copied to the canvas as they are now. */
-  private draw(): void {
-    const canvas = this.canvas;
-    if (canvas === undefined) return;
-    this.frame = requestAnimationFrame(() => this.draw());
-    const memory = this.memory;
-    const at = this.displayAt;
-    if (memory === undefined || at === undefined || this.workers.length === 0) return;
-    const words = new Uint32Array(memory.buffer, at, 17);
-    const [, on, width, height, stride, low, bpp] = words;
-    // (where the first pixel is: its high half is word 15; word 16 says it is in the guest's memory, a frame buffer in
-    // VRAM, and not in the VM's)
-    const first = low + words[15] * 2 ** 32;
-    const pixels = words[16] !== 0 ? this.guest : memory;
-    if (pixels === undefined) return;
-    this.showCursor(memory, words);
-    // a VirGL GPU's screen: the renderer worker's last picture
-    if (words[14] !== 0 && on !== 0) {
-      const picture = this.picture;
-      const context = canvas.getContext("2d");
-      if (picture === undefined || context === null) return;
-      if (canvas.width !== picture.width || canvas.height !== picture.height) {
-        canvas.width = picture.width;
-        canvas.height = picture.height;
-      }
-      if (this.pictureShown !== picture) {
-        context.drawImage(picture, 0, 0);
-        this.pictureShown = picture;
-      }
-      return;
-    }
-    this.pictureShown = undefined;
-    const context = canvas.getContext("2d");
-    if (context === null) return;
-    if (on === 0 || width === 0 || height === 0) {
-      context.fillStyle = "#000";
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      return;
-    }
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-    }
-    if (this.image === undefined || this.image.width !== width || this.image.height !== height) {
-      this.image = new ImageData(width, height);
-    }
-    const out = this.image.data;
-    const bytes = Math.ceil(bpp / 8);
-    const src = new Uint8Array(pixels.buffer, first, stride * (height - 1) + width * bytes);
-    for (let y = 0; y < height; y++) {
-      let s = y * stride;
-      let d = y * width * 4;
-      if (bytes >= 3) {
-        // blue, green, red (and a byte unused)
-        for (let x = 0; x < width; x++, s += bytes, d += 4) {
-          out[d] = src[s + 2];
-          out[d + 1] = src[s + 1];
-          out[d + 2] = src[s];
-          out[d + 3] = 255;
-        }
-      } else {
-        // 5-6-5 (16) or 5-5-5 (15) bits, little-endian
-        const green = bpp === 16 ? 6 : 5;
-        for (let x = 0; x < width; x++, s += 2, d += 4) {
-          const v = src[s] | (src[s + 1] << 8);
-          out[d] = (((v >> (5 + green)) & 31) * 255) / 31;
-          out[d + 1] = (((v >> 5) & ((1 << green) - 1)) * 255) / ((1 << green) - 1);
-          out[d + 2] = ((v & 31) * 255) / 31;
-          out[d + 3] = 255;
-        }
-      }
-    }
-    context.putImageData(this.image, 0, 0);
-  }
-
-  /**
-   * A virtio GPU's cursor, as the screen's CSS cursor (its image and hot spot): it follows the user's pointer with no
-   * delay, as the guest's would (the tablet puts the guest's where the user's is). The guest hiding it hides it.
-   * A display without a cursor of its own keeps the page's.
-   */
-  private showCursor(memory: WebAssembly.Memory, words: Uint32Array): void {
-    const canvas = this.canvas!;
-    const [shape, visible, hotX, hotY, image, own] = words.subarray(8, 14);
-    const key = own === 0 ? "" : shape === 0 ? "-" : `${shape}:${visible}:${hotX}:${hotY}`;
-    if (key === this.cursorKey) return;
-    this.cursorKey = key;
-    if (own === 0 || shape === 0) {
-      canvas.style.cursor = "";
-      return;
-    }
-    if (visible === 0) {
-      canvas.style.cursor = "none";
-      return;
-    }
-    const side = 64;
-    const src = new Uint8Array(memory.buffer, image, side * side * 4);
-    const pixels = new ImageData(side, side);
-    for (let k = 0; k < side * side * 4; k += 4) {
-      pixels.data[k] = src[k + 2];
-      pixels.data[k + 1] = src[k + 1];
-      pixels.data[k + 2] = src[k];
-      pixels.data[k + 3] = src[k + 3];
-    }
-    const drawn = document.createElement("canvas");
-    drawn.width = side;
-    drawn.height = side;
-    drawn.getContext("2d")!.putImageData(pixels, 0, 0);
-    canvas.style.cursor = `url(${drawn.toDataURL()}) ${Math.min(hotX, side - 1)} ${Math.min(hotY, side - 1)}, default`;
-  }
-
-  /** Whether the guest's Vulkan is offered: a 3D screen, when the browser has WebGPU and the machine tab asked for it
-   *  (its `vulkan` parameter). */
-  private async vulkanOffered(): Promise<boolean> {
-    if (this.config.display !== "screen" || this.config.screenDevice !== "virgl") return false;
-    if (!new URLSearchParams(location.search).has("vulkan")) return false;
-    const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
-    if ((await gpu?.requestAdapter().catch(() => null)) == null) {
-      this.log("3D: the browser has no WebGPU: the guest's Vulkan is not offered");
-      return false;
-    }
-    return true;
-  }
-
   /** A 3D GPU's renderers: their own worker, on the machine's memories, with the device's links (the Vulkan renderer's
    *  0 if the guest's Vulkan is not offered). */
   private startGpu(memory: WebAssembly.Memory, guest: WebAssembly.Memory, link: number, vulkan: number): void {
-    const worker = new Worker(new URL("./gpu-worker.ts", import.meta.url), { type: "module" });
-    worker.onmessage = (event: MessageEvent<GpuMessage>) => {
-      const message = event.data;
-      if (message.type === "log") this.log(message.text);
-      else if (message.type === "ready") this.log("3D: the renderer runs on WebGL2");
-      else if (message.type === "frame") {
-        this.picture?.close();
-        this.picture = message.picture;
-      }
-    };
-    worker.onerror = (event) => this.log(`3D: the renderer stopped: ${event.message}`);
-    worker.postMessage({
-      memory,
-      guest,
-      link,
-      renderer: new URL(this.files.virgl, location.href).href,
-      debug: new URLSearchParams(location.search).get("virgl-debug"),
-      check: new URLSearchParams(location.search).has("virgl-check"),
-      stats: new URLSearchParams(location.search).has("virgl-stats"),
-      venus: vulkan === 0 ? null : { renderer: new URL(this.files.venus, location.href).href, link: vulkan },
-      venusDebug: new URLSearchParams(location.search).has("venus-debug"),
-    } satisfies GpuStart);
-    this.workers.push(worker);
+    const parts = { memory, guest, link, vulkan, virgl: this.files.virgl, venus: this.files.venus };
+    this.workers.push(
+      startGpu(
+        parts,
+        (text) => this.log(text),
+        (picture) => this.view.show(picture),
+      ),
+    );
   }
 
   readonly console: MachineConsole = {
@@ -804,11 +659,7 @@ export class VmMachine implements Machine {
   readonly display: MachineDisplay = {
     present: true,
     absolutePointer: true,
-    attach: (canvas) => {
-      this.canvas = canvas;
-      cancelAnimationFrame(this.frame);
-      this.draw();
-    },
+    attach: (canvas) => this.view.attach(canvas),
     // (the guest is told the screen prefers this size; it takes it when it next sets a mode)
     requestSize: (width, height) => {
       this.wantSize = [Math.round(width), Math.round(height)];
@@ -817,11 +668,7 @@ export class VmMachine implements Machine {
         Atomics.store(this.ctl, CTL.SCREEN_H, this.wantSize[1]);
       }
     },
-    screenshot: () =>
-      new Promise((resolve, reject) => {
-        if (this.canvas === undefined) return reject(new Error("the screen is not shown"));
-        this.canvas.toBlob((blob) => (blob === null ? reject(new Error("no picture")) : resolve(blob)), "image/png");
-      }),
+    screenshot: () => this.view.screenshot(),
   };
 
   readonly input: MachineInput = {
@@ -850,8 +697,7 @@ export class VmMachine implements Machine {
 
   dispose(): void {
     this.restart = false;
-    cancelAnimationFrame(this.frame);
-    this.canvas = undefined;
+    this.view.detach();
     this.stopThreads();
   }
 }

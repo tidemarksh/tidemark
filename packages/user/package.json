@@ -9,6 +9,7 @@
     "./machine": "./src/machine.ts"
   },
   "dependencies": {
+    "@tidemarksh/display": "workspace:*",
     "@tidemarksh/engine": "workspace:*",
     "@tidemarksh/net": "workspace:*",
     "@tidemarksh/runtime": "workspace:*"

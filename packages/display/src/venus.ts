@@ -3,7 +3,7 @@
 // worker's WebGPU device. The module runs what the device hands it; this drives it, as only a worker can: it
 // waits for the device's doorbell, and gives the module its turns (soon again while the renderer's threads are busy).
 
-import type { GpuStart } from "./shared.ts";
+import type { GpuStart } from "./gpu.ts";
 
 type WaitAsync = (
   array: Int32Array,

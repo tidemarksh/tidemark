@@ -2,7 +2,7 @@
 // shows them). The OpenGL renderer draws on the canvas's WebGL2 context itself; each picture it draws goes to the
 // page from here.
 
-import type { GpuMessage } from "./shared.ts";
+import type { GpuMessage } from "./gpu.ts";
 
 export class Screen {
   /** the canvas, given to the renderer that draws on it (its size is the scanout's) */

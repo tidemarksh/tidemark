@@ -4,7 +4,7 @@
 // waits for the device's doorbell, gives the module its turns, and has the screen show what it draws.
 
 import type { Screen } from "./screen.ts";
-import type { GpuStart } from "./shared.ts";
+import type { GpuStart } from "./gpu.ts";
 
 type WaitAsync = (
   array: Int32Array,

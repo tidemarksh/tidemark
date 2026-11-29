@@ -3,7 +3,7 @@
 // the Vulkan renderer (venus.ts), and tells the page what they say.
 
 import { Screen } from "./screen.ts";
-import type { GpuMessage, GpuStart } from "./shared.ts";
+import type { GpuMessage, GpuStart } from "./gpu.ts";
 import { runVenus } from "./venus.ts";
 import { runVirgl } from "./virgl.ts";
 

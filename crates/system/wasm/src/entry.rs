@@ -481,7 +481,7 @@ pub extern "C" fn tm_poll(
     v.smp.poll();
     // the screen, for the page: what the guest shows and where; the size the page would like
     let seen = v.smp.with_machine(|m| {
-        if crate::preferred_changed(screen_w, screen_h) {
+        if tm_devices::screen::preferred_changed(screen_w, screen_h) {
             Front::prefer_screen(m, screen_w, screen_h);
         }
         Front::screen(m)
@@ -495,8 +495,8 @@ pub extern "C" fn tm_poll(
         });
         (tablet, cursor)
     });
-    crate::publish_display(
-        seen.map(|s| crate::Shown {
+    tm_devices::screen::publish_display(
+        seen.map(|s| tm_devices::screen::Shown {
             width: s.width,
             height: s.height,
             stride: s.stride,

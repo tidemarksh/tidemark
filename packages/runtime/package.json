@@ -11,6 +11,7 @@
     "test": "vp test"
   },
   "dependencies": {
+    "@tidemarksh/display": "workspace:*",
     "@tidemarksh/engine": "workspace:*",
     "@tidemarksh/net": "workspace:*"
   }

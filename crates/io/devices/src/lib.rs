@@ -21,6 +21,7 @@ pub mod pl011;
 pub mod pl031;
 pub mod pl061;
 pub mod qcow2;
+pub mod screen;
 pub mod vga;
 pub mod virtio;
 

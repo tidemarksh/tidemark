@@ -18,12 +18,17 @@ importers:
         specifier: 1.7.0
         version: 1.7.0(@vitest/ui@5.1.0(vitest@5.1.0))(typescript@7.0.2)
 
+  packages/display: {}
+
   packages/engine: {}
 
   packages/net: {}
 
   packages/runtime:
     dependencies:
+      '@tidemarksh/display':
+        specifier: workspace:*
+        version: link:../display
       '@tidemarksh/engine':
         specifier: workspace:*
         version: link:../engine
@@ -33,6 +38,9 @@ importers:
 
   packages/user:
     dependencies:
+      '@tidemarksh/display':
+        specifier: workspace:*
+        version: link:../display
       '@tidemarksh/engine':
         specifier: workspace:*
         version: link:../engine
