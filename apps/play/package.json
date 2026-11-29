@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "vp dev",
-    "build": "vp build"
+    "build": "vp build",
+    "image": "node --import ../../tests/user/ts-loader.mjs image/make.ts"
   },
   "dependencies": {
     "@tidemarksh/sdk": "workspace:*",
