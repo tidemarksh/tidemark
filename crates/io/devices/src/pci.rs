@@ -6,7 +6,7 @@
 use crate::Msi;
 use crate::vga::StdVga;
 use crate::virtio::scsi::VirtioScsi;
-use crate::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioInput, VirtioNet};
+use crate::virtio::{VirtioBlk, VirtioConsole, VirtioGpu, VirtioInput, VirtioNet, VirtioSerial};
 use tm_memory::PhysMem;
 
 /// A function on the bus.
@@ -15,6 +15,8 @@ pub enum Function {
     Blk(VirtioBlk),
     Net(VirtioNet),
     Console(VirtioConsole),
+    /// the port of the guest agent (qemu-ga)
+    Serial(VirtioSerial),
     Gpu(VirtioGpu),
     /// a tablet or a keyboard
     Input(VirtioInput),
@@ -31,6 +33,7 @@ impl Function {
             Function::Blk(_) => "disk",
             Function::Net(_) => "network card",
             Function::Console(_) => "console",
+            Function::Serial(_) => "guest agent port",
             Function::Gpu(_) => "virtio GPU",
             Function::Input(_) => "input device",
             Function::Scsi(_) => "CD/DVD drive",
@@ -42,6 +45,7 @@ impl Function {
             Function::Blk(d) => d.cfg_read(reg),
             Function::Net(d) => d.cfg_read(reg),
             Function::Console(d) => d.cfg_read(reg),
+            Function::Serial(d) => d.cfg_read(reg),
             Function::Gpu(d) => d.cfg_read(reg),
             Function::Input(d) => d.cfg_read(reg),
             Function::Scsi(d) => d.cfg_read(reg),
@@ -53,6 +57,7 @@ impl Function {
             Function::Blk(d) => d.cfg_write(reg, size, v),
             Function::Net(d) => d.cfg_write(reg, size, v),
             Function::Console(d) => d.cfg_write(reg, size, v),
+            Function::Serial(d) => d.cfg_write(reg, size, v),
             Function::Gpu(d) => d.cfg_write(reg, size, v),
             Function::Input(d) => d.cfg_write(reg, size, v),
             Function::Scsi(d) => d.cfg_write(reg, size, v),
@@ -64,6 +69,7 @@ impl Function {
             Function::Blk(d) => d.mmio_read(pa, size),
             Function::Net(d) => d.mmio_read(pa, size),
             Function::Console(d) => d.mmio_read(pa, size),
+            Function::Serial(d) => d.mmio_read(pa, size),
             Function::Gpu(d) => d.mmio_read(pa, size),
             Function::Input(d) => d.mmio_read(pa, size),
             Function::Scsi(d) => d.mmio_read(pa, size),
@@ -82,6 +88,7 @@ impl Function {
             Function::Blk(d) => d.mmio_write(pa, size, v, msi),
             Function::Net(d) => d.mmio_write(pa, size, v, mem, msi),
             Function::Console(d) => d.mmio_write(pa, size, v, mem, msi),
+            Function::Serial(d) => d.mmio_write(pa, size, v, mem, msi),
             Function::Gpu(d) => d.mmio_write(pa, size, v, mem, msi),
             Function::Input(d) => d.mmio_write(pa, size, v, mem, msi),
             Function::Scsi(d) => d.mmio_write(pa, size, v, mem, msi),
@@ -94,6 +101,7 @@ impl Function {
             Function::Blk(d) => format!("blk: {}", d.describe(mem)),
             Function::Net(d) => format!("net: {}", d.describe(mem)),
             Function::Console(d) => format!("console: {}", d.describe(mem)),
+            Function::Serial(d) => format!("serial: {}", d.describe(mem)),
             Function::Gpu(d) => format!("gpu: {}", d.describe(mem)),
             Function::Input(d) => format!("input: {}", d.describe(mem)),
             Function::Scsi(d) => format!("scsi: {}", d.describe(mem)),
@@ -106,6 +114,7 @@ impl Function {
             Function::Blk(d) => d.intx(),
             Function::Net(d) => d.intx(),
             Function::Console(d) => d.intx(),
+            Function::Serial(d) => d.intx(),
             Function::Gpu(d) => d.intx(),
             Function::Input(d) => d.intx(),
             Function::Scsi(d) => d.intx(),
@@ -118,6 +127,7 @@ impl Function {
             (Function::Blk(m), Function::Blk(s)) => m.restore(s),
             (Function::Net(m), Function::Net(s)) => m.restore(s),
             (Function::Console(m), Function::Console(s)) => m.restore(s),
+            (Function::Serial(m), Function::Serial(s)) => m.restore(s),
             // (the resources' pixels are made again from their backings in guest memory, restored before this; a
             // VirGL GPU keeps its link with the GPU worker)
             (Function::Gpu(m), Function::Gpu(s)) => m.restore(s, mem),
@@ -182,6 +192,14 @@ impl Bus {
         console_mut,
         Console,
         VirtioConsole
+    );
+    of_kind!(
+        serials,
+        serials_mut,
+        serial,
+        serial_mut,
+        Serial,
+        VirtioSerial
     );
     of_kind!(gpus, gpus_mut, gpu, gpu_mut, Gpu, VirtioGpu);
     of_kind!(inputs, inputs_mut, input, input_mut, Input, VirtioInput);

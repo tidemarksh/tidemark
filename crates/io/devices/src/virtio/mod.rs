@@ -13,12 +13,14 @@ pub mod gpu;
 pub mod input;
 pub mod net;
 pub mod scsi;
+pub mod serial;
 
 pub use blk::{Done, Request, VirtioBlk, execute};
 pub use console::VirtioConsole;
 pub use gpu::VirtioGpu;
 pub use input::{InputKind, VirtioInput, VirtioTablet};
 pub use net::VirtioNet;
+pub use serial::VirtioSerial;
 
 use crate::Msi;
 use tm_memory::PhysMem;
