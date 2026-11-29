@@ -227,7 +227,7 @@ mod tests {
         }
         fn cr8_write(&mut self, _: u64) {}
         fn cpuid(&mut self, leaf: u32, sub: u32) -> [u32; 4] {
-            crate::model::cpuid(leaf, sub)
+            crate::model::cpuid(crate::model::Level::default(), leaf, sub)
         }
         fn random(&mut self) -> u64 {
             4

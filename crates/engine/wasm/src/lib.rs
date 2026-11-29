@@ -437,13 +437,13 @@ pub extern "C" fn tm_alloc(len: usize) -> *mut u8 {
     p
 }
 
-/// The CPU's own CPUID (the leaves of the model, `tm_cpu_x86_64::model::cpuid`: what the engine implements), its four
-/// words at `at` in the guest's memory. The machine around the processors adds its own (the topology, the APIC IDs,
-/// the frequencies).
+/// The CPU's own CPUID (the leaves of the model, `tm_cpu_x86_64::model::cpuid`: what the engine implements, at the
+/// model's default level, x86-64-v2), its four words at `at` in the guest's memory. The machine around the processors
+/// adds its own (the topology, the APIC IDs, the frequencies).
 #[cfg(feature = "x86_64")]
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_cpu_cpuid(leaf: u32, subleaf: u32, at: u64) {
-    for (i, w) in tm_cpu_x86_64::model::cpuid(leaf, subleaf)
+    for (i, w) in tm_cpu_x86_64::model::cpuid(tm_cpu_x86_64::model::Level::default(), leaf, subleaf)
         .into_iter()
         .enumerate()
     {
