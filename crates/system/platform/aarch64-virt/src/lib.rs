@@ -300,12 +300,19 @@ impl Virt {
             if !out.is_empty() {
                 host.console_out(&out);
             }
-            // the guest agent's port
-            let n = host.agent_in(&mut buf);
+            // the guest agent's port: what the page sent, as much as the port takes
+            let mut bytes = [0u8; 16 * 1024];
+            let room = self
+                .pci
+                .bus
+                .serial()
+                .map_or(0, |a| a.room())
+                .min(bytes.len());
+            let n = host.agent_in(&mut bytes[..room]);
             let mem = self.mem.clone();
             if let Some(a) = self.pci.bus.serial_mut() {
                 if n > 0 && !self.frozen {
-                    a.send(&buf[..n], &mem, &mut pci::NoMsi);
+                    a.send(&bytes[..n], &mem, &mut pci::NoMsi);
                 }
                 if !a.out.is_empty() {
                     host.agent_out(&std::mem::take(&mut a.out));

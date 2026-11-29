@@ -6,7 +6,6 @@
 
 import {
   AGENT_RING_BYTES,
-  agentPut,
   type VmConfig,
   cloudInitFiles,
   type KindFiles,
@@ -25,6 +24,7 @@ import {
   type MachineFiles,
   type GuestConnection,
   Portal,
+  AgentQueue,
 } from "@tidemarksh/machine";
 import { ScreenView, scanCodes, startGpu, vulkanOffered } from "@tidemarksh/display";
 import {
@@ -87,7 +87,7 @@ export class VmMachine implements Machine {
   private pending: number[] = [];
   /** the guest agent's ring, and what waits for room in it; what the agent wrote */
   private agentRing: SharedArrayBuffer | undefined;
-  private agentPending: number[] = [];
+  private readonly agentPending = new AgentQueue();
   private readonly agentOutput = new Emitter<Uint8Array>();
   private feeder: ReturnType<typeof setInterval> | undefined;
   /** Start again once this run has ended (a reset). */
@@ -326,7 +326,7 @@ export class VmMachine implements Machine {
     this.ctl = new Int32Array(first.ctl);
     this.inputRing = new Uint8Array(first.input);
     this.agentRing = first.agent;
-    this.agentPending = [];
+    this.agentPending.clear();
     this.events = new Int32Array(first.events);
     this.memory = undefined;
     this.guest = undefined;
@@ -536,9 +536,7 @@ export class VmMachine implements Machine {
       this.pending = this.pending.slice(n);
       Atomics.store(ctl, CTL.INPUT_TAIL, tail);
     }
-    if (this.agentRing !== undefined && this.agentPending.length > 0) {
-      this.agentPending = this.agentPending.slice(agentPut(this.agentRing, this.agentPending));
-    }
+    if (this.agentRing !== undefined) this.agentPending.feed(this.agentRing);
   }
 
   private notImplemented(what: string): void {
@@ -678,7 +676,7 @@ export class VmMachine implements Machine {
 
   readonly agent: AgentPort = {
     send: (bytes) => {
-      this.agentPending.push(...bytes);
+      this.agentPending.push(bytes);
       this.feed();
     },
     onData: (listener) => this.agentOutput.on(listener),

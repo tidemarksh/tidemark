@@ -29,7 +29,9 @@ function serve(s: ScreenStart) {
   const agentBytes = () => new Uint8Array(s.devices.memory.buffer, agentBuf, AGENT_ROOM);
   for (;;) {
     // the guest agent: what the page sent, in; what it wrote, out
-    const n = agentTake(s.agent, agentBytes());
+    // (as much as the port takes: what it does not take stays in the ring)
+    const room = Math.min(dx.tm_u_agent_room(), AGENT_ROOM);
+    const n = room > 0 ? agentTake(s.agent, agentBytes().subarray(0, room)) : 0;
     if (n > 0) dx.tm_u_agent_send(agentBuf, n);
     for (let m = dx.tm_u_agent_take(agentBuf, AGENT_ROOM); m > 0; m = dx.tm_u_agent_take(agentBuf, AGENT_ROOM)) {
       port.post({ kind: "agent", bytes: agentBytes().slice(0, m) });

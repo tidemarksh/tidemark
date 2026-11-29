@@ -129,14 +129,17 @@ impl VirtioSerial {
         }
     }
 
-    /// Bytes for the port, from the page.
-    pub fn send(&mut self, bytes: &[u8], mem: &PhysMem, lapic: &mut dyn Msi) {
-        for &b in bytes {
-            if self.input.len() < WAITING {
-                self.input.push_back(b);
-            }
-        }
+    /// How many bytes for the port it takes now (what waits for the guest is bounded: the page holds the rest back).
+    pub fn room(&self) -> usize {
+        WAITING.saturating_sub(self.input.len())
+    }
+
+    /// Bytes for the port, from the page: at most `room()` of them are taken; how many.
+    pub fn send(&mut self, bytes: &[u8], mem: &PhysMem, lapic: &mut dyn Msi) -> usize {
+        let n = bytes.len().min(self.room());
+        self.input.extend(&bytes[..n]);
         self.deliver(mem, lapic);
+        n
     }
 
     /// The driver's control messages: it is ready (the port is offered), the port is ready (it gets its name, and is

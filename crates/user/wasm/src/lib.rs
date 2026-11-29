@@ -644,19 +644,30 @@ pub extern "C" fn tm_u_key(bytes: u32, len: u32) {
     }
 }
 
-/// `len` bytes at `at` for the guest agent (qemu-ga, on the port `org.qemu.guest_agent.0`).
+/// How many bytes the guest agent's port takes now (`tm_u_agent_send` takes no more).
 #[unsafe(no_mangle)]
-pub extern "C" fn tm_u_agent_send(at: *const u8, len: usize) {
+pub extern "C" fn tm_u_agent_room() -> usize {
+    let m = machine();
+    let bus = m.bus.lock().unwrap();
+    if FROZEN.load(SeqCst) {
+        return 0;
+    }
+    bus.serial().map_or(0, |a| a.room())
+}
+
+/// `len` bytes at `at` for the guest agent (qemu-ga, on the port `org.qemu.guest_agent.0`): how many it took (at
+/// most `tm_u_agent_room()`).
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_u_agent_send(at: *const u8, len: usize) -> usize {
     let m = machine();
     let mut bus = m.bus.lock().unwrap();
     if FROZEN.load(SeqCst) {
-        return;
+        return 0;
     }
     // SAFETY: the page wrote `len` bytes at `at` (`tm_alloc`)
     let bytes = unsafe { std::slice::from_raw_parts(at, len) };
-    if let Some(a) = bus.serial_mut() {
-        a.send(bytes, &m.mem, &mut ToCpus);
-    }
+    bus.serial_mut()
+        .map_or(0, |a| a.send(bytes, &m.mem, &mut ToCpus))
 }
 
 /// What the guest agent wrote, up to `cap` bytes into `at`: how many.

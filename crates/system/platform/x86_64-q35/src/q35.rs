@@ -62,6 +62,9 @@ pub struct DiskSpec {
     pub seed: bool,
 }
 
+/// The most bytes for the guest agent taken at each look at the devices (every millisecond).
+const AGENT_LOOK: usize = 16 * 1024;
+
 /// Where each kind of device sits on PCI bus 0, as Proxmox VE fixes them (qemu-server's `PCI.pm`), so that adding
 /// one device never moves another.
 pub mod slot {
@@ -464,14 +467,16 @@ impl Q35 {
             let o = std::mem::take(&mut c.out);
             self.host.console_out(&o);
         }
-        // the guest agent's port
-        let n = self.host.agent_in(&mut buf);
+        // the guest agent's port: what the page sent, as much as the port takes
+        let mut bytes = [0u8; AGENT_LOOK];
+        let room = self.pci.serial().map_or(0, |a| a.room()).min(AGENT_LOOK);
+        let n = self.host.agent_in(&mut bytes[..room]);
         let Q35 {
             pci, mem, lapic, ..
         } = self;
         if let Some(a) = pci.serial_mut() {
             if n > 0 {
-                a.send(&buf[..n], mem, lapic);
+                a.send(&bytes[..n], mem, lapic);
             }
             if !a.out.is_empty() {
                 let o = std::mem::take(&mut a.out);

@@ -6,7 +6,7 @@
 // thread, and where the console goes.
 import { COMPILERS, SHARED_BYTES, type ThreadRoom, engineShared } from "@tidemarksh/engine";
 import type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/net";
-import { AGENT_RING_BYTES, type GuestConnection, Portal, agentPut } from "@tidemarksh/machine";
+import { AGENT_RING_BYTES, AgentQueue, type GuestConnection, Portal } from "@tidemarksh/machine";
 import { unpackState } from "./files.ts";
 import {
   type CpuMessage,
@@ -183,7 +183,7 @@ export function boot(o: BootOptions): Machine {
   const portal = new Portal(portalChannel.port1);
   // the guest agent's bytes: to the screen's thread through a ring (what does not fit waits), from it in messages
   const agent = new SharedArrayBuffer(AGENT_RING_BYTES);
-  let agentPending: number[] = [];
+  const agentPending = new AgentQueue();
   const agentListeners = new Set<(bytes: Uint8Array) => void>();
   // the user's keys and pointer for the screen's thread
   const events = new SharedArrayBuffer(INPUT_EVENTS_BYTES);
@@ -477,12 +477,13 @@ export function boot(o: BootOptions): Machine {
     connect: (port) =>
       nics.length > 0 ? portal.connect(port) : Promise.reject(new Error("the machine has no network card")),
     agentSend: (bytes) => {
-      agentPending.push(...bytes);
+      const idle = agentPending.empty;
+      agentPending.push(bytes);
+      if (!idle) return;
       const feed = () => {
-        agentPending = agentPending.slice(agentPut(agent, agentPending));
         // (the thread looks at the ring when woken, or within a frame)
-        Atomics.notify(eventRing, INPUT_EVENTS.WRITE);
-        if (agentPending.length > 0) setTimeout(feed, 5);
+        if (agentPending.feed(agent)) Atomics.notify(eventRing, INPUT_EVENTS.WRITE);
+        if (!agentPending.empty) setTimeout(feed, 2);
       };
       feed();
     },
