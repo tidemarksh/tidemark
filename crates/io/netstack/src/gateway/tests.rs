@@ -239,3 +239,103 @@ fn dns_and_udp() {
     ));
     assert!(!g.take_frame(&neighbour, 3));
 }
+
+#[test]
+fn the_page_connects_to_a_guests_server() {
+    let mut g = Gateway::new(Ipv4Addr::new(10, 0, 1, 0), 24, GW_MAC, GUEST_MAC, 0);
+    let mut guest = Guest::new();
+    let socket = guest_tcp::Socket::new(
+        guest_tcp::SocketBuffer::new(vec![0; 65536]),
+        guest_tcp::SocketBuffer::new(vec![0; 65536]),
+    );
+    let h = guest.sockets.add(socket);
+    guest
+        .sockets
+        .get_mut::<guest_tcp::Socket>(h)
+        .listen(8080)
+        .unwrap();
+    assert_eq!(
+        g.connect_guest(8080, 0),
+        None,
+        "the guest's address is not known yet"
+    );
+    // (what the guest sent told the gateway its address)
+    g.guest_ip = Some(GUEST);
+    let id = g.connect_guest(8080, 1).unwrap();
+    // the page's request reaches the guest's server once it accepted
+    g.data(id, b"GET / HTTP/1.1\r\n\r\n", 1);
+    let mut taken = Vec::new();
+    for t in 1..10 {
+        run_inbound(&mut g, &mut guest, t);
+        let s = guest.sockets.get_mut::<guest_tcp::Socket>(h);
+        while s.can_recv() {
+            s.recv(|b| {
+                taken.extend_from_slice(b);
+                (b.len(), ())
+            })
+            .unwrap();
+        }
+    }
+    assert_eq!(taken, b"GET / HTTP/1.1\r\n\r\n");
+    // the server's answer, then its end, go to the page
+    let s = guest.sockets.get_mut::<guest_tcp::Socket>(h);
+    s.send_slice(b"HTTP/1.1 200 OK\r\n\r\nhello").unwrap();
+    s.close();
+    let mut actions = Vec::new();
+    for t in 10..20 {
+        actions.extend(run_inbound(&mut g, &mut guest, t));
+    }
+    let data: Vec<u8> = actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Send { id: i, data } if *i == id => Some(data.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(data, b"HTTP/1.1 200 OK\r\n\r\nhello");
+    assert!(
+        !actions.iter().any(|a| matches!(a, Action::Open { .. })),
+        "nothing goes to the relay"
+    );
+    assert!(
+        actions.contains(&Action::Close { id }),
+        "the page hears the server's end"
+    );
+    // the page's end finishes the connection: the gateway lets go of it
+    g.closed(id, true);
+    for t in 20..30 {
+        run_inbound(&mut g, &mut guest, t);
+    }
+    assert!(g.tcp.is_empty());
+}
+
+/// As `run`, for a guest whose packets go to the gateway's own address (a connection the page opened).
+fn run_inbound(g: &mut Gateway, guest: &mut Guest, t: u64) -> Vec<Action> {
+    let mut actions = Vec::new();
+    for _ in 0..50 {
+        guest
+            .iface
+            .poll(now(t), &mut guest.queues, &mut guest.sockets);
+        let mut moved = false;
+        while let Some(packet) = guest.queues.tx.pop_front() {
+            let frame = g.ethernet_to_gateway(&packet);
+            assert!(
+                g.take_frame(&frame, t),
+                "the gateway takes its connection's packets"
+            );
+            moved = true;
+        }
+        g.poll(t, |_| usize::MAX);
+        while let Some(frame) = g.next_frame() {
+            let eth = EthernetFrame::new_checked(&frame[..]).unwrap();
+            guest.queues.rx.push_back(eth.payload().to_vec());
+            moved = true;
+        }
+        actions.extend(std::iter::from_fn(|| g.next_action()));
+        if !moved {
+            break;
+        }
+    }
+    actions
+}

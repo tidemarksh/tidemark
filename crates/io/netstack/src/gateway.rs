@@ -9,6 +9,10 @@
 //! destination's end. UDP is carried a datagram at a time. DNS questions to the gateway for names outside the
 //! network's own (`<name>`, `<name>.tidemark.internal`) go to a public resolver; the network's services answer the
 //! rest. ICMP does not cross (the relay carries TCP and UDP only).
+//!
+//! The page may also connect to a port of the guest ([`Gateway::connect_guest`], the portal's way to the guest's
+//! servers): the gateway connects from its own address, and the connection is a flow as the relay's are, its data
+//! and its end going to the page instead.
 
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
@@ -29,6 +33,8 @@ use crate::DOMAIN;
 pub const RESOLVER: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 const MTU: usize = 1500;
 /// Each TCP connection's buffers, each way.
+/// The local ports of the connections the page opens to the guest (the dynamic range, as a host's own).
+const FIRST_PORT: u16 = 49152;
 const TCP_BUFFER: usize = 256 * 1024;
 /// A UDP flow nothing passed through for this long is closed.
 const UDP_IDLE_MS: u64 = 120_000;
@@ -114,6 +120,8 @@ struct TcpFlow {
     fin_sent: bool,
     /// the socket is done: removed at the next poll (after its last segment, a FIN or a RST, went out)
     finished: bool,
+    /// the page connected to the guest (`remote` is then the gateway's own end)
+    inbound: bool,
 }
 
 struct UdpFlow {
@@ -141,6 +149,8 @@ pub struct Gateway {
     frames: VecDeque<Vec<u8>>,
     /// the guest's address, from what it sent
     guest_ip: Option<Ipv4Addr>,
+    /// the next local port for a connection to the guest
+    next_port: u16,
 }
 
 fn now(ms: u64) -> Instant {
@@ -184,6 +194,7 @@ impl Gateway {
             actions: VecDeque::new(),
             frames: VecDeque::new(),
             guest_ip: None,
+            next_port: FIRST_PORT,
         }
     }
 
@@ -220,6 +231,18 @@ impl Gateway {
             self.guest_ip = Some(src);
         }
         if dst == self.gateway {
+            // the guest's side of a connection the page opened to it
+            if ip.next_header() == IpProtocol::Tcp
+                && let Ok(tcp) = TcpPacket::new_checked(ip.payload())
+                && self
+                    .tcp
+                    .iter()
+                    .any(|f| f.inbound && f.remote.1 == tcp.dst_port())
+            {
+                self.queues.rx.push_back(eth.payload().to_vec());
+                self.poll(now_ms, |_| usize::MAX);
+                return true;
+            }
             // DNS for an outside name: to the resolver, answered as if by the gateway
             if ip.next_header() == IpProtocol::Udp
                 && let Ok(udp) = UdpPacket::new_checked(ip.payload())
@@ -303,6 +326,7 @@ impl Gateway {
             closed: false,
             fin_sent: false,
             finished: false,
+            inbound: false,
         });
         self.actions.push_back(Action::Open {
             id,
@@ -310,6 +334,48 @@ impl Gateway {
             host: remote.0,
             port: remote.1,
         });
+    }
+
+    /// Connect to the guest's TCP `port` from the gateway's address: the flow's id, whose data the guest sends come as
+    /// `Action::Send` and its end as `Action::Close`, and which takes `data` and `closed` as a stream's. None: the
+    /// guest's address is not known yet (it has sent nothing).
+    pub fn connect_guest(&mut self, port: u16, now_ms: u64) -> Option<u32> {
+        let guest = self.guest_ip?;
+        let mut socket = tcp::Socket::new(
+            tcp::SocketBuffer::new(vec![0u8; TCP_BUFFER]),
+            tcp::SocketBuffer::new(vec![0u8; TCP_BUFFER]),
+        );
+        socket.set_nagle_enabled(false);
+        let local = self.next_port;
+        self.next_port = if local == u16::MAX {
+            FIRST_PORT
+        } else {
+            local + 1
+        };
+        let cx = self.iface.context();
+        socket
+            .connect(
+                cx,
+                (IpAddress::Ipv4(guest), port),
+                (IpAddress::Ipv4(self.gateway), local),
+            )
+            .ok()?;
+        let handle = self.sockets.add(socket);
+        let id = self.id();
+        self.tcp.push(TcpFlow {
+            id,
+            handle,
+            guest: (guest, port),
+            remote: (self.gateway, local),
+            to_guest: VecDeque::new(),
+            remote_end: None,
+            closed: false,
+            fin_sent: false,
+            finished: false,
+            inbound: true,
+        });
+        self.poll(now_ms, |_| usize::MAX);
+        Some(id)
     }
 
     fn udp_out(
@@ -433,6 +499,17 @@ impl Gateway {
                         });
                     }
                 }
+            }
+            // (the page hears the guest's end of its data once it has read the rest: an answer that ends with the
+            // connection, as HTTP's `Connection: close`, is whole then)
+            if f.inbound
+                && !f.closed
+                && !socket.may_recv()
+                && !socket.can_recv()
+                && socket.state() != tcp::State::SynSent
+            {
+                f.closed = true;
+                self.actions.push_back(Action::Close { id: f.id });
             }
             match f.remote_end {
                 Some(false) => socket.abort(),
