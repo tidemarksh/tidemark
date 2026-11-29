@@ -4,6 +4,7 @@
 // millisecond, serve the disk (the one thread that opens the disk image's file), carry the network, or translate for
 // the processors. Console output, logs and the end are posted to the page.
 
+import { agentTake, type SyncAccessHandle, openSyncHandle, storageImports } from "@tidemarksh/machine";
 import {
   EngineThread,
   compileAhead,
@@ -28,7 +29,6 @@ import {
 } from "./shared.ts";
 import { runNetwork } from "@tidemarksh/net";
 import { readMemory, readWhole, writeMemory, writeWhole } from "./saved-state.ts";
-import { type SyncAccessHandle, openSyncHandle, storageImports } from "@tidemarksh/machine";
 
 // (the worker's global scope, typed as much as is used: the DOM types describe the page, not a worker)
 const scope = globalThis as unknown as {
@@ -126,6 +126,8 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
       Atomics.store(ctl, CTL.INPUT_HEAD, head);
       return n;
     },
+    host_agent_out: (ptr: number, len: number) => post({ type: "agent", bytes: bytes(ptr, len).slice() }),
+    host_agent_in: (ptr: number, len: number) => agentTake(start.agent, bytes(ptr, len)),
     host_random: () => crypto.getRandomValues(new Uint32Array(1))[0],
     // (a network card sent frames: the network thread waits on this word)
     host_notify: (ptr: number) => Atomics.notify(new Int32Array(memory.buffer), (ptr >>> 0) / 4),

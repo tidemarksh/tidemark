@@ -1,6 +1,7 @@
 // What both products' machines share: a machine as the app drives one, its configuration, the machine kinds, this
-// browser's machines, disks, networks and relay, downloads, files of the browser's storage.
+// browser's machines, disks, networks and relay, downloads, files of the browser's storage, the guest agent's bytes.
 
+export * from "./agent.ts";
 export * from "./config.ts";
 export * from "./directory.ts";
 export * from "./download.ts";

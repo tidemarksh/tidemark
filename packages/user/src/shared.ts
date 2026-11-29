@@ -189,13 +189,14 @@ export interface ScreenStart {
   devices: ModuleParts;
   devicesRoom: ThreadRoom;
   events: SharedArrayBuffer;
+  /** the machine has a screen */
+  screen: boolean;
+  /** what the page sends the guest agent (`agentPut`) */
+  agent: SharedArrayBuffer;
 }
 
-/** What the screen's thread tells the page: where the screen's words are. */
-export interface ScreenMessage {
-  kind: "screen";
-  at: number;
-}
+/** What the screen's thread tells the page: where the screen's words are; what the guest agent wrote. */
+export type ScreenMessage = { kind: "screen"; at: number } | { kind: "agent"; bytes: Uint8Array };
 
 /** The guest's Vulkan's pool (the renderer's blobs), after the RAM in the guest's memory, as the system product's
  *  (tm_machine::VULKAN_POOL). */

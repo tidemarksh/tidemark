@@ -7,6 +7,7 @@
 import {
   type Machine,
   type MachineConsole,
+  type AgentPort,
   type MachineDisplay,
   type MachineInput,
   type MachineState,
@@ -206,6 +207,7 @@ export class UserMachine implements Machine {
         log: (text) => this.logs.emit(text),
       });
       this.running = running;
+      for (const listener of this.agentListeners) running.onAgent(listener);
       this.setState("running");
       const why = await running.stopped;
       if (this.running !== running) return;
@@ -309,6 +311,20 @@ export class UserMachine implements Machine {
   sendCtrlAltDel(): void {
     this.running?.ctrlAltDel();
   }
+
+  readonly agent: AgentPort = {
+    send: (bytes) => this.running?.agentSend(bytes),
+    onData: (listener) => {
+      // (a machine started again is another run: its listener goes to that run too)
+      this.agentListeners.add(listener);
+      const off = this.running?.onAgent(listener);
+      return () => {
+        this.agentListeners.delete(listener);
+        off?.();
+      };
+    },
+  };
+  private readonly agentListeners = new Set<(bytes: Uint8Array) => void>();
 
   readonly console: MachineConsole = {
     onOutput: (listener) => this.output.on(listener),

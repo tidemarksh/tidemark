@@ -24,6 +24,12 @@ export interface MachineConsole {
   resize(columns: number, rows: number): void;
 }
 
+/** The bytes to and from the guest agent (qemu-ga) on the machine's port `org.qemu.guest_agent.0`. */
+export interface AgentPort {
+  send(bytes: Uint8Array): void;
+  onData(listener: (bytes: Uint8Array) => void): () => void;
+}
+
 export interface MachineDisplay {
   /** The machine has a screen (false: only its serial console, the text terminal, shows anything). */
   readonly present: boolean;
@@ -69,6 +75,7 @@ export interface Machine {
   suspend(): Promise<void>;
   sendCtrlAltDel(): void;
   readonly console: MachineConsole;
+  readonly agent: AgentPort;
   readonly display: MachineDisplay;
   readonly input: MachineInput;
   dispose(): void;
@@ -217,6 +224,9 @@ export class FakeMachine implements Machine {
   sendCtrlAltDel(): void {
     if (this.currentState === "running") this.print("\r\n[Ctrl+Alt+Del]\r\n" + PROMPT);
   }
+
+  // (a stand-in runs no guest: no agent answers)
+  readonly agent: AgentPort = { send: () => {}, onData: () => () => {} };
 
   readonly console: MachineConsole = {
     onOutput: (listener) => this.output.on(listener),

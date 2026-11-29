@@ -76,6 +76,8 @@ export interface Common {
   ctl: SharedArrayBuffer;
   input: SharedArrayBuffer;
   events: SharedArrayBuffer;
+  /** what the page sends the guest agent (`agentPut`) */
+  agent: SharedArrayBuffer;
 
   /** where a suspended machine's saved state is kept: its guest memory and the machine's state */
   suspend: { memory: string[]; state: string[] };
@@ -141,6 +143,8 @@ export interface ThreadStart extends Common, ThreadRoom {
 
 export type VmMessage =
   | { type: "console"; bytes: Uint8Array }
+  /** what the guest agent wrote */
+  | { type: "agent"; bytes: Uint8Array }
   | { type: "log"; text: string }
   /** from the first thread, once the machine is built: start the other threads, one room each in each module (the
    *  other processors', then the device thread's, then the files thread's if there is a disk, firmware or a

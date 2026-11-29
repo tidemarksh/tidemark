@@ -5,6 +5,8 @@
 // attached, and pausing and suspending are not implemented.
 
 import {
+  AGENT_RING_BYTES,
+  agentPut,
   type VmConfig,
   cloudInitFiles,
   type KindFiles,
@@ -14,6 +16,7 @@ import {
   type VmStore,
   FakeMachine,
   type Machine,
+  type AgentPort,
   type MachineConsole,
   type MachineDisplay,
   type MachineInput,
@@ -79,6 +82,10 @@ export class VmMachine implements Machine {
   private ctl: Int32Array | undefined;
   private inputRing: Uint8Array | undefined;
   private pending: number[] = [];
+  /** the guest agent's ring, and what waits for room in it; what the agent wrote */
+  private agentRing: SharedArrayBuffer | undefined;
+  private agentPending: number[] = [];
+  private readonly agentOutput = new Emitter<Uint8Array>();
   private feeder: ReturnType<typeof setInterval> | undefined;
   /** Start again once this run has ended (a reset). */
   private restart = false;
@@ -236,6 +243,7 @@ export class VmMachine implements Machine {
         ctl: new SharedArrayBuffer(CTL.WORDS * 4),
         input: new SharedArrayBuffer(INPUT_BYTES),
         events: new SharedArrayBuffer(EVENTS_BYTES),
+        agent: new SharedArrayBuffer(AGENT_RING_BYTES),
         // (the ports from the threads that compile ahead: made for each run)
         mods: [],
         suspend: {
@@ -314,6 +322,8 @@ export class VmMachine implements Machine {
     this.runNumber++;
     this.ctl = new Int32Array(first.ctl);
     this.inputRing = new Uint8Array(first.input);
+    this.agentRing = first.agent;
+    this.agentPending = [];
     this.events = new Int32Array(first.events);
     this.memory = undefined;
     this.guest = undefined;
@@ -342,6 +352,7 @@ export class VmMachine implements Machine {
       ctl: first.ctl,
       input: first.input,
       events: first.events,
+      agent: first.agent,
       suspend: first.suspend,
       vulkan: first.vulkan,
       describe: first.describe,
@@ -349,6 +360,8 @@ export class VmMachine implements Machine {
     this.receive = (message) => {
       if (message.type === "console") {
         this.output.emit(message.bytes);
+      } else if (message.type === "agent") {
+        this.agentOutput.emit(message.bytes);
       } else if (message.type === "log") {
         this.log(message.text);
       } else if (message.type === "display") {
@@ -500,7 +513,7 @@ export class VmMachine implements Machine {
   private feed(): void {
     const ctl = this.ctl;
     const input = this.inputRing;
-    if (ctl === undefined || input === undefined || this.pending.length === 0) return;
+    if (ctl === undefined || input === undefined) return;
     const head = Atomics.load(ctl, CTL.INPUT_HEAD);
     let tail = Atomics.load(ctl, CTL.INPUT_TAIL);
     let n = 0;
@@ -508,9 +521,13 @@ export class VmMachine implements Machine {
       input[tail] = this.pending[n++];
       tail = (tail + 1) % INPUT_BYTES;
     }
-    if (n === 0) return;
-    this.pending = this.pending.slice(n);
-    Atomics.store(ctl, CTL.INPUT_TAIL, tail);
+    if (n > 0) {
+      this.pending = this.pending.slice(n);
+      Atomics.store(ctl, CTL.INPUT_TAIL, tail);
+    }
+    if (this.agentRing !== undefined && this.agentPending.length > 0) {
+      this.agentPending = this.agentPending.slice(agentPut(this.agentRing, this.agentPending));
+    }
   }
 
   private notImplemented(what: string): void {
@@ -639,6 +656,14 @@ export class VmMachine implements Machine {
       ),
     );
   }
+
+  readonly agent: AgentPort = {
+    send: (bytes) => {
+      this.agentPending.push(...bytes);
+      this.feed();
+    },
+    onData: (listener) => this.agentOutput.on(listener),
+  };
 
   readonly console: MachineConsole = {
     onOutput: (listener) => this.output.on(listener),

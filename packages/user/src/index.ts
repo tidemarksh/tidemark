@@ -6,6 +6,7 @@
 // thread, and where the console goes.
 import { COMPILERS, SHARED_BYTES, type ThreadRoom, engineShared } from "@tidemarksh/engine";
 import type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/net";
+import { AGENT_RING_BYTES, agentPut } from "@tidemarksh/machine";
 import { unpackState } from "./files.ts";
 import {
   type CpuMessage,
@@ -107,6 +108,9 @@ export interface Machine {
   width: 32 | 64;
   /** settles when the machine stops, with why */
   stopped: Promise<string>;
+  /** bytes for the guest agent (qemu-ga, on the port `org.qemu.guest_agent.0`); what it writes */
+  agentSend: (bytes: Uint8Array) => void;
+  onAgent: (listener: (bytes: Uint8Array) => void) => () => void;
   /** type on the console (text, or bytes as a terminal sends them) */
   type: (text: string) => void;
   write: (bytes: Uint8Array) => void;
@@ -172,6 +176,10 @@ export function boot(o: BootOptions): Machine {
   const cds = o.cds ?? [];
   const nics = o.nics ?? [];
   const screen = o.screen ?? null;
+  // the guest agent's bytes: to the screen's thread through a ring (what does not fit waits), from it in messages
+  const agent = new SharedArrayBuffer(AGENT_RING_BYTES);
+  let agentPending: number[] = [];
+  const agentListeners = new Set<(bytes: Uint8Array) => void>();
   // the user's keys and pointer for the screen's thread
   const events = new SharedArrayBuffer(INPUT_EVENTS_BYTES);
   const eventRing = new Int32Array(events);
@@ -269,12 +277,13 @@ export function boot(o: BootOptions): Machine {
             relay: o.relay ?? null,
           } satisfies NetStart);
         }
-        if (screen !== null) {
+        {
           const t = thread(o, "screen");
           threads.push(t);
           t.onmessage = ({ data }) => {
             const n = data as ScreenMessage | { kind: "log"; text: string };
             if (n.kind === "log") log(n.text);
+            else if (n.kind === "agent") for (const l of agentListeners) l(n.bytes);
             else o.shown?.({ devices: devices.memory, guest: memory, at: n.at });
           };
           t.postMessage({
@@ -286,6 +295,8 @@ export function boot(o: BootOptions): Machine {
             devices,
             devicesRoom: m.devicesRooms[cpus + 1],
             events,
+            screen: screen !== null,
+            agent,
           } satisfies ScreenStart);
         }
         helper({ kind: "translate", engine, engineMemory, guest: memory, room: m.engineRooms[0] });
@@ -453,6 +464,20 @@ export function boot(o: BootOptions): Machine {
         Atomics.store(paused, 0, 0);
         Atomics.notify(paused, 0);
       }
+    },
+    agentSend: (bytes) => {
+      agentPending.push(...bytes);
+      const feed = () => {
+        agentPending = agentPending.slice(agentPut(agent, agentPending));
+        // (the thread looks at the ring when woken, or within a frame)
+        Atomics.notify(eventRing, INPUT_EVENTS.WRITE);
+        if (agentPending.length > 0) setTimeout(feed, 5);
+      };
+      feed();
+    },
+    onAgent: (listener) => {
+      agentListeners.add(listener);
+      return () => agentListeners.delete(listener);
     },
     key: (bytes, len) => event(EVENT_KEY, bytes, len, 0),
     pointer: (x, y, buttons) => event(EVENT_POINTER, x, y, buttons),

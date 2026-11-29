@@ -1,8 +1,10 @@
 // The screen's thread: the user's keys, pointer and wheel from the page's ring go to the devices' module (the virtio
 // keyboard and tablet), and as often as the page draws, the module looks at the screen (the size the page would like,
 // what the GPU worker did) and publishes its words for the page's draw loop, as the system product's device thread
-// does for its machine.
+// does for its machine. It also carries the guest agent's bytes (the port `org.qemu.guest_agent.0`) both ways, so it
+// runs whether the machine has a screen or not.
 import { EngineThread } from "@tidemarksh/engine";
+import { agentTake } from "@tidemarksh/machine";
 import { devicesInstance } from "./devices.ts";
 import { EVENT_KEY, EVENT_POINTER, EVENT_WHEEL, INPUT_EVENTS as E, type ScreenStart } from "./shared.ts";
 import { parentPort } from "./port.ts";
@@ -18,10 +20,20 @@ const LOOK_MS = 16;
 
 function serve(s: ScreenStart) {
   const engine = new EngineThread(s.engine.module, s.engineMemory, s.guest, s.engine.shared, s.engineRoom, [], log);
-  const dx = devicesInstance(s.devices, s.guest, engine.exports, s.devicesRoom, [], log).exports;
-  port.post({ kind: "screen", at: dx.tm_u_display() >>> 0 });
+  const instance = devicesInstance(s.devices, s.guest, engine.exports, s.devicesRoom, [], log);
+  const dx = instance.exports;
+  if (s.screen) port.post({ kind: "screen", at: dx.tm_u_display() >>> 0 });
   const ring = new Int32Array(s.events);
+  const AGENT_ROOM = 64 * 1024;
+  const agentBuf = dx.tm_alloc(AGENT_ROOM) >>> 0;
+  const agentBytes = () => new Uint8Array(s.devices.memory.buffer, agentBuf, AGENT_ROOM);
   for (;;) {
+    // the guest agent: what the page sent, in; what it wrote, out
+    const n = agentTake(s.agent, agentBytes());
+    if (n > 0) dx.tm_u_agent_send(agentBuf, n);
+    for (let m = dx.tm_u_agent_take(agentBuf, AGENT_ROOM); m > 0; m = dx.tm_u_agent_take(agentBuf, AGENT_ROOM)) {
+      port.post({ kind: "agent", bytes: agentBytes().slice(0, m) });
+    }
     const written = Atomics.load(ring, E.WRITE);
     for (let r = Atomics.load(ring, E.READ); r !== written; r = (r + 1) | 0) {
       const e = E.FIRST + (r & (E.COUNT - 1)) * E.SIZE;
@@ -30,7 +42,7 @@ function serve(s: ScreenStart) {
       else if (ring[e] === EVENT_WHEEL) dx.tm_u_wheel(ring[e + 1]);
     }
     Atomics.store(ring, E.READ, written);
-    dx.tm_u_screen_look(Atomics.load(ring, E.WIDTH), Atomics.load(ring, E.HEIGHT));
+    if (s.screen) dx.tm_u_screen_look(Atomics.load(ring, E.WIDTH), Atomics.load(ring, E.HEIGHT));
     Atomics.wait(ring, E.WRITE, written, LOOK_MS);
   }
 }
