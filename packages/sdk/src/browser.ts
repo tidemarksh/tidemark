@@ -21,7 +21,16 @@ import { createMachine as createSystemMachine, diskFromImage, hashPassword } fro
 import { UserMachine } from "@tidemarksh/user/machine";
 
 import { Agent, type ExecOptions, type ExecResult } from "./agent.ts";
-import type { DiskSource, Machine, MachineEvents, MachineOptions, MachineState, TerminalLike } from "./types.ts";
+import { fetchOver } from "./http.ts";
+import type {
+  DiskSource,
+  GuestPort,
+  Machine,
+  MachineEvents,
+  MachineOptions,
+  MachineState,
+  TerminalLike,
+} from "./types.ts";
 
 const GIB = 2 ** 30;
 const encoder = new TextEncoder();
@@ -181,6 +190,12 @@ class PageMachine implements Machine {
 
   writeFile(path: string, data: Uint8Array | string): Promise<void> {
     return this.guest().writeFile(path, data);
+  }
+
+  port(number: number): GuestPort {
+    return {
+      fetch: async (path, init) => fetchOver(await this.running.connect(number), number, path, init),
+    };
   }
 
   on<E extends keyof MachineEvents>(event: E, listener: (value: MachineEvents[E]) => void): () => void {

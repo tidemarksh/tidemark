@@ -62,6 +62,12 @@ export interface TerminalLike {
   readonly rows?: number;
 }
 
+/** A TCP port of the guest, reached from the page. */
+export interface GuestPort {
+  /** HTTP to the port's server (one request a connection) */
+  fetch(path: string, init?: RequestInit): Promise<Response>;
+}
+
 export interface MachineEvents {
   state: MachineState;
   /** what the guest wrote on its console */
@@ -92,6 +98,8 @@ export interface Machine {
   exec(path: string, args?: string[], options?: ExecOptions): Promise<ExecResult>;
   readFile(path: string): Promise<Uint8Array>;
   writeFile(path: string, data: Uint8Array | string): Promise<void>;
+
+  port(number: number): GuestPort;
 
   on<E extends keyof MachineEvents>(event: E, listener: (value: MachineEvents[E]) => void): () => void;
   /** stop it and let go of everything it holds */

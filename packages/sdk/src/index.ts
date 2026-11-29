@@ -6,6 +6,7 @@ export type {
   CloudInitOptions,
   DiskOptions,
   DiskSource,
+  GuestPort,
   Machine,
   MachineEvents,
   MachineKind,

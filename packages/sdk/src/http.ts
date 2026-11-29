@@ -1,0 +1,101 @@
+// HTTP/1.1 to a guest's server over a connection the page opened to it: one request a connection
+// (`Connection: close`), its answer read to the end.
+
+import type { GuestConnection } from "@tidemarksh/machine";
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function concat(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+function indexOf(bytes: Uint8Array, needle: Uint8Array, from = 0): number {
+  outer: for (let i = from; i + needle.length <= bytes.length; i++) {
+    for (let j = 0; j < needle.length; j++) if (bytes[i + j] !== needle[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
+
+const CRLF = encoder.encode("\r\n");
+const END_OF_HEAD = encoder.encode("\r\n\r\n");
+
+/** A chunked body (RFC 9112 7.1), its chunks joined. */
+function unchunk(body: Uint8Array): Uint8Array {
+  const parts: Uint8Array[] = [];
+  let at = 0;
+  for (;;) {
+    const line = indexOf(body, CRLF, at);
+    if (line < 0) throw new Error("the guest's answer ends inside a chunk's size");
+    const size = parseInt(decoder.decode(body.subarray(at, line)).split(";")[0].trim(), 16);
+    if (!Number.isFinite(size)) throw new Error("the guest's answer has a chunk of no size");
+    at = line + 2;
+    if (size === 0) return concat(parts);
+    if (at + size > body.length) throw new Error("the guest's answer ends inside a chunk");
+    parts.push(body.subarray(at, at + size));
+    at += size + 2;
+  }
+}
+
+/** The guest's answer: its bytes, read until the guest ends the connection. */
+function readAll(conn: GuestConnection): Promise<Uint8Array> {
+  return new Promise((resolve) => {
+    const parts: Uint8Array[] = [];
+    const off = conn.onData((piece) => {
+      if (piece !== null) {
+        parts.push(piece);
+        return;
+      }
+      off();
+      resolve(concat(parts));
+    });
+  });
+}
+
+/** Send the request for `path` on `conn` (to the guest's `port`) and read its answer. */
+export async function fetchOver(
+  conn: GuestConnection,
+  port: number,
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const answer = readAll(conn);
+  const headers = new Headers(init.headers);
+  if (!headers.has("host")) headers.set("host", `localhost:${port}`);
+  headers.set("connection", "close");
+  let body: Uint8Array = new Uint8Array(0);
+  if (typeof init.body === "string") body = encoder.encode(init.body);
+  else if (init.body instanceof Uint8Array) body = init.body;
+  else if (init.body instanceof ArrayBuffer) body = new Uint8Array(init.body);
+  else if (init.body != null) throw new Error("a body is sent as a string, a Uint8Array or an ArrayBuffer");
+  if (body.length > 0 || (init.method ?? "GET") !== "GET") headers.set("content-length", String(body.length));
+  let head = `${init.method ?? "GET"} ${path} HTTP/1.1\r\n`;
+  headers.forEach((value, name) => (head += `${name}: ${value}\r\n`));
+  conn.send(concat([encoder.encode(head + "\r\n"), body]));
+  const bytes = await answer;
+  conn.close();
+  const end = indexOf(bytes, END_OF_HEAD);
+  if (end < 0) throw new Error("the guest's server ended without an answer");
+  const lines = decoder.decode(bytes.subarray(0, end)).split("\r\n");
+  const status = /^HTTP\/1\.[01] (\d{3}) ?(.*)$/.exec(lines[0]);
+  if (status === null) throw new Error(`the guest's server answered what is not HTTP: ${lines[0].slice(0, 80)}`);
+  const answered = new Headers();
+  for (const line of lines.slice(1)) {
+    const colon = line.indexOf(":");
+    if (colon > 0) answered.append(line.slice(0, colon).trim(), line.slice(colon + 1).trim());
+  }
+  let content = bytes.subarray(end + 4);
+  if (answered.get("transfer-encoding")?.toLowerCase().includes("chunked")) content = unchunk(content);
+  else if (answered.has("content-length")) content = content.subarray(0, Number(answered.get("content-length")));
+  const code = Number(status[1]);
+  // (a status without a body takes none)
+  const empty = code === 101 || code === 204 || code === 205 || code === 304 || init.method === "HEAD";
+  return new Response(empty ? null : content.slice(), { status: code, statusText: status[2], headers: answered });
+}
