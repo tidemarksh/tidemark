@@ -15,7 +15,6 @@ const machine = boot({
   mib: Number(params.get("mib") ?? "256"),
   commandLine: params.get("cmdline") ?? "console=hvc0",
   initramfs: await bytes("/initramfs.cpio"),
-  spawn: (url) => new Worker(url, { type: "module" }),
   console: (text) => {
     console += text;
   },

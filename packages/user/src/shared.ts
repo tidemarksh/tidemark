@@ -11,7 +11,11 @@ export interface Thread {
 }
 
 /** Starts a thread running the module at `url` (cpu.ts, watcher.ts, helper.ts, disk.ts). */
-export type Spawn = (url: URL) => Thread;
+/** The machine's threads' scripts (each `<name>.ts` here). */
+export type Script = "cpu" | "watcher" | "helper" | "disk" | "net" | "screen";
+
+/** Start a thread on a script, where the page's threads are not a browser's Web Workers (Node.js's worker_threads). */
+export type Spawn = (script: Script) => Thread;
 
 /** The guest's memory: a 32-bit memory for a machine of at most 4 GiB, a 64-bit one beyond. */
 export const MAX_32 = 2 ** 32;

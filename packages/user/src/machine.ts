@@ -202,7 +202,6 @@ export class UserMachine implements Machine {
         // (the saved state is used: a later start begins afresh unless the machine is suspended again)
         restored: () => void this.store.discardSuspended(id),
         linked: (link) => this.setLink(link),
-        spawn: (url) => new Worker(url, { type: "module" }),
         console: (text) => this.output.emit(this.encoder.encode(text)),
         log: (text) => this.logs.emit(text),
       });

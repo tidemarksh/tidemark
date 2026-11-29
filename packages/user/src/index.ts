@@ -40,6 +40,7 @@ import {
   MAX_32,
   VULKAN_POOL,
   STORE_PIECES,
+  type Script,
   type Spawn,
   type Thread,
   type WatcherStart,
@@ -96,7 +97,8 @@ export interface BootOptions {
   }) => void;
   /** a cpio archive (newc): the first root file system */
   initramfs?: Uint8Array;
-  spawn: Spawn;
+  /** where the threads are not a browser's Web Workers (Node.js): how to start one (none: Web Workers) */
+  spawn?: Spawn;
   console: (text: string) => void;
   /** the page's own lines (the engine's, a thread's failure) */
   log?: (text: string) => void;
@@ -206,13 +208,13 @@ export function boot(o: BootOptions): Machine {
       : performance.timeOrigin + performance.now() - Number(BigInt(unpackState(o.restore.state).header.clock)) / 1e6;
   // (the clock's pauses: every thread's clock stands still while the machine is paused)
   const stood = new SharedArrayBuffer(PAUSE_BYTES);
-  const cpu = o.spawn(new URL("./cpu.ts", import.meta.url));
-  const watcher = o.spawn(new URL("./watcher.ts", import.meta.url));
+  const cpu = thread(o, "cpu");
+  const watcher = thread(o, "watcher");
   // (the other CPUs' threads, started now: they load while the first boots)
-  const others = Array.from({ length: cpus - 1 }, () => o.spawn(new URL("./cpu.ts", import.meta.url)));
+  const others = Array.from({ length: cpus - 1 }, () => thread(o, "cpu"));
   const threads: Thread[] = [cpu, watcher, ...others];
   const helper = (start: HelperStart, transfer: Transferable[] = []) => {
-    const t = o.spawn(new URL("./helper.ts", import.meta.url));
+    const t = thread(o, "helper");
     t.onmessage = ({ data }) => log((data as { text: string }).text);
     t.postMessage(start, transfer);
     threads.push(t);
@@ -222,7 +224,7 @@ export function boot(o: BootOptions): Machine {
   let watcherRoom: WatcherStart["room"] | null = null;
   // (the other CPUs' rooms in the engine's memory and the devices')
   let cpuRooms: { engine: ThreadRoom; devices: ThreadRoom }[] = [];
-  const disk = o.spawn(new URL("./disk.ts", import.meta.url));
+  const disk = thread(o, "disk");
   disk.onmessage = ({ data }) => log((data as { text: string }).text);
   threads.push(disk);
   let areas = 0;
@@ -248,7 +250,7 @@ export function boot(o: BootOptions): Machine {
           .slice(3, 3 + cpus - 1)
           .map((engine, k) => ({ engine, devices: m.devicesRooms[1 + k] }));
         if (nics.length > 0) {
-          const net = o.spawn(new URL("./net.ts", import.meta.url));
+          const net = thread(o, "net");
           threads.push(net);
           net.onmessage = ({ data }) => {
             const n = data as NetMessage;
@@ -270,7 +272,7 @@ export function boot(o: BootOptions): Machine {
           } satisfies NetStart);
         }
         if (screen !== null) {
-          const t = o.spawn(new URL("./screen.ts", import.meta.url));
+          const t = thread(o, "screen");
           threads.push(t);
           t.onmessage = ({ data }) => {
             const n = data as ScreenMessage | { kind: "log"; text: string };
@@ -478,6 +480,29 @@ type WaitAsync = (
   value: number,
   timeout: number,
 ) => { async: false; value: string } | { async: true; value: Promise<string> };
+
+/**
+ * Start one of the machine's threads: in a browser a Web Worker, each written as `new Worker(new URL(...))` so that the
+ * page's bundler compiles its script and what it imports (a URL handed elsewhere is copied as it is: TypeScript the
+ * browser cannot run); where `spawn` is given (Node.js), its own.
+ */
+function thread(o: BootOptions, script: Script): Thread {
+  if (o.spawn !== undefined) return o.spawn(script);
+  switch (script) {
+    case "cpu":
+      return new Worker(new URL("./cpu.ts", import.meta.url), { type: "module" });
+    case "watcher":
+      return new Worker(new URL("./watcher.ts", import.meta.url), { type: "module" });
+    case "helper":
+      return new Worker(new URL("./helper.ts", import.meta.url), { type: "module" });
+    case "disk":
+      return new Worker(new URL("./disk.ts", import.meta.url), { type: "module" });
+    case "net":
+      return new Worker(new URL("./net.ts", import.meta.url), { type: "module" });
+    case "screen":
+      return new Worker(new URL("./screen.ts", import.meta.url), { type: "module" });
+  }
+}
 
 /** Pieces one after another, each its length (32-bit little-endian) and bytes. */
 function pack(pieces: Uint8Array[]): Uint8Array {

@@ -13,4 +13,7 @@ export default defineConfig({
   preview: { headers: isolation },
   // Build output stays out of git, with the rest of the build products in the repository's target/.
   build: { target: "es2023", outDir: "../../target/webui", emptyOutDir: true },
+  // (every worker is a module worker; the light machine's threads start with a top-level await, which only an ES
+  // module has)
+  worker: { format: "es" },
 });

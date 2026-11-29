@@ -16,9 +16,9 @@ import { boot } from "../../packages/user/src/index.ts";
 const machine = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const module = (dir, name) => new WebAssembly.Module(readFileSync(join(dir, name)));
 
-// Node.js's worker_threads, as the page's threads (Web Workers)
-const spawn = (url) => {
-  const w = new Worker(url);
+// Node.js's worker_threads, as the page's threads (Web Workers): each script by its name (packages/user/src/<name>.ts)
+const spawn = (script) => {
+  const w = new Worker(new URL(`../../packages/user/src/${script}.ts`, import.meta.url));
   const t = {
     postMessage: (m, transfer) => w.postMessage(m, transfer),
     onmessage: null,
