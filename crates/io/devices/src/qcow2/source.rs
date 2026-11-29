@@ -226,6 +226,56 @@ impl<S: Storage> Source<S> {
     }
 }
 
+/// An image read through [`Source`] as the image another is over (any qcow2 image it reads: compressed clusters,
+/// version 2; one made here or elsewhere, as it came). The last cluster read is kept, for the small reads of a guest.
+pub struct SourceBelow<S: Storage> {
+    source: Source<S>,
+    /// the cluster in `buf`, and whether it holds data (else it reads as zeros)
+    cluster: Option<(u64, bool)>,
+    buf: Vec<u8>,
+}
+
+impl<S: Storage> SourceBelow<S> {
+    pub fn new(source: Source<S>) -> Self {
+        let cs = source.cluster_size() as usize;
+        SourceBelow {
+            source,
+            cluster: None,
+            buf: vec![0u8; cs],
+        }
+    }
+}
+
+impl<S: Storage + Send> super::Backing for SourceBelow<S> {
+    fn size(&self) -> u64 {
+        self.source.size()
+    }
+
+    fn read(&mut self, offset: u64, out: &mut [u8]) -> Result<()> {
+        let cs = self.source.cluster_size();
+        let mut done = 0usize;
+        while done < out.len() {
+            let at = offset + done as u64;
+            let (index, inner) = (at / cs, (at % cs) as usize);
+            let n = (cs as usize - inner).min(out.len() - done);
+            if self.cluster.is_none_or(|(i, _)| i != index) {
+                // (forgotten first: a cluster that fails to read is not kept)
+                self.cluster = None;
+                let data = self.source.read_cluster(index, &mut self.buf)?;
+                self.cluster = Some((index, data));
+            }
+            let piece = &mut out[done..done + n];
+            if self.cluster.is_some_and(|(_, data)| data) {
+                piece.copy_from_slice(&self.buf[inner..inner + n]);
+            } else {
+                piece.fill(0);
+            }
+            done += n;
+        }
+        Ok(())
+    }
+}
+
 /// Raw deflate (as QEMU writes it: no zlib header) into `out`; the bytes written. Input past the stream's end (the
 /// rest of the last sector) is ignored.
 fn inflate(input: &[u8], out: &mut [u8]) -> Option<usize> {

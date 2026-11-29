@@ -775,3 +775,61 @@ fn qemu_img_reads_an_image_over_another_as_we_do() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn an_image_reads_one_of_ours_below_through_the_importers_reader() {
+    let cs = 1usize << DEFAULT_CLUSTER_BITS;
+    let below = base(1 << 30, 3 * cs + 777, 9);
+    let mut o = Qcow2::create_over(MemStorage::default(), 1 << 30, "below").unwrap();
+    o.set_backing(Box::new(SourceBelow::new(
+        Source::open(below.into_storage()).unwrap(),
+    )));
+    let mut buf = vec![0u8; 4 * cs];
+    // (small reads, as a guest's, across clusters)
+    for at in (0..4 * cs).step_by(4096) {
+        o.read(at as u64, &mut buf[at..at + 4096]).unwrap();
+    }
+    let mut want = pattern(9, 3 * cs + 777);
+    want.resize(4 * cs, 0);
+    assert_eq!(buf, want);
+}
+
+#[test]
+fn an_image_reads_a_compressed_one_below() {
+    let Some(qemu_img) = std::env::var_os("QEMU_IMG") else {
+        eprintln!("QEMU_IMG is not set: skipped");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("tm-qcow2-compressed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = pattern(21, 3 << 20);
+    // (half of it compressible)
+    let mut raw = data.clone();
+    raw[1 << 20..2 << 20].fill(7);
+    std::fs::write(dir.join("below.raw"), &raw).unwrap();
+    let out = std::process::Command::new(&qemu_img)
+        .args(["convert", "-c", "-f", "raw", "-O", "qcow2"])
+        .arg(dir.join("below.raw"))
+        .arg(dir.join("below.qcow2"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let file = std::fs::File::open(dir.join("below.qcow2")).unwrap();
+    let mut o = Qcow2::create_over(MemStorage::default(), 4 << 20, "below.qcow2").unwrap();
+    o.set_backing(Box::new(SourceBelow::new(Source::open(file).unwrap())));
+    o.write(5, b"over").unwrap();
+    let mut buf = vec![0u8; 4 << 20];
+    o.read(0, &mut buf).unwrap();
+    let mut want = raw.clone();
+    want[5..9].copy_from_slice(b"over");
+    want.resize(4 << 20, 0);
+    assert!(
+        buf == want,
+        "the image over a compressed one reads otherwise"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

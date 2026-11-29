@@ -152,7 +152,7 @@ impl From<Error> for io::Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub mod source;
-pub use source::Source;
+pub use source::{Source, SourceBelow};
 
 const MAGIC: u32 = 0x5146_49fb;
 const VERSION: u32 = 3;
@@ -561,37 +561,21 @@ impl<S: Storage> Qcow2<S> {
         self.file_len
     }
 
-    /// Open the image in `storage` and the images it is over, down the chain: `below` gives the storage of an image
-    /// by the name the image above it names it by (none: not given).
+    /// Open the image in `storage` and the image it is over: `below` gives that image's storage by the name this one
+    /// gives it (none: not given). The image below is read through [`Source`] (any qcow2 image: compressed, made
+    /// elsewhere), and is not over another itself.
     pub fn open_chain(storage: S, below: &mut dyn FnMut(&str) -> Option<S>) -> Result<Self>
-    where
-        S: Send + 'static,
-    {
-        Self::open_chain_from(storage, below, 0)
-    }
-
-    fn open_chain_from(
-        storage: S,
-        below: &mut dyn FnMut(&str) -> Option<S>,
-        depth: u32,
-    ) -> Result<Self>
     where
         S: Send + 'static,
     {
         let mut image = Self::open(storage)?;
         if let Some(name) = image.backing_name.clone() {
-            // (a chain that comes round again would never end)
-            if depth >= 16 {
-                return Err(Error::Unsupported(
-                    "images over others more than 16 deep".into(),
-                ));
-            }
             let Some(s) = below(&name) else {
                 return Err(Error::Unsupported(format!(
                     "the image it is over ({name}) is not given"
                 )));
             };
-            image.set_backing(Box::new(Self::open_chain_from(s, below, depth + 1)?));
+            image.set_backing(Box::new(SourceBelow::new(Source::open(s)?)));
         }
         Ok(image)
     }
