@@ -416,7 +416,9 @@ impl<M: Machine> Smp<M> {
                 // (a machine runs its operating system on the processor: its questions do not say `user_only`)
                 Exit::Syscall | Exit::Exception { .. } => self.finish(End::Unsupported {
                     pc: 0,
-                    what: format!("{exit:?}: an exit for an operating system outside the processor"),
+                    what: format!(
+                        "{exit:?}: an exit for an operating system outside the processor"
+                    ),
                 }),
             }
         }

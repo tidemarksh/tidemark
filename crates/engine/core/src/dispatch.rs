@@ -2927,7 +2927,9 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                     // (2026-11-28) An operating system outside the processor: the system call is its. It went
                     // through the reference's decoding of the instruction and a walk to it: a getppid() took
                     // 0.84 us, a quarter of it there.
-                    if step != 0 && unsafe { *self.rt.ctx32(ctx::ATTN) | *self.rt.ctx32(ctx::EXC) } == 0 {
+                    if step != 0
+                        && unsafe { *self.rt.ctx32(ctx::ATTN) | *self.rt.ctx32(ctx::EXC) } == 0
+                    {
                         stopped = A::stop_for_system(self, step);
                         if stopped.is_some() {
                             unsafe { *self.rt.ctx32(ctx::STEP) = 0 };
