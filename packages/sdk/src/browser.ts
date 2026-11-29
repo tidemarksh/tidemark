@@ -1,0 +1,197 @@
+// Machines in a page: made from what the program gives (a kind, disks from URLs or files, cloud-init), kept in the
+// browser's storage (OPFS) as the app keeps its own, run in the page's workers.
+
+import {
+  type Machine as Running,
+  type VmConfig,
+  VmStore,
+  attachScreen,
+  downloadThroughRelay,
+  kindFiles,
+  lightFiles,
+  loadLightKinds,
+  loadMachineKinds,
+  machineFiles,
+  madeCloudInitFiles,
+  newMac,
+  newVmConfig,
+  writeRelaySettings,
+} from "@tidemarksh/machine";
+import { createMachine as createSystemMachine, diskFromImage, hashPassword } from "@tidemarksh/system";
+import { UserMachine } from "@tidemarksh/user/machine";
+
+import { Agent, type ExecOptions, type ExecResult } from "./agent.ts";
+import type { DiskSource, Machine, MachineEvents, MachineOptions, MachineState, TerminalLike } from "./types.ts";
+
+const GIB = 2 ** 30;
+const encoder = new TextEncoder();
+
+/** What the guest agent needs in a cloud image's first boot: the package, and the service started (later boots
+ *  start it when its port appears). */
+const AGENT_CONFIG = "packages:\n  - qemu-guest-agent\nruncmd:\n  - [systemctl, start, qemu-guest-agent]\n";
+
+/** Make a machine, kept in this browser's storage. `options.assets` is where the kinds' modules, firmware and kernels
+ *  are served (the app's base URL: `https://vm.tidemark.sh/` serves them). */
+export async function createMachine(options: MachineOptions & { name?: string }): Promise<Machine> {
+  const base = options.assets ?? new URL("./", location.href).href;
+  const [kinds, lightKinds] = await Promise.all([loadMachineKinds(base), loadLightKinds(base)]);
+  const kind = [...lightKinds, ...kinds].find((k) => k.kind === options.kind);
+  if (kind === undefined) throw new Error(`no machine kind ${options.kind} is served at ${base}`);
+  // (the disk tools are in every machine's module: the first kind's)
+  const tools = kindFiles(base, kinds[0]).wasm;
+  const relay = options.relay ? { url: options.relay, user: "", password: "" } : null;
+  if (relay !== null) writeRelaySettings(relay);
+  const store = await VmStore.open();
+  const id = crypto.randomUUID();
+  const name = options.name ?? `${options.kind} ${id.slice(0, 8)}`;
+
+  const keep = async (source: DiskSource, as: "cloud" | "iso", label: string): Promise<string> => {
+    if (typeof source === "object" && "saved" in source) return source.saved;
+    if (typeof source === "string") {
+      // (an image fetched before from the same URL is used again: a cloud image is hundreds of megabytes)
+      const kept = (await store.listImages()).find(
+        (i) => i.kind === as && i.source.type === "url" && i.source.url === source,
+      );
+      if (kept !== undefined) return kept.id;
+      const image =
+        relay !== null
+          ? await downloadThroughRelay(store, `${base}tidemark-download.wasm`, relay, as, source, () => {})
+          : await store.importImage(as, { url: source });
+      return image.id;
+    }
+    const file = source instanceof Blob ? source : new Blob([source as BlobPart]);
+    return (await store.importImage(as, { file: new File([file], label) })).id;
+  };
+  const disks: string[] = [];
+  for (const [k, d] of (options.disks ?? []).entries()) {
+    const image = await keep(d.image, "cloud", `${name} image ${k}`);
+    const disk = await diskFromImage(store, tools, image, `${name} disk ${k}`, (d.sizeGib ?? 0) * GIB, () => {});
+    disks.push(disk.id);
+  }
+  const cds: string[] = [];
+  for (const [k, c] of (options.cds ?? []).entries()) cds.push(await keep(c, "iso", `${name} cd ${k}`));
+
+  const network = await store.ensureDefaultNetwork();
+  let config: VmConfig = {
+    ...newVmConfig(id, name, kind),
+    cpu: { model: kind.light ? "" : (options.cpuModel ?? kind.cpuModel), features: [], count: options.cpus ?? 2 },
+    memoryMib: options.memoryMib ?? 2048,
+    disks,
+    cdroms: kind.light ? [] : cds,
+    nics: [{ network: network.id, mac: newMac([]) }],
+    display: options.screen ? "screen" : "terminal",
+    screenDevice: options.screen ?? "vga",
+  };
+  const ci = options.cloudInit;
+  if (ci !== undefined) {
+    const cloudInit = {
+      user: ci.user ?? "",
+      passwordHash: ci.password ? await hashPassword(tools, ci.password) : null,
+      sshKeys: ci.sshKeys ?? [],
+      custom: {
+        userData: ci.userData ?? null,
+        metaData: ci.metaData ?? null,
+        networkConfig: ci.networkConfig ?? null,
+        vendorData: null,
+      },
+    };
+    // (the guest agent is what runs commands and moves files: a seed made from the fields installs it)
+    if (cloudInit.custom.userData === null) {
+      cloudInit.custom.userData = madeCloudInitFiles(config, cloudInit).userData + AGENT_CONFIG;
+    }
+    config = { ...config, cloudInit };
+  }
+  await store.createVm(config);
+  const running = kind.light
+    ? new UserMachine(config, lightFiles(base, kind), store)
+    : createSystemMachine(config, { files: machineFiles(base, kinds), store });
+  return new PageMachine(options.kind, running, config);
+}
+
+class PageMachine implements Machine {
+  private agent: Agent | undefined;
+
+  constructor(
+    readonly kind: string,
+    private readonly running: Running,
+    private readonly config: VmConfig,
+  ) {}
+
+  get state(): MachineState {
+    return this.running.state;
+  }
+
+  start(): Promise<void> {
+    return this.running.start(this.config);
+  }
+
+  shutdown(): Promise<void> {
+    return new Promise((resolve) => {
+      const off = this.running.onState((state) => {
+        if (state === "stopped" || state === "error") {
+          off();
+          resolve();
+        }
+      });
+      this.running.powerButton();
+    });
+  }
+
+  stop(): void {
+    this.running.powerOff();
+  }
+
+  pause(): void {
+    this.running.pause();
+  }
+
+  resume(): void {
+    this.running.resume();
+  }
+
+  suspend(): Promise<void> {
+    return this.running.suspend();
+  }
+
+  attachTerminal(terminal: TerminalLike): () => void {
+    const off = this.running.console.onOutput((bytes) => terminal.write(bytes));
+    const typed = terminal.onData((data) => this.running.console.write(encoder.encode(data)));
+    if (terminal.cols && terminal.rows) this.running.console.resize(terminal.cols, terminal.rows);
+    return () => {
+      off();
+      typed.dispose();
+    };
+  }
+
+  attachScreen(canvas: HTMLCanvasElement): () => void {
+    return attachScreen(this.running, canvas);
+  }
+
+  private guest(): Agent {
+    return (this.agent ??= new Agent(this.running.agent));
+  }
+
+  exec(path: string, args?: string[], options?: ExecOptions): Promise<ExecResult> {
+    return this.guest().exec(path, args, options);
+  }
+
+  readFile(path: string): Promise<Uint8Array> {
+    return this.guest().readFile(path);
+  }
+
+  writeFile(path: string, data: Uint8Array | string): Promise<void> {
+    return this.guest().writeFile(path, data);
+  }
+
+  on<E extends keyof MachineEvents>(event: E, listener: (value: MachineEvents[E]) => void): () => void {
+    const l = listener as (value: unknown) => void;
+    if (event === "state") return this.running.onState(l);
+    if (event === "console") return this.running.console.onOutput(l);
+    return this.running.onLog(l);
+  }
+
+  dispose(): void {
+    this.agent?.close();
+    this.running.dispose();
+  }
+}

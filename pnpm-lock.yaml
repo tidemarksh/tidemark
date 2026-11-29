@@ -18,6 +18,15 @@ importers:
         specifier: 1.7.0
         version: 1.7.0(@types/node@26.6.11)(@vitest/ui@5.1.0(vitest@5.1.0))(typescript@7.0.2)
 
+  apps/play:
+    dependencies:
+      '@tidemarksh/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@wterm/dom':
+        specifier: 0.6.0
+        version: 0.6.0
+
   apps/vm:
     dependencies:
       '@lucide/solid':
@@ -62,6 +71,16 @@ importers:
         version: link:../io/net
 
   packages/sdk:
+    dependencies:
+      '@tidemarksh/machine':
+        specifier: workspace:*
+        version: link:../machine
+      '@tidemarksh/system':
+        specifier: workspace:*
+        version: link:../system
+      '@tidemarksh/user':
+        specifier: workspace:*
+        version: link:../user
     devDependencies:
       '@types/node':
         specifier: 26.6.11

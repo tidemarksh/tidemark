@@ -6,7 +6,6 @@ export type {
   CloudInitOptions,
   DiskOptions,
   DiskSource,
-  GuestPort,
   Machine,
   MachineEvents,
   MachineKind,
@@ -14,3 +13,4 @@ export type {
   MachineState,
   TerminalLike,
 } from "./types.ts";
+export { createMachine } from "./browser.ts";
