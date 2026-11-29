@@ -22,9 +22,9 @@ use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp;
 use smoltcp::time::Instant;
 use smoltcp::wire::{
-    EthernetAddress, EthernetFrame, EthernetProtocol, EthernetRepr, HardwareAddress, IpAddress,
-    IpCidr, IpListenEndpoint, IpProtocol, Ipv4Cidr, Ipv4Packet, Ipv4Repr, TcpPacket, UdpPacket,
-    UdpRepr,
+    ArpPacket, ArpRepr, DhcpMessageType, DhcpPacket, DhcpRepr, EthernetAddress, EthernetFrame,
+    EthernetProtocol, EthernetRepr, HardwareAddress, IpAddress, IpCidr, IpListenEndpoint,
+    IpProtocol, Ipv4Cidr, Ipv4Packet, Ipv4Repr, TcpPacket, UdpPacket, UdpRepr,
 };
 
 use crate::DOMAIN;
@@ -32,9 +32,9 @@ use crate::DOMAIN;
 /// The resolver outside names are asked of (Cloudflare's).
 pub const RESOLVER: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 const MTU: usize = 1500;
-/// Each TCP connection's buffers, each way.
 /// The local ports of the connections the page opens to the guest (the dynamic range, as a host's own).
 const FIRST_PORT: u16 = 49152;
+/// Each TCP connection's buffers, each way.
 const TCP_BUFFER: usize = 256 * 1024;
 /// A UDP flow nothing passed through for this long is closed.
 const UDP_IDLE_MS: u64 = 120_000;
@@ -218,6 +218,12 @@ impl Gateway {
         let Ok(eth) = EthernetFrame::new_checked(frame) else {
             return false;
         };
+        // (a guest that sends nothing out still says its address to the network: the page connects to it there)
+        if eth.src_addr() == EthernetAddress(self.guest_mac)
+            && let Some(ip) = said_address(&eth)
+        {
+            self.guest_ip = Some(ip);
+        }
         if eth.dst_addr() != EthernetAddress(self.gateway_mac)
             || eth.ethertype() != EthernetProtocol::Ipv4
         {
@@ -589,6 +595,42 @@ fn udp_packet(from: (Ipv4Addr, u16), to: (Ipv4Addr, u16), data: &[u8]) -> Vec<u8
         &checksums,
     );
     packet
+}
+
+/// The address a frame of the guest's says is its own: an ARP packet's sender, or the address a DHCP request asks
+/// for (or renews).
+fn said_address(eth: &EthernetFrame<&[u8]>) -> Option<Ipv4Addr> {
+    let ip = match eth.ethertype() {
+        EthernetProtocol::Arp => {
+            match ArpRepr::parse(&ArpPacket::new_checked(eth.payload()).ok()?).ok()? {
+                ArpRepr::EthernetIpv4 {
+                    source_protocol_addr,
+                    ..
+                } => source_protocol_addr,
+                _ => return None,
+            }
+        }
+        EthernetProtocol::Ipv4 => {
+            let ip = Ipv4Packet::new_checked(eth.payload()).ok()?;
+            if ip.next_header() != IpProtocol::Udp {
+                return None;
+            }
+            let udp = UdpPacket::new_checked(ip.payload()).ok()?;
+            if udp.dst_port() != 67 {
+                return None;
+            }
+            let packet = DhcpPacket::new_checked(udp.payload()).ok()?;
+            let dhcp = DhcpRepr::parse(&packet).ok()?;
+            if dhcp.message_type != DhcpMessageType::Request {
+                return None;
+            }
+            dhcp.requested_ip
+                .filter(|a| !a.is_unspecified())
+                .unwrap_or(dhcp.client_ip)
+        }
+        _ => return None,
+    };
+    (!ip.is_unspecified()).then_some(ip)
 }
 
 /// The name a DNS question asks about, if it is outside the network's own names (those have no dot, or end with the

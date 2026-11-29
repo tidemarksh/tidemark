@@ -259,8 +259,12 @@ fn the_page_connects_to_a_guests_server() {
         None,
         "the guest's address is not known yet"
     );
-    // (what the guest sent told the gateway its address)
-    g.guest_ip = Some(GUEST);
+    // (its DHCP request says its address, though it sends nothing out)
+    assert!(
+        !g.take_frame(&dhcp_request(GUEST), 0),
+        "the request is the network's"
+    );
+    assert_eq!(g.guest_ip, Some(GUEST));
     let id = g.connect_guest(8080, 1).unwrap();
     // the page's request reaches the guest's server once it accepted
     g.data(id, b"GET / HTTP/1.1\r\n\r\n", 1);
@@ -338,4 +342,67 @@ fn run_inbound(g: &mut Gateway, guest: &mut Guest, t: u64) -> Vec<Action> {
         }
     }
     actions
+}
+
+/// A DHCP request of the guest's for `ip`, broadcast from no address, as a client in its first lease sends it.
+fn dhcp_request(ip: Ipv4Addr) -> Vec<u8> {
+    use smoltcp::phy::ChecksumCapabilities;
+    use smoltcp::wire::{DhcpMessageType, DhcpPacket, DhcpRepr};
+    let dhcp = DhcpRepr {
+        message_type: DhcpMessageType::Request,
+        transaction_id: 7,
+        secs: 0,
+        client_hardware_address: EthernetAddress(GUEST_MAC),
+        client_ip: Ipv4Addr::UNSPECIFIED,
+        your_ip: Ipv4Addr::UNSPECIFIED,
+        server_ip: Ipv4Addr::UNSPECIFIED,
+        router: None,
+        subnet_mask: None,
+        relay_agent_ip: Ipv4Addr::UNSPECIFIED,
+        broadcast: true,
+        requested_ip: Some(ip),
+        client_identifier: Some(EthernetAddress(GUEST_MAC)),
+        server_identifier: Some(Ipv4Addr::new(10, 0, 1, 1)),
+        parameter_request_list: None,
+        dns_servers: None,
+        max_size: None,
+        lease_duration: None,
+        renew_duration: None,
+        rebind_duration: None,
+        additional_options: &[],
+    };
+    let mut payload = vec![0u8; dhcp.buffer_len()];
+    dhcp.emit(&mut DhcpPacket::new_unchecked(&mut payload[..]))
+        .unwrap();
+    let (src, dst) = (Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST);
+    let udp = UdpRepr {
+        src_port: 68,
+        dst_port: 67,
+    };
+    let ip_repr = Ipv4Repr {
+        src_addr: src,
+        dst_addr: dst,
+        next_header: IpProtocol::Udp,
+        payload_len: udp.header_len() + payload.len(),
+        hop_limit: 64,
+    };
+    let eth = EthernetRepr {
+        src_addr: EthernetAddress(GUEST_MAC),
+        dst_addr: EthernetAddress::BROADCAST,
+        ethertype: EthernetProtocol::Ipv4,
+    };
+    let mut frame = vec![0u8; eth.buffer_len() + ip_repr.buffer_len() + ip_repr.payload_len];
+    let mut e = EthernetFrame::new_unchecked(&mut frame[..]);
+    eth.emit(&mut e);
+    let mut i = Ipv4Packet::new_unchecked(e.payload_mut());
+    ip_repr.emit(&mut i, &ChecksumCapabilities::default());
+    udp.emit(
+        &mut UdpPacket::new_unchecked(i.payload_mut()),
+        &IpAddress::Ipv4(src),
+        &IpAddress::Ipv4(dst),
+        payload.len(),
+        |b| b.copy_from_slice(&payload),
+        &ChecksumCapabilities::default(),
+    );
+    frame
 }
