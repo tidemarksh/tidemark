@@ -46,7 +46,7 @@ fn print_usage() {
          third-party  build the external projects the browser side uses (third_party/<project>/build.toml;\n             \
          the project and its toolchain fetched) into apps/vm/public/third_party/<project>/;\n             \
          `third-party <project>` builds one\n  \
-         code-oss     build Code OSS's web workbench (third_party/code-oss/build.toml) into apps/play/public/code-oss/,\n             \
+         code-oss     build Code OSS's workbench and its server (third_party/code-oss/build.toml) into apps/play/public/,\n             \
          for the demo's editor (in `nix develop .#code-oss`)\n  \
          linux        build the Linux kernel for wasm of the program product for each instruction set\n             \
          (third_party/linux/build.toml) into target/third_party/linux/<isa>/vmlinux.wasm; `linux <isa>` builds one\n  \

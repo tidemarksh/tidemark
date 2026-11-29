@@ -1,7 +1,9 @@
-# How `cargo xtask code-oss` builds Code OSS's web workbench (Visual Studio Code's open source, MIT) for the demo's
-# editor (apps/play/code.html): the project fetched at a fixed commit into target/, installed with the pnpm and built
-# with the Node.js its release names (`nix develop .#code-oss` has the Node.js, and what its native modules build
-# with; pnpm comes through npx), its `vscode-web-min` bundle copied to apps/play/public/code-oss/.
+# How `cargo xtask code-oss` builds Code OSS (Visual Studio Code's open source, MIT) for the demo's editor
+# (apps/play/code.html): the project fetched at a fixed commit into target/, installed with the pnpm and built with the
+# Node.js its release names (`nix develop .#code-oss` has the Node.js, and what its native modules build with; pnpm
+# comes through npx). Its workbench (`vscode-web-min`) goes to apps/play/public/code-oss/; its server
+# (`vscode-reh-linux-x64-min`, which runs in the guest), its native modules built again in a container of the guest's
+# distribution (natives.sh), to apps/play/public/code-oss-server-linux-x64.tar.gz.
 
 [source]
 name = "Code OSS"
@@ -13,3 +15,8 @@ about = "1.148.0"
 # the Node.js major version and the pnpm its release builds with (.nvmrc, package.json's packageManager)
 node = "24"
 pnpm = "12.16.0"
+
+# the container the server's native modules are built in: the guest's distribution (the editor's image is Debian 13)
+natives_on = "debian:trixie"
+# what the server leaves out: the Copilot extension (169 MB; it needs a GitHub account)
+leave_out = ["extensions/copilot"]
