@@ -1,7 +1,7 @@
 // The editor: Code OSS's workbench in this page, its server (the remote extension host: files, terminals, extensions,
 // language servers) in a light Debian machine. The workbench reaches its server through the SDK: a WebSocket over a
 // TCP connection to the guest's port, with no server in between. The image is set up so that booting it is all this
-// page does: its server starts as the user dev (`pnpm image` makes it: image/make.ts).
+// page does: its server starts as the user dev (`pnpm image` makes it: image/Dockerfile).
 import { createMachine, connectWebSocket } from "@tidemarksh/sdk";
 
 const IMAGE = `${location.origin}/images/debian-13-code-x86_64.qcow2`;
