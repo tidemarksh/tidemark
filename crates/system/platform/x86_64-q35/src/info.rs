@@ -15,9 +15,10 @@ pub(crate) fn info() -> Info {
         description: "the q35 PC",
         firmware: &["uefi", "bios"],
         screens: &["vga", "virtio", "virgl"],
-        cpu_models: &["x86-64-v1", "x86-64-v2", "x86-64-v3", "x86-64-v4"],
+        // (the levels the CPU has; v3's and v4's AVX and features beyond them are not in it yet)
+        cpu_models: &["x86-64-v1", "x86-64-v2"],
         cpu_model: "x86-64-v2",
-        cpu_features: &["aes", "pclmulqdq", "sha"],
+        cpu_features: &[],
         kernel_console: <crate::Q35 as tm_machine::Build>::KERNEL_CONSOLE,
         smbios: true,
         isa: "x86_64",

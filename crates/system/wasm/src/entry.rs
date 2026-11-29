@@ -78,7 +78,8 @@ const MAX_GUEST: u64 = 16 << 30;
 /// disk with the files packed at `seed` (each: its name's length and its name, its length and its bytes; lengths are
 /// 32-bit little-endian), and `nics_len` network cards whose MAC addresses (6 bytes each) are at `nics` (their frames
 /// go through the `tm_net_*` exports), and the user's fw_cfg files at `fw_cfg` (packed as the seed's files) and
-/// SMBIOS OEM strings at `oem` (each its length and bytes). `screen`: 0 no display, 1 the standard VGA, 2 a virtio
+/// SMBIOS OEM strings at `oem` (each its length and bytes), and the CPU model's name at `cpu_model` (one of the machine
+/// kind's; another is taken as its default). `screen`: 0 no display, 1 the standard VGA, 2 a virtio
 /// GPU, 3 a virtio GPU with 3D (VirGL; the page runs the GPU worker, see `tm_gpu_link`); a machine kind without the
 /// standard VGA takes 1 as a virtio GPU. With firmware (`code_len` > 0: its code and its variable store, the files thread keeps the
 /// store) the first processor starts at the reset vector; without, a Linux kernel is loaded and started directly.
@@ -117,6 +118,8 @@ pub unsafe extern "C" fn tm_boot(
     cmdline_len: usize,
     id: *const u8,
     id_len: usize,
+    cpu_model: *const u8,
+    cpu_model_len: usize,
 ) -> i32 {
     unsafe {
         std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
@@ -169,8 +172,23 @@ pub unsafe extern "C" fn tm_boot(
         let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(net::wake);
         let signal = std::sync::Arc::new(Signal::default());
         let firmware = !code.is_empty();
+        // (a model the kind does not have, as a machine saved when it offered more: its default)
+        let cpu_model =
+            String::from_utf8_lossy(std::slice::from_raw_parts(cpu_model, cpu_model_len))
+                .into_owned();
+        let info = <Machine as Build>::info();
+        let cpu_model = if info.cpu_models.contains(&cpu_model.as_str()) {
+            cpu_model
+        } else {
+            log(&format!(
+                "boot: the CPU model {cpu_model:?} is not this machine's: {} instead",
+                info.cpu_model
+            ));
+            info.cpu_model.to_string()
+        };
         let mut cfg = Config {
             cpus,
+            cpu_model,
             ram,
             disks: images.clone(),
             seed: seed.as_ref().map(|v| v.len() as u64),

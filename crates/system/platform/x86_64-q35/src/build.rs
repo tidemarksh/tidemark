@@ -70,9 +70,16 @@ impl Build for Q35 {
             Screen::VirtioGpu => Some(ScreenDevice::VirtioGpu),
             Screen::Virgl => Some(ScreenDevice::VirglGpu),
         };
+        let Some(level) = tm_cpu_x86_64::model::Level::of_name(&cfg.cpu_model) else {
+            return Err(format!(
+                "the CPU model {:?} is not one of this machine's",
+                cfg.cpu_model
+            ));
+        };
         let guest = GuestData {
             fw_cfg: cfg.fw_cfg,
             oem_strings: cfg.oem_strings,
+            level,
         };
         let (cpus, ram_mib) = (cfg.cpus, cfg.ram >> 20);
         match cfg.boot {

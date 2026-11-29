@@ -254,6 +254,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
   };
   const cmdline = new TextEncoder().encode(first.cmdline);
   const id = new TextEncoder().encode(first.id);
+  const cpuModel = new TextEncoder().encode(first.cpuModel);
   const sizes = new Uint8Array(new Float64Array(first.disks.map((disk) => disk.bytes)).buffer);
   // (an empty drive: -1)
   const cdSizes = new Uint8Array(new Float64Array(first.cds.map((cd) => cd?.bytes ?? -1)).buffer);
@@ -262,7 +263,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
   const fwCfg = packNamed(first.fwCfg);
   const oem = packList(first.smbiosStrings.map((text) => new TextEncoder().encode(text)));
   const macs = new Uint8Array(first.nics.flatMap((nic) => nic.mac.split(":").map((byte) => Number.parseInt(byte, 16))));
-  const [d, s, cd, b, m, w, o, f, v, k, i, c, n] = [
+  const [d, s, cd, b, m, w, o, f, v, k, i, c, n, u] = [
     place(sizes),
     place(seed),
     place(cdSizes),
@@ -276,6 +277,7 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
     place(first.initrd),
     place(cmdline),
     place(id),
+    place(cpuModel),
   ];
   // a VirGL GPU's renderer goes above the module's allocator's first chunk
   if (first.screen === "virgl") {
@@ -320,6 +322,8 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
     cmdline.length,
     n,
     id.length,
+    u,
+    cpuModel.length,
   );
   if (booted !== 0) {
     post({ type: "ended", code: -1 });

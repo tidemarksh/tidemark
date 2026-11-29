@@ -213,6 +213,7 @@ export class VmMachine implements Machine {
         role: "first",
         id: this.config.id,
         cpus: this.config.cpu.count,
+        cpuModel: this.config.cpu.model,
         wasm,
         engineWasm,
         firmware,

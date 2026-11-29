@@ -1,15 +1,35 @@
 //! The x86-64 CPU the guest sees, as CPUID's own leaves say it: GenuineIntel family 6 model 0xFE (a model number
-//! Linux 6.12 has in none of its per-model tables), x86-64-v1 plus what the kernel uses, no speculation bugs
-//! (IA32_ARCH_CAPABILITIES), its caches and address sizes. What the machine decides is the machine's: the topology and
-//! the APIC IDs, the hypervisor signature, the clock frequencies (and a brand that names them).
+//! Linux 6.12 has in none of its per-model tables), an x86-64 level (`Level`) plus what the kernel uses, no speculation
+//! bugs (IA32_ARCH_CAPABILITIES), its caches and address sizes. What the machine decides is the machine's: the topology
+//! and the APIC IDs, the hypervisor signature, the clock frequencies (and a brand that names them).
 
 fn s4(b: &[u8]) -> u32 {
     u32::from_le_bytes([b[0], b[1], b[2], b[3]])
 }
 
-/// The CPU's answer to CPUID `leaf`, `sub`: for leaf 1, without the APIC ID, the logical processor count and the
-/// hypervisor bit; zero for the leaves the machine answers.
-pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
+/// The x86-64 microarchitecture levels the model has (the psABI's x86-64-v1, -v2). A machine chooses one; CPUID says
+/// its features.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Level {
+    V1,
+    #[default]
+    V2,
+}
+
+impl Level {
+    /// The level of a machine kind's CPU model name (`x86-64-v1`, `x86-64-v2`).
+    pub fn of_name(name: &str) -> Option<Level> {
+        match name {
+            "x86-64-v1" => Some(Level::V1),
+            "x86-64-v2" => Some(Level::V2),
+            _ => None,
+        }
+    }
+}
+
+/// The CPU's answer to CPUID `leaf`, `sub` at `level`: for leaf 1, without the APIC ID, the logical processor count
+/// and the hypervisor bit; zero for the leaves the machine answers.
+pub fn cpuid(level: Level, leaf: u32, sub: u32) -> [u32; 4] {
     match leaf {
         0 => [0x16, s4(b"Genu"), s4(b"ntel"), s4(b"ineI")],
         1 => {
@@ -17,8 +37,9 @@ pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
             let eax = (0xF << 16) | (6 << 8) | (0xE << 4);
             // CLFLUSH line size: 8 x 8 bytes
             let ebx = 8 << 8;
-            // TSC_DEADLINE, RDRAND
-            let ecx = (1 << 24) | (1 << 30);
+            // TSC_DEADLINE, RDRAND; x86-64-v2: SSE3, SSSE3, CMPXCHG16B, SSE4.1, SSE4.2, POPCNT
+            let v2 = (1 << 0) | (1 << 9) | (1 << 13) | (1 << 19) | (1 << 20) | (1 << 23);
+            let ecx = (1 << 24) | (1 << 30) | if level == Level::V2 { v2 } else { 0 };
             // FPU PSE TSC MSR PAE CX8 APIC SEP PGE CMOV PAT CLFSH MMX FXSR SSE SSE2 (MMX is part of the x86-64 baseline
             // glibc checks; the MMX instructions themselves are not in the semantics yet and raise #UD)
             let edx = (1 << 0)
@@ -65,7 +86,7 @@ pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
         // of running a branch-history clearing loop at every system call entry
         7 if sub == 2 => [0, 0, 0, 1 << 4],
         0x8000_0000 => [0x8000_0008, 0, 0, 0],
-        // LAHF/SAHF in 64-bit mode; SYSCALL, NX, 1 GiB pages, RDTSCP, long mode
+        // LAHF/SAHF in 64-bit mode (x86-64-v2's, and every level's here); SYSCALL, NX, 1 GiB pages, RDTSCP, long mode
         0x8000_0001 => [
             0,
             0,

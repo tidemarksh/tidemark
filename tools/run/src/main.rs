@@ -6,7 +6,7 @@
 //! tm-run --machine x86_64-q35|aarch64-virt [--engine interp|translate] [--hot N] [--idle-after MS]
 //!        (--firmware CODE --vars VARS | --kernel KERNEL [--initrd INITRD] [--append ARGS])
 //!        [--disk FILE]... [--cd ISO]... [--seed DIR] [--nic] [--screen vga|virtio]
-//!        [--mem MiB] [--cpus N] [--seconds N] [--power-at N]
+//!        [--mem MiB] [--cpus N] [--cpu MODEL] [--seconds N] [--power-at N]
 //! ```
 //!
 //! - `--engine interp` (the default): the reference runs every instruction. `translate`: guest code is translated to wasm,
@@ -16,6 +16,7 @@
 //!   files of a directory as a cloud-init seed disk (read only). `--vars`: the firmware's variable store, written
 //!   back when the run ends.
 //! - `--nic`: a network card on a network of its own (DHCP and DNS from tm-netstack's services, no internet).
+//! - `--cpu`: the CPU model, one of the machine kind's (`--machine-info` lists them; its default otherwise).
 //! - `--seconds`: stop after that many seconds; `--power-at`: press the power button after that many.
 //! - The terminal's input goes to the guest's serial console (a newline as a carriage return). Ctrl-\ is a break on
 //!   the serial line: with the next key, a Magic SysRq request (on x86 to the 16550 even when the guest's virtio
@@ -69,6 +70,8 @@ pub struct Args {
     pub screen: Option<Screen>,
     pub mem_mib: u64,
     pub cpus: usize,
+    /// the CPU model (one of the machine kind's; none: its default)
+    pub cpu_model: Option<String>,
     pub seconds: Option<u64>,
     pub power_at: Option<u64>,
     /// print what the machine kind offers, and stop
@@ -79,7 +82,7 @@ fn usage() -> ! {
     eprintln!(
         "usage: tm-run --machine x86_64-q35|aarch64-virt [--engine interp|translate] [--hot N] [--idle-after MS] \
          (--firmware CODE --vars VARS | --kernel KERNEL [--initrd INITRD] [--append ARGS]) [--disk FILE]... \
-         [--cd ISO]... [--seed DIR] [--nic] [--screen vga|virtio] [--mem MiB] [--cpus N] [--seconds N] \
+         [--cd ISO]... [--seed DIR] [--nic] [--screen vga|virtio] [--mem MiB] [--cpus N] [--cpu MODEL] [--seconds N] \
          [--power-at N]"
     );
     std::process::exit(2)
@@ -107,6 +110,7 @@ fn main() {
         screen: None,
         mem_mib: 1024,
         cpus: 1,
+        cpu_model: None,
         seconds: None,
         power_at: None,
         info: false,
@@ -148,6 +152,7 @@ fn main() {
             }
             "--mem" => a.mem_mib = v().parse().unwrap_or_else(|_| usage()),
             "--cpus" => a.cpus = v().parse().unwrap_or_else(|_| usage()),
+            "--cpu" => a.cpu_model = Some(v()),
             "--seconds" => a.seconds = Some(v().parse().unwrap_or_else(|_| usage())),
             "--power-at" => a.power_at = Some(v().parse().unwrap_or_else(|_| usage())),
             "--machine-info" => a.info = true,

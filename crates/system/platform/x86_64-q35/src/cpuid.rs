@@ -6,22 +6,30 @@
 pub const TSC_HZ: u64 = 2_000_000_000;
 pub const CRYSTAL_HZ: u64 = 25_000_000;
 
+pub use tm_cpu_x86_64::model::Level;
 pub use tm_cpu_x86_64::sys::msr::ARCH_CAPABILITIES;
 
 fn s4(b: &[u8]) -> u32 {
     u32::from_le_bytes([b[0], b[1], b[2], b[3]])
 }
 
-/// CPUID for vCPU `apic_id`; `apic_enabled` mirrors IA32_APIC_BASE.EN into leaf 1 EDX[9]
-pub fn cpuid(leaf: u32, sub: u32, apic_id: u32, apic_enabled: bool) -> [u32; 4] {
-    cpuid_n(leaf, sub, apic_id, apic_enabled, 1)
+/// CPUID for vCPU `apic_id` at `level`; `apic_enabled` mirrors IA32_APIC_BASE.EN into leaf 1 EDX[9]
+pub fn cpuid(level: Level, leaf: u32, sub: u32, apic_id: u32, apic_enabled: bool) -> [u32; 4] {
+    cpuid_n(level, leaf, sub, apic_id, apic_enabled, 1)
 }
 
 /// CPUID of a machine with `n` vCPUs: one package of `n` cores with one thread each (APIC IDs 0..n; leaf 1 EBX[23:16]
 /// and HTT, leaf 4 EAX[31:26]); no leaf 0xB, so Linux takes the legacy topology from leaves 1 and 4
-pub fn cpuid_n(leaf: u32, sub: u32, apic_id: u32, apic_enabled: bool, n: u32) -> [u32; 4] {
+pub fn cpuid_n(
+    level: Level,
+    leaf: u32,
+    sub: u32,
+    apic_id: u32,
+    apic_enabled: bool,
+    n: u32,
+) -> [u32; 4] {
     let n = n.clamp(1, 64);
-    let mut r = cpuid_one(leaf, sub, apic_id, apic_enabled);
+    let mut r = cpuid_one(level, leaf, sub, apic_id, apic_enabled);
     if n > 1 {
         match leaf {
             1 => {
@@ -41,8 +49,8 @@ pub fn cpuid_n(leaf: u32, sub: u32, apic_id: u32, apic_enabled: bool, n: u32) ->
     r
 }
 
-fn cpuid_one(leaf: u32, sub: u32, apic_id: u32, apic_enabled: bool) -> [u32; 4] {
-    let mut r = tm_cpu_x86_64::model::cpuid(leaf, sub);
+fn cpuid_one(level: Level, leaf: u32, sub: u32, apic_id: u32, apic_enabled: bool) -> [u32; 4] {
+    let mut r = tm_cpu_x86_64::model::cpuid(level, leaf, sub);
     match leaf {
         1 => {
             // the APIC ID, one logical processor (more: `cpuid_n`), the hypervisor bit; the APIC as IA32_APIC_BASE.EN
@@ -97,7 +105,7 @@ mod tests {
                 for n in 1..=4 {
                     for apic_id in 0..n {
                         for enabled in [false, true] {
-                            for w in cpuid_n(leaf, sub, apic_id, enabled, n) {
+                            for w in cpuid_n(Level::V1, leaf, sub, apic_id, enabled, n) {
                                 for b in w.to_le_bytes() {
                                     h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
                                 }
@@ -114,4 +122,27 @@ mod tests {
     }
 
     const PINNED: u64 = 0xb520_1c74_5305_995d;
+
+    #[test]
+    fn x86_64_v2_adds_its_features_to_v1() {
+        for leaf in (0..0x20u32)
+            .chain(0x4000_0000..0x4000_0004)
+            .chain(0x8000_0000..0x8000_0010)
+        {
+            for sub in 0..5 {
+                let (v1, v2) = (
+                    cpuid_n(Level::V1, leaf, sub, 0, true, 2),
+                    cpuid_n(Level::V2, leaf, sub, 0, true, 2),
+                );
+                if leaf == 1 {
+                    // SSE3, SSSE3, CMPXCHG16B, SSE4.1, SSE4.2, POPCNT
+                    let bits = (1 << 0) | (1 << 9) | (1 << 13) | (1 << 19) | (1 << 20) | (1 << 23);
+                    assert_eq!(v1[2] & bits, 0);
+                    assert_eq!([v1[0], v1[1], v1[2] | bits, v1[3]], v2);
+                } else {
+                    assert_eq!(v1, v2, "leaf {leaf:#x}.{sub}");
+                }
+            }
+        }
+    }
 }

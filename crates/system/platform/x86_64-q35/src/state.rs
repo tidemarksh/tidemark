@@ -213,6 +213,7 @@ mod tests {
             GuestData {
                 fw_cfg: Vec::new(),
                 oem_strings: Vec::new(),
+                level: tm_cpu_x86_64::model::Level::V2,
             },
             Some(Firmware {
                 vars: vec![0xff; 512 << 10],

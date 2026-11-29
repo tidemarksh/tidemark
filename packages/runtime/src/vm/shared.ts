@@ -109,6 +109,8 @@ export interface FirstStart extends Common {
   /** the machine's id (its SMBIOS UUID comes from it) */
   id: string;
   cpus: number;
+  /** the CPU model (one of the kind's `cpuModels`; another is taken as the kind's default) */
+  cpuModel: string;
   /** processor 0's thread: a port from each thread that compiles ahead (`ThreadStart.mods`) */
   mods: MessagePort[];
   /** the machine's module, and its instruction set's engine's */

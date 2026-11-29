@@ -23,6 +23,7 @@ use crate::layout::{Layout, PCIEXBAR_BASE, PM_BASE};
 use crate::pic::Pics;
 use crate::pit::Pit;
 use tm_cpu_x86_64::Platform;
+use tm_cpu_x86_64::model::Level;
 use tm_cpu_x86_64::sys::msr;
 use tm_devices::ahci::Ahci;
 use tm_devices::mc146818::Rtc;
@@ -113,6 +114,8 @@ pub use tm_machine::BootKind;
 pub struct GuestData {
     pub fw_cfg: Vec<(String, Vec<u8>)>,
     pub oem_strings: Vec<String>,
+    /// the x86-64 level CPUID says
+    pub level: Level,
 }
 
 /// A network card of the machine: its MAC address, and what tells the host the guest sent frames.
@@ -137,6 +140,8 @@ pub struct Q35 {
     pub mem: PhysMem,
     pub layout: Layout,
     pub(crate) cpus: usize,
+    /// the x86-64 level CPUID says
+    level: Level,
     /// the machine's UUID (SMBIOS)
     uuid: [u8; 16],
     /// the user's SMBIOS OEM strings
@@ -221,6 +226,7 @@ impl Q35 {
             cpus,
             uuid,
             oem_strings: guest.oem_strings.clone(),
+            level: guest.level,
             lapic: Lapics::new(cpus),
             ioapic: Ioapic::new(),
             pics: Pics::new(),
@@ -354,7 +360,7 @@ impl Q35 {
 
     /// What the SMBIOS tables describe.
     pub fn smbios(&self) -> smbios::System {
-        let [eax, _, _, edx] = cpuid::cpuid_n(1, 0, 0, true, self.cpus as u32);
+        let [eax, _, _, edx] = cpuid::cpuid_n(self.level, 1, 0, 0, true, self.cpus as u32);
         smbios::System {
             uuid: self.uuid,
             cpus: self.cpus,
@@ -1083,7 +1089,7 @@ impl Platform for Q35 {
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> [u32; 4] {
         let apic_enabled = self.lapic.cur().base_msr & (1 << 11) != 0;
         let (id, n) = (self.lapic.cur().id, self.lapic.v.len() as u32);
-        cpuid::cpuid_n(leaf, subleaf, id, apic_enabled, n)
+        cpuid::cpuid_n(self.level, leaf, subleaf, id, apic_enabled, n)
     }
     fn random(&mut self) -> u64 {
         self.host.random()

@@ -55,6 +55,8 @@ pub enum Boot<'a> {
 /// What a machine is built from.
 pub struct Config<'a> {
     pub cpus: usize,
+    /// the CPU model, one of the machine kind's (`Info::cpu_models`)
+    pub cpu_model: String,
     /// RAM, bytes
     pub ram: u64,
     /// the disks' images' sizes (bytes)

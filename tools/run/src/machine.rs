@@ -165,8 +165,21 @@ fn go<M, E>(
             cmdline: &append,
         },
     };
+    let info = M::info();
+    let cpu_model = a
+        .cpu_model
+        .clone()
+        .unwrap_or_else(|| info.cpu_model.to_string());
+    if !info.cpu_models.contains(&cpu_model.as_str()) {
+        eprintln!(
+            "the CPU model {cpu_model:?} is not one of {:?}",
+            info.cpu_models
+        );
+        std::process::exit(2);
+    }
     let cfg = Config {
         cpus: a.cpus,
+        cpu_model,
         ram: a.mem_mib << 20,
         disks: sizes,
         seed: seed_size,
