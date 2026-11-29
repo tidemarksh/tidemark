@@ -9,6 +9,7 @@ const params = new URLSearchParams(location.search);
 const status = document.querySelector("#status")!;
 const output = document.querySelector("#output")!;
 const run = document.querySelector<HTMLButtonElement>("#run")!;
+const serve = document.querySelector<HTMLButtonElement>("#serve")!;
 
 const typed = new Set<(data: string) => void>();
 const term = new WTerm(document.querySelector<HTMLElement>("#terminal")!, {
@@ -44,6 +45,19 @@ vm.on("state", (state) => (status.textContent = state));
 vm.attachTerminal(terminal);
 await vm.start();
 run.disabled = false;
+serve.disabled = false;
+serve.onclick = async () => {
+  output.textContent = "serving…";
+  try {
+    // (a server in the background: the command ends at once)
+    await vm.exec("/bin/sh", ["-c", "nohup python3 -m http.server 8000 --directory /etc > /dev/null 2>&1 &"]);
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const r = await vm.port(8000).fetch("/hostname");
+    output.textContent = `HTTP ${r.status}: ${await r.text()}`;
+  } catch (e) {
+    output.textContent = `the guest's server did not answer: ${String(e)}`;
+  }
+};
 run.onclick = async () => {
   output.textContent = "running…";
   try {
