@@ -18,24 +18,11 @@ import {
   cloudInitFiles,
   parseSubnet,
   readRelaySettings,
+  type LightFiles,
 } from "@tidemarksh/machine";
 import { type ScreenSource, ScreenView, scanCodes, startGpu, vulkanOffered } from "@tidemarksh/display";
 import { type Machine as Running, boot } from "./index.ts";
 import type { NetworkStart } from "@tidemarksh/net";
-
-/** Where the program product's modules are served (`cargo xtask linux x86_64`, `cargo xtask wasm user`). */
-export interface UserFiles {
-  kernel32: string;
-  kernel64: string;
-  engine32: string;
-  engine64: string;
-  devices32: string;
-  devices64: string;
-  /** the guest OpenGL renderer's module and the Vulkan renderer's (a VirGL GPU's: the GPU worker runs them), their wasm
-   *  beside them */
-  virgl: string;
-  venus: string;
-}
 
 /** The kernel's arguments when the settings give none: its console, and the first disk's first partition as the root
  *  (a cloud image's). */
@@ -90,7 +77,7 @@ export class UserMachine implements Machine {
 
   constructor(
     private config: VmConfig,
-    private readonly files: UserFiles,
+    private readonly files: LightFiles,
     private readonly store: VmStore,
   ) {
     (this.display as { present: boolean }).present = config.display === "screen";

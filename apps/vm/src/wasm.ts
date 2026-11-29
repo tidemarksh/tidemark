@@ -1,6 +1,14 @@
-import { type MachineKind, kindFiles, kindOf, loadLightKinds, loadMachineKinds } from "@tidemarksh/machine";
-import { type MachineFiles } from "@tidemarksh/system";
-import type { UserFiles } from "@tidemarksh/user/machine";
+import {
+  type LightFiles,
+  type MachineFiles,
+  type MachineKind,
+  kindFiles,
+  kindOf,
+  lightFiles as lightFilesAt,
+  loadLightKinds,
+  loadMachineKinds,
+  machineFiles as machineFilesAt,
+} from "@tidemarksh/machine";
 
 // Where the VM's modules and the UEFI firmware are served (built by `cargo xtask wasm` and `cargo xtask firmware`
 // into public/: each machine kind's in `<kind>/`).
@@ -28,17 +36,8 @@ export function machineLightKinds(): MachineKind[] {
 }
 
 /** Where a light kind's modules are served: its kernels, its instruction set's engine, the devices'. */
-export function lightFiles(kind: MachineKind): UserFiles {
-  return {
-    kernel32: `${BASE}user/${kind.isa}/vmlinux.wasm`,
-    kernel64: `${BASE}user/${kind.isa}/vmlinux-64.wasm`,
-    engine32: `${BASE}engine/${kind.isa}/engine.wasm`,
-    engine64: `${BASE}engine/${kind.isa}/engine-64.wasm`,
-    devices32: `${BASE}user/devices.wasm`,
-    devices64: `${BASE}user/devices-64.wasm`,
-    virgl: `${BASE}gpu/virgl/virgl.mjs`,
-    venus: `${BASE}gpu/venus/venus.mjs`,
-  };
+export function lightFiles(kind: MachineKind): LightFiles {
+  return lightFilesAt(BASE, kind);
 }
 
 export function machineKinds(): MachineKind[] {
@@ -59,10 +58,5 @@ export function wasmUrl(): string {
 
 /** Where the files machines run on are served. */
 export function machineFiles(): MachineFiles {
-  return {
-    // (by each kind's name and the names it had before: a machine's settings may name either)
-    kinds: Object.fromEntries(kinds.flatMap((k) => [k.kind, ...k.formerly].map((name) => [name, kindFiles(BASE, k)]))),
-    virgl: `${BASE}gpu/virgl/virgl.mjs`,
-    venus: `${BASE}gpu/venus/venus.mjs`,
-  };
+  return machineFilesAt(BASE, kinds);
 }

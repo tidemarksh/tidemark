@@ -22,6 +22,7 @@ import {
   type MachineInput,
   type MachineState,
   type RelayLink,
+  type MachineFiles,
 } from "@tidemarksh/machine";
 import { ScreenView, scanCodes, startGpu, vulkanOffered } from "@tidemarksh/display";
 import {
@@ -727,16 +728,6 @@ export class VmMachine implements Machine {
     this.view.detach();
     this.stopThreads();
   }
-}
-
-/** Where the files a machine runs on are served: each machine kind's (by its name and the names it had before), and
- *  the renderer's. */
-export interface MachineFiles {
-  kinds: Record<string, KindFiles>;
-  /** the guest OpenGL renderer's module (a VirGL GPU's; its wasm beside it) */
-  virgl: string;
-  /** the guest Vulkan renderer's module */
-  venus: string;
 }
 
 /** A machine's file that holds its UEFI variables. */

@@ -10,4 +10,4 @@ export {
   hashPassword,
   importDisk,
 } from "./images.ts";
-export { type MachineFiles, VmMachine, createMachine } from "./machine.ts";
+export { VmMachine, createMachine } from "./machine.ts";

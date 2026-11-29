@@ -93,3 +93,47 @@ export async function loadLightKinds(base: string): Promise<MachineKind[]> {
 export function kindOf(kinds: MachineKind[], name: string): MachineKind {
   return kinds.find((k) => k.kind === name || k.formerly.includes(name)) ?? kinds[0];
 }
+
+/** Where the files machines run on are served from `base`: each kind's (by its name and the names it had before: a
+ *  machine's settings may name either), and the GPU renderers'. */
+export interface MachineFiles {
+  kinds: Record<string, KindFiles>;
+  /** the guest OpenGL renderer's module (a VirGL GPU's; its wasm beside it) */
+  virgl: string;
+  /** the guest Vulkan renderer's module */
+  venus: string;
+}
+
+export function machineFiles(base: string, kinds: MachineKind[]): MachineFiles {
+  return {
+    kinds: Object.fromEntries(kinds.flatMap((k) => [k.kind, ...k.formerly].map((name) => [name, kindFiles(base, k)]))),
+    virgl: `${base}gpu/virgl/virgl.mjs`,
+    venus: `${base}gpu/venus/venus.mjs`,
+  };
+}
+
+/** Where a light kind's modules are served from `base`: its kernels (for a 32-bit and a 64-bit guest memory), its
+ *  instruction set's engine, the devices', the GPU renderers'. */
+export interface LightFiles {
+  kernel32: string;
+  kernel64: string;
+  engine32: string;
+  engine64: string;
+  devices32: string;
+  devices64: string;
+  virgl: string;
+  venus: string;
+}
+
+export function lightFiles(base: string, kind: MachineKind): LightFiles {
+  return {
+    kernel32: `${base}user/${kind.isa}/vmlinux.wasm`,
+    kernel64: `${base}user/${kind.isa}/vmlinux-64.wasm`,
+    engine32: `${base}engine/${kind.isa}/engine.wasm`,
+    engine64: `${base}engine/${kind.isa}/engine-64.wasm`,
+    devices32: `${base}user/devices.wasm`,
+    devices64: `${base}user/devices-64.wasm`,
+    virgl: `${base}gpu/virgl/virgl.mjs`,
+    venus: `${base}gpu/venus/venus.mjs`,
+  };
+}

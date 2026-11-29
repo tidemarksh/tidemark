@@ -14,4 +14,15 @@ export * from "./storage.ts";
 export * from "./store.ts";
 export * from "./tabs.ts";
 export { checkUrlThroughRelay, downloadThroughRelay, testRelay } from "./downloads.ts";
-export { type KindFiles, type MachineKind, kindFiles, kindOf, loadLightKinds, loadMachineKinds } from "./machines.ts";
+export {
+  type KindFiles,
+  type LightFiles,
+  type MachineFiles,
+  type MachineKind,
+  kindFiles,
+  kindOf,
+  lightFiles,
+  loadLightKinds,
+  loadMachineKinds,
+  machineFiles,
+} from "./machines.ts";
