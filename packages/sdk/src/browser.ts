@@ -23,13 +23,7 @@ import {
   type VmLock,
   waitVmLock,
 } from "@tidemarksh/machine";
-import {
-  baseOfImage,
-  createMachine as createSystemMachine,
-  diskFromImage,
-  diskOver,
-  hashPassword,
-} from "@tidemarksh/system";
+import { createMachine as createSystemMachine, diskFromImage, diskOver, hashPassword } from "@tidemarksh/system";
 import { UserMachine } from "@tidemarksh/user/machine";
 
 import { AGENT_CONFIG } from "./agent-config.ts";
@@ -198,8 +192,8 @@ async function whenClosed(change: () => Promise<void>): Promise<void> {
 }
 
 /** A prepared machine's files of its own: its machine.json, its memory and devices' state as they were prepared
- *  (copied to the saved state each time it is made ready), and the id of its disk as it was prepared (an image of the
- *  store, which its disk is over). */
+ *  (copied to the saved state each time it is made ready), and the id of its disk as it was prepared (the image as it
+ *  came, which its disk is over). */
 const PREPARED = {
   machine: "prepared-machine.json",
   memory: "prepared-memory",
@@ -237,7 +231,7 @@ async function prepared(
   const relay = options.relay ? { url: options.relay, user: "", password: "" } : null;
   if (relay !== null) writeRelaySettings(relay);
   const ready = async (config: VmConfig, prepared: string, lock: VmLock) => {
-    const disk = await diskOver(store, tools, prepared, `${name} disk`);
+    const disk = await diskOver(store, tools, { id: prepared, sizeBytes: m.disk.bytes }, `${name} disk`);
     const again = { ...config, disks: [disk.id] };
     await store.updateVm(again);
     for (const [from, to] of [
@@ -271,10 +265,8 @@ async function prepared(
   // (the guest's address is of the network it was prepared on: a network of its own, as that one)
   const network = { ...newNetworkConfig(crypto.randomUUID(), name, []), subnet: m.subnet, internet: relay !== null };
   await store.createNetwork(network);
-  // (the disk as it was prepared, converted once; the image as it came goes)
-  const image = await store.importImage("cloud", { url: diskUrl });
-  const preparedDisk = await baseOfImage(store, tools, image.id);
-  await store.deleteImage(image.id);
+  // (the disk as it was prepared, as it came: the machine's disk is over it)
+  const preparedDisk = await store.importImage("cloud", { url: diskUrl });
   const id = crypto.randomUUID();
   const config: VmConfig = {
     ...newVmConfig(id, name, kind),

@@ -107,22 +107,37 @@ export function importDisk(
   );
 }
 
+/** The size of the disk a qcow2 image holds (its header says), or undefined: not a qcow2 image. */
+async function qcow2Size(data: Blob): Promise<number | undefined> {
+  const head = new DataView(await data.slice(0, 32).arrayBuffer());
+  if (head.byteLength < 32 || head.getUint32(0) !== 0x514649fb) return undefined;
+  return Number(head.getBigUint64(24));
+}
+
+/** A disk others are over: its image's id, and its size as a disk. */
+export interface Base {
+  id: string;
+  sizeBytes: number;
+}
+
 /**
- * The disk a kept cloud image (`kind` "cloud") is written anew as (as `importDisk` does), once: the disk made from it
- * before, or a new one. Machines' disks are over it (`diskFromImage`).
+ * What machines' disks made from a kept cloud image (`kind` "cloud") are over (`diskFromImage`): a qcow2 image as it
+ * came (compressed or not: it is read, never written); another (raw) written anew as a disk, once, and kept.
  */
 export async function baseOfImage(
   store: VmStore,
   wasmUrl: string,
   imageId: string,
   onProgress?: (done: number, total: number) => void,
-): Promise<ImageMeta> {
+): Promise<Base> {
   const images = await store.listImages();
-  const made = images.find((i) => i.source.type === "image" && i.source.id === imageId);
-  if (made !== undefined) return made;
   const image = images.find((i) => i.id === imageId);
   const data = await store.readImage(imageId);
   if (image === undefined || data === undefined) throw new Error("The cloud image is no longer in the storage.");
+  const size = await qcow2Size(data);
+  if (size !== undefined) return { id: imageId, sizeBytes: size };
+  const made = images.find((i) => i.source.type === "image" && i.source.id === imageId);
+  if (made !== undefined) return made;
   const file = data instanceof File ? data : new File([data], image.name);
   return importDisk(store, wasmUrl, file, onProgress, {
     name: `${image.name} as a disk`,
@@ -131,8 +146,8 @@ export async function baseOfImage(
 }
 
 /**
- * A machine's disk made from a kept cloud image: a disk over the image's base (`baseOfImage`, made the first time),
- * grown to `growTo`. The kept image and its base stay as they are, for the next machine.
+ * A machine's disk made from a kept cloud image: a disk over the image's base (`baseOfImage`), grown to `growTo`. The
+ * kept image and its base stay as they are, for the next machine.
  */
 export async function diskFromImage(
   store: VmStore,
@@ -143,7 +158,7 @@ export async function diskFromImage(
   onProgress?: (done: number, total: number) => void,
 ): Promise<ImageMeta> {
   const base = await baseOfImage(store, wasmUrl, imageId, onProgress);
-  const disk = await diskOver(store, wasmUrl, base.id, name);
+  const disk = await diskOver(store, wasmUrl, base, name);
   if (growTo <= disk.sizeBytes) return disk;
   await growDisk(store, wasmUrl, disk.id, growTo);
   return { ...disk, sizeBytes: growTo };
@@ -159,20 +174,18 @@ export function hashPassword(wasmUrl: string, password: string): Promise<string>
   );
 }
 
-/** A new disk over the disk `below` (a qcow2 backing file): it reads as that one, holds only what is written to it,
- *  and `below` is not written. It takes no time and little room. */
-export async function diskOver(store: VmStore, wasmUrl: string, below: string, name: string): Promise<ImageMeta> {
-  const base = (await store.listImages()).find((image) => image.id === below);
-  if (base === undefined) throw new Error("The disk below is no longer in the storage.");
+/** A new disk over `below` (a qcow2 backing file): it reads as that one, holds only what is written to it, and
+ *  `below` is not written. It takes no time and little room. */
+export async function diskOver(store: VmStore, wasmUrl: string, below: Base, name: string): Promise<ImageMeta> {
   return store.addImage(
     "disk",
     name,
     { type: "new" },
     async ({ path }) => {
-      await withTools(wasmUrl, (tools) => tools.ask({ op: "over", path, size: base.sizeBytes, below }));
-      return base.sizeBytes;
+      await withTools(wasmUrl, (tools) => tools.ask({ op: "over", path, size: below.sizeBytes, below: below.id }));
+      return below.sizeBytes;
     },
-    below,
+    below.id,
   );
 }
 

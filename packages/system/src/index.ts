@@ -4,6 +4,7 @@
 export {
   type RawTarget,
   createDisk,
+  type Base,
   baseOfImage,
   diskFromImage,
   diskOver,
