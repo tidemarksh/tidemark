@@ -212,8 +212,14 @@ async function prepared(
     SUSPEND_FILES.state,
     new Uint8Array(await (await fetch(new URL(m.state, at))).arrayBuffer()),
   );
-  const memory = (await fetch(new URL(m.memory, at))).body!.pipeThrough(new DecompressionStream("gzip"));
-  await store.writeVmFile(id, SUSPEND_FILES.memory, memory);
+  // (gzipped: a server may send it as it is, or say it is gzip-encoded, which the browser undoes itself)
+  const memory = await fetch(new URL(m.memory, at));
+  const encoded = memory.headers.get("content-encoding")?.includes("gzip") ?? false;
+  await store.writeVmFile(
+    id,
+    SUSPEND_FILES.memory,
+    encoded ? memory.body! : memory.body!.pipeThrough(new DecompressionStream("gzip")),
+  );
   await store.markSuspended(id);
   return new PageMachine(m.kind, new UserMachine(config, files, store), config);
 }
