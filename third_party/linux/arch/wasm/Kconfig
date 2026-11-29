@@ -29,7 +29,8 @@ config WASM
 	select GENERIC_STRNLEN_USER
 	select HAVE_GENERIC_TIF_BITS
 	select HAVE_PAGE_SIZE_4KB
-	# the devices: a PCI bus, which a device tree describes (design/user-ja.md 12)
+	# the devices: a PCI bus (io's devices, the generic ECAM host), which a device tree the devices' module writes
+	# describes
 	select HAVE_PCI
 	select GENERIC_PCI_IOMAP
 	# the devices' interrupts: messages (MSI-X) to the CPUs (kernel/msi.c)
