@@ -1,11 +1,10 @@
 // The editor: Code OSS's workbench in this page, its server (the remote extension host: files, terminals, extensions,
 // language servers) in a light Debian machine. The workbench reaches its server through the SDK: a WebSocket over a
-// TCP connection to the guest's port, with no server in between. The machine's image has the server and the agent
-// (`pnpm image` makes it: image/make.ts).
+// TCP connection to the guest's port, with no server in between. The image is set up so that booting it is all this
+// page does: its server starts as the user dev (`pnpm image` makes it: image/make.ts).
 import { createMachine, connectWebSocket } from "@tidemarksh/sdk";
 
 const IMAGE = `${location.origin}/images/debian-13-code-x86_64.qcow2`;
-const USER = "dev";
 const PORT = 8000;
 const AUTHORITY = `tidemark:${PORT}`;
 const params = new URLSearchParams(location.search);
@@ -21,7 +20,6 @@ const vm = await createMachine({
   cpus: Number(params.get("cpus") ?? 4),
   memoryMib: Number(params.get("mem") ?? 4096),
   disks: [{ image: params.get("image") ?? IMAGE, sizeGib: 16 }],
-  cloudInit: { user: USER, password: USER },
   relay: params.get("relay") ?? "ws://127.0.0.1:8765/",
   assets: `${location.origin}/vm/`,
 });
@@ -36,33 +34,13 @@ const offConsole = vm.on("console", (bytes) => {
 say("starting the machine");
 await vm.start();
 
-say("waiting for the machine's agent");
+say("starting the editor's server in the machine");
+// (its port answers once the machine is up and the server listens)
 for (;;) {
   try {
-    await vm.exec("/bin/true");
-    break;
+    if ((await vm.port(PORT).fetch("/version")).status < 500) break;
   } catch {
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-  }
-}
-
-// (the image's agent starts at boot, maybe before cloud-init made the user)
-while ((await vm.exec("/usr/bin/id", ["-u", USER])).code !== 0) {
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-}
-// The server (in the image, /opt/code-oss), started as the user: its port is the editor's own.
-say("starting the editor's server in the machine");
-await vm.exec("/bin/sh", [
-  "-c",
-  `pgrep -f code-server-oss > /dev/null || runuser -u ${USER} -- sh -c 'cd && nohup /opt/code-oss/bin/code-server-oss --host 0.0.0.0 --port ${PORT} --without-connection-token --accept-server-license-terms > /tmp/code-server.log 2>&1 &'`,
-]);
-// (its port answers once it listens)
-for (let k = 0; k < 120; k++) {
-  try {
-    const r = await vm.port(PORT).fetch("/version");
-    if (r.status < 500) break;
-  } catch {
-    // not listening yet
+    // not yet
   }
   await new Promise((resolve) => setTimeout(resolve, 1000));
 }
@@ -121,7 +99,7 @@ create(document.body, {
   remoteAuthority: AUTHORITY,
   webSocketFactory,
   workspaceProvider: {
-    workspace: { folderUri: URI.from({ scheme: "vscode-remote", authority: AUTHORITY, path: `/home/${USER}` }) },
+    workspace: { folderUri: URI.from({ scheme: "vscode-remote", authority: AUTHORITY, path: "/home/dev" }) },
     trusted: true,
     open: async () => false,
   },
