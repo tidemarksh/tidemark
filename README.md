@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-Run unmodified x86-64 and AArch64 operating systems in your browser.
+Run unmodified x86-64 and Arm operating systems in your browser. Nothing to install.
 
 - **Machines**: a PC (q35) or an Arm board (`virt`) with UEFI. Install from an ISO, or start from a cloud image or a
   disk image.
