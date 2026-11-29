@@ -1,0 +1,15 @@
+{
+  "name": "@tidemarksh/play",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build"
+  },
+  "dependencies": {
+    "@tidemarksh/sdk": "workspace:*",
+    "@wterm/dom": "0.6.0"
+  }
+}

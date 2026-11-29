@@ -1,0 +1,55 @@
+// A light Debian machine made with the SDK: its console in a terminal, and a command run in the guest through its
+// agent. `?kind=`, `?image=` (a cloud image's URL) and `?relay=` choose another.
+import { type TerminalLike, createMachine } from "@tidemarksh/sdk";
+import { WTerm } from "@wterm/dom";
+import "@wterm/dom/src/terminal.css";
+
+const DEBIAN = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2";
+const params = new URLSearchParams(location.search);
+const status = document.querySelector("#status")!;
+const output = document.querySelector("#output")!;
+const run = document.querySelector<HTMLButtonElement>("#run")!;
+
+const typed = new Set<(data: string) => void>();
+const term = new WTerm(document.querySelector<HTMLElement>("#terminal")!, {
+  cursorBlink: true,
+  onData: (data) => {
+    for (const listener of typed) listener(data);
+  },
+});
+await term.init();
+const terminal: TerminalLike = {
+  write: (data) => term.write(data),
+  onData: (listener) => {
+    typed.add(listener);
+    return { dispose: () => typed.delete(listener) };
+  },
+  get cols() {
+    return term.cols;
+  },
+  get rows() {
+    return term.rows;
+  },
+};
+
+status.textContent = "making the machine (the first time, its image is fetched)";
+const vm = await createMachine({
+  name: "play",
+  kind: params.get("kind") ?? "x86_64-light",
+  disks: [{ image: params.get("image") ?? DEBIAN, sizeGib: 16 }],
+  cloudInit: { user: "dev", password: "dev" },
+  relay: params.get("relay") ?? "ws://127.0.0.1:8765/",
+});
+vm.on("state", (state) => (status.textContent = state));
+vm.attachTerminal(terminal);
+await vm.start();
+run.disabled = false;
+run.onclick = async () => {
+  output.textContent = "running…";
+  try {
+    const r = await vm.exec("/bin/uname", ["-a"]);
+    output.textContent = `exit ${r.code}: ${new TextDecoder().decode(r.stdout)}`;
+  } catch (e) {
+    output.textContent = `the agent did not answer: ${String(e)}`;
+  }
+};
