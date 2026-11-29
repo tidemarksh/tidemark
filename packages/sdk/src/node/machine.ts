@@ -105,7 +105,12 @@ export async function createMachine(options: MachineOptions & { name?: string })
     devices32: module(f.devices32),
     devices64: module(f.devices64),
   };
-  return new NodeMachine(options, parts, disks, seed, () => rmSync(scratch, { recursive: true, force: true }));
+  const state =
+    options.keepStateAt === undefined
+      ? null
+      : { memory: join(options.keepStateAt, "memory"), state: join(options.keepStateAt, "state") };
+  if (options.keepStateAt !== undefined) mkdirSync(options.keepStateAt, { recursive: true });
+  return new NodeMachine(options, parts, disks, seed, state, () => rmSync(scratch, { recursive: true, force: true }));
 }
 
 /** Node.js's worker_threads, as the page's threads: each the light machine's script by its name. */
@@ -138,6 +143,7 @@ class NodeMachine implements Machine {
     >,
     private readonly disks: { file: string; bytes: number }[],
     private readonly seed: { name: string; data: Uint8Array }[],
+    private readonly saved: { memory: string; state: string } | null,
     private readonly cleanUp: () => void,
   ) {
     this.kind = options.kind;
@@ -157,6 +163,11 @@ class NodeMachine implements Machine {
     this.set("starting");
     const encoder = new TextEncoder();
     const relay = this.options.relay ?? "inprocess:";
+    const saved = this.saved;
+    const restore =
+      saved !== null && existsSync(saved.state)
+        ? { memory: saved.memory, state: new Uint8Array(readFileSync(saved.state)) }
+        : undefined;
     const running = boot({
       ...this.parts,
       mib: this.options.memoryMib ?? 2048,
@@ -169,6 +180,13 @@ class NodeMachine implements Machine {
         { id: "tidemark", base: 0x0a00_0200, prefix: 24, services: true, internet: true, leases: new Uint8Array(0) },
       ],
       relay: { url: relay, user: "", password: "" },
+      saveTo: saved ?? undefined,
+      restore,
+      // (the disks go on from the saved moment: the state is not used again)
+      restored: () => {
+        rmSync(saved!.memory, { force: true });
+        rmSync(saved!.state, { force: true });
+      },
       spawn,
       console: (text: string) => {
         const bytes = encoder.encode(text);
@@ -180,12 +198,12 @@ class NodeMachine implements Machine {
     } as Parameters<typeof boot>[0]);
     this.running = running;
     this.set("running");
-    void running.stopped.then(() => {
+    void running.stopped.then((why) => {
       if (this.running !== running) return;
       this.running = undefined;
       this.agent?.close();
       this.agent = undefined;
-      this.set("stopped");
+      this.set(why === "saved" ? "suspended" : "stopped");
     });
   }
 
@@ -210,8 +228,17 @@ class NodeMachine implements Machine {
     if (this.running !== undefined) this.set("running");
   }
 
+  /** Save the machine where `keepStateAt` says, and stop it. */
   async suspend(): Promise<void> {
-    throw new Error("a program's machine is not suspended yet");
+    const running = this.running;
+    if (running === undefined) throw new Error("the machine does not run");
+    this.set("suspending");
+    const r = await running.suspend();
+    if (!r.ok) {
+      this.set("running");
+      throw new Error(`the machine could not be suspended: ${r.why}`);
+    }
+    await running.stopped;
   }
 
   attachTerminal(terminal: TerminalLike): () => void {

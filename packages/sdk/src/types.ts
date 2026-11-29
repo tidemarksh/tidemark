@@ -46,6 +46,9 @@ export interface MachineOptions {
   relay?: string;
   /** where the kinds' modules, firmware and kernels are served from */
   assets?: string;
+  /** in a program: a directory for the machine's saved state. suspend() saves it there, and start() resumes from it
+   *  when it is there (once: the disks go on from that moment, so the state goes when it is used) */
+  keepStateAt?: string;
 }
 
 export type MachineState =
