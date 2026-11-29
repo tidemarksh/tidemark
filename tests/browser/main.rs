@@ -349,10 +349,19 @@ async fn a_light_machine_draws_3d() {
                 Duration::from_secs(300),
             )
             .await;
-        assert!(
-            renderer.len() == 2 && renderer[0].contains("card0") && renderer[1].contains("virgl"),
-            "{kind}: the GPU: {renderer:?}"
-        );
+        if !(renderer.len() == 2 && renderer[0].contains("card0") && renderer[1].contains("virgl"))
+        {
+            let kernel = m
+                .run(
+                    9,
+                    "sudo dmesg -t | grep -a -E 'drm|virtio' | head -12",
+                    Duration::from_secs(120),
+                )
+                .await;
+            let log = m.log().await;
+            std::fs::write(dir.join("log.txt"), &log).unwrap();
+            panic!("{kind}: the GPU: {renderer:?}\nthe kernel: {kernel:?}\nthe tab's log:\n{log}");
+        }
         // kmscube on the screen: a screenshot while it draws
         m.line("clear; sudo timeout 20 kmscube > /tmp/kms.log 2>&1; echo KMS-DONE")
             .await;

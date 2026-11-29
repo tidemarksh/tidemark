@@ -466,11 +466,19 @@ impl Machine {
         .to_string()
     }
 
+    /// Wait until the machine's state is `want`. Fails (keeping what the tab shows: its log) after `timeout`.
     pub async fn wait_status(&self, want: &str, timeout: Duration) {
-        until(&format!("the machine to be {want}"), timeout, || async {
-            self.status().await.contains(want).then_some(())
-        })
-        .await;
+        let t = Instant::now();
+        while !self.status().await.contains(want) {
+            if t.elapsed() > timeout {
+                self.keep("failed").await;
+                panic!(
+                    "timed out waiting for the machine to be {want} (kept in {})",
+                    self.dir.display()
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 
     /// Start it (or resume it, if it is suspended).
