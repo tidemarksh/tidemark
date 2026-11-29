@@ -18,7 +18,7 @@ const say = (text: string) => {
   console.info(`[code] ${(performance.now() / 1000).toFixed(1)} s: ${text}`);
 };
 
-say("making the machine (the first time, it is fetched)");
+say("making the machine ready");
 const vm = await createMachine({
   name: "code",
   prepared: params.get("prepared") ?? PREPARED,
