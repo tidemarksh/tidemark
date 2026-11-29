@@ -85,8 +85,8 @@ export interface VmConfig {
   /** Network cards, in the order the guest sees them (eth0, eth1, ...). */
   nics: Nic[];
   display: DisplayMode;
-  /** The display device, when `display` is "screen". (A light kind does not read it: its usual value stays, the one a
-   *  PC kind starts with.) */
+  /** The display device, when `display` is "screen" (of the kind's `screens`: a light kind's are VirtIO-GPU and the
+   *  VirGL GPU). */
   screenDevice: ScreenDevice;
   /** null: boot through the firmware. */
   kernelBoot: KernelBoot | null;
