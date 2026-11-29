@@ -21,7 +21,7 @@ type State = <Isa as tm_engine_api::Isa>::State;
 #[link(wasm_import_module = "engine")]
 unsafe extern "C" {
     fn tm_engine_region(guest: u64, len: u64, offset: u64);
-    fn tm_engine_make(cpus: u32, backing: u64) -> u64;
+    fn tm_engine_make(cpus: u32, backing: u64, user_only: u32) -> u64;
     fn tm_engine_change(kind: u32, a: u64, b: u64, c: u64) -> u32;
     fn tm_engine_written(addr: u64, len: u64);
     fn tm_vcpu_make(k: u32, len: u32) -> u32;
@@ -65,7 +65,8 @@ impl tm_engine_api::Engine for Engine {
         for r in &regions {
             unsafe { tm_engine_region(r.guest, r.len, r.offset) };
         }
-        SHARED_AT.store(unsafe { tm_engine_make(self.cpus, bytes) }, Relaxed);
+        // (the guest's operating system is inside the processors: not user_only)
+        SHARED_AT.store(unsafe { tm_engine_make(self.cpus, bytes, 0) }, Relaxed);
         PhysMem::in_guest_memory(STORE_AT, bytes, regions, Some(Arc::new(Told)))
     }
 
