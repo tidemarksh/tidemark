@@ -13,3 +13,6 @@ tm-memory = { path = "../../engine/memory" }
 # compressed clusters of imported qcow2 images
 miniz_oxide = "0.9"
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+ciborium = "0.2"

@@ -238,8 +238,10 @@ pub mod state {
                 }
             }
 
+            /// (an owned buffer: CBOR's reader, ciborium, takes a borrowed byte string only as long as its scratch
+            /// buffer, 4 KiB, and a virtio GPU's cursor image is 16)
             pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-                d.deserialize_bytes(Bytes)
+                d.deserialize_byte_buf(Bytes)
             }
         }
     }

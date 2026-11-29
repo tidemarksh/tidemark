@@ -1847,6 +1847,7 @@ dependencies = [
 name = "tm-devices"
 version = "0.1.0"
 dependencies = [
+ "ciborium",
  "miniz_oxide",
  "ruzstd",
  "serde",

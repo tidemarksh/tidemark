@@ -843,3 +843,16 @@ fn a_failed_vulkan_renderer_offers_nothing() {
         RESP_ERR_INVALID_PARAMETER
     );
 }
+
+/// A GPU's state goes through the products' saved state (CBOR, as ciborium writes and reads it) and back: its cursor's
+/// image (16 KiB) is longer than the reader's scratch buffer, which only an owned byte buffer is read past.
+#[test]
+fn the_state_goes_through_cbor_and_back() {
+    let mut gpu = VirtioGpu::new(BAR, 1280, 800, false, None);
+    gpu.cursor_image[4 * 64 * 64 - 1] = 7;
+    let mut saved = Vec::new();
+    ciborium::into_writer(&gpu, &mut saved).unwrap();
+    let back: VirtioGpu = ciborium::from_reader(&saved[..]).unwrap();
+    assert_eq!(back.cursor_image[4 * 64 * 64 - 1], 7);
+    assert_eq!(back.preferred, (1280, 800));
+}
