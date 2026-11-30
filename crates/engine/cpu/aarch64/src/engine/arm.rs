@@ -30,12 +30,32 @@ type V = TranslatingVcpu<Arm>;
 /// AArch64, for the dispatcher.
 pub struct Arm;
 
-/// What a vCPU keeps for AArch64: the interrupts are to be looked at before the next instruction; the first
-/// stage's blocks.
-#[derive(Default)]
+/// What a vCPU keeps for AArch64: the interrupts are to be looked at before the next instruction; the stage's
+/// blocks, the code pages it ran from lately, and the page it is running code from (which `key_at` takes instead of a
+/// walk, as x86-64's does).
 pub struct Own {
     pub(super) look: bool,
     pub(super) blocks: super::blocks::Blocks,
+    pub(super) pages: tm_engine::stage::Pages,
+    pub(super) page: tm_engine::stage::CodePage,
+}
+
+impl Default for Own {
+    fn default() -> Own {
+        Own {
+            look: false,
+            blocks: Default::default(),
+            pages: Default::default(),
+            page: tm_engine::stage::CodePage::NONE,
+        }
+    }
+}
+
+/// What is remembered of where pages are goes: the reference's walks, the stage's code pages.
+pub(super) fn forget(v: &mut V) {
+    v.rt.forget_walks();
+    v.own.pages.forget();
+    v.own.page = tm_engine::stage::CodePage::NONE;
 }
 
 fn is_call(i: u32) -> bool {
@@ -55,27 +75,27 @@ pub(super) fn apply(v: &mut V, effects: &[SysEffect]) {
             // (a TLBI by ASID drops the non-global translations of every ASID, by address that page's of every ASID:
             // more than asked, which the architecture allows)
             SysEffect::TlbFlushAll => {
-                v.rt.forget_walks();
+                forget(v);
                 v.flush(Flush::All);
                 broadcast = true;
             }
             SysEffect::TlbFlushAsid(_) => {
-                v.rt.forget_walks();
+                forget(v);
                 v.flush(Flush::NonGlobal);
                 broadcast = true;
             }
             SysEffect::TlbFlushPage(va) => {
-                v.rt.forget_walks();
+                forget(v);
                 v.flush(Flush::Page(*va));
                 broadcast = true;
             }
             // (a new address space: the translations of global pages stay, as a TLB keeps them)
             SysEffect::AddressSpaceChanged => {
-                v.rt.forget_walks();
+                forget(v);
                 v.flush(Flush::NonGlobal);
             }
             SysEffect::TranslationChanged => {
-                v.rt.forget_walks();
+                forget(v);
                 v.flush(Flush::All);
             }
             SysEffect::InterruptWindow => v.own.look = true,
@@ -321,6 +341,13 @@ impl Arch for Arm {
     fn key_at(v: &V, va: u64) -> Option<Key> {
         let st = &v.rt.st;
         let el = st.pstate.el;
+        // (the page the stage is running code from)
+        if v.own.page.va == va & !0xfff && v.own.page.level == el {
+            return Some(Key {
+                pa: v.own.page.pa | (va & 0xfff),
+                cpl: el,
+            });
+        }
         let a = Access {
             write: false,
             fetch: true,
@@ -330,7 +357,7 @@ impl Arch for Arm {
         Some(Key { pa: t.pa, cpl: el })
     }
     fn forget_pages(v: &mut V) {
-        v.rt.forget_walks();
+        forget(v);
     }
     fn before(v: &mut V, machine: &mut (dyn Platform + '_), attn: u32) -> Before {
         if attn & ATTN_CHECK != 0 {

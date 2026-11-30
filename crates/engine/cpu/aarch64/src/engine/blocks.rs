@@ -81,8 +81,15 @@ impl Stage for Arm {
     /// (an invalidation another processor ran is seen before this one's next block)
     fn stage_turn(v: &mut TranslatingVcpu<Arm>) {
         if v.tlbi_catch_up() {
-            v.rt.forget_walks();
+            super::arm::forget(v);
         }
+    }
+    fn pages(v: &mut TranslatingVcpu<Arm>) -> Option<&mut tm_engine::stage::Pages> {
+        Some(&mut v.own.pages)
+    }
+    /// (the dispatcher's `key_at` takes the page the stage is running code from)
+    fn on_page(v: &mut TranslatingVcpu<Arm>, page: CodePage) {
+        v.own.page = page;
     }
     fn code_page(v: &mut TranslatingVcpu<Arm>, pc: u64, _el: u8) -> Option<u64> {
         if pc & 3 != 0 {
