@@ -80,6 +80,9 @@ pub struct Unit<I> {
     pub hi: u64,
     pub insns: usize,
     pub has_indirect_jump: bool,
+    /// Places of the function its code goes to that had not run when it was found (`discover`'s `ran`): the unit
+    /// leaves there, naming itself, and the dispatcher translates it again with them once they run.
+    pub cold: BTreeSet<u64>,
 }
 
 impl<I> Unit<I> {
@@ -100,7 +103,11 @@ impl<I> Unit<I> {
 /// `decode(va)` gives the instruction at an address; `None` ends that path (it faults when it is run, or is reached
 /// through the dispatcher). `leaves(t)`: a direct jump to `t` leaves this function (a tail call): its target is not
 /// followed. `read32(va)`: four bytes of guest memory (jump tables are read: their targets are entries from the
-/// start, instead of being learned one execution at a time).
+/// start, instead of being learned one execution at a time). `ran(va)`: code has run at the address (the stage marks
+/// where it starts its blocks): a conditional branch's target, the way on after it and the place a call returns to are
+/// followed only if it has (or they are entries, or among `more`); the others are the unit's `cold` places.
+/// (2026-11-28, x86-64, Rust's build at 8 processors: 49% of the instructions a whole function's unit holds had run
+/// by the build's end.)
 pub fn discover<S: Insns>(
     set: &S,
     entry: u64,
@@ -108,7 +115,10 @@ pub fn discover<S: Insns>(
     decode: &mut dyn FnMut(u64) -> Option<S::Insn>,
     leaves: &dyn Fn(u64) -> bool,
     read32: &mut dyn FnMut(u64) -> Option<u32>,
+    ran: &dyn Fn(u64) -> bool,
 ) -> Option<Unit<S::Insn>> {
+    let mut cold: BTreeSet<u64> = BTreeSet::new();
+    let follow = |t: u64| t == entry || more.contains(&t) || ran(t);
     let mut insns: BTreeMap<u64, S::Insn> = BTreeMap::new();
     let mut leaders: BTreeSet<u64> = BTreeSet::new();
     let mut entries = vec![entry];
@@ -137,10 +147,18 @@ pub fn discover<S: Insns>(
                 | Flow::Reference {
                     falls_through: true,
                 } => {
+                    if matches!(set.flow(a, &i), Flow::Call(_)) && !follow(next) {
+                        cold.insert(next);
+                        break;
+                    }
                     leaders.insert(next);
                     entries.push(next);
                     a = next;
                 }
+                // (an unconditional branch is followed whether its target has run or not: one to code that has not run
+                // is often a tail call to a function not known as one yet, which must become a unit of its own, not a
+                // cold place of this one. 2026-11-30, unkernel's image: taking such targets as cold places made the
+                // runtime's look-ups of indirect calls' targets ten times as many, a bash loop 14% slower)
                 Flow::Branch(t) => {
                     if leaves(t) {
                         break;
@@ -149,11 +167,19 @@ pub fn discover<S: Insns>(
                     a = t;
                 }
                 Flow::CondBranch(t) => {
-                    leaders.insert(next);
                     if !leaves(t) {
-                        leaders.insert(t);
-                        work.push(t);
+                        if follow(t) {
+                            leaders.insert(t);
+                            work.push(t);
+                        } else {
+                            cold.insert(t);
+                        }
                     }
+                    if !follow(next) {
+                        cold.insert(next);
+                        break;
+                    }
+                    leaders.insert(next);
                     a = next;
                 }
                 Flow::Jump => {
@@ -177,6 +203,15 @@ pub fn discover<S: Insns>(
     if !insns.contains_key(&entry) {
         return None;
     }
+    // (a cold place reached along a way that ran too is a block of the unit like any other)
+    cold.retain(|c| {
+        if insns.contains_key(c) {
+            leaders.insert(*c);
+            false
+        } else {
+            true
+        }
+    });
     // blocks: runs of instructions from a leader to the next leader, a transfer of control, or the end of a path
     let mut blocks = Vec::new();
     let mut cur: Option<Block<S::Insn>> = None;
@@ -226,7 +261,34 @@ pub fn discover<S: Insns>(
         hi,
         insns: insns.len(),
         has_indirect_jump,
+        cold,
     })
+}
+
+/// The targets the unit's code calls, or jumps to outside itself (sorted: each gets a slot, so that the code calls or
+/// jumps to its unit directly), and of those, the ones it calls. Not its cold places: there it leaves, naming itself.
+pub fn callees<S: Insns>(set: &S, u: &Unit<S::Insn>) -> (Vec<u64>, std::collections::HashSet<u64>) {
+    let mut callees: Vec<u64> = Vec::new();
+    let mut calls: std::collections::HashSet<u64> = Default::default();
+    for b in &u.blocks {
+        for (a, i) in &b.insns {
+            match set.flow(*a, i) {
+                Flow::Call(Some(t)) => {
+                    calls.insert(t);
+                    callees.push(t);
+                }
+                Flow::Branch(t) | Flow::CondBranch(t)
+                    if !u.index.contains_key(&t) && !u.cold.contains(&t) =>
+                {
+                    callees.push(t)
+                }
+                _ => {}
+            }
+        }
+    }
+    callees.sort_unstable();
+    callees.dedup();
+    (callees, calls)
 }
 
 /// The blocks control can go to from block `b` without leaving the unit or going through the head, in the order

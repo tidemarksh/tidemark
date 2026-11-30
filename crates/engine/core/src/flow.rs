@@ -10,7 +10,9 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 use crate::emit::Base;
 use crate::host::{EXITED, RETURNED};
-use crate::layout::{CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELL_USED, CELLS_OFF, ctx, step, why};
+use crate::layout::{
+    CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELL_USED, CELLS_OFF, ctx, step, why,
+};
 use crate::shape::{EntryTable, Shape, shape};
 use crate::unit::{Insns, Unit, successors};
 use crate::wasm::{MAX_DEPTH, Sink, ma};
@@ -216,7 +218,12 @@ pub trait Lowering: Sink + std::ops::DerefMut<Target = Base> {
         if !user || (unit.has_indirect_jump && !place.with_tables) {
             return;
         }
-        if let Some(p) = crate::stack::plan(self.insns(), unit, &|a, i| self.stack_use(a, i), place.call_push) {
+        if let Some(p) = crate::stack::plan(
+            self.insns(),
+            unit,
+            &|a, i| self.stack_use(a, i),
+            place.call_push,
+        ) {
             self.set_plan(p);
         }
     }
@@ -505,6 +512,19 @@ impl<'u, E: Lowering> Body<'u, E> {
                 t
             }
             _ => {
+                // code of this function that had not run when it was translated: the unit leaves, naming itself,
+                // and the dispatcher translates it again with the place once it runs (the stage runs it until then)
+                if self.unit.cold.contains(&target) {
+                    let l = E::LOCALS;
+                    self.em.ctx_addr();
+                    self.em.e(W::I32Const(self.slot as i32 + 1));
+                    self.em.e(W::I32Store(ma(ctx::JSLOT, 2)));
+                    self.em.ctx_addr();
+                    self.em.e(W::LocalGet(l.delta));
+                    self.em.e(W::I64Store(ma(ctx::DELTA, 3)));
+                    self.em.exit(TV::A(target), EXITED, why::COLD);
+                    return None;
+                }
                 match self.unit.entry_index(target) {
                     // another entry of this function: through the head, staying inside
                     Some(k) => {

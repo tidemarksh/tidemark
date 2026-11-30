@@ -547,13 +547,22 @@ impl tm_engine::stage::Stage for X86 {
                 at,
                 &v.own.interp.raw[b.raw as usize..b.raw as usize + b.bytes as usize],
             );
-        if !valid
-            && !v
+        if !valid {
+            if !v
                 .own
                 .interp
                 .build(slot, pa, rip, cpl, &v.rt.mem, at, is_sys_cached)
-        {
-            return None;
+            {
+                return None;
+            }
+            // (a block goes on past a conditional branch not taken: where it falls through is marked as run here, as
+            // the stage marks where blocks start, `tm_engine::dispatch::Ran`)
+            let b = v.own.interp.table[slot];
+            for op in &v.own.interp.ops[b.first as usize..b.first as usize + b.n as usize] {
+                if op.kind == blocks::K::Jcc {
+                    v.mark_ran(b.pa + op.off as u64 + op.len as u64);
+                }
+            }
         }
         Some(slot)
     }
@@ -679,34 +688,13 @@ pub(super) fn discover(
         Some(i)
     };
     let mut read32 = |va: u64| snap.read32(va);
-    unit::discover(orig, more, &mut decode, leaves, &mut read32)
+    // (only the code that has run: the stage marks it, `tm_engine::dispatch::Ran`)
+    unit::discover(orig, more, &mut decode, leaves, &mut read32, &|va| snap.ran(va))
 }
 
 /// The targets the unit's code calls or jumps to outside itself (sorted), and of those, the ones it calls.
 pub(super) fn callees(u: &unit::Unit) -> (Vec<u64>, std::collections::HashSet<u64>) {
-    let mut callees: Vec<u64> = Vec::new();
-    let mut calls: std::collections::HashSet<u64> = Default::default();
-    for b in &u.blocks {
-        for (_, i) in &b.insns {
-            use iced_x86::FlowControl as F;
-            let fc = i.flow_control();
-            if is_terminal(i) {
-                continue;
-            }
-            if fc == F::Call {
-                calls.insert(i.near_branch_target());
-            }
-            if fc == F::Call
-                || (matches!(fc, F::UnconditionalBranch | F::ConditionalBranch)
-                    && !u.index.contains_key(&i.near_branch_target()))
-            {
-                callees.push(i.near_branch_target());
-            }
-        }
-    }
-    callees.sort_unstable();
-    callees.dedup();
-    (callees, calls)
+    tm_engine::unit::callees(&unit::X64, u)
 }
 
 /// The unit's wasm: its entries settled, the table of its entries for indirect jumps (with the targets of

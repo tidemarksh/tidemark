@@ -415,6 +415,11 @@ pub struct World<A: Arch> {
     marks: Mutex<(Vec<u32>, Vec<u32>)>,
     /// modules handed to the threads that compile ahead whose bytes are still in the store
     handed: Mutex<Vec<std::sync::Weak<Stored<A>>>>,
+    /// where code has run (the stage marks where it starts its blocks): a translation leaves out what has not
+    pub ran: Ran,
+    /// arrivals at units' cold places (`why::COLD`), and the translations again they asked for
+    cold_exits: AtomicU64,
+    cold_asks: AtomicU64,
     /// bytes of the arena given to the vCPUs' blocks and to tables of entries
     arena_used: [AtomicU64; 2],
     /// per physical page: some vCPU has translated code from it, or is translating code from it
@@ -538,6 +543,38 @@ impl<A: Arch> Drop for Stored<A> {
             }
             w.alive.fetch_sub(1, Ordering::Relaxed);
         }
+    }
+}
+
+/// Where code has run, for every instruction set: a bit for the physical address where the stage starts each block it
+/// runs (every branch's target, the way on after a branch, the place a call returns to), at a hash of the address. A
+/// translation leaves out the places of a function where none has (`unit::discover`'s `ran`). (2^23 bits, 1 MiB: an
+/// address that has not run is counted as if it had about as often as there are marks per 8 M, and its code is then
+/// translated, as all of a function's was.)
+pub struct Ran(Box<[AtomicU64]>);
+
+impl Ran {
+    const BITS: u32 = 23;
+    fn new() -> Ran {
+        Ran((0..1usize << (Self::BITS - 6))
+            .map(|_| AtomicU64::new(0))
+            .collect())
+    }
+    fn bit(pa: u64) -> (usize, u64) {
+        let h = pa.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - Self::BITS);
+        ((h >> 6) as usize, 1 << (h & 63))
+    }
+    /// Code has run at `pa`.
+    pub fn mark(&self, pa: u64) {
+        let (w, b) = Self::bit(pa);
+        if self.0[w].load(Ordering::Relaxed) & b == 0 {
+            self.0[w].fetch_or(b, Ordering::Relaxed);
+        }
+    }
+    /// Whether code has run at `pa` (or at an address with the same hash).
+    pub fn has(&self, pa: u64) -> bool {
+        let (w, b) = Self::bit(pa);
+        self.0[w].load(Ordering::Relaxed) & b != 0
     }
 }
 
@@ -828,7 +865,7 @@ impl<A: Arch> World<A> {
                 "engine: kept {} modules, {} KiB of units (kernel {} KiB, user {} KiB); idle, dropped now: {} modules, \
                  {} KiB; the store's end at {} MiB; {} units dropped as idle; {} recipes holding {} MiB; the arena's \
                  blocks {} MiB, tables of entries {} MiB; {} modules alive; {} slots of {} taken; the engine's memory \
-                 {} MiB",
+                 {} MiB; arrivals at places not translated yet {}, translations again for them {}",
                 modules.len(),
                 (kernel + user) >> 10,
                 kernel >> 10,
@@ -844,7 +881,9 @@ impl<A: Arch> World<A> {
                 self.alive.load(Ordering::Relaxed),
                 self.slots.lock().unwrap().len(),
                 layout::GLUE_BASE,
-                self.space.memory_bytes() >> 20
+                self.space.memory_bytes() >> 20,
+                self.cold_exits.load(Ordering::Relaxed),
+                self.cold_asks.load(Ordering::Relaxed)
             ));
         }
     }
@@ -1139,6 +1178,9 @@ impl<A: Arch> Engine for TranslatingEngine<A> {
             next: Mutex::new(space.arena().0 + 4 * MARKS as u64),
             cpus: self.cpus.load(Ordering::Relaxed).max(1),
             handed: Default::default(),
+            ran: Ran::new(),
+            cold_exits: AtomicU64::new(0),
+            cold_asks: AtomicU64::new(0),
             store: Mutex::new((0, HashMap::new())),
             idle_ns: self.idle_ns.load(Ordering::Relaxed),
             swept: AtomicU64::new(0),
@@ -1588,6 +1630,11 @@ impl<A: Arch> TranslatingVcpu<A> {
         }
         self.world.free_handed();
         self.world.sweep(now);
+    }
+
+    /// Code has run at physical address `pa` (`Ran`: the stage marks where it starts its blocks).
+    pub fn mark_ran(&self, pa: u64) {
+        self.world.ran.mark(pa);
     }
 
     /// What this vCPU holds on the heap, approximately (for the log): its units' records, its maps, what the
@@ -2293,7 +2340,14 @@ impl<A: Arch> TranslatingVcpu<A> {
         };
         let st = A::state(&self.rt).clone();
         let mem = self.rt.mem.clone();
-        let snap = Snap::new(&st, &mem, delta, Some((self.world.clone(), self.me)));
+        let world = self.world.clone();
+        let snap = Snap::new(
+            &st,
+            &mem,
+            &world.ran,
+            delta,
+            Some((self.world.clone(), self.me)),
+        );
         let known = &self.known_fn;
         let leaves = |t: u64| {
             t != orig
@@ -2538,6 +2592,39 @@ impl<A: Arch> TranslatingVcpu<A> {
             self.translate(slot, machine, None, delta);
         }
         true
+    }
+
+    /// A unit reached a cold place of its function (`why::COLD`, `target` as the unit's code is translated): the place
+    /// is remembered, and the unit translated again with it once such arrivals make up for translating it again (its
+    /// bytes / 32, as `learn`). Unlike `learn`'s, the wait does not grow each time and a large unit is not closed: a
+    /// unit that leaves out code that has not run must take it in once it runs, or the place stays an exit.
+    /// (2026-11-29, reverted then: Python's tests 32.4 -> 55.3 s, its interpreter loop's cold places staying exits.)
+    fn learn_cold(
+        &mut self,
+        slot: u32,
+        target: u64,
+        weight: u32,
+        delta: u64,
+        machine: &mut Machine<'_, A>,
+    ) {
+        let u = self.units[slot as usize].as_mut().unwrap();
+        if !u.translated || u.entries.contains(&target) {
+            return;
+        }
+        // (the place is not made an entry: the stage, which runs it now, marks it as run, and the translation again
+        // follows it as code of the function. As an entry it kept a function reached from here by a conditional tail
+        // call from getting a unit of its own: arrivals there ran this unit through the dispatcher. 2026-11-30, a bash
+        // loop on unkernel's image: 92% of the runtime's look-ups of call targets, 14% slower.)
+        // (every arrival here says the unit's present translation lacks the place: after enough of them the unit is
+        // asked for again, whether or not the place was learned before. Waiting for places not learned before kept
+        // a place an exit when the translation asked for was one already under way, made without it.)
+        u.misses += weight;
+        let need = (u.wasm / 32).max(self.hot);
+        if u.misses >= need {
+            u.misses = 0;
+            self.world.cold_asks.fetch_add(1, Ordering::Relaxed);
+            self.translate(slot, machine, None, delta);
+        }
     }
 
     /// Before this vCPU uses what it remembers that lets it write pages directly (in translated code, or in the
@@ -2827,52 +2914,56 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                         }
                         if *h >= self.hot * 8 {
                             self.heat.remove(&key);
-                            // An address that is not the target of a call is, most likely, inside a function
-                            // (the head of its hottest loop): it becomes an entry of that function's unit. Only
-                            // if no known function contains it is it translated as if a function began there.
-                            let outer = (!self.known_fn.contains(&(key.cpl, pc)))
-                                .then(|| {
-                                    self.known_fn
-                                        .range(
-                                            (key.cpl, pc.saturating_sub(0x1_0000))..(key.cpl, pc),
-                                        )
-                                        .next_back()
-                                        .copied()
-                                })
-                                .flatten()
-                                .and_then(|(_, f)| A::key_at(self, f).map(|k| (k, f)));
-                            let mut done = false;
-                            if let Some((fkey, f)) = outer {
-                                let fslot = self.slot_of(fkey, f);
-                                let u = self.units[fslot as usize].as_ref().unwrap();
-                                let delta = f.wrapping_sub(u.orig);
-                                let inside = pc.wrapping_sub(delta);
-                                if u.translated && (u.lo..u.hi).contains(&inside) {
-                                    // the function is translated already: the address is collected, and the
-                                    // function translated again when enough have been
-                                    self.learn(fslot, inside, self.hot * 8, delta, machine);
-                                    done = true;
-                                } else if self.inflight.contains(&fslot)
-                                    || self
-                                        .pending
-                                        .iter()
-                                        .any(|p| p.units.iter().any(|x| x.0 == fslot))
-                                {
-                                    // (the function's module is being compiled: the address is
-                                    // looked at again when it has become hot once more)
-                                    done = true;
-                                } else if !u.translated {
-                                    done = self.translate(fslot, machine, Some(inside), delta);
+                            {
+                                // An address that is not the target of a call is, most likely, inside a function
+                                // (the head of its hottest loop): it becomes an entry of that function's unit. Only
+                                // if no known function contains it is it translated as if a function began there.
+                                let outer = (!self.known_fn.contains(&(key.cpl, pc)))
+                                    .then(|| {
+                                        self.known_fn
+                                            .range(
+                                                (key.cpl, pc.saturating_sub(0x1_0000))
+                                                    ..(key.cpl, pc),
+                                            )
+                                            .next_back()
+                                            .copied()
+                                    })
+                                    .flatten()
+                                    .and_then(|(_, f)| A::key_at(self, f).map(|k| (k, f)));
+                                let mut done = false;
+                                if let Some((fkey, f)) = outer {
+                                    let fslot = self.slot_of(fkey, f);
+                                    let u = self.units[fslot as usize].as_ref().unwrap();
+                                    let delta = f.wrapping_sub(u.orig);
+                                    let inside = pc.wrapping_sub(delta);
+                                    if u.translated && (u.lo..u.hi).contains(&inside) {
+                                        // the function is translated already: the address is collected, and the
+                                        // function translated again when enough have been
+                                        self.learn(fslot, inside, self.hot * 8, delta, machine);
+                                        done = true;
+                                    } else if self.inflight.contains(&fslot)
+                                        || self
+                                            .pending
+                                            .iter()
+                                            .any(|p| p.units.iter().any(|x| x.0 == fslot))
+                                    {
+                                        // (the function's module is being compiled: the address is
+                                        // looked at again when it has become hot once more)
+                                        done = true;
+                                    } else if !u.translated {
+                                        done = self.translate(fslot, machine, Some(inside), delta);
+                                    }
                                 }
+                                if !done {
+                                    let slot = self.slot_of(key, pc);
+                                    let delta = pc.wrapping_sub(
+                                        self.units[slot as usize].as_ref().unwrap().orig,
+                                    );
+                                    self.translate(slot, machine, None, delta);
+                                }
+                                run = at_entry(self)
+                                    .filter(|&(slot, _, delta)| self.verified(slot, delta));
                             }
-                            if !done {
-                                let slot = self.slot_of(key, pc);
-                                let delta = pc
-                                    .wrapping_sub(self.units[slot as usize].as_ref().unwrap().orig);
-                                self.translate(slot, machine, None, delta);
-                            }
-                            run = at_entry(self)
-                                .filter(|&(slot, _, delta)| self.verified(slot, delta));
                         }
                     }
                 }
@@ -3033,6 +3124,7 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                 if let Some(e) = stopped {
                     return e;
                 }
+                let mut tail_called = false;
                 if unsafe { *self.rt.ctx32(ctx::WHY) } == layout::why::INDIRECT_JUMP {
                     let jslot = unsafe { *self.rt.ctx32(ctx::JSLOT) };
                     // (the unit that jumped left its delta)
@@ -3040,6 +3132,36 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                     let target = A::pc(A::state(&self.rt)).wrapping_sub(d);
                     if jslot != 0 && self.learn(jslot - 1, target, 1, d, machine) {
                         self.no_heat = true;
+                    } else if jslot != 0 {
+                        // An indirect jump out of a unit's code is a tail call (a PLT stub's, a call through a
+                        // pointer): its target starts a function, and is taken as a call's (a known function, a unit
+                        // of its own), not as a place inside the function below it. As such a place it became an
+                        // entry of that function's unit, which translated code's look-ups of call targets do not
+                        // find: each jump there went through the dispatcher. (2026-11-30, a bash loop on unkernel's
+                        // image: 92% of those look-ups, the loop 14% slower, once units held only code that had run.)
+                        tail_called = true;
+                    }
+                }
+                // A unit reached a place of its function that had not run when it was translated: the place is the
+                // unit's (it counts towards translating the unit again with it, never as a unit of its own), and the
+                // stage runs it until then.
+                if unsafe { *self.rt.ctx32(ctx::WHY) } == layout::why::COLD {
+                    let jslot = unsafe { *self.rt.ctx32(ctx::JSLOT) };
+                    let d = unsafe { *self.rt.ctx64(ctx::DELTA) };
+                    let pc = A::pc(A::state(&self.rt));
+                    let target = pc.wrapping_sub(d);
+                    if jslot != 0 && self.units[(jslot - 1) as usize].is_some() {
+                        self.world.cold_exits.fetch_add(1, Ordering::Relaxed);
+                        // (only these arrivals, from the unit itself, count towards translating it again with the
+                        // place; arrivals there from elsewhere make it a unit of its own, or an entry of its function's,
+                        // as any address's. Handing those to this unit too kept a function reached by a PLT stub's
+                        // jump, which this unit reached by a conditional tail call, from ever getting a unit:
+                        // 2026-11-30, a bash loop on unkernel's image, 14% slower)
+                        let cpl = A::level(A::state(&self.rt));
+                        if !self.known_fn.contains(&(cpl, pc)) {
+                            self.learn_cold(jslot - 1, target, 1, d, machine);
+                            self.no_heat = true;
+                        }
                     }
                 }
                 if let Some(r) = A::deliver_pending(self, machine) {
@@ -3048,8 +3170,8 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                     }
                     continue;
                 }
-                self.at_call = unsafe { *self.rt.ctx32(ctx::CALLT) } != 0;
-                self.by_jump = unsafe { *self.rt.ctx32(ctx::CALLT) } == 2;
+                self.at_call = unsafe { *self.rt.ctx32(ctx::CALLT) } != 0 || tail_called;
+                self.by_jump = unsafe { *self.rt.ctx32(ctx::CALLT) } == 2 && !tail_called;
                 if unsafe { *self.rt.ctx32(ctx::STEP) } == 0 {
                     continue;
                 }
@@ -3132,6 +3254,7 @@ pub struct Snap<'a, A: Arch> {
     mode: A::Mode,
     user: bool,
     mem: &'a PhysMem,
+    ran: &'a Ran,
     /// where the unit's code is mapped now minus where it was found (the unit is read at its original addresses)
     pub delta: u64,
     snaps: std::cell::RefCell<HashMap<u64, Box<[u8; 4096]>>>,
@@ -3143,6 +3266,7 @@ impl<'a, A: Arch> Snap<'a, A> {
     fn new(
         st: &State<A>,
         mem: &'a PhysMem,
+        ran: &'a Ran,
         delta: u64,
         marked: Option<(Arc<World<A>>, usize)>,
     ) -> Snap<'a, A> {
@@ -3150,6 +3274,7 @@ impl<'a, A: Arch> Snap<'a, A> {
             mode: A::mode(st),
             user: A::user(A::level(st)),
             mem,
+            ran,
             delta,
             snaps: Default::default(),
             held: marked.map(|(w, me)| std::cell::RefCell::new(Held(w, Vec::new(), me))),
@@ -3200,6 +3325,12 @@ impl<'a, A: Arch> Snap<'a, A> {
     }
     /// Up to `buf.len()` bytes of code at `va` (an original address), from its page and the next: how many, and
     /// the physical pages they are on.
+    /// Whether code has run at `va` (an original address): `Ran`.
+    pub fn ran(&self, va: u64) -> bool {
+        let at = va.wrapping_add(self.delta);
+        self.walk(at, Use::Fetch)
+            .is_ok_and(|l| self.ran.has(l.page | (at & 0xfff)))
+    }
     pub fn code(&self, va: u64, buf: &mut [u8]) -> Option<(usize, u64, Option<u64>)> {
         let at = va.wrapping_add(self.delta);
         let l = self.walk(at, Use::Fetch).ok()?;
@@ -3490,7 +3621,7 @@ fn build_off<A: Arch>(
 ) -> Result<(Prepared<A>, Vec<Vec<u8>>, Vec<u64>), (bool, Vec<u64>)> {
     let (st, mem, delta, orig, key, slot) = (&job.st, &job.mem, it.delta, it.orig, it.key, it.slot);
     let more: Vec<u64> = it.more.clone();
-    let snap = Snap::new(st, mem, delta, None);
+    let snap = Snap::new(st, mem, &world.ran, delta, None);
     let leaves = |t: u64| {
         t != orig
             && (world

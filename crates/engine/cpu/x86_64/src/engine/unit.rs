@@ -68,8 +68,9 @@ pub fn discover(
     decode: &mut dyn FnMut(u64) -> Option<Instruction>,
     leaves: &dyn Fn(u64) -> bool,
     read32: &mut dyn FnMut(u64) -> Option<u32>,
+    ran: &dyn Fn(u64) -> bool,
 ) -> Option<Unit> {
-    tm_engine::unit::discover(&X64, entry, more, decode, leaves, read32)
+    tm_engine::unit::discover(&X64, entry, more, decode, leaves, read32, ran)
 }
 
 /// The targets of the jump table behind an indirect jump, when the code before the jump is one of the shapes

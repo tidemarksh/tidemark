@@ -202,10 +202,11 @@ pub fn plan<S: Insns>(
 pub fn entries_off_plan<S: Insns>(set: &S, unit: &Unit<S::Insn>, plan: &Plan) -> Vec<bool> {
     let mut out_at: Option<i64> = None;
     for b in &unit.blocks {
-        let Some((la, l)) = b.insns.last() else { continue };
+        let Some((la, l)) = b.insns.last() else {
+            continue;
+        };
         if !matches!(set.flow(*la, l), Flow::Jump)
-            || b
-                .insns
+            || b.insns
                 .iter()
                 .any(|(a, i)| matches!(set.flow(*a, i), Flow::Reference { .. } | Flow::End))
         {

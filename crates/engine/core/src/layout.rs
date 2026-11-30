@@ -55,7 +55,9 @@ pub mod why {
     pub const NOT_RUN: u32 = 6;
     pub const NO_UNIT: u32 = 7;
     pub const REFERENCE: u32 = 8;
-    pub const COUNT: usize = 9;
+    /// a place of the unit's function that had not run when it was translated (`Unit::cold`): JSLOT names the unit
+    pub const COLD: u32 = 9;
+    pub const COUNT: usize = 10;
     pub const NAMES: [&str; COUNT] = [
         "returned",
         "attention",
@@ -66,6 +68,7 @@ pub mod why {
         "not run",
         "no unit for the target",
         "instruction for the reference",
+        "a place not translated yet",
     ];
 }
 

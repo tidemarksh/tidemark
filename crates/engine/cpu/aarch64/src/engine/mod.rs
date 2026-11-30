@@ -104,8 +104,9 @@ pub fn discover(
     leaves: &dyn Fn(u64) -> bool,
     el0: bool,
     read32: &mut dyn FnMut(u64) -> Option<u32>,
+    ran: &dyn Fn(u64) -> bool,
 ) -> Option<Unit> {
-    tm_engine::unit::discover(&A64 { el0 }, entry, more, decode, leaves, read32)
+    tm_engine::unit::discover(&A64 { el0 }, entry, more, decode, leaves, read32, ran)
 }
 
 /// The blocks control can go to from block `b` (see [`tm_engine::unit::successors`]).
@@ -139,7 +140,7 @@ mod tests {
         .collect();
         let mut decode = |a: u64| code.get(&a).copied();
         let leaves = |t: u64| t >= 0x2000;
-        let u = discover(0x1000, &[], &mut decode, &leaves, false, &mut |_| None).unwrap();
+        let u = discover(0x1000, &[], &mut decode, &leaves, false, &mut |_| None, &|_| true).unwrap();
         let starts: Vec<u64> = u.blocks.iter().map(|b| b.start).collect();
         assert_eq!(starts, vec![0x1000, 0x1004, 0x100c, 0x1014]);
         assert_eq!(u.entries, vec![0x1000, 0x100c]);

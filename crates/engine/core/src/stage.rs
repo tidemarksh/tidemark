@@ -166,6 +166,8 @@ pub fn run<A: Stage>(
             return (p.n, p.call, p.straight(), None);
         }
         let pa = pg.pa | o;
+        // (code runs from here: a translation takes it in, `dispatch::Ran`)
+        v.mark_ran(pa);
         // (the page is RAM, and a block lies inside its page)
         let Some(slot) = A::block(v, pa, va, level, pg.store + o) else {
             return (p.n, p.call, p.straight(), None);

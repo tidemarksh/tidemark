@@ -7,7 +7,6 @@ use std::sync::atomic::Ordering;
 use tm_engine::dispatch::{Arch, Before, Core, Flush, Key, Mapped, Snap, TranslatingVcpu, Use};
 use tm_engine::layout::{ATTN_CHECK, GLUE_BASE};
 use tm_engine::shape::EntryTable;
-use tm_engine::unit::{Flow, Insns};
 use tm_engine::wasm::Memories;
 use tm_engine_api::{Exit, PhysMem};
 
@@ -496,6 +495,8 @@ impl Arch for Arm {
             &mut decode,
             leaves,
             &mut read32,
+            // (only the code that has run: the stage marks it, `tm_engine::dispatch::Ran`)
+            &|va| snap.ran(va),
         )
     }
     fn facts(u: &Unit) -> (Vec<u64>, u64, u64, u32) {
@@ -503,26 +504,7 @@ impl Arch for Arm {
     }
     fn callees(u: &Unit) -> (Vec<u64>, std::collections::HashSet<u64>) {
         // (the instructions' flow does not depend on the level for calls and branches)
-        let set = A64 { el0: false };
-        let mut callees: Vec<u64> = Vec::new();
-        let mut calls: std::collections::HashSet<u64> = Default::default();
-        for b in &u.blocks {
-            for (a, i) in &b.insns {
-                match set.flow(*a, i) {
-                    Flow::Call(Some(t)) => {
-                        calls.insert(t);
-                        callees.push(t);
-                    }
-                    Flow::Branch(t) | Flow::CondBranch(t) if !u.index.contains_key(&t) => {
-                        callees.push(t)
-                    }
-                    _ => {}
-                }
-            }
-        }
-        callees.sort_unstable();
-        callees.dedup();
-        (callees, calls)
+        tm_engine::unit::callees(&A64 { el0: false }, u)
     }
     fn lower(
         u: &mut Unit,

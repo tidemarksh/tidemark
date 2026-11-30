@@ -70,7 +70,7 @@ mod x86_64 {
                 .get(..4)
                 .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
         };
-        let mut u = unit::discover(entry, &[], &mut decode, &leaves(entry), &mut read32)
+        let mut u = unit::discover(entry, &[], &mut decode, &leaves(entry), &mut read32, &|_| true)
         .unwrap_or_else(|| panic!("nothing found at {entry:#x}"));
         assert!(
             u.hi <= entry + size + 16,
@@ -218,7 +218,7 @@ mod aarch64 {
                 .get(..4)
                 .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
         };
-        let mut u = unit::discover(entry, &[], &mut decode, &leaves(entry), el0, &mut read32)
+        let mut u = unit::discover(entry, &[], &mut decode, &leaves(entry), el0, &mut read32, &|_| true)
             .unwrap_or_else(|| panic!("nothing found at {entry:#x}"));
         assert!(
             u.hi <= entry + size + 16,
@@ -325,7 +325,7 @@ mod aarch64 {
         let mut decode = |va: u64| -> Option<u32> {
             FRAME.get(va.checked_sub(FRAME_AT)? as usize / 4).copied()
         };
-        let mut u = unit::discover(FRAME_AT, &[], &mut decode, &|_| false, true, &mut |_| None).unwrap();
+        let mut u = unit::discover(FRAME_AT, &[], &mut decode, &|_| false, true, &mut |_| None, &|_| true).unwrap();
         emit::settle_entries(&mut u, true);
         let set = tm_cpu_aarch64::engine::A64 { el0: true };
         let p = tm_engine::stack::plan(&set, &u, &|a, i| emit::stack_use(*i, a, true), 0)
