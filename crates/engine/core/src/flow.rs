@@ -833,25 +833,6 @@ fn entry_states<E: Lowering>(
     ins
 }
 
-/// The entries that structured control flow makes necessary (the targets of the edges it cannot express) are added
-/// to the unit: after this its entries are final.
-pub fn settle_entries<S: Insns>(set: &S, unit: &mut Unit<S::Insn>) {
-    let root = unit.blocks.len();
-    loop {
-        let mut succ: Vec<Vec<usize>> = (0..root).map(|b| successors(set, unit, b)).collect();
-        succ.push(unit.entries.iter().map(|e| unit.index[e]).collect());
-        let shp = shape(&succ, root);
-        let targets: Vec<u64> = shp.cut.iter().map(|&(_, t)| unit.blocks[t].start).collect();
-        let mut grew = false;
-        for t in targets {
-            grew |= unit.add_entry(t);
-        }
-        if !grew {
-            return;
-        }
-    }
-}
-
 /// What a unit's function is assembled with besides its code.
 pub struct Placement {
     /// this unit's slot, and the table index of slot 0

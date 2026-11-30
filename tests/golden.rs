@@ -65,23 +65,16 @@ mod x86_64 {
                 .get(..4)
                 .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
         };
-        let mut u = unit::discover(
-            entry,
-            &[],
-            &mut decode,
-            &is_terminal,
-            &leaves(entry),
-            &mut read32,
-        )
+        let mut u = unit::discover(entry, &[], &mut decode, &leaves(entry), &mut read32)
         .unwrap_or_else(|| panic!("nothing found at {entry:#x}"));
         assert!(
             u.hi <= entry + size + 16,
             "the unit stays near the function"
         );
-        emit::settle_entries(&mut u, &is_terminal);
+        tm_engine::unit::settle_entries(&unit::X64, &mut u);
         let table = u
             .has_indirect_jump
-            .then(|| emit::EntryTable::plan(&u.entries, u.lo));
+            .then(|| tm_engine::shape::EntryTable::plan(&u.entries, u.lo));
         let mut ops: Vec<rt::Op> = Vec::new();
         let mut op_index = |op: rt::Op| match ops.iter().position(|o| *o == op) {
             Some(k) => k as u32,

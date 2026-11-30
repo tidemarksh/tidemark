@@ -20,6 +20,7 @@ use crate::step::Step;
 use crate::step::{deliver_exception, deliver_interrupt, step};
 use crate::sys::insn::is_sys_cached;
 use tm_engine::dispatch::{Arch, Before, Core, Flush, Key, Mapped, Snap, TranslatingVcpu, Use};
+use tm_engine::shape::EntryTable;
 use tm_engine::wasm::Memories;
 use tm_engine_api::Exit;
 
@@ -730,7 +731,7 @@ pub(super) fn discover(
         Some(i)
     };
     let mut read32 = |va: u64| snap.read32(va);
-    unit::discover(orig, more, &mut decode, &is_terminal, leaves, &mut read32)
+    unit::discover(orig, more, &mut decode, leaves, &mut read32)
 }
 
 /// The targets the unit's code calls or jumps to outside itself (sorted), and of those, the ones it calls.
@@ -738,7 +739,7 @@ pub(super) fn callees(u: &unit::Unit) -> (Vec<u64>, std::collections::HashSet<u6
     let mut callees: Vec<u64> = Vec::new();
     let mut calls: std::collections::HashSet<u64> = Default::default();
     for b in &u.blocks {
-        for i in &b.insns {
+        for (_, i) in &b.insns {
             use iced_x86::FlowControl as F;
             let fc = i.flow_control();
             if is_terminal(i) {
@@ -773,16 +774,16 @@ pub(super) fn lower(
     slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
     op_index: &mut dyn FnMut(rt::Op) -> u32,
     guest64: bool,
-) -> (emit::Emitted, Option<(emit::EntryTable, Vec<(u32, u32)>)>) {
-    emit::settle_entries(u, &is_terminal);
+) -> (emit::Emitted, Option<(EntryTable, Vec<(u32, u32)>)>) {
+    tm_engine::unit::settle_entries(&unit::X64, u);
     let mut table = u
         .has_indirect_jump
-        .then(|| emit::EntryTable::plan(&u.entries, u.lo));
+        .then(|| EntryTable::plan(&u.entries, u.lo));
     let mut gotos: Vec<u64> = Vec::new();
     if let Some((_, cells)) = table.as_mut() {
         use iced_x86::{Mnemonic, OpKind, Register};
         for b in &u.blocks {
-            let Some(i) = b.insns.last() else { continue };
+            let Some((_, i)) = b.insns.last() else { continue };
             if i.mnemonic() != Mnemonic::Jmp
                 || i.op0_kind() != OpKind::Memory
                 || i.memory_base() != Register::None
@@ -852,7 +853,7 @@ impl Arch for X86 {
     type Mode = Mode;
     type Unit = unit::Unit;
     type Emitted = emit::Emitted;
-    type Table = emit::EntryTable;
+    type Table = EntryTable;
     const PC: u64 = ctx::RIP;
     const COMPILE_AHEAD: bool = true;
 
@@ -960,7 +961,7 @@ impl Arch for X86 {
         slot_for: &mut dyn FnMut(u64) -> Option<(u32, u64)>,
         op_index: &mut dyn FnMut(rt::Op) -> u32,
         guest64: bool,
-    ) -> (emit::Emitted, Option<(emit::EntryTable, Vec<(u32, u32)>)>) {
+    ) -> (emit::Emitted, Option<(EntryTable, Vec<(u32, u32)>)>) {
         lower(
             u, snap, level, slot, tbase, cbase, slot_for, op_index, guest64,
         )

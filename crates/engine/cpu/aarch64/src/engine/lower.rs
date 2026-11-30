@@ -1249,7 +1249,7 @@ impl Lowering for Emitter<'_> {
 /// The entries that structured control flow makes necessary are added to the unit: after this its entries are
 /// final.
 pub fn settle_entries(unit: &mut Unit, el0: bool) {
-    tm_engine::flow::settle_entries(&A64 { el0 }, unit);
+    tm_engine::unit::settle_entries(&A64 { el0 }, unit);
 }
 
 /// A unit's function (`() -> i32`: the status), to be put into a module with others (`module`).

@@ -250,3 +250,22 @@ pub fn successors<S: Insns>(set: &S, u: &Unit<S::Insn>, b: usize) -> Vec<usize> 
         Flow::Jump | Flow::End | Flow::Reference { .. } => Vec::new(),
     }
 }
+
+/// The entries that structured control flow makes necessary (the targets of the edges it cannot express) are added
+/// to the unit: after this its entries are final.
+pub fn settle_entries<S: Insns>(set: &S, unit: &mut Unit<S::Insn>) {
+    let root = unit.blocks.len();
+    loop {
+        let mut succ: Vec<Vec<usize>> = (0..root).map(|b| successors(set, unit, b)).collect();
+        succ.push(unit.entries.iter().map(|e| unit.index[e]).collect());
+        let shp = shape(&succ, root);
+        let targets: Vec<u64> = shp.cut.iter().map(|&(_, t)| unit.blocks[t].start).collect();
+        let mut grew = false;
+        for t in targets {
+            grew |= unit.add_entry(t);
+        }
+        if !grew {
+            return;
+        }
+    }
+}

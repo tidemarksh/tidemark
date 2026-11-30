@@ -13,7 +13,9 @@ use super::rt::{
     CALLS, CALLS_BYTES, CALLS_OFF, CELL_BYTES, CELL_USED, CELLS_OFF, GLUE_BASE, GLUE_REGS, Op,
     TLB_BYTES, TLB_ENTRY_SHIFT, TLB_OFF, TLB_SIZE, ctx, step, why,
 };
-use super::unit::{Shape, Unit, shape, successors};
+use super::unit::{Unit, X64};
+use tm_engine::shape::EntryTable;
+use tm_engine::unit::{Shape, shape, successors};
 use crate::arch::rflags;
 use crate::flags::FlagKind;
 use crate::ops::{Bin, Cmp, Cond, FOp, Flow, Helper, Ops, RepCond, Un, VImm, VOp};
@@ -2262,7 +2264,7 @@ impl<'u, 'a> Body<'u, 'a> {
         // that leaves with a set not foreseen here writes its own.
         let mut masks: Vec<u32> = Vec::new();
         let mut d = self.ins[x].1;
-        for i in &self.unit.blocks[x].insns {
+        for (_, i) in &self.unit.blocks[x].insns {
             if masks.last().is_none_or(|l| *l != d) {
                 masks.push(d);
             }
@@ -2341,7 +2343,7 @@ impl<'u, 'a> Body<'u, 'a> {
         let blk = &self.unit.blocks[x];
         (self.em.valid, self.em.dirty) = self.ins[x];
         let mut block_stored = false;
-        for (n, i) in blk.insns.iter().enumerate() {
+        for (n, (_, i)) in blk.insns.iter().enumerate() {
             if self.em.over {
                 return None;
             }
@@ -2516,7 +2518,7 @@ impl<'u, 'a> Body<'u, 'a> {
                 let sti = i.mnemonic() == iced_x86::Mnemonic::Sti;
                 // (in user code the instruction may fault; after `sti` one instruction runs before an interrupt
                 // can be taken: if that instruction is the reference's, so is this one)
-                let reference_next = blk.insns.get(n + 1).is_none_or(|j| {
+                let reference_next = blk.insns.get(n + 1).is_none_or(|(_, j)| {
                     (self.is_terminal)(j)
                         || matches!(
                             j.mnemonic(),
@@ -2840,7 +2842,7 @@ fn kept_registers(unit: &Unit, is_terminal: &dyn Fn(&Instruction) -> bool, keep:
     use crate::probe::probe;
     let mut n = [0u32; 16];
     for b in &unit.blocks {
-        for i in b.insns.iter().take_while(|i| !is_terminal(i)) {
+        for (_, i) in b.insns.iter().take_while(|(_, i)| !is_terminal(i)) {
             let (_, info) = probe(i);
             let t = (info.gpr_use | info.gpr_def | info.gpr_cdef) as u32;
             for (r, c) in n.iter_mut().enumerate() {
@@ -2868,8 +2870,8 @@ fn entry_states(
             unit.blocks[b]
                 .insns
                 .iter()
-                .take_while(|i| !is_terminal(i))
-                .map(|i| {
+                .take_while(|(_, i)| !is_terminal(i))
+                .map(|(_, i)| {
                     let (flow, info) = probe(i);
                     let f = |on: bool| if on { FLAGS } else { 0 };
                     let def = (info.gpr_def | info.gpr_cdef) as u32
@@ -2947,62 +2949,6 @@ fn entry_states(
     ins
 }
 
-/// The shape of a table in linear memory (each vCPU has its own, at an offset kept in the unit's verification cell)
-/// that maps the offset of an entry (its address minus the unit's lowest) to the entry's index: cells of
-/// (offset: u32, index: u32); an offset is in the first free cell at or after `(offset * multiplier) >> shift`
-/// (32-bit arithmetic, wrapping around at `mask`). An empty cell has offset `u32::MAX`; at least half are empty.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct EntryTable {
-    pub multiplier: u32,
-    pub shift: u32,
-    pub mask: u32,
-}
-
-impl EntryTable {
-    pub fn plan(entries: &[u64], lo: u64) -> (EntryTable, Vec<(u32, u32)>) {
-        let bits = (2 * entries.len().max(1))
-            .next_power_of_two()
-            .trailing_zeros()
-            .max(1);
-        let t = EntryTable {
-            multiplier: 0x9e37_79b1,
-            shift: 32 - bits,
-            mask: (1 << bits) - 1,
-        };
-        let mut cells = vec![(u32::MAX, 0u32); 1 << bits];
-        for (k, e) in entries.iter().enumerate() {
-            let off = (e - lo) as u32;
-            let mut h = off.wrapping_mul(t.multiplier) >> t.shift;
-            while cells[h as usize].0 != u32::MAX {
-                h = (h + 1) & t.mask;
-            }
-            cells[h as usize] = (off, k as u32);
-        }
-        (t, cells)
-    }
-}
-
-/// The entries that structured control flow makes necessary (the targets of the edges it cannot express) are added
-/// to the unit: after this its entries are final.
-pub fn settle_entries(unit: &mut Unit, is_terminal: &dyn Fn(&Instruction) -> bool) {
-    let root = unit.blocks.len();
-    loop {
-        let mut succ: Vec<Vec<usize>> = (0..root)
-            .map(|b| successors(unit, b, is_terminal))
-            .collect();
-        succ.push(unit.entries.iter().map(|e| unit.index[e]).collect());
-        let shp = shape(&succ, root);
-        let targets: Vec<u64> = shp.cut.iter().map(|&(_, t)| unit.blocks[t].start).collect();
-        let mut grew = false;
-        for t in targets {
-            grew |= unit.add_entry(t);
-        }
-        if !grew {
-            return;
-        }
-    }
-}
-
 pub struct Emitted {
     /// The function's body (the declaration of its locals, then its code) as the code section takes it;
     /// its branch hints (offset from the start of the body, value); its name; one more than the largest kind of
@@ -3075,7 +3021,7 @@ fn stack_plan_why(
             let mut cur = at[b].unwrap();
             let blk = &unit.blocks[b];
             let mut ended = false;
-            for i in &blk.insns {
+            for (_, i) in &blk.insns {
                 offs.insert(i.ip(), cur);
                 if is_terminal(i) {
                     ended = true;
@@ -3145,7 +3091,7 @@ fn stack_plan_why(
             if ended {
                 continue;
             }
-            let last = blk.insns.last().ok_or((0, String::new()))?;
+            let (_, last) = blk.insns.last().ok_or((0, String::new()))?;
             if matches!(last.flow_control(), FlowControl::IndirectBranch) {
                 if jumps_out.is_some_and(|o| o != cur) {
                     return Err((3, String::new()));
@@ -3156,7 +3102,7 @@ fn stack_plan_why(
                 last.flow_control(),
                 FlowControl::Call | FlowControl::IndirectCall
             );
-            for t in successors(unit, b, is_terminal) {
+            for t in successors(&X64, unit, b) {
                 if after_call {
                     late.push((t, cur, b));
                     continue;
@@ -3215,11 +3161,11 @@ pub fn entries_off_plan(
     let (offs, ..) = stack_plan_why(unit, is_terminal).ok()?;
     let mut out_at: Option<i64> = None;
     for b in &unit.blocks {
-        let Some(l) = b.insns.last() else { continue };
+        let Some((_, l)) = b.insns.last() else { continue };
         if !matches!(l.flow_control(), FlowControl::IndirectBranch)
             || b.insns
                 .iter()
-                .any(|i| is_terminal(i) || i.mnemonic() == iced_x86::Mnemonic::Ret)
+                .any(|(_, i)| is_terminal(i) || i.mnemonic() == iced_x86::Mnemonic::Ret)
         {
             continue;
         }
@@ -3259,7 +3205,7 @@ pub fn emit(
     let root = unit.blocks.len();
     let (succ, shp) = loop {
         let mut succ: Vec<Vec<usize>> = (0..root)
-            .map(|b| successors(unit, b, is_terminal))
+            .map(|b| successors(&X64, unit, b))
             .collect();
         succ.push(unit.entries.iter().map(|e| unit.index[e]).collect());
         let mut shp = shape(&succ, root);
