@@ -209,6 +209,25 @@ impl Runtime {
             self.st.v[r as usize] = lo as u128 | (hi as u128) << 64;
         }
     }
+    /// The SIMD registers instruction `i` may read or write (its Rd or Rt and the three after it, for the structures;
+    /// Rn; Rm, and Rm's low four bits, for the forms by element; Ra or Rt2), from the context block, and back.
+    pub fn v_named_from_ctx(&mut self, i: u32) {
+        for r in fp_regs(i) {
+            // SAFETY: as in `v_to_ctx`
+            let (lo, hi) = unsafe { (*self.ctx64(ctx::v(r)), *self.ctx64(ctx::v(r) + 8)) };
+            self.st.v[r as usize] = lo as u128 | (hi as u128) << 64;
+        }
+    }
+    pub fn v_named_to_ctx(&mut self, i: u32) {
+        for r in fp_regs(i) {
+            let v = self.st.v[r as usize];
+            // SAFETY: as in `v_to_ctx`
+            unsafe {
+                *self.ctx64(ctx::v(r)) = v as u64;
+                *self.ctx64(ctx::v(r) + 8) = (v >> 64) as u64;
+            }
+        }
+    }
     /// CPACR_EL1.FPEN into the context block.
     pub fn fpen_to_ctx(&mut self) {
         // SAFETY: as in `v_to_ctx`
@@ -331,6 +350,22 @@ pub extern "C" fn rta_store(addr: u64, flags: u32, value: u64) {
     let size = (flags & 0xff) as usize;
     let mut b = value.to_le_bytes();
     r.access(addr, &mut b[..size], true, priv_of(flags));
+}
+
+/// The registers `Runtime::v_named_from_ctx` copies. (Copying all 32 each way took most of the time of a call:
+/// 70% of `rt_fp`'s.)
+fn fp_regs(i: u32) -> [u32; 8] {
+    let rd = i & 31;
+    [
+        rd,
+        (rd + 1) % 32,
+        (rd + 2) % 32,
+        (rd + 3) % 32,
+        i >> 5 & 31,
+        i >> 16 & 31,
+        i >> 16 & 15,
+        i >> 10 & 31,
+    ]
 }
 
 /// Load 16 bytes (`flags`: as `rta_load`'s) into the context block's scratch area.
@@ -561,9 +596,9 @@ pub extern "C" fn rta_daif(op: u32, v: u64) {
     }
 }
 
-/// A floating-point or SIMD instruction `insn` at `pc`, by the reference: the general registers, the stack pointer
-/// and the flags are taken from the context block and written back (the vector registers and FPCR/FPSR live in
-/// the runtime's state).
+/// A floating-point or SIMD instruction `insn` at `pc`, by the reference: the general registers, the stack pointer,
+/// the flags and the SIMD registers it names are taken from the context block and written back (FPCR and FPSR live
+/// in the runtime's state).
 #[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_fp"))]
 pub extern "C" fn rta_fp(insn: u32, pc: u64) {
     let r = rt();
@@ -581,7 +616,7 @@ pub extern "C" fn rta_fp(insn: u32, pc: u64) {
         );
     }
     r.st.pc = pc;
-    r.v_from_ctx();
+    r.v_named_from_ctx(insn);
     let machine = r.machine;
     let (res, code) = r.with_memory(unsafe { &mut *machine }, |m, st| {
         crate::fp::exec(st, m, insn)
@@ -608,7 +643,7 @@ pub extern "C" fn rta_fp(insn: u32, pc: u64) {
         *r.ctx32(ctx::FK) = fk::NZCV;
         *r.ctx64(ctx::FR) = r.st.pstate.nzcv as u64;
     }
-    r.v_to_ctx();
+    r.v_named_to_ctx(insn);
 }
 
 /// The high 64 bits of the 128-bit product (`signed`: of the operands as signed numbers).

@@ -58,6 +58,8 @@ pub fn data(i: u32, load: Load, tmp: u32) -> Option<(Vec<W<'static>>, u32)> {
             pairwise(i, load, &mut out)
         } else if bit(i, 21) == 1 && bit(i, 10) == 1 {
             three_same(i, load, &mut out)
+        } else if bit(i, 21) == 1 && bits(i, 11, 10) == 0 {
+            three_diff(i, load, &mut out)
         } else {
             false
         }
@@ -756,5 +758,127 @@ fn across(i: u32, load: Load, out: &mut Vec<W<'static>>, tmp: u32) -> bool {
     }
     let keep: u128 = if bytes == 16 { u128::MAX } else { (1u128 << (8 * bytes)) - 1 };
     out.extend([W::V128Const(keep as i128), W::V128And]);
+    true
+}
+
+/// The three-different group (vector), but the saturating and polynomial forms: UADDL, SADDL, UADDW, SADDW, USUBL,
+/// SSUBL, USUBW, SSUBW, UABAL, SABAL, UABDL, SABDL, UMLAL, SMLAL, UMLSL, SMLSL, UMULL, SMULL (the low or, the "2"
+/// forms, the high half of the narrow operands), ADDHN, SUBHN, RADDHN, RSUBHN.
+fn three_diff(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
+    let q = bit(i, 30) != 0;
+    let u = bit(i, 29) != 0;
+    let size = bits(i, 23, 22);
+    let opcode = bits(i, 15, 12);
+    let (rd, rn, rm) = (bits(i, 4, 0), bits(i, 9, 5), bits(i, 20, 16));
+    if size == 3 {
+        return false;
+    }
+    let k = size as usize;
+    // the wide lanes' operations
+    let add = [W::I16x8Add, W::I32x4Add, W::I64x2Add][k].clone();
+    let sub = [W::I16x8Sub, W::I32x4Sub, W::I64x2Sub][k].clone();
+    let abs = [W::I16x8Abs, W::I32x4Abs, W::I64x2Abs][k].clone();
+    // a narrow operand widened (its low or high half, signed or not), and the widening product
+    let ext = match (k, u, q) {
+        (0, false, false) => W::I16x8ExtendLowI8x16S,
+        (0, false, true) => W::I16x8ExtendHighI8x16S,
+        (0, true, false) => W::I16x8ExtendLowI8x16U,
+        (0, true, true) => W::I16x8ExtendHighI8x16U,
+        (1, false, false) => W::I32x4ExtendLowI16x8S,
+        (1, false, true) => W::I32x4ExtendHighI16x8S,
+        (1, true, false) => W::I32x4ExtendLowI16x8U,
+        (1, true, true) => W::I32x4ExtendHighI16x8U,
+        (_, false, false) => W::I64x2ExtendLowI32x4S,
+        (_, false, true) => W::I64x2ExtendHighI32x4S,
+        (_, true, false) => W::I64x2ExtendLowI32x4U,
+        (_, true, true) => W::I64x2ExtendHighI32x4U,
+    };
+    let extmul = match (k, u, q) {
+        (0, false, false) => W::I16x8ExtMulLowI8x16S,
+        (0, false, true) => W::I16x8ExtMulHighI8x16S,
+        (0, true, false) => W::I16x8ExtMulLowI8x16U,
+        (0, true, true) => W::I16x8ExtMulHighI8x16U,
+        (1, false, false) => W::I32x4ExtMulLowI16x8S,
+        (1, false, true) => W::I32x4ExtMulHighI16x8S,
+        (1, true, false) => W::I32x4ExtMulLowI16x8U,
+        (1, true, true) => W::I32x4ExtMulHighI16x8U,
+        (_, false, false) => W::I64x2ExtMulLowI32x4S,
+        (_, false, true) => W::I64x2ExtMulHighI32x4S,
+        (_, true, false) => W::I64x2ExtMulLowI32x4U,
+        (_, true, true) => W::I64x2ExtMulHighI32x4U,
+    };
+    match opcode {
+        0b0000 | 0b0010 => {
+            load(out, rn);
+            out.push(ext.clone());
+            load(out, rm);
+            out.push(ext);
+            out.push(if opcode == 0 { add } else { sub });
+        }
+        0b0001 | 0b0011 => {
+            load(out, rn);
+            load(out, rm);
+            out.push(ext);
+            out.push(if opcode == 1 { add } else { sub });
+        }
+        0b0111 => {
+            load(out, rn);
+            out.push(ext.clone());
+            load(out, rm);
+            out.push(ext);
+            out.extend([sub, abs]);
+        }
+        0b0101 => {
+            load(out, rd);
+            load(out, rn);
+            out.push(ext.clone());
+            load(out, rm);
+            out.push(ext);
+            out.extend([sub, abs, add]);
+        }
+        0b1100 => {
+            load(out, rn);
+            load(out, rm);
+            out.push(extmul);
+        }
+        0b1000 | 0b1010 => {
+            load(out, rd);
+            load(out, rn);
+            load(out, rm);
+            out.push(extmul);
+            out.push(if opcode == 0b1000 { add } else { sub });
+        }
+        0b0100 | 0b0110 => {
+            // the wide sum or difference (rounded: plus half the narrow lane), its high halves narrowed
+            load(out, rn);
+            load(out, rm);
+            out.push(if opcode == 0b0100 { add } else { sub });
+            let esize = 8u32 << size;
+            if u {
+                let half = 1u64 << (esize - 1);
+                let mut v = 0u128;
+                for j in 0..(64 / esize) {
+                    v |= (half as u128) << (2 * esize * j);
+                }
+                out.extend([W::V128Const(v as i128), [W::I16x8Add, W::I32x4Add, W::I64x2Add][k].clone()]);
+            }
+            let wide = [W::I16x8ShrU, W::I32x4ShrU, W::I64x2ShrU][k].clone();
+            out.extend([W::I32Const(esize as i32), wide]);
+            let bytes = (esize / 8) as usize;
+            let lanes: [u8; 16] = std::array::from_fn(|j| ((j % 8) / bytes * 2 * bytes + j % bytes) as u8);
+            if q {
+                let both: [u8; 16] = std::array::from_fn(|j| if j < 8 { j as u8 } else { 16 + lanes[j - 8] });
+                let narrowed = std::mem::take(out);
+                load(out, rd);
+                out.extend(narrowed);
+                out.push(W::I8x16Shuffle(both));
+            } else {
+                out.extend([W::V128Const(0), W::I8x16Shuffle(lanes)]);
+                low_half(out);
+            }
+            return true;
+        }
+        _ => return false,
+    }
     true
 }
