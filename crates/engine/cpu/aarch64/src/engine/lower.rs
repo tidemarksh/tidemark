@@ -1290,6 +1290,8 @@ pub fn emit(
                 n64: N64,
                 t32: T32,
                 n32: N32,
+                tx: 0,
+                nx: 0,
                 ctx: L_CTX,
                 delta: L_DELTA,
             },

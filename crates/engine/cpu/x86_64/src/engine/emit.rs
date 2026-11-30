@@ -6,7 +6,7 @@
 //! the unit is structured wasm control flow; there is no dispatch loop.
 
 use iced_x86::{FlowControl, Instruction};
-use wasm_encoder::{BlockType, Encode, Instruction as W, MemArg, ValType};
+use wasm_encoder::{BlockType, Instruction as W, MemArg, ValType};
 
 use super::rt::RT_IMPORTS;
 use super::rt::{
@@ -20,8 +20,10 @@ use crate::arch::rflags;
 use crate::flags::FlagKind;
 use crate::ops::{Bin, Cmp, Cond, FOp, Flow, Helper, Ops, RepCond, Un, VImm, VOp};
 use crate::sem;
+use tm_engine::emit::{Base, Places};
+use tm_engine::flow::{Frame, TB, TV};
 use tm_engine::host::{EXITED, RETURNED};
-use tm_engine::wasm::{Memories, ga};
+use tm_engine::wasm::{Memories, Sink, ga};
 
 /// Deepest nesting of unit calls: beyond it a call goes through the dispatcher (which starts again at depth 0).
 pub const MAX_DEPTH: i32 = 200;
@@ -92,61 +94,18 @@ const F_CAS: u32 = 10;
 const F_CAS16: u32 = 11;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum TV {
-    C(u64),
-    L(u32),
-    /// an address of the unit's code as it was when translated: where the code is now is this plus the delta
-    A(u64),
-}
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum TB {
-    C(bool),
-    L(u32),
-}
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TX_(u32);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Frame {
-    /// the block around the whole body: leaving the unit branches to its end
-    Exit,
-    /// a block whose end is an exit that writes exactly these locals to the context block: shared by the places
-    /// inside it that leave the unit with this set of written locals
-    Shared(u32),
-    Loop(usize),
-    /// a block whose end is where this block of the unit starts
-    Followed(usize),
-    /// control flow inside one instruction, or the arm of a conditional branch
-    Inner,
-}
-
-/// The most bytes of code a unit's translation may come to (V8 compiles no function of more than 7,654,321 bytes;
-/// a body of more than 7,000,000 is refused by the engine).
-const OVER: usize = 7_500_000;
-
 pub struct Emitter<'a> {
-    /// The code has grown past `OVER`: nothing more is written, and the translation is given up (the unit stays
-    /// with the block interpreter). (2026-11-23: there was no bound while a unit was translated. In the Node workload the
-    /// code of one unit grew until the VM's heap was used up, inside `flags_inline`, 22 s into the first run.)
-    over: bool,
+    /// the code, the blocks, the temporaries, and the primitives every instruction set's emitter shares
+    base: Base,
     /// The table index of slot 0; the kinds of glue function this unit calls, in the order of their types
     tbase: u32,
     glue_types: Vec<u32>,
-    /// The places in `code` of the bytes that name a local
-    local_at: Vec<u32>,
     /// The frames (by their place in `frames`) of shared exits that some exit branches to
     shared_used: Vec<usize>,
-    code: Vec<u8>,
-    /// branch hints: (offset in `code` of an `if`, 1 = likely taken, 0 = unlikely)
-    hints: Vec<(u32, u8)>,
     /// offset, in the vCPU's block, of the table of remembered translations for this unit's privilege level
     tlb: u64,
-    /// Where the vCPU's block is in linear memory, written into the code as a constant while the engine has
-    /// one vCPU (such code is that vCPU's alone); 0 = through the local, the same code for every vCPU
-    cbase: u64,
-    /// Whether the code being emitted reaches the block through the constant (not in the first check
-    /// of the prologue, which the threads that compile ahead run with a block of their own)
-    konst: bool,
     /// what is known, where code is being emitted, about the flags record in the locals: its kind and size
     known: Option<(FlagKind, u32)>,
     /// Which locals hold the current value (bits 0..15: the general registers; `FLAGS`: the flags record), and
@@ -160,12 +119,6 @@ pub struct Emitter<'a> {
     /// (or marked as written) before the instruction: it is translated again with that done first
     redo_use: u32,
     redo_def: u32,
-    frames: Vec<Frame>,
-    n64: u32,
-    n32: u32,
-    nx: u32,
-    /// the instruction being translated does something this engine does not translate
-    unsupported: bool,
     /// depth of conditional parts (if_then, rep_loop) of the instruction being translated
     conditional: u32,
     /// the instruction being translated is locked (LOCK prefix, XCHG with memory): the frame of its retry loop,
@@ -175,7 +128,6 @@ pub struct Emitter<'a> {
     /// the load-for-write of the instruction being translated: (address, size, local of the entry, local that
     /// is 1 if the entry covered it)
     last_w: Option<(TV, u32, u32, u32)>,
-    cur_ip: u64,
     /// The local holding the tag the last check read
     miss_tag: Option<u32>,
     /// Per instruction address, rsp minus the function's rsp at its entry (None: the unit is not planned)
@@ -189,12 +141,9 @@ pub struct Emitter<'a> {
     sp_cur: Option<i64>,
     /// temporaries that are rsp-at-entry plus a known offset
     sp_prov: Vec<(u32, i64)>,
-    has_store: bool,
     slot_for: &'a mut dyn FnMut(u64) -> Option<(u32, u64)>,
     /// the index of an operation in the runtime's list
     op_index: &'a mut dyn FnMut(Op) -> u32,
-    /// the guest's memory is 64-bit (otherwise its addresses are i32)
-    guest64: bool,
     pub calls: u32,
     pub interp_exits: u32,
 }
@@ -207,120 +156,32 @@ fn ma(offset: u64, align: u32) -> MemArg {
     }
 }
 
-impl<'a> Emitter<'a> {
-    fn e(&mut self, i: W) {
-        if self.code.len() > OVER {
-            self.over = true;
-            return;
-        }
-        // Where the code names a local (one byte each: there are fewer than 128 of them)
-        let local = matches!(i, W::LocalGet(_) | W::LocalSet(_) | W::LocalTee(_));
-        i.encode(&mut self.code);
-        if local {
-            self.local_at.push(self.code.len() as u32 - 1);
-        }
+impl std::ops::Deref for Emitter<'_> {
+    type Target = Base;
+    fn deref(&self) -> &Base {
+        &self.base
     }
-    fn t64(&mut self) -> u32 {
-        if self.n64 >= N64 {
-            self.unsupported = true;
-            return T64;
-        }
-        self.n64 += 1;
-        T64 + self.n64 - 1
-    }
-    fn t32(&mut self) -> u32 {
-        if self.n32 >= N32 {
-            self.unsupported = true;
-            return T32;
-        }
-        self.n32 += 1;
-        T32 + self.n32 - 1
-    }
-    fn tx(&mut self) -> u32 {
-        if self.nx >= NX {
-            self.unsupported = true;
-            return TX;
-        }
-        self.nx += 1;
-        TX + self.nx - 1
-    }
-    fn push(&mut self, v: TV) {
-        match v {
-            TV::C(c) => self.e(W::I64Const(c as i64)),
-            TV::L(l) => self.e(W::LocalGet(l)),
-            TV::A(a) => {
-                self.e(W::I64Const(a as i64));
-                self.e(W::LocalGet(L_DELTA));
-                self.e(W::I64Add);
-            }
-        }
-    }
-    fn push_b(&mut self, b: TB) {
-        match b {
-            TB::C(c) => self.e(W::I32Const(c as i32)),
-            TB::L(l) => self.e(W::LocalGet(l)),
-        }
-    }
-    /// pop an i64 into a fresh temporary
-    fn set64(&mut self) -> TV {
-        let t = self.t64();
-        self.e(W::LocalSet(t));
-        TV::L(t)
-    }
-    fn set32(&mut self) -> TB {
-        let t = self.t32();
-        self.e(W::LocalSet(t));
-        TB::L(t)
-    }
-    fn ctx_addr(&mut self) {
-        if self.konst {
-            self.e(W::I32Const(self.cbase as i32));
-        } else {
-            self.e(W::LocalGet(L_CTX));
-        }
-    }
-    /// Add the block's place to the i32 offset on the stack, unless it is a constant: then it is
-    /// returned, to go into the offsets of the accesses through that value
-    fn ctx_plus(&mut self) -> u64 {
-        if self.konst {
-            self.cbase
-        } else {
-            self.e(W::LocalGet(L_CTX));
-            self.e(W::I32Add);
-            0
-        }
-    }
-    /// The block's place, if it is in the offsets of accesses through a value from `ctx_plus`
-    fn cb(&self) -> u64 {
-        if self.konst { self.cbase } else { 0 }
-    }
-    fn ctx_load64(&mut self, off: u64) {
-        self.ctx_addr();
-        self.e(W::I64Load(ma(off, 3)));
-    }
-    fn ctx_load32(&mut self, off: u64) {
-        self.ctx_addr();
-        self.e(W::I32Load(ma(off, 2)));
-    }
-    /// branch depth of the frame at index `k`
-    fn depth_of(&self, k: usize) -> u32 {
-        (self.frames.len() - 1 - k) as u32
-    }
-    fn open(&mut self, what: W<'static>, f: Frame) {
-        self.e(what);
-        self.frames.push(f);
-    }
-    /// An `if` whose condition is almost always true (`likely`) or almost never: the engine that compiles the code
-    /// keeps the other arm out of the way, and keeps what only that arm needs out of the common path.
-    fn open_if(&mut self, likely: bool) {
-        self.hints.push((self.code.len() as u32, likely as u8));
-        self.open(W::If(BlockType::Empty), Frame::Inner);
-    }
-    fn close(&mut self) {
-        self.e(W::End);
-        self.frames.pop();
-    }
+}
 
+impl std::ops::DerefMut for Emitter<'_> {
+    fn deref_mut(&mut self) -> &mut Base {
+        &mut self.base
+    }
+}
+
+impl Sink for Emitter<'_> {
+    fn e(&mut self, i: W) {
+        self.base.e(i);
+    }
+    fn at(&self) -> u32 {
+        self.base.code.len() as u32
+    }
+    fn hint(&mut self, likely: u32) {
+        self.base.hints.push((self.base.code.len() as u32, likely as u8));
+    }
+}
+
+impl<'a> Emitter<'a> {
     /// Leave the unit: the dispatcher (or the calling unit) continues at `rip`.
     fn exit(&mut self, rip: TV, status: u32, reason: u32) {
         self.exit_inner(rip, status, reason);
@@ -332,7 +193,7 @@ impl<'a> Emitter<'a> {
         if let Some(k) = self
             .frames
             .iter()
-            .rposition(|f| *f == Frame::Shared(self.dirty))
+            .rposition(|f| *f == Frame::Shared(self.dirty as u64))
         {
             self.shared_used.push(k);
             self.push(rip);
@@ -380,7 +241,8 @@ impl<'a> Emitter<'a> {
         }
         let flags = self.dirty & FLAGS != 0;
         self.e(W::I32Const(regs as i32));
-        self.push(TV::A(self.cur_ip));
+        let at = self.cur_ip;
+        self.push(TV::A(at));
         if flags {
             for l in [L_FK, L_FSZ, L_FA, L_FB, L_FR, L_FX] {
                 self.e(W::LocalGet(l));
@@ -2292,7 +2154,7 @@ impl<'u, 'a> Body<'u, 'a> {
         self.em.open(W::Block(BlockType::Empty), Frame::Inner);
         let first = self.em.frames.len();
         for &m in &masks {
-            self.em.open(W::Block(BlockType::Empty), Frame::Shared(m));
+            self.em.open(W::Block(BlockType::Empty), Frame::Shared(m as u64));
         }
         let r = self.block_body(x, tail);
         if r.is_some() {
@@ -3244,33 +3106,36 @@ pub fn emit(
         }
     }
     let ins = ins;
+    let mut base = Base::new(
+        Places {
+            t64: T64,
+            n64: N64,
+            t32: T32,
+            n32: N32,
+            tx: TX,
+            nx: NX,
+            ctx: L_CTX,
+            delta: L_DELTA,
+        },
+        guest64,
+    );
+    base.cbase = cbase;
     let em = Emitter {
-        over: false,
+        base,
         tbase,
         glue_types: Vec::new(),
-        local_at: Vec::new(),
         shared_used: Vec::new(),
-        code: Vec::new(),
-        hints: Vec::new(),
         tlb: TLB_OFF + user as u64 * TLB_BYTES,
-        cbase,
-        konst: false,
         known: None,
         valid: 0,
         dirty: 0,
         start_dirty: 0,
         redo_use: 0,
         redo_def: 0,
-        frames: Vec::new(),
-        n64: 0,
-        n32: 0,
-        nx: 0,
-        unsupported: false,
         conditional: 0,
         locked: None,
         is_locked: false,
         last_w: None,
-        cur_ip: 0,
         miss_tag: None,
         sp_plan: None,
         sp_off: Default::default(),
@@ -3278,10 +3143,8 @@ pub fn emit(
         sp_hi: 0,
         sp_cur: None,
         sp_prov: Vec::new(),
-        has_store: false,
         slot_for,
         op_index,
-        guest64,
         calls: 0,
         interp_exits: 0,
     };
@@ -3338,7 +3201,8 @@ pub fn emit(
     em.e(W::I32Const(MAX_DEPTH));
     em.e(W::I32GeS);
     em.e(W::I32Or);
-    em.hints.push((em.code.len() as u32, 0));
+    let at = em.code.len() as u32;
+    em.hints.push((at, 0));
     em.e(W::If(BlockType::Empty));
     em.ctx_addr();
     em.e(W::I32Const(why::NOT_RUN as i32));
@@ -3475,9 +3339,10 @@ pub fn emit(
             declared.push(((next - first) as u32, t));
         }
     }
-    for &p in &b.em.local_at {
-        let old = b.em.code[p as usize];
-        b.em.code[p as usize] = renumbered[old as usize];
+    let base = &mut b.em.base;
+    for &p in &base.local_at {
+        let old = base.code[p as usize];
+        base.code[p as usize] = renumbered[old as usize];
     }
     let mut f = Function::new(declared);
     // hint offsets count from the start of the body, the declaration of the locals included

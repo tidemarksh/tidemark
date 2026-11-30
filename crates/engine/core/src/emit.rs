@@ -8,6 +8,10 @@ use wasm_encoder::{BlockType, Encode, Instruction as W};
 use crate::flow::{Frame, TB, TV};
 use crate::wasm::{Sink, ma};
 
+/// The most bytes of code a unit's translation may come to (V8 compiles no function of more than 7,654,321 bytes;
+/// a body of more than 7,000,000 is refused by the engine).
+pub const OVER: usize = 7_500_000;
+
 /// Where the instruction set put the locals the primitives use.
 #[derive(Clone, Copy, Debug)]
 pub struct Places {
@@ -17,6 +21,9 @@ pub struct Places {
     /// the i32 temporaries
     pub t32: u32,
     pub n32: u32,
+    /// the v128 temporaries
+    pub tx: u32,
+    pub nx: u32,
     /// the start of the vCPU's block in linear memory
     pub ctx: u32,
     /// where the unit's code is now, less where it was translated
@@ -27,10 +34,18 @@ pub struct Base {
     pub code: Vec<u8>,
     /// branch hints: (offset in `code` of an `if`, 1 = likely taken, 0 = unlikely)
     pub hints: Vec<(u32, u8)>,
+    /// The places in `code` of the bytes that name a local (one byte each: there are fewer than 128 locals), so
+    /// that the locals can be numbered again once the function is done
+    pub local_at: Vec<u32>,
+    /// The code has grown past `OVER`: nothing more is written, and the translation is given up (the unit stays
+    /// with the block interpreter). (2026-11-23: there was no bound while a unit was translated. In the Node workload
+    /// the code of one unit grew until the VM's heap was used up, 22 s into the first run.)
+    pub over: bool,
     pub frames: Vec<Frame>,
     /// the temporaries the instruction being translated has taken
     pub n64: u32,
     pub n32: u32,
+    pub nx: u32,
     /// the instruction being translated does something this engine does not translate
     pub unsupported: bool,
     /// the address of the instruction being translated, as translated
@@ -40,11 +55,17 @@ pub struct Base {
     pub places: Places,
     /// the guest's memory is 64-bit (otherwise its addresses are i32)
     pub guest64: bool,
+    /// Where the vCPU's block is in linear memory, written into the code as a constant while the engine has one
+    /// vCPU (such code is that vCPU's alone); 0 = through the local, the same code for every vCPU
+    pub cbase: u64,
+    /// Whether the code being emitted reaches the block through the constant (not in the first check of the
+    /// prologue, which the threads that compile ahead run with a block of their own)
+    pub konst: bool,
 }
 
 impl Sink for Base {
     fn e(&mut self, i: W) {
-        i.encode(&mut self.code);
+        Base::e(self, i);
     }
     fn at(&self) -> u32 {
         self.code.len() as u32
@@ -59,19 +80,32 @@ impl Base {
         Base {
             code: Vec::new(),
             hints: Vec::new(),
+            local_at: Vec::new(),
+            over: false,
             frames: Vec::new(),
             n64: 0,
             n32: 0,
+            nx: 0,
             unsupported: false,
             cur_ip: 0,
             has_store: false,
             places,
             guest64,
+            cbase: 0,
+            konst: false,
         }
     }
 
     pub fn e(&mut self, i: W) {
+        if self.code.len() > OVER {
+            self.over = true;
+            return;
+        }
+        let local = matches!(i, W::LocalGet(_) | W::LocalSet(_) | W::LocalTee(_));
         i.encode(&mut self.code);
+        if local {
+            self.local_at.push(self.code.len() as u32 - 1);
+        }
     }
     /// A fresh i64 temporary (if there is none left, the instruction is not translated).
     pub fn t64(&mut self) -> u32 {
@@ -92,6 +126,16 @@ impl Base {
         }
         self.n32 += 1;
         p.t32 + self.n32 - 1
+    }
+    /// A fresh v128 temporary.
+    pub fn tx(&mut self) -> u32 {
+        let p = self.places;
+        if self.nx >= p.nx {
+            self.unsupported = true;
+            return p.tx;
+        }
+        self.nx += 1;
+        p.tx + self.nx - 1
     }
     pub fn push(&mut self, v: TV) {
         match v {
@@ -123,7 +167,26 @@ impl Base {
         TB::L(t)
     }
     pub fn ctx_addr(&mut self) {
-        self.e(W::LocalGet(self.places.ctx));
+        if self.konst {
+            self.e(W::I32Const(self.cbase as i32));
+        } else {
+            self.e(W::LocalGet(self.places.ctx));
+        }
+    }
+    /// Add the block's place to the i32 offset on the stack, unless it is a constant: then it is returned, to go into
+    /// the offsets of the accesses through that value
+    pub fn ctx_plus(&mut self) -> u64 {
+        if self.konst {
+            self.cbase
+        } else {
+            self.e(W::LocalGet(self.places.ctx));
+            self.e(W::I32Add);
+            0
+        }
+    }
+    /// The block's place, if it is in the offsets of accesses through a value from `ctx_plus`
+    pub fn cb(&self) -> u64 {
+        if self.konst { self.cbase } else { 0 }
     }
     pub fn ctx_load64(&mut self, off: u64) {
         self.ctx_addr();
@@ -141,7 +204,8 @@ impl Base {
         self.e(what);
         self.frames.push(f);
     }
-    /// An `if` whose condition is almost always true (`likely`) or almost never.
+    /// An `if` whose condition is almost always true (`likely`) or almost never: the engine that compiles the code
+    /// keeps the other arm out of the way, and keeps what only that arm needs out of the common path.
     pub fn open_if(&mut self, likely: bool) {
         self.hints.push((self.code.len() as u32, likely as u8));
         self.open(W::If(BlockType::Empty), Frame::Inner);
