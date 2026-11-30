@@ -69,8 +69,8 @@ const LOCALS: [(u32, ValType); 6] = [
 ];
 
 // imported functions (after them comes the unit's own function)
-const F_LOAD: u32 = 0;
-const F_STORE: u32 = 1;
+pub(super) const F_LOAD: u32 = 0;
+pub(super) const F_STORE: u32 = 1;
 const F_FLAGS: u32 = 2;
 const F_SLOT: u32 = 3;
 const F_LDX: u32 = 4;
@@ -156,6 +156,8 @@ pub struct Emitter<'a> {
     /// the value last made as the complement of another of this width (SUBS is `a + !b + 1`): (complement, of)
     not: Option<(TV, TV, Width)>,
     slot_for: &'a mut dyn FnMut(u64) -> Option<(u32, u64)>,
+    /// where the module's region of the table starts (the glue functions are at `GLUE_BASE` and after, from it)
+    tbase: u32,
     /// the instructions as the unit search sees them (at the unit's level)
     set: A64,
     /// The unit's stack plan (`tm_engine::stack`): per instruction address, SP minus the function's SP at its entry;
@@ -269,6 +271,42 @@ impl<'a> Emitter<'a> {
                 self.e(W::I64Store(ma(off, 3)));
             }
         }
+    }
+    /// The inline check of a load or a store missed, and the runtime function's own arguments are on the stack: pass
+    /// along what is not yet in the context block (the registers and SP by a mask, the flags record) and where the
+    /// instruction is, and call the glue function for that many values (`super::glue`): it throws if the access
+    /// raises an exception or writes translated code, so nothing here checks after it. False: more registers are
+    /// unwritten than the glue takes (nothing was emitted).
+    fn glue_call(&mut self, store: bool) -> bool {
+        use super::glue::{FIRST_GLUE_TYPE, glue_kind};
+        use tm_engine::layout::{GLUE_BASE, GLUE_REGS};
+        let d = self.dirty;
+        let regs = (d & 0xffff_ffff) as u32;
+        let flags = d & FLAGS != 0;
+        let n = regs.count_ones();
+        if d & !(0xffff_ffff | FLAGS) != 0 || n > GLUE_REGS {
+            return false;
+        }
+        self.e(W::I32Const(regs as i32));
+        let at = self.cur_ip;
+        self.push(TV::A(at));
+        if flags {
+            for l in [L_FK, L_FA, L_FB, L_FR] {
+                self.e(W::LocalGet(l));
+            }
+        }
+        for r in 0..32 {
+            if regs & (1 << r) != 0 {
+                // (SP's local follows X30's, as its word in the context block does)
+                self.e(W::LocalGet(L_X + r));
+            }
+        }
+        let kind = glue_kind(store, flags, n);
+        self.e(W::I32Const(
+            (self.tbase as u64 + GLUE_BASE + 1 + kind as u64) as i32,
+        ));
+        self.base.call_glue(FIRST_GLUE_TYPE, kind);
+        true
     }
     /// The context block becomes current: what was written is stored.
     fn sync(&mut self) {
@@ -715,7 +753,13 @@ impl<'a> Emitter<'a> {
     fn vmem(&mut self, i: u32) -> bool {
         let Some(m) = VMem::of(i) else { return false };
         self.fp_check();
-        let base = |em: &mut Self, rn: u32| if rn == 31 { em.sp_base() } else { Ops::x(em, rn) };
+        let base = |em: &mut Self, rn: u32| {
+            if rn == 31 {
+                em.sp_base()
+            } else {
+                Ops::x(em, rn)
+            }
+        };
         let (addr, wb) = match m.addr {
             Addr::Literal(off) => (TV::A(self.cur_ip.wrapping_add(off as u64)), None),
             Addr::Imm { rn, off, post, wb } => {
@@ -898,7 +942,11 @@ impl<'a> Emitter<'a> {
                         _ => self.e(W::I64x2ExtractLane(idx)),
                     }
                     if esize < 64 {
-                        self.e(if signed { W::I64ExtendI32S } else { W::I64ExtendI32U });
+                        self.e(if signed {
+                            W::I64ExtendI32S
+                        } else {
+                            W::I64ExtendI32U
+                        });
                     }
                     if signed && !q {
                         // (a W register: the high half zero)
@@ -984,7 +1032,12 @@ impl<'a> Emitter<'a> {
     /// A floating-point or SIMD instruction translated code computes itself. False: nothing was emitted (the
     /// reference runs it).
     fn vector(&mut self, i: u32) -> bool {
-        self.vmem(i) || self.vstruct(i) || self.vdata(i) || self.vmove(i) || self.fpmove(i) || self.fparith(i)
+        self.vmem(i)
+            || self.vstruct(i)
+            || self.vdata(i)
+            || self.vmove(i)
+            || self.fpmove(i)
+            || self.fparith(i)
     }
     /// FMOV (scalar, immediate), FABS, FNEG (scalar), FCSEL: no rounding and no flags (a NaN is moved as it is).
     /// False: not one of these (nothing was emitted).
@@ -1091,7 +1144,10 @@ impl<'a> Emitter<'a> {
             Kind::Vector(fpa::binary(op, double, a, b, l))
         } else if scalar_fp
             && bits(i, 14, 10) == 0b10000
-            && matches!(bits(i, 20, 15), 0b11 | 0b100 | 0b101 | 0b1000..=0b1100 | 0b1110 | 0b1111)
+            && matches!(
+                bits(i, 20, 15),
+                0b11 | 0b100 | 0b101 | 0b1000..=0b1100 | 0b1110 | 0b1111
+            )
         {
             if matches!(bits(i, 20, 15), 0b100 | 0b101) && (bits(i, 20, 15) == 0b101) == double {
                 return false;
@@ -1284,11 +1340,17 @@ impl<'a> Emitter<'a> {
             }
         };
         self.fp_check();
-        let base = if rn == 31 { self.sp_base() } else { Ops::x(self, rn) };
+        let base = if rn == 31 {
+            self.sp_base()
+        } else {
+            Ops::x(self, rn)
+        };
         let total: u64 = match form {
             Form::Regs(n) => {
                 let bytes = if q { 16 } else { 8 };
-                let addrs: Vec<TV> = (0..n).map(|k| self.plus(base, (k * bytes) as i64)).collect();
+                let addrs: Vec<TV> = (0..n)
+                    .map(|k| self.plus(base, (k * bytes) as i64))
+                    .collect();
                 let regs: Vec<u32> = (0..n).map(|k| (rt + k) % 32).collect();
                 if l {
                     if q {
@@ -1378,7 +1440,11 @@ impl<'a> Emitter<'a> {
             }
         };
         if post {
-            let off = if rm == 31 { TV::C(total) } else { Ops::x(self, rm) };
+            let off = if rm == 31 {
+                TV::C(total)
+            } else {
+                Ops::x(self, rm)
+            };
             self.push(base);
             self.push(off);
             self.e(W::I64Add);
@@ -1524,9 +1590,17 @@ impl<'a> Ops for Emitter<'a> {
         if op == Bin::Eor && b == TV::C(w.mask()) {
             self.not = Some((r, a, w));
         }
-        if let (Bin::Add | Bin::Sub, Width::W64, Some(o), TV::C(c), TV::L(l)) = (op, w, self.sp_of(a), b, r) {
-            self.sp_prov
-                .push((l, if op == Bin::Add { o.wrapping_add(c as i64) } else { o.wrapping_sub(c as i64) }));
+        if let (Bin::Add | Bin::Sub, Width::W64, Some(o), TV::C(c), TV::L(l)) =
+            (op, w, self.sp_of(a), b, r)
+        {
+            self.sp_prov.push((
+                l,
+                if op == Bin::Add {
+                    o.wrapping_add(c as i64)
+                } else {
+                    o.wrapping_sub(c as i64)
+                },
+            ));
         }
         r
     }
@@ -1901,9 +1975,13 @@ impl<'a> Ops for Emitter<'a> {
         self.e(W::Else);
         self.push(addr);
         self.e(W::I32Const(Self::flags_of(size, p)));
-        self.e(W::Call(F_LOAD));
-        self.e(W::LocalSet(v));
-        self.after_rt();
+        if self.glue_call(false) {
+            self.e(W::LocalSet(v));
+        } else {
+            self.e(W::Call(F_LOAD));
+            self.e(W::LocalSet(v));
+            self.after_rt();
+        }
         self.close();
         TV::L(v)
     }
@@ -1946,8 +2024,10 @@ impl<'a> Ops for Emitter<'a> {
         self.push(addr);
         self.e(W::I32Const(Self::flags_of(size, p)));
         self.push(v);
-        self.e(W::Call(F_STORE));
-        self.after_rt();
+        if !self.glue_call(true) {
+            self.e(W::Call(F_STORE));
+            self.after_rt();
+        }
         self.close();
     }
     fn load_exclusive(&mut self, addr: TV, size: u32, pair: bool) -> (TV, TV) {
@@ -2058,12 +2138,8 @@ impl Lowering for Emitter<'_> {
         };
         if self.unsupported || matches!(flow, Flow::Other | Flow::Undefined) {
             // take the instruction's code back: the reference runs it
-            self.code.truncate(mark);
-            while self.local_at.last().is_some_and(|p| *p as usize >= mark) {
-                self.local_at.pop();
-            }
+            self.base.take_back(mark);
             self.frames.truncate(frames);
-            self.hints.retain(|h| (h.0 as usize) < mark);
             (self.valid, self.dirty, self.known) = before;
             return Lowered::Reference;
         }
@@ -2179,14 +2255,31 @@ pub fn stack_use(i: u32, at: u64, el0: bool) -> tm_engine::stack::StackUse {
                     (false, 1) => 4,
                     (false, 2) | (true, 1) => 8,
                     (true, 2) => 16,
-                    _ => return StackUse { spans: Vec::new(), change: Change::Refuse },
+                    _ => {
+                        return StackUse {
+                            spans: Vec::new(),
+                            change: Change::Refuse,
+                        };
+                    }
                 };
                 let off = sx(bits(i, 21, 15), 7) * size;
                 return match bits(i, 25, 23) {
-                    0b000 | 0b010 => StackUse { spans: span(off, 2 * size), change: Change::None },
-                    0b001 => StackUse { spans: span(0, 2 * size), change: Change::By(off) },
-                    0b011 => StackUse { spans: span(off, 2 * size), change: Change::By(off) },
-                    _ => StackUse { spans: Vec::new(), change: Change::Refuse },
+                    0b000 | 0b010 => StackUse {
+                        spans: span(off, 2 * size),
+                        change: Change::None,
+                    },
+                    0b001 => StackUse {
+                        spans: span(0, 2 * size),
+                        change: Change::By(off),
+                    },
+                    0b011 => StackUse {
+                        spans: span(off, 2 * size),
+                        change: Change::By(off),
+                    },
+                    _ => StackUse {
+                        spans: Vec::new(),
+                        change: Change::Refuse,
+                    },
                 };
             }
             // single register
@@ -2198,14 +2291,26 @@ pub fn stack_use(i: u32, at: u64, el0: bool) -> tm_engine::stack::StackUse {
                 };
                 if bit(i, 24) == 1 {
                     let off = (bits(i, 21, 10) as i64) * size;
-                    return StackUse { spans: span(off, size), change: Change::None };
+                    return StackUse {
+                        spans: span(off, size),
+                        change: Change::None,
+                    };
                 }
                 if bit(i, 21) == 0 {
                     let off = sx(bits(i, 20, 12), 9);
                     return match bits(i, 11, 10) {
-                        0b00 | 0b10 => StackUse { spans: span(off, size), change: Change::None },
-                        0b01 => StackUse { spans: span(0, size), change: Change::By(off) },
-                        _ => StackUse { spans: span(off, size), change: Change::By(off) },
+                        0b00 | 0b10 => StackUse {
+                            spans: span(off, size),
+                            change: Change::None,
+                        },
+                        0b01 => StackUse {
+                            spans: span(0, size),
+                            change: Change::By(off),
+                        },
+                        _ => StackUse {
+                            spans: span(off, size),
+                            change: Change::By(off),
+                        },
                     };
                 }
                 // register offset: no span (looked up as any other access)
@@ -2215,12 +2320,18 @@ pub fn stack_use(i: u32, at: u64, el0: bool) -> tm_engine::stack::StackUse {
         }
         // the structures (LD1 ... with a post-index) and the exclusive forms: a writeback of SP refuses
         if bit(i, 23) == 1 && bits(i, 29, 25) == 0b00110 {
-            return StackUse { spans: Vec::new(), change: Change::Refuse };
+            return StackUse {
+                spans: Vec::new(),
+                change: Change::Refuse,
+            };
         }
         return none;
     }
     if writes_sp {
-        return StackUse { spans: Vec::new(), change: Change::Refuse };
+        return StackUse {
+            spans: Vec::new(),
+            change: Change::Refuse,
+        };
     }
     none
 }
@@ -2235,7 +2346,7 @@ pub use tm_engine::flow::Emitted;
 
 /// The module of some units' functions (function `k` exported as `f<k>`).
 pub fn module(fns: &[&Emitted], m: tm_engine::wasm::Memories) -> Vec<u8> {
-    tm_engine::wasm::units_module(fns, &RT_IMPORTS, &|_| unreachable!("no glue"), m)
+    tm_engine::wasm::units_module(fns, &RT_IMPORTS, &super::glue::glue_type, m)
 }
 
 /// A unit's function. `el0`: the unit runs at EL0. `table`: its table of entries by address, if it has indirect
@@ -2274,6 +2385,7 @@ pub fn emit(
         cur_insn: 0,
         not: None,
         slot_for,
+        tbase,
         set: A64 { el0 },
         sp_plan: None,
         sp_lo: 0,
@@ -2299,9 +2411,19 @@ enum Addr {
     Literal(i64),
     /// the base register plus `off`; `post`: the access is at the base, `off` only written back; `wb`: the base
     /// is written back
-    Imm { rn: u32, off: i64, post: bool, wb: bool },
+    Imm {
+        rn: u32,
+        off: i64,
+        post: bool,
+        wb: bool,
+    },
     /// the base plus an index register, extended and shifted
-    Reg { rn: u32, rm: u32, ext: Ext, shift: u32 },
+    Reg {
+        rn: u32,
+        rm: u32,
+        ext: Ext,
+        shift: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]

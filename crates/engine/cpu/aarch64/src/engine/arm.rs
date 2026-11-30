@@ -5,7 +5,7 @@
 use std::sync::atomic::Ordering;
 
 use tm_engine::dispatch::{Arch, Before, Core, Flush, Key, Mapped, Snap, TranslatingVcpu, Use};
-use tm_engine::layout::{ATTN_CHECK, GLUE_BASE};
+use tm_engine::layout::ATTN_CHECK;
 use tm_engine::shape::EntryTable;
 use tm_engine::wasm::Memories;
 use tm_engine_api::{Exit, PhysMem};
@@ -542,7 +542,7 @@ impl Arch for Arm {
         lower::module(fns, m)
     }
     fn glue_modules(m: Memories) -> Vec<(u32, Vec<u8>)> {
-        vec![(GLUE_BASE as u32, tm_engine::wasm::enter_module(m))]
+        super::glue::glue_modules(m)
     }
     fn runtime() -> Vec<tm_engine::host::RtFn> {
         rt::runtime()

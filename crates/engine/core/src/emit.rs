@@ -44,8 +44,10 @@ pub struct Base {
     pub frames: Vec<Frame>,
     /// The frames (by their place in `frames`) of shared exits that some exit branches to
     pub shared_used: Vec<usize>,
-    /// the kinds of glue function the unit calls, in the order of their types (an instruction set that has glue)
+    /// the kinds of glue function the unit calls (an instruction set that has glue), and where in the code each call
+    /// names its type (the byte of the type's index), with its kind: `call_glue`
     pub glue_types: Vec<u32>,
+    pub glue_at: Vec<(u32, u32)>,
     /// for the log: the calls to other units the unit makes, and the places it leaves for the reference
     pub calls: u32,
     pub interp_exits: u32,
@@ -92,6 +94,7 @@ impl Base {
             frames: Vec::new(),
             shared_used: Vec::new(),
             glue_types: Vec::new(),
+            glue_at: Vec::new(),
             calls: 0,
             interp_exits: 0,
             n64: 0,
@@ -104,6 +107,38 @@ impl Base {
             guest64,
             cbase: 0,
             konst: false,
+        }
+    }
+
+    /// Take back the code from `mark` on (an instruction emitted again, or left to the reference), with what is noted
+    /// at places in it: the locals named, the branch hints, the glue types named.
+    pub fn take_back(&mut self, mark: usize) {
+        self.code.truncate(mark);
+        while self.local_at.last().is_some_and(|p| *p as usize >= mark) {
+            self.local_at.pop();
+        }
+        self.hints.retain(|h| (h.0 as usize) < mark);
+        self.glue_at.retain(|g| (g.0 as usize) < mark);
+    }
+
+    /// Call the glue function of `kind`, whose index in the table is on the stack (with its arguments below): here
+    /// its type is `first + kind` (`first`: the first glue type, after the unit's own and the imports'). A module
+    /// declares only the kinds its units call, and renumbers these bytes (`wasm::units_module`).
+    pub fn call_glue(&mut self, first: u32, kind: u32) {
+        if !self.glue_types.contains(&kind) {
+            self.glue_types.push(kind);
+        }
+        let t = first + kind;
+        assert!(t < 128, "a glue type's index is one byte");
+        self.e(W::CallIndirect {
+            type_index: t,
+            table_index: 0,
+        });
+        if !self.over {
+            // (call_indirect: the opcode, the type's index, the table's)
+            let at = self.code.len() as u32 - 2;
+            debug_assert_eq!(self.code[at as usize] as u32, t);
+            self.glue_at.push((at, kind));
         }
     }
 

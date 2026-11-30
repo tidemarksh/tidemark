@@ -1252,7 +1252,9 @@ pub struct Emitted {
     pub over: bool,
     pub hints: Vec<(u32, u8)>,
     pub name: String,
-    pub glue_kinds: u32,
+    /// the kinds of glue function it calls (sorted), and where in the body each call names its type, with its kind
+    pub glue: Vec<u32>,
+    pub glue_at: Vec<(u32, u32)>,
     pub calls: u32,
     pub interp_exits: u32,
 }
@@ -1447,7 +1449,16 @@ pub fn assemble<E: Lowering>(
         // the function is named after the guest address of the unit's entry (as translated): V8 passes the name on to
         // profilers, which is how a sample in translated code is traced back to the guest's function
         name: format!("g{:x}", unit.entry),
-        glue_kinds: base.glue_types.iter().map(|k| k + 1).max().unwrap_or(0),
+        glue: {
+            let mut k = base.glue_types.clone();
+            k.sort_unstable();
+            k
+        },
+        glue_at: base
+            .glue_at
+            .iter()
+            .map(|&(at, k)| (locals_len + at, k))
+            .collect(),
         calls: base.calls,
         interp_exits: base.interp_exits,
     }

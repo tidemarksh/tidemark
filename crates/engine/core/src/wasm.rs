@@ -5,8 +5,9 @@
 //! lookup of the table of remembered translations. Each instruction set's emitter writes the body between them.
 
 use wasm_encoder::{
-    CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection, ImportSection,
-    Instruction as W, MemArg, MemoryType, Module, RefType, TableType, TypeSection, ValType,
+    BlockType, CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection,
+    ImportSection, Instruction as W, MemArg, MemoryType, Module, RefType, TableType, TypeSection,
+    ValType,
 };
 
 use crate::layout::{TLB_ENTRY_SHIFT, TLB_SIZE};
@@ -113,7 +114,7 @@ pub fn guest_address(s: &mut impl Sink, guest64: bool) {
     }
 }
 
-fn memories_and_table(imports: &mut ImportSection, m: Memories) {
+pub fn memories_and_table(imports: &mut ImportSection, m: Memories) {
     imports.import(
         "env",
         "memory",
@@ -167,11 +168,17 @@ pub fn units_module(
     for (_, p, r) in imports {
         types.ty().function(p.iter().copied(), r.iter().copied());
     }
-    // the types of the glue functions, by kind, up to the largest kind one of the functions calls
-    for k in 0..fns.iter().map(|f| f.glue_kinds).max().unwrap_or(0) {
+    // the types of the glue functions the functions call, by kind (the bodies, which name each kind's type as the
+    // first glue type plus the kind, are renumbered below). (2026-12-01: every kind up to the largest one called was
+    // declared, some 30 types in most modules.)
+    let mut kinds: Vec<u32> = fns.iter().flat_map(|f| f.glue.iter().copied()).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    for &k in &kinds {
         let (p, r) = glue_type(k);
         types.ty().function(p, r);
     }
+    let first_glue = 1 + imports.len() as u32;
     let mut section = ImportSection::new();
     memories_and_table(&mut section, m);
     for (k, (name, _, _)) in imports.iter().enumerate() {
@@ -194,7 +201,22 @@ pub fn units_module(
                 branch_hint_value: v as u32,
             }),
         );
-        code.raw(&f.body);
+        if f.glue_at.is_empty() {
+            code.raw(&f.body);
+        } else {
+            let mut body = f.body.clone();
+            for &(at, k) in &f.glue_at {
+                let rank = kinds.binary_search(&k).expect("a kind the module declares") as u32;
+                // (the byte names the kind's type as emitted: anything else would call another function's type)
+                assert_eq!(
+                    body[at as usize] as u32,
+                    first_glue + k,
+                    "a glue call's type in a unit's body"
+                );
+                body[at as usize] = (first_glue + rank) as u8;
+            }
+            code.raw(&body);
+        }
         fnames.append(index, &f.name);
     }
     let mut m = Module::new();
@@ -212,7 +234,8 @@ pub fn units_module(
 
 /// The module of the function the dispatcher enters translated code through (`f: () -> i32`, put at
 /// `layout::GLUE_BASE`): it calls the unit whose table index is in the context block's `ENTER` word and returns its
-/// status. (For an instruction set whose translated code throws nothing.)
+/// status; if something is thrown out of it (a glue function's: the context block is then as the thrower left it), it
+/// returns `EXITED`.
 pub fn enter_module(m: Memories) -> Vec<u8> {
     let mut types = TypeSection::new();
     types.ty().function([], [ValType::I32]);
@@ -223,6 +246,11 @@ pub fn enter_module(m: Memories) -> Vec<u8> {
     let mut exports = ExportSection::new();
     exports.export("f", ExportKind::Func, 0);
     let mut f = Function::new([]);
+    f.instruction(&W::Block(BlockType::Empty));
+    f.instruction(&W::TryTable(
+        BlockType::Result(ValType::I32),
+        vec![wasm_encoder::Catch::All { label: 0 }].into(),
+    ));
     f.instruction(&W::GlobalGet(0));
     f.instruction(&W::I32Load(MemArg {
         offset: crate::layout::ctx::ENTER,
@@ -233,6 +261,10 @@ pub fn enter_module(m: Memories) -> Vec<u8> {
         type_index: 0,
         table_index: 0,
     });
+    f.instruction(&W::End);
+    f.instruction(&W::Return);
+    f.instruction(&W::End);
+    f.instruction(&W::I32Const(crate::host::EXITED as i32));
     f.instruction(&W::End);
     let mut code = CodeSection::new();
     code.function(&f);

@@ -8,24 +8,24 @@
 use iced_x86::Instruction;
 use wasm_encoder::{BlockType, Instruction as W, MemArg, ValType};
 
+use super::is_terminal;
 use super::rt::RT_IMPORTS;
 use super::rt::{
     GLUE_BASE, GLUE_REGS, Op, TLB_BYTES, TLB_ENTRY_SHIFT, TLB_OFF, TLB_SIZE, ctx, step, why,
 };
 use super::unit::{Unit, X64};
-use super::is_terminal;
-use tm_engine::shape::EntryTable;
 use crate::arch::rflags;
 use crate::flags::FlagKind;
 use crate::ops::{Bin, Cmp, Cond, FOp, Flow, Helper, Ops, RepCond, Un, VImm, VOp};
 use crate::sem;
 use tm_engine::emit::{Base, Places};
+pub use tm_engine::flow::Emitted;
 use tm_engine::flow::{
     Effect, Flow as CFlow, Frame, Locals, Lowered, Lowering, Placement, StackPlace, TB, TV,
 };
-use tm_engine::stack::{Change, Plan, StackUse};
-pub use tm_engine::flow::Emitted;
 use tm_engine::host::EXITED;
+use tm_engine::shape::EntryTable;
+use tm_engine::stack::{Change, Plan, StackUse};
 use tm_engine::wasm::{Memories, Sink, ga};
 
 /// Deepest nesting of unit calls: beyond it a call goes through the dispatcher (which starts again at depth 0).
@@ -177,7 +177,9 @@ impl Sink for Emitter<'_> {
         self.base.code.len() as u32
     }
     fn hint(&mut self, likely: u32) {
-        self.base.hints.push((self.base.code.len() as u32, likely as u8));
+        self.base
+            .hints
+            .push((self.base.code.len() as u32, likely as u8));
     }
 }
 
@@ -216,18 +218,10 @@ impl<'a> Emitter<'a> {
             }
         }
         let kind = glue_kind(store, flags, n);
-        // The index of a glue function's type is the same in every module (FIRST_GLUE_TYPE + its kind),
-        // so that bodies emitted apart can be put into one module
-        if !self.glue_types.contains(&kind) {
-            self.glue_types.push(kind);
-        }
         self.e(W::I32Const(
             (self.tbase as u64 + GLUE_BASE + 1 + kind as u64) as i32,
         ));
-        self.e(W::CallIndirect {
-            type_index: FIRST_GLUE_TYPE + kind,
-            table_index: 0,
-        });
+        self.call_glue(FIRST_GLUE_TYPE, kind);
         true
     }
     /// Load these locals from the context block.
@@ -1693,8 +1687,10 @@ impl Lowering for Emitter<'_> {
         use crate::probe::{FlowKind, probe};
         let (flow, info) = probe(i);
         let f = |on: bool| if on { FLAGS } else { 0 };
-        let def = (info.gpr_def | info.gpr_cdef) as u32 | f(info.flags_kill || info.flags_cond_write);
-        let used = info.gpr_use as u32 | f(info.flags_use || info.flags_merge || info.flags_cond_write);
+        let def =
+            (info.gpr_def | info.gpr_cdef) as u32 | f(info.flags_kill || info.flags_cond_write);
+        let used =
+            info.gpr_use as u32 | f(info.flags_use || info.flags_merge || info.flags_cond_write);
         Effect {
             touched: (used | def) as u64,
             defs: def as u64,
@@ -1861,12 +1857,8 @@ impl Lowering for Emitter<'_> {
                 || (redo != 0 && attempts > 3);
             if failed || redo != 0 {
                 // take the instruction's code back
-                self.code.truncate(mark);
-                while self.local_at.last().is_some_and(|p| *p as usize >= mark) {
-                    self.local_at.pop();
-                }
+                self.take_back(mark);
                 self.frames.truncate(frames);
-                self.hints.retain(|h| (h.0 as usize) < mark);
                 self.conditional = 0;
                 (self.valid, self.dirty, self.known) = before;
                 if failed {
@@ -1913,7 +1905,11 @@ impl Lowering for Emitter<'_> {
     }
     /// (nothing inside one of an instruction's conditional parts)
     fn known_on_edge(&self) -> Self::Known {
-        if self.conditional == 0 { self.known } else { None }
+        if self.conditional == 0 {
+            self.known
+        } else {
+            None
+        }
     }
     fn load(&mut self, bits: u64) {
         self.load_bits(bits as u32);
@@ -2025,7 +2021,10 @@ fn stack_use(i: &Instruction) -> StackUse {
                 && i.op_count() == 2
                 && matches!(
                     i.op_kind(1),
-                    OpKind::Immediate8to64 | OpKind::Immediate32to64 | OpKind::Immediate8 | OpKind::Immediate32
+                    OpKind::Immediate8to64
+                        | OpKind::Immediate32to64
+                        | OpKind::Immediate8
+                        | OpKind::Immediate32
                 )
             {
                 let v = i.immediate(1) as i64;

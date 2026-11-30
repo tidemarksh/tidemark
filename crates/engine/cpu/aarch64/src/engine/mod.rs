@@ -7,11 +7,12 @@
 
 mod arm;
 mod blocks;
+pub mod fast;
+pub mod fpa;
+pub mod glue;
 pub mod lower;
 pub mod rt;
 mod switch;
-pub mod fast;
-pub mod fpa;
 pub mod vec;
 
 use tm_engine::interp::Said;
@@ -140,7 +141,16 @@ mod tests {
         .collect();
         let mut decode = |a: u64| code.get(&a).copied();
         let leaves = |t: u64| t >= 0x2000;
-        let u = discover(0x1000, &[], &mut decode, &leaves, false, &mut |_| None, &|_| true).unwrap();
+        let u = discover(
+            0x1000,
+            &[],
+            &mut decode,
+            &leaves,
+            false,
+            &mut |_| None,
+            &|_| true,
+        )
+        .unwrap();
         let starts: Vec<u64> = u.blocks.iter().map(|b| b.start).collect();
         assert_eq!(starts, vec![0x1000, 0x1004, 0x100c, 0x1014]);
         assert_eq!(u.entries, vec![0x1000, 0x100c]);
