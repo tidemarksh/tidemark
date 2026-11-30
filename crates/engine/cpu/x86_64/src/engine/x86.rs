@@ -2,7 +2,6 @@
 //! interpreter of decoded blocks, with the reference for what it does not decode), the effects of system
 //! instructions on the address translation.
 
-use std::sync::atomic::Ordering;
 
 use iced_x86::Instruction;
 use tm_engine_api::PhysMem;
@@ -28,7 +27,7 @@ use tm_engine_api::Exit;
 /// system instructions not applied yet.
 pub struct Own {
     /// the page the block interpreter runs code from
-    pub(super) page: blocks::CodePage,
+    pub(super) page: tm_engine::stage::CodePage,
     /// accesses of the reference that the remembered translations did not cover: (address, length, write)
     pub(super) fills: Vec<(u64, u64, bool)>,
     pub(super) interp: blocks::Interp,
@@ -39,12 +38,7 @@ impl Own {
     /// `cpus`: the machine's processors (the decoded blocks' room is shared out above 8).
     pub(super) fn new(cpus: usize) -> Own {
         Own {
-            page: blocks::CodePage {
-                va: u64::MAX,
-                cpl: 0,
-                pa: 0,
-                store: 0,
-            },
+            page: tm_engine::stage::CodePage::NONE,
             fills: Vec::new(),
             // (up to 8 processors: the full size each, as measured so far. Above: 128 MiB for all together, 72
             // bytes an instruction. With 16 at half the full size each, 576 MiB, Go's build still ran the VM out of
@@ -397,7 +391,7 @@ fn key_at(v: &V, va: u64) -> Option<Key> {
     let st = &v.rt.st;
     let cpl = level(st);
     // (the page the block interpreter is running code from)
-    if v.own.page.va == va & !0xfff && v.own.page.cpl == cpl {
+    if v.own.page.va == va & !0xfff && v.own.page.level == cpl {
         return Some(Key {
             pa: v.own.page.pa | (va & 0xfff),
             cpl,
@@ -502,7 +496,7 @@ fn run_untranslated(
     machine: &mut dyn Machine,
     fresh: bool,
 ) -> (u32, bool, bool, Result<(), Exit>) {
-    let r = run_blocks(v, machine, fresh);
+    let r = tm_engine::stage::run(v, machine, fresh);
     v.own.interp.lazy.flush(&mut v.rt.st);
     v.stats.interpreted += r.0 as u64;
     let last = match r.3 {
@@ -511,65 +505,40 @@ fn run_untranslated(
     };
     (r.0, r.1, r.2, last)
 }
-fn run_blocks(
-    v: &mut V,
-    machine: &mut dyn Machine,
-    mut fresh: bool,
-) -> (u32, bool, bool, Option<Step>) {
-    use blocks::{K, Out};
-    const MOST: u32 = 256;
-    let mut n = 0u32;
-    let mut call = false;
-    // the last instruction run transferred control: RIP is the target of something
-    let mut arrived = false;
-    loop {
+/// x86-64's stage: decoded blocks (`blocks::Interp`), their frequent forms run by its handlers, the rest by the
+/// reference.
+impl tm_engine::stage::Stage for X86 {
+    type Step = Step;
+    /// (an instruction is at most 15 bytes)
+    const ROOM: u64 = 16;
+
+    fn stage_at(v: &V) -> Result<(u64, u8), bool> {
         let st = &v.rt.st;
         if !st.long_mode_code() || st.interrupt_shadow {
-            return (n, call, false, None);
+            return Err(false);
         }
-        if n >= MOST || v.attention().load(Ordering::Relaxed) != 0 {
-            return (n, call, n > 0 && !arrived, None);
-        }
-        let rip = st.rip;
-        let cpl = st.cpl();
-        let pi = (rip >> 12) as usize & (blocks::PAGES - 1);
-        if v.own.interp.pages[pi].va != rip & !0xfff || v.own.interp.pages[pi].cpl != cpl {
-            let Ok(l) = paging::walk(
-                &PagingMode::of(st),
-                &v.rt.mem,
-                rip,
-                Access::Execute,
-                cpl == 3,
-            ) else {
-                return (n, call, n > 0 && !arrived, None);
-            };
-            let Some(off) = v.rt.mem.locate(l.page, 4096) else {
-                return (n, call, n > 0 && !arrived, None);
-            };
-            v.own.interp.pages[pi] = blocks::Page {
-                va: rip & !0xfff,
-                cpl,
-                pa: l.page,
-                store: off,
-            };
-        }
-        let pg = v.own.interp.pages[pi];
-        // (the dispatcher's `key_at` uses the page the block interpreter is running code from)
-        v.own.page = blocks::CodePage {
-            va: pg.va,
-            cpl: pg.cpl,
-            pa: pg.pa,
-            store: pg.store,
-        };
-        let o = (rip & 0xfff) as usize;
-        if o > 4096 - 16 {
-            // (the bytes may run into the next page: the general way)
-            return (n, call, n > 0 && !arrived, None);
-        }
-        let pa = pg.pa | o as u64;
+        Ok((st.rip, st.cpl()))
+    }
+    fn pages(v: &mut V) -> Option<&mut tm_engine::stage::Pages> {
+        Some(&mut v.own.interp.pages)
+    }
+    fn code_page(v: &mut V, va: u64, level: u8) -> Option<u64> {
+        paging::walk(
+            &PagingMode::of(&v.rt.st),
+            &v.rt.mem,
+            va,
+            Access::Execute,
+            level == 3,
+        )
+        .ok()
+        .map(|l| l.page)
+    }
+    /// (the dispatcher's `key_at` uses the page the block interpreter is running code from)
+    fn on_page(v: &mut V, page: tm_engine::stage::CodePage) {
+        v.own.page = page;
+    }
+    fn block(v: &mut V, pa: u64, rip: u64, cpl: u8, at: u64) -> Option<usize> {
         let slot = blocks::Interp::slot(pa, rip);
-        // (the page is RAM, and a block lies inside its page)
-        let at = pg.store + o as u64;
         let b = v.own.interp.table[slot];
         let valid = b.pa == pa
             && b.rip == rip
@@ -584,33 +553,23 @@ fn run_blocks(
                 .interp
                 .build(slot, pa, rip, cpl, &v.rt.mem, at, is_sys_cached)
         {
-            return (n, call, n > 0 && !arrived, None);
+            return None;
         }
-        let b = &mut v.own.interp.table[slot];
-        if arrived {
-            // An arrival from inside the stage goes on without the dispatcher only at an address that is not
-            // an entry of a translated unit (looked up once per change of the entries); the first and every
-            // sixteenth are reported, so that the dispatcher's count of arrivals goes on.
-            if b.checked != v.xl_count {
-                if v.entry_of.contains_key(&Key { pa, cpl }) {
-                    v.own.interp.left_unchecked += 1;
-                    return (n, call, false, None);
-                }
-                b.checked = v.xl_count;
-            }
-            // (the first arrival is reported too: the dispatcher learns the targets of calls from it)
-            let first = b.arrivals == 0;
-            b.arrivals = b.arrivals.wrapping_add(1);
-            if first || b.arrivals & 15 == 0 {
-                v.heat_weight = if first { 1 } else { 16 };
-                v.own.interp.reported += 1;
-                return (n, call, false, None);
-            }
-            v.own.interp.chained += 1;
-        } else if fresh {
-            b.checked = v.xl_count;
-        }
-        fresh = false;
+        Some(slot)
+    }
+    fn seen(v: &mut V, slot: usize) -> &mut tm_engine::stage::Seen {
+        &mut v.own.interp.table[slot].seen
+    }
+    fn run_block(
+        v: &mut V,
+        machine: &mut (dyn Machine + '_),
+        slot: usize,
+        pg: tm_engine::stage::CodePage,
+        p: &mut tm_engine::stage::Progress,
+    ) -> Option<(bool, Option<Step>)> {
+        use blocks::Out;
+        let cpl = pg.level;
+        let b = v.own.interp.table[slot];
         let (first, nops, rip0) = (b.first as usize, b.n as usize, b.rip);
         let env = blocks::Env {
             tlb: v
@@ -635,71 +594,59 @@ fn run_blocks(
             );
             match out {
                 Out::End => {
-                    n += (nops - k) as u32;
-                    v.own.interp.by_handler += (nops - k) as u64;
-                    call = false;
-                    arrived = false;
+                    p.n += (nops - k) as u32;
+                    p.call = false;
+                    p.arrived = false;
                     break;
                 }
                 Out::Taken { k: j, call: c } => {
-                    n += (j - k + 1) as u32;
-                    v.own.interp.by_handler += (j - k + 1) as u64;
-                    call = c;
-                    arrived = true;
+                    p.n += (j - k + 1) as u32;
+                    p.call = c;
+                    p.arrived = true;
                     break;
                 }
                 Out::Cut(j) => {
-                    n += (j - k + 1) as u32;
-                    v.own.interp.by_handler += (j - k + 1) as u64;
-                    call = false;
-                    arrived = false;
+                    p.n += (j - k + 1) as u32;
+                    p.call = false;
+                    p.arrived = false;
                     break;
                 }
                 Out::Paused(j) => {
-                    n += (j - k) as u32;
-                    v.own.interp.by_handler += (j - k) as u64;
+                    p.n += (j - k) as u32;
                     if j > k {
-                        call = false;
-                        arrived = false;
+                        p.call = false;
+                        p.arrived = false;
                     }
                     k = j;
                 }
                 Out::Slow(j) => {
-                    n += (j - k) as u32;
-                    v.own.interp.by_handler += (j - k) as u64;
+                    p.n += (j - k) as u32;
                     if j > k {
-                        call = false;
-                        arrived = false;
+                        p.call = false;
+                        p.arrived = false;
                     }
-                    return (n, call, n > 0 && !arrived, None);
+                    return Some((p.straight(), None));
                 }
                 Out::Ref(j) => {
-                    n += (j - k) as u32;
-                    v.own.interp.by_handler += (j - k) as u64;
+                    p.n += (j - k) as u32;
                     let i = v.own.interp.insns[first + j];
-                    if v.own.interp.ops[first + j].kind == K::Ref {
-                        v.own.interp.by_reference += 1;
-                        *v.own.interp.ref_hist.entry(i.mnemonic()).or_insert(0) += 1;
-                    } else {
-                        v.own.interp.missed += 1;
-                    }
                     v.own.interp.lazy.flush(&mut v.rt.st);
                     let r = ref_step(v, machine, &i);
-                    n += 1;
-                    call = matches!(
+                    p.n += 1;
+                    p.call = matches!(
                         i.flow_control(),
                         iced_x86::FlowControl::Call | iced_x86::FlowControl::IndirectCall
                     );
-                    arrived = false;
+                    p.arrived = false;
                     let fx = !v.own.effects.is_empty();
                     if fx {
                         apply_effects(v);
                     }
                     if !matches!(r, Step::Done) {
-                        return (n, call, false, Some(r));
+                        return Some((false, Some(r)));
                     }
                     if v.rt.st.rip != i.next_ip() {
-                        return (n, call, false, None);
+                        return Some((false, None));
                     }
                     if fx || j + 1 >= nops || v.rt.st.interrupt_shadow || !v.rt.st.long_mode_code()
                     {
@@ -709,6 +656,7 @@ fn run_blocks(
                 }
             }
         }
+        None
     }
 }
 

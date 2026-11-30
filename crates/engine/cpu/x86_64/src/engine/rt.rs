@@ -172,7 +172,7 @@ impl Runtime {
     fn pieces(&mut self, va: u64, len: u64, access: Access) -> Result<[(u64, u64); 2], Exception> {
         let mode = PagingMode::of(&self.st);
         let user = self.st.cpl() == 3;
-        let first = (4096 - (va & 0xfff)).min(len);
+        let first = tm_memory::in_page(va, len);
         let l = paging::walk(&mode, &self.mem, va, access, user)?;
         self.last_leaf = Some((va & !0xfff, user, mode, access == Access::Write, l));
         let mut r = [(l.page | (va & 0xfff), first), (0, 0)];
@@ -192,17 +192,7 @@ impl Runtime {
         if self.mem.read(pa, out).is_ok() {
             return;
         }
-        let mut k = 0;
-        while k < out.len() {
-            let a = pa + k as u64;
-            let n = [8usize, 4, 2, 1]
-                .into_iter()
-                .find(|n| a.is_multiple_of(*n as u64) && k + n <= out.len())
-                .unwrap();
-            let v = self.machine().mmio_read(a, n as u32);
-            out[k..k + n].copy_from_slice(&v.to_le_bytes()[..n]);
-            k += n;
-        }
+        tm_memory::device_read(pa, out, |a, n| self.machine().mmio_read(a, n));
         self.after_device();
     }
 
@@ -233,19 +223,7 @@ impl Runtime {
             self.wrote(pa, data.len() as u64);
             return;
         }
-        let mut k = 0;
-        while k < data.len() {
-            let a = pa + k as u64;
-            let n = [8usize, 4, 2, 1]
-                .into_iter()
-                .find(|n| a.is_multiple_of(*n as u64) && k + n <= data.len())
-                .unwrap();
-            let mut b = [0u8; 8];
-            b[..n].copy_from_slice(&data[k..k + n]);
-            self.machine()
-                .mmio_write(a, n as u32, u64::from_le_bytes(b));
-            k += n;
-        }
+        tm_memory::device_write(pa, data, |a, n, v| self.machine().mmio_write(a, n, v));
         self.after_device();
     }
 

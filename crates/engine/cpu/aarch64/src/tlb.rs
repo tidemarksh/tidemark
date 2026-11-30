@@ -107,7 +107,7 @@ impl TlbMem<'_> {
         a: Access,
     ) -> Result<[(Hit, usize); 2], Fault> {
         let va = if a.fetch { va } else { untag(st, va) };
-        let first = (4096 - (va & 0xfff) as usize).min(len);
+        let first = tm_memory::in_page(va, len as u64) as usize;
         let h0 = self.tlb.lookup(st, self.mem, va, a)?;
         if h0.device && va & (len.next_power_of_two() as u64 - 1) != 0 {
             return Err(Fault {
@@ -137,17 +137,7 @@ impl TlbMem<'_> {
         if self.mem.read(pa, out).is_ok() {
             return;
         }
-        let mut k = 0;
-        while k < out.len() {
-            let a = pa + k as u64;
-            let n = [8usize, 4, 2, 1]
-                .into_iter()
-                .find(|n| a.is_multiple_of(*n as u64) && k + n <= out.len())
-                .unwrap();
-            let v = self.platform.mmio_read(a, n as u32);
-            out[k..k + n].copy_from_slice(&v.to_le_bytes()[..n]);
-            k += n;
-        }
+        tm_memory::device_read(pa, out, |a, n| self.platform.mmio_read(a, n));
     }
 
     fn write_phys(&mut self, h: Hit, data: &[u8]) {
@@ -163,18 +153,7 @@ impl TlbMem<'_> {
         if self.mem.write(pa, data).is_ok() {
             return;
         }
-        let mut k = 0;
-        while k < data.len() {
-            let a = pa + k as u64;
-            let n = [8usize, 4, 2, 1]
-                .into_iter()
-                .find(|n| a.is_multiple_of(*n as u64) && k + n <= data.len())
-                .unwrap();
-            let mut b = [0u8; 8];
-            b[..n].copy_from_slice(&data[k..k + n]);
-            self.platform.mmio_write(a, n as u32, u64::from_le_bytes(b));
-            k += n;
-        }
+        tm_memory::device_write(pa, data, |a, n, v| self.platform.mmio_write(a, n, v));
     }
 }
 

@@ -1,13 +1,13 @@
-//! The interpreter of decoded blocks: code that is not translated (yet) runs block by block. A block (the instructions from an address up
-//! to the first that may branch, or to the end of its page) is fetched once and kept, with its words, by physical
-//! address and exception level; it is run again if the words are still those in memory. The stage goes from block
-//! to block without the dispatcher, reporting the first and every sixteenth arrival at a block (so that a function
-//! entered often gets translated), and stops at an entry of translated code.
+//! AArch64's stage, on the shared frame ([`tm_engine::stage`]): a block (the instructions from an address up to the
+//! first that may branch, or to the end of its page) is fetched once and kept, with its words, by physical address and
+//! exception level; it is run again if the words are still those in memory. Its instructions are run by the
+//! reference, one after another while each goes on to the next.
 
 use std::sync::atomic::Ordering;
 
-use tm_engine::dispatch::{Key, TranslatingVcpu};
+use tm_engine::dispatch::TranslatingVcpu;
 use tm_engine::layout::ctx;
+use tm_engine::stage::{CodePage, Progress, Seen, Stage};
 use tm_engine_api::Exit;
 
 use super::arm::Arm;
@@ -15,8 +15,6 @@ use crate::Platform;
 use crate::arch::Activity;
 use crate::step::{Step, execute};
 
-/// The most instructions the stage runs before the dispatcher looks again (the interrupts are looked at then).
-const MOST: u32 = 256;
 /// The most instructions in a block.
 const BLOCK_MOST: usize = 64;
 /// Blocks kept (a table by address).
@@ -29,10 +27,8 @@ struct Block {
     el: u8,
     /// the instructions' bytes, as fetched
     raw: Vec<u8>,
-    /// the count of changes of the translated entries when this block was last found to be no entry
-    checked: u32,
-    /// arrivals at the block from the one before it
-    arrivals: u32,
+    /// what the stage's frame keeps of it
+    seen: Seen,
 }
 
 /// The blocks a vCPU keeps.
@@ -68,42 +64,35 @@ fn ends_block(i: u32) -> bool {
     (i >> 26) & 0b111 == 0b101 || i == 0
 }
 
-/// Run code that is not translated, from the PC on (`fresh`: the PC is known to be no entry of translated code):
-/// the instructions run, whether the last was a call, whether it went straight on (the PC is the target of nothing),
-/// and how it ended.
-pub fn run(
-    v: &mut TranslatingVcpu<Arm>,
-    machine: &mut (dyn Platform + '_),
-    mut fresh: bool,
-) -> (u32, bool, bool, Result<(), Exit>) {
-    let mut n = 0u32;
-    let mut call = false;
-    let mut arrived = false;
-    loop {
+impl Stage for Arm {
+    type Step = Exit;
+    const ROOM: u64 = 4;
+
+    fn stage_at(v: &TranslatingVcpu<Arm>) -> Result<(u64, u8), bool> {
         if v.rt.st.activity != Activity::Running {
-            return (n, call, n > 0 && !arrived, Ok(()));
+            return Err(true);
         }
-        if n >= MOST || v.attention().load(Ordering::Relaxed) != 0 {
-            // (the interrupts are looked at before the dispatcher's next turn)
-            v.own.look = true;
-            return (n, call, n > 0 && !arrived, Ok(()));
-        }
-        // (an invalidation another processor ran is seen before this one's next block)
+        Ok((v.rt.st.pc, v.rt.st.pstate.el))
+    }
+    /// (the interrupts are looked at before the dispatcher's next turn)
+    fn stage_yield(v: &mut TranslatingVcpu<Arm>) {
+        v.own.look = true;
+    }
+    /// (an invalidation another processor ran is seen before this one's next block)
+    fn stage_turn(v: &mut TranslatingVcpu<Arm>) {
         if v.tlbi_catch_up() {
             v.rt.forget_walks();
         }
-        let (pc, el) = (v.rt.st.pc, v.rt.st.pstate.el);
+    }
+    fn code_page(v: &mut TranslatingVcpu<Arm>, pc: u64, _el: u8) -> Option<u64> {
         if pc & 3 != 0 {
-            return (n, call, n > 0 && !arrived, Ok(()));
+            return None;
         }
         let rt = &mut *v.rt;
-        let Ok(pa) = rt.ref_tlb.fetch_pa(&rt.st, &rt.core.mem, pc) else {
-            return (n, call, n > 0 && !arrived, Ok(()));
-        };
-        let Some(page) = rt.core.mem.locate(pa & !0xfff, 4096) else {
-            return (n, call, n > 0 && !arrived, Ok(()));
-        };
-        let at = page + (pa & 0xfff);
+        let pa = rt.ref_tlb.fetch_pa(&rt.st, &rt.core.mem, pc).ok()?;
+        Some(pa & !0xfff)
+    }
+    fn block(v: &mut TranslatingVcpu<Arm>, pa: u64, _pc: u64, el: u8, at: u64) -> Option<usize> {
         let k = slot(pa, el);
         let b = &v.own.blocks.table[k];
         let valid = b.pa == pa && b.el == el && v.rt.core.mem.store_matches(at, &b.raw);
@@ -121,33 +110,26 @@ pub fn run(
                 pa,
                 el,
                 raw,
-                checked: u32::MAX,
-                arrivals: 0,
+                seen: Seen {
+                    checked: u32::MAX,
+                    arrivals: 0,
+                },
             };
         }
-        let xl = v.xl_count;
-        if arrived {
-            // An arrival from inside the stage goes on without the dispatcher only at an address that is not an
-            // entry of a translated unit (looked up once per change of the entries); the first and every sixteenth
-            // are reported, so that the dispatcher's count of arrivals goes on.
-            if v.own.blocks.table[k].checked != xl {
-                if v.entry_of.contains_key(&Key { pa, cpl: el }) {
-                    return (n, call, false, Ok(()));
-                }
-                v.own.blocks.table[k].checked = xl;
-            }
-            let b = &mut v.own.blocks.table[k];
-            let first = b.arrivals == 0;
-            b.arrivals = b.arrivals.wrapping_add(1);
-            if first || b.arrivals & 15 == 0 {
-                v.heat_weight = if first { 1 } else { 16 };
-                return (n, call, false, Ok(()));
-            }
-        } else if fresh {
-            v.own.blocks.table[k].checked = xl;
-        }
-        fresh = false;
-        // the block's instructions, while each goes on to the next
+        Some(k)
+    }
+    fn seen(v: &mut TranslatingVcpu<Arm>, slot: usize) -> &mut Seen {
+        &mut v.own.blocks.table[slot].seen
+    }
+    /// The block's instructions, while each goes on to the next.
+    fn run_block(
+        v: &mut TranslatingVcpu<Arm>,
+        machine: &mut (dyn Platform + '_),
+        k: usize,
+        _page: CodePage,
+        p: &mut Progress,
+    ) -> Option<(bool, Option<Exit>)> {
+        let pc = v.rt.st.pc;
         let raw = std::mem::take(&mut v.own.blocks.table[k].raw);
         let mut fx = std::mem::take(&mut v.rt.fx);
         let attention = v.rt.ctx32(ctx::ATTN) as *const std::sync::atomic::AtomicU32;
@@ -170,11 +152,11 @@ pub fn run(
             (ran, step, last)
         });
         v.own.blocks.table[k].raw = raw;
-        n += ran;
+        p.n += ran;
         v.stats.interpreted += ran as u64;
         let taken = v.rt.st.pc != pc.wrapping_add(4 * ran as u64);
-        call = taken && is_call(last);
-        arrived = taken && ends_block(last);
+        p.call = taken && is_call(last);
+        p.arrived = taken && ends_block(last);
         let had_effects = !fx.is_empty();
         if had_effects {
             super::arm::apply(v, &fx);
@@ -183,22 +165,33 @@ pub fn run(
         v.rt.fx = fx;
         match step {
             Step::Done => {}
-            Step::User(e) => return (n, call, false, Err(crate::user::stop(&e))),
-            Step::Waiting | Step::Off => return (n, call, false, Err(Exit::Halted)),
+            Step::User(e) => return Some((false, Some(crate::user::stop(&e)))),
+            Step::Waiting | Step::Off => return Some((false, Some(Exit::Halted))),
             Step::Unsupported(what) => {
-                return (
-                    n,
-                    call,
+                return Some((
                     false,
-                    Err(Exit::Unsupported {
+                    Some(Exit::Unsupported {
                         pc: v.rt.st.pc,
                         what,
                     }),
-                );
+                ));
             }
         }
         if had_effects || v.rt.st.activity != Activity::Running {
-            return (n, call, n > 0 && !arrived, Ok(()));
+            return Some((p.straight(), None));
         }
+        None
     }
+}
+
+/// Run code that is not translated, from the PC on (`fresh`: the PC is known to be no entry of translated code):
+/// the instructions run, whether the last was a call, whether it went straight on (the PC is the target of nothing),
+/// and how it ended.
+pub fn run(
+    v: &mut TranslatingVcpu<Arm>,
+    machine: &mut (dyn Platform + '_),
+    fresh: bool,
+) -> (u32, bool, bool, Result<(), Exit>) {
+    let (n, call, straight, stop) = tm_engine::stage::run(v, machine, fresh);
+    (n, call, straight, stop.map_or(Ok(()), Err))
 }

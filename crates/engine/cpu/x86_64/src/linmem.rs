@@ -101,7 +101,7 @@ impl<'a> WalkMem<'a> {
         debug_assert!(len <= 4096);
         let mode = PagingMode::of(st);
         let user = st.cpl() == 3 && !supervisor;
-        let first = (4096 - (va & 0xfff)).min(len);
+        let first = tm_memory::in_page(va, len);
         let l = paging::walk(&mode, self.mem, va, access, user)?;
         let mut r = [(l.page | (va & 0xfff), first), (0, 0)];
         if first < len {
@@ -116,36 +116,14 @@ impl<'a> WalkMem<'a> {
         if self.mem.read(pa, out).is_ok() {
             return;
         }
-        // device memory: in the largest naturally aligned units
-        let mut k = 0;
-        while k < out.len() {
-            let a = pa + k as u64;
-            let n = [8usize, 4, 2, 1]
-                .into_iter()
-                .find(|n| a % *n as u64 == 0 && k + n <= out.len())
-                .unwrap();
-            let v = self.platform.mmio_read(a, n as u32);
-            out[k..k + n].copy_from_slice(&v.to_le_bytes()[..n]);
-            k += n;
-        }
+        tm_memory::device_read(pa, out, |a, n| self.platform.mmio_read(a, n));
     }
 
     fn write_phys(&mut self, pa: u64, data: &[u8]) {
         if self.mem.write(pa, data).is_ok() {
             return;
         }
-        let mut k = 0;
-        while k < data.len() {
-            let a = pa + k as u64;
-            let n = [8usize, 4, 2, 1]
-                .into_iter()
-                .find(|n| a % *n as u64 == 0 && k + n <= data.len())
-                .unwrap();
-            let mut b = [0u8; 8];
-            b[..n].copy_from_slice(&data[k..k + n]);
-            self.platform.mmio_write(a, n as u32, u64::from_le_bytes(b));
-            k += n;
-        }
+        tm_memory::device_write(pa, data, |a, n, v| self.platform.mmio_write(a, n, v));
     }
 
     fn read_as(
@@ -251,7 +229,7 @@ impl<'a> LinearMem for WalkMem<'a> {
     fn fetch(&mut self, st: &ArchState, va: u64, out: &mut [u8; 15]) -> Result<usize, Exception> {
         let mode = PagingMode::of(st);
         let user = st.cpl() == 3;
-        let first = ((4096 - (va & 0xfff)) as usize).min(15);
+        let first = tm_memory::in_page(va, 15) as usize;
         let l = paging::walk(&mode, self.mem, va, Access::Execute, user)?;
         self.read_phys(l.page | (va & 0xfff), &mut out[..first]);
         if first < 15 {

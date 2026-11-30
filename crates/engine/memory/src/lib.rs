@@ -342,6 +342,46 @@ struct Inner {
     observer: Option<Arc<dyn WriteObserver>>,
 }
 
+/// Read device registers at `pa` into `out`, in naturally aligned pieces of at most 8 bytes, each by `read(address,
+/// size)` (what every instruction set does where an access reaches no RAM).
+pub fn device_read(pa: u64, out: &mut [u8], mut read: impl FnMut(u64, u32) -> u64) {
+    let mut k = 0;
+    while k < out.len() {
+        let a = pa + k as u64;
+        let n = piece(a, out.len() - k);
+        let v = read(a, n as u32);
+        out[k..k + n].copy_from_slice(&v.to_le_bytes()[..n]);
+        k += n;
+    }
+}
+
+/// Write `data` to device registers at `pa`, in the pieces `device_read` reads in, each by `write(address, size,
+/// value)`.
+pub fn device_write(pa: u64, data: &[u8], mut write: impl FnMut(u64, u32, u64)) {
+    let mut k = 0;
+    while k < data.len() {
+        let a = pa + k as u64;
+        let n = piece(a, data.len() - k);
+        let mut b = [0u8; 8];
+        b[..n].copy_from_slice(&data[k..k + n]);
+        write(a, n as u32, u64::from_le_bytes(b));
+        k += n;
+    }
+}
+
+/// The largest naturally aligned piece at `a`, of at most 8 bytes and of at most `left`.
+fn piece(a: u64, left: usize) -> usize {
+    [8usize, 4, 2, 1]
+        .into_iter()
+        .find(|n| a.is_multiple_of(*n as u64) && *n <= left)
+        .unwrap()
+}
+
+/// How many of the `len` bytes at virtual address `va` are in its page (the rest are at the start of the next).
+pub fn in_page(va: u64, len: u64) -> u64 {
+    (4096 - (va & 0xfff)).min(len)
+}
+
 /// The port to guest physical RAM. Cheap to clone; all clones see the same bytes.
 #[derive(Clone)]
 pub struct PhysMem {

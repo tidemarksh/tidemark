@@ -932,17 +932,6 @@ pub fn run_ops(
     }
 }
 
-/// Where a page of code is.
-#[derive(Clone, Copy)]
-pub struct Page {
-    /// linear address of the page (`u64::MAX`: not known)
-    pub va: u64,
-    pub cpl: u8,
-    pub pa: u64,
-    /// where the page is in the store
-    pub store: u64,
-}
-
 #[derive(Clone, Copy)]
 pub struct Block {
     /// physical address of the first instruction (`u64::MAX`: none), and the linear address it was decoded at
@@ -954,11 +943,8 @@ pub struct Block {
     pub raw: u32,
     pub n: u16,
     pub bytes: u16,
-    /// the count of changes to the entries of translated units at which the dispatcher last saw that the block's
-    /// address is not one of them
-    pub checked: u32,
-    /// arrivals from inside the stage
-    pub arrivals: u32,
+    /// what the stage's frame keeps of it
+    pub seen: tm_engine::stage::Seen,
 }
 
 pub const BLOCKS: usize = 1 << 17;
@@ -967,7 +953,6 @@ pub const BLOCKS: usize = 1 << 17;
 /// lost to: of 1.4 to 1.8 M blocks decoded by a vCPU in the Rust workload, 0.6 to 0.7 M took another's place, and
 /// the whole cache was emptied 20 to 25 times.)
 pub const MAX_OPS: usize = 1 << 18;
-pub const PAGES: usize = 64;
 /// the most instructions in a block
 pub const MOST: usize = 32;
 
@@ -980,23 +965,8 @@ pub struct Interp {
     pub insns: Vec<Instruction>,
     pub raw: Vec<u8>,
     pub lazy: Lazy,
-    pub pages: [Page; PAGES],
-    // counts
-    pub built: u64,
-    /// of those: the slot held another block; the bytes had changed
-    pub built_over: u64,
-    pub built_changed: u64,
-    pub resets: u64,
-    pub by_handler: u64,
-    pub by_reference: u64,
-    pub missed: u64,
-    pub chained: u64,
-    pub reported: u64,
-    pub left_unchecked: u64,
-    pub ref_hist: std::collections::HashMap<Mnemonic, u64>,
-    pub checked_ops: u64,
-    pub mismatches: Vec<String>,
-    pub mismatch_count: u64,
+    /// the pages of code the stage remembers
+    pub pages: tm_engine::stage::Pages,
 }
 
 const NO_BLOCK: Block = Block {
@@ -1007,14 +977,10 @@ const NO_BLOCK: Block = Block {
     raw: 0,
     n: 0,
     bytes: 0,
-    checked: 0,
-    arrivals: 0,
-};
-const NO_PAGE: Page = Page {
-    va: u64::MAX,
-    cpl: 0,
-    pa: 0,
-    store: 0,
+    seen: tm_engine::stage::Seen {
+        checked: 0,
+        arrivals: 0,
+    },
 };
 
 impl Interp {
@@ -1027,21 +993,7 @@ impl Interp {
             insns: Vec::with_capacity(max_ops),
             raw: Vec::new(),
             lazy: Lazy::default(),
-            pages: [NO_PAGE; PAGES],
-            built: 0,
-            built_over: 0,
-            built_changed: 0,
-            resets: 0,
-            by_handler: 0,
-            by_reference: 0,
-            missed: 0,
-            chained: 0,
-            reported: 0,
-            left_unchecked: 0,
-            ref_hist: Default::default(),
-            checked_ops: 0,
-            mismatches: Vec::new(),
-            mismatch_count: 0,
+            pages: Default::default(),
         }
     }
     #[inline(always)]
@@ -1052,9 +1004,7 @@ impl Interp {
     }
     /// Where code pages are may have changed.
     pub fn forget_pages(&mut self) {
-        for p in &mut self.pages {
-            p.va = u64::MAX;
-        }
+        self.pages.forget();
     }
     /// Decode the block at `rip` (physical `pa`, its bytes at `at` in the store of `mem`) into `slot`. False: there is
     /// no instruction to decode there.
@@ -1074,15 +1024,6 @@ impl Interp {
             self.ops.clear();
             self.insns.clear();
             self.raw.clear();
-            self.resets += 1;
-        }
-        let old = self.table[slot];
-        if old.pa != u64::MAX {
-            if old.pa == pa && old.rip == rip && old.cpl == cpl {
-                self.built_changed += 1;
-            } else {
-                self.built_over += 1;
-            }
         }
         let o = (rip & 0xfff) as usize;
         let (first, raw0) = (self.ops.len(), self.raw.len());
@@ -1125,7 +1066,6 @@ impl Interp {
         if n == 0 {
             return false;
         }
-        self.built += 1;
         self.table[slot] = Block {
             pa,
             rip,
@@ -1134,8 +1074,7 @@ impl Interp {
             raw: raw0 as u32,
             n: n as u16,
             bytes: off as u16,
-            checked: 0,
-            arrivals: 0,
+            seen: Default::default(),
         };
         true
     }
@@ -1145,16 +1084,6 @@ impl Default for Interp {
     fn default() -> Self {
         Self::new(MAX_OPS)
     }
-}
-
-/// Where the page of the instruction pointer is.
-pub struct CodePage {
-    /// linear address of the page (`u64::MAX`: not known)
-    pub va: u64,
-    pub cpl: u8,
-    pub pa: u64,
-    /// where the page is in the store
-    pub store: u64,
 }
 
 /// Linear memory through the table of remembered translations; what the table does not cover is done by the
