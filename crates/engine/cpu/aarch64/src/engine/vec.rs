@@ -33,6 +33,28 @@ pub fn data(i: u32, load: Load, tmp: u32) -> Option<(Vec<W<'static>>, u32)> {
         low_half(&mut out);
         return Some((out, rd));
     }
+    // DUP (element), scalar (MOV Dd, Vn.D[1] ...): 01 0 11110000 imm5 0 0000 1 Rn Rd: the element, the rest zero
+    if i & 0xffe0_fc00 == 0x5e00_0400 {
+        let imm5 = bits(i, 20, 16);
+        if imm5 & 0xf == 0 {
+            return None;
+        }
+        let size = imm5.trailing_zeros() as usize;
+        let bytes = 1usize << size;
+        let idx = (imm5 >> (size + 1)) as usize;
+        let lanes: [u8; 16] = std::array::from_fn(|j| if j < bytes { (idx * bytes + j) as u8 } else { 16 });
+        load(&mut out, bits(i, 9, 5));
+        out.extend([W::V128Const(0), W::I8x16Shuffle(lanes)]);
+        return Some((out, rd));
+    }
+    // ADD, SUB (scalar, 64-bit): 01 U 11110 11 1 Rm 10000 1 Rn Rd
+    if i & 0xdfe0_fc00 == 0x5ee0_8400 {
+        load(&mut out, bits(i, 9, 5));
+        load(&mut out, bits(i, 20, 16));
+        out.push(if bit(i, 29) == 0 { W::I64x2Add } else { W::I64x2Sub });
+        low_half(&mut out);
+        return Some((out, rd));
+    }
     // vector forms only: 0 Q U 0111 0 / 0 Q U 01111 0 (the other scalar ones are left to the reference)
     if bit(i, 31) != 0 || bit(i, 28) != 0 {
         return None;
@@ -167,6 +189,21 @@ fn three_same(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
         (0b10000, true, _) => W::I64x2Sub,
         (0b10011, false, 1) => W::I16x8Mul,
         (0b10011, false, 2) => W::I32x4Mul,
+        // MLA, MLS: d plus or minus the product
+        (0b10010, _, 1 | 2) => {
+            load(out, rd);
+            load(out, rn);
+            load(out, rm);
+            out.push(if size == 1 { W::I16x8Mul } else { W::I32x4Mul });
+            out.push(match (u, size) {
+                (false, 1) => W::I16x8Add,
+                (false, _) => W::I32x4Add,
+                (true, 1) => W::I16x8Sub,
+                (true, _) => W::I32x4Sub,
+            });
+            finish(out, q);
+            return true;
+        }
         // CMEQ
         (0b10001, true, 0) => W::I8x16Eq,
         (0b10001, true, 1) => W::I16x8Eq,

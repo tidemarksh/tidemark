@@ -93,6 +93,9 @@ fn inline_vector_forms_give_what_the_reference_gives() {
         // the vector data-processing space: 0 Q U 0111x ...; and now and then the scalar ADDP
         let i = if bits.next() % 64 == 0 {
             0x5ef1_b800 | (bits.next() as u32 & 0x3ff)
+        } else if bits.next() % 16 == 0 {
+            // the scalar Advanced SIMD space: 01 U 1111x ...
+            (bits.next() as u32 & 0x20ff_ffff) | if bits.next() & 1 == 0 { 0x5e00_0000 } else { 0x5f00_0000 }
         } else {
             (bits.next() as u32 & 0x60ff_ffff) | if bits.next() & 1 == 0 { 0x0e00_0000 } else { 0x0f00_0000 }
         };
