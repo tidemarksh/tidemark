@@ -9,6 +9,7 @@ mod arm;
 mod blocks;
 pub mod lower;
 pub mod rt;
+pub mod vec;
 
 use tm_engine::interp::Said;
 use tm_engine::interp::{Interpret, Slice};

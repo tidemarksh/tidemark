@@ -1220,7 +1220,7 @@ fn scalar_pairwise(st: &mut ArchState, fpu: &mut Fpu, i: u32) -> bool {
 }
 
 /// AdvSIMDExpandImm.
-fn expand_imm(op: u32, cmode: u32, imm8: u64) -> Option<u64> {
+pub(crate) fn expand_imm(op: u32, cmode: u32, imm8: u64) -> Option<u64> {
     let rep32 = |v: u64| v | (v << 32);
     let rep16 = |v: u64| v | (v << 16) | (v << 32) | (v << 48);
     Some(match cmode >> 1 {

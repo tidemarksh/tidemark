@@ -36,6 +36,10 @@ path = "browser/main.rs"
 name = "simd"
 path = "simd.rs"
 
+[[test]]
+name = "a64_simd"
+path = "a64_simd.rs"
+
 [dev-dependencies]
 tm-devices = { path = "../crates/io/devices" }
 tm-cpu-aarch64 = { path = "../crates/engine/cpu/aarch64" }

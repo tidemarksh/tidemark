@@ -39,9 +39,25 @@ pub mod ctx {
     pub const TPIDRRO_EL0: u64 = TPIDR_EL0 + 8;
     pub const TPIDR_EL1: u64 = TPIDRRO_EL0 + 8;
     pub const DAIF: u64 = TPIDR_EL1 + 8;
-    pub const END: u64 = DAIF + 8;
+    /// CPACR_EL1.FPEN (its bits 21..20), which translated code looks at before a floating-point or SIMD instruction
+    /// it computes itself
+    pub const FPEN: u64 = DAIF + 8;
+    /// V12..V31 (16 bytes each); V0..V11 are at `V_LOW`, in the bytes before the shared words
+    pub const V_HIGH: u64 = FPEN + 8;
+    pub const V_LOW: u64 = 0;
+    pub const END: u64 = V_HIGH + 20 * 16;
+    /// Where SIMD and floating-point register `r` is while translated code runs (the reference's are the state's,
+    /// copied in and out around it)
+    pub const fn v(r: u32) -> u64 {
+        if r < 12 {
+            V_LOW + 16 * r as u64
+        } else {
+            V_HIGH + 16 * (r as u64 - 12)
+        }
+    }
 }
 const _: () = assert!(ctx::END <= TLB_OFF);
+const _: () = assert!(ctx::V_LOW + 12 * 16 <= ctx::EXC);
 
 /// The kinds of the flags record: the flags are worked out from it when they are needed.
 pub mod fk {
@@ -176,6 +192,29 @@ impl Runtime {
     /// Forget every remembered translation: the inline tables and the reference's.
     /// What the reference's walks remember goes (the dispatcher forgets the remembered translations of translated
     /// code).
+    /// The SIMD and floating-point registers into the context block (translated code is about to run), and back.
+    pub fn v_to_ctx(&mut self) {
+        for r in 0..32u32 {
+            let v = self.st.v[r as usize];
+            // SAFETY: the context block's words, in the linear memory, 8-byte aligned
+            unsafe {
+                *self.ctx64(ctx::v(r)) = v as u64;
+                *self.ctx64(ctx::v(r) + 8) = (v >> 64) as u64;
+            }
+        }
+    }
+    pub fn v_from_ctx(&mut self) {
+        for r in 0..32u32 {
+            // SAFETY: as in `v_to_ctx`
+            let (lo, hi) = unsafe { (*self.ctx64(ctx::v(r)), *self.ctx64(ctx::v(r) + 8)) };
+            self.st.v[r as usize] = lo as u128 | (hi as u128) << 64;
+        }
+    }
+    /// CPACR_EL1.FPEN into the context block.
+    pub fn fpen_to_ctx(&mut self) {
+        // SAFETY: as in `v_to_ctx`
+        unsafe { *self.ctx64(ctx::FPEN) = self.st.sys.cpacr_el1 >> 20 & 3 };
+    }
     pub fn forget_walks(&mut self) {
         self.ref_tlb.flush();
     }
@@ -293,6 +332,28 @@ pub extern "C" fn rta_store(addr: u64, flags: u32, value: u64) {
     let size = (flags & 0xff) as usize;
     let mut b = value.to_le_bytes();
     r.access(addr, &mut b[..size], true, priv_of(flags));
+}
+
+/// Load 16 bytes (`flags`: as `rta_load`'s) into the context block's scratch area.
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_load128"))]
+pub extern "C" fn rta_load128(addr: u64, flags: u32) {
+    let r = rt();
+    let mut b = [0u8; 16];
+    if !r.access(addr, &mut b, false, priv_of(flags)) {
+        return;
+    }
+    // SAFETY: the scratch area is 32 bytes of the context block
+    unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), r.ctx64(ctx::SCRATCH) as *mut u8, 16) };
+}
+
+/// Store the 16 bytes in the context block's scratch area (`flags`: as `rta_store`'s).
+#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_store128"))]
+pub extern "C" fn rta_store128(addr: u64, flags: u32) {
+    let r = rt();
+    let mut b = [0u8; 16];
+    // SAFETY: as in `rta_load128`
+    unsafe { std::ptr::copy_nonoverlapping(r.ctx64(ctx::SCRATCH) as *const u8, b.as_mut_ptr(), 16) };
+    r.access(addr, &mut b, true, priv_of(flags));
 }
 
 /// The NZCV of a flags record.
@@ -477,6 +538,7 @@ pub extern "C" fn rta_msr(insn: u32, v: u64) {
         *r.ctx64(ctx::TPIDRRO_EL0) = r.st.sys.tpidrro_el0;
         *r.ctx64(ctx::TPIDR_EL1) = r.st.sys.tpidr_el1;
     }
+    r.fpen_to_ctx();
     if fx.contains(&crate::step::SysEffect::InterruptWindow) {
         unsafe { *r.ctx32(ctx::ATTN) |= ATTN_CHECK };
     }
@@ -523,6 +585,7 @@ pub extern "C" fn rta_fp(insn: u32, pc: u64) {
         );
     }
     r.st.pc = pc;
+    r.v_from_ctx();
     let machine = r.machine;
     let (res, code) = r.with_memory(unsafe { &mut *machine }, |m, st| {
         crate::fp::exec(st, m, insn)
@@ -549,6 +612,7 @@ pub extern "C" fn rta_fp(insn: u32, pc: u64) {
         *r.ctx32(ctx::FK) = fk::NZCV;
         *r.ctx64(ctx::FR) = r.st.pstate.nzcv as u64;
     }
+    r.v_to_ctx();
 }
 
 /// The high 64 bits of the 128-bit product (`signed`: of the operands as signed numbers).
@@ -563,7 +627,7 @@ pub extern "C" fn rta_mulh(a: u64, b: u64, signed: u32) -> u64 {
 
 /// The runtime functions translated code imports.
 pub fn runtime() -> Vec<tm_engine::host::RtFn> {
-    let addrs: [*const (); 13] = [
+    let addrs: [*const (); 15] = [
         rta_load as *const (),
         rta_store as *const (),
         rta_flags as *const (),
@@ -577,6 +641,8 @@ pub fn runtime() -> Vec<tm_engine::host::RtFn> {
         rta_daif as *const (),
         rta_fp as *const (),
         rta_msr as *const (),
+        rta_load128 as *const (),
+        rta_store128 as *const (),
     ];
     super::lower::RT_IMPORTS
         .iter()

@@ -135,31 +135,31 @@ mod aarch64 {
 
     /// With a 32-bit guest memory: (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED32: &[(&str, usize, u64)] = &[
-        ("addv", 2959, 0x5b2b22876e06fcb9),
-        ("bits", 1525, 0x1cf4075282074c2b),
-        ("calls", 866, 0x4b36c83ea7b44f83),
-        ("classify", 920, 0x0537f0c7a9c1221a),
-        ("copy", 3157, 0x1bdb502353bb31a3),
-        ("dispatch", 1315, 0x03d00da540790854),
-        ("divide", 770, 0x839dc2bf5a5b6d67),
-        ("helper", 761, 0x46df77615ada228e),
-        ("poly", 1483, 0x9dcdf5829fb3ff01),
-        ("strlen_", 879, 0xa94b5504cf168e61),
-        ("sum", 2993, 0x5ca2792b10abf36a),
+        ("addv", 4298, 0x2008531c7c04467c),
+        ("bits", 1599, 0x7c1fce03b49ce790),
+        ("calls", 903, 0x16e2f6e566c5fecf),
+        ("classify", 957, 0x12acdba6697d5ade),
+        ("copy", 4305, 0xde60f2c93d201b71),
+        ("dispatch", 1352, 0x36af8e5635147998),
+        ("divide", 807, 0x5383bdd0edbd9b87),
+        ("helper", 798, 0xa381f8e7083694ba),
+        ("poly", 1578, 0x962862da5f85ad78),
+        ("strlen_", 916, 0xceaf1e5d705adda5),
+        ("sum", 3925, 0xdaa5369ad91fe989),
     ];
     /// With a 64-bit guest memory
     const EXPECTED64: &[(&str, usize, u64)] = &[
-        ("addv", 2959, 0x527fe6e07d1868c9),
-        ("bits", 1525, 0xa8301e6f9261057b),
-        ("calls", 866, 0x92f9d941df328f33),
-        ("classify", 919, 0x1708c3685fb587de),
-        ("copy", 3155, 0x706f53c9baa99455),
-        ("dispatch", 1314, 0x112bc20659e838cc),
-        ("divide", 770, 0x5b262de02dd36017),
-        ("helper", 761, 0xe0b2d435efa8bdbe),
-        ("poly", 1483, 0xe1fe2292fbea98b1),
-        ("strlen_", 878, 0xe2b031e0b5f34415),
-        ("sum", 2992, 0x703f6fbd3e21ecc2),
+        ("addv", 4289, 0xa50c3820075b53d9),
+        ("bits", 1599, 0x7436c44deef4f4c0),
+        ("calls", 903, 0x7e3ae057ab19609f),
+        ("classify", 956, 0x1448aa4324acebbe),
+        ("copy", 4297, 0xfa27eadc61d91c51),
+        ("dispatch", 1351, 0xed538804ea1f1b90),
+        ("divide", 807, 0x86950a1e99dac697),
+        ("helper", 798, 0x15acd5c9a800ac4a),
+        ("poly", 1577, 0x8b194a30919f461f),
+        ("strlen_", 915, 0x41f37b1e07f835bd),
+        ("sum", 3920, 0x693ee973d9d870ad),
     ];
 
     fn translate(image: &Image, entry: u64, size: u64, guest64: bool) -> Vec<u8> {

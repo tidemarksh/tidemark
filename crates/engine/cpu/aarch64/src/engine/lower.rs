@@ -50,7 +50,14 @@ const L_WHY: u32 = L_FK + 5;
 const L_CTX: u32 = L_FK + 6;
 const T32: u32 = L_FK + 7;
 const N32: u32 = 12;
-const LOCALS: [(u32, ValType); 2] = [(T64 + N64, ValType::I64), (7 + N32, ValType::I32)];
+// locals: v128
+const TX: u32 = T32 + N32;
+const NX: u32 = 8;
+const LOCALS: [(u32, ValType); 3] = [
+    (T64 + N64, ValType::I64),
+    (7 + N32, ValType::I32),
+    (NX, ValType::V128),
+];
 
 // imported functions (after them comes the unit's own function)
 const F_LOAD: u32 = 0;
@@ -66,10 +73,12 @@ const F_MRS: u32 = 9;
 const F_DAIF: u32 = 10;
 const F_FP: u32 = 11;
 const F_MSR: u32 = 12;
+const F_LOAD128: u32 = 13;
+const F_STORE128: u32 = 14;
 
 /// Names, parameters and results of the runtime functions a unit imports (module "rt"), in order (`rt.rs`'s
 /// `rta_*`, exported by the engine's module as `rt_*`).
-pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 13] = {
+pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 15] = {
     use ValType::{I32, I64};
     [
         ("load", &[I64, I32], &[I64]),
@@ -85,6 +94,8 @@ pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 13] = {
         ("daif", &[I32, I64], &[]),
         ("fp", &[I32, I64], &[]),
         ("msr", &[I32, I64], &[]),
+        ("load128", &[I64, I32], &[]),
+        ("store128", &[I64, I32], &[]),
     ]
 };
 
@@ -185,7 +196,6 @@ impl<'a> Emitter<'a> {
         self.set64()
     }
 
-    /// Leave the unit: the dispatcher (or the calling unit) continues at `pc`.
     /// The instruction is left to the reference after all (a case it is rare in): leave in front of it. (Nothing
     /// of the guest's state has been written by it yet: the meaning does every check and access first.)
     fn bail(&mut self) {
@@ -556,6 +566,379 @@ impl<'a> Emitter<'a> {
                 self.after_rt();
             }
         }
+    }
+    /// Translated code may run a floating-point or SIMD instruction itself only where CPACR_EL1.FPEN lets it;
+    /// elsewhere the reference runs it (and raises the trap).
+    fn fp_check(&mut self) {
+        self.ctx_load32(ctx::FPEN);
+        if self.set.el0 {
+            self.e(W::I32Const(3));
+            self.e(W::I32Ne);
+        } else {
+            self.e(W::I32Const(1));
+            self.e(W::I32And);
+            self.e(W::I32Eqz);
+        }
+        self.open_if(false);
+        self.bail();
+        self.close();
+    }
+    /// What pushes the start of the vCPU's block (as `ctx_addr` does), for code made apart.
+    fn ctx_w(&self) -> W<'static> {
+        if self.konst {
+            W::I32Const(self.cbase as i32)
+        } else {
+            W::LocalGet(L_CTX)
+        }
+    }
+    /// General register `r` as an operand of a SIMD instruction (31: zero).
+    fn xz(&mut self, r: u32) -> TV {
+        if r == 31 { TV::C(0) } else { Ops::x(self, r) }
+    }
+    fn set_xz(&mut self, r: u32, v: TV) {
+        if r != 31 {
+            Ops::set_x(self, r, v);
+        }
+    }
+    /// The low 64 bits of SIMD register `r`, into a fresh temporary (the high 64 bits: `high`).
+    fn v_word(&mut self, r: u32, high: bool) -> TV {
+        self.ctx_load64(ctx::v(r) + 8 * high as u64);
+        self.set64()
+    }
+    /// SIMD register `r` becomes the 64-bit value `v`, zero-extended.
+    fn set_v_word(&mut self, r: u32, v: TV) {
+        self.ctx_addr();
+        self.push(v);
+        self.e(W::I64Store(ma(ctx::v(r), 3)));
+        self.ctx_addr();
+        self.e(W::I64Const(0));
+        self.e(W::I64Store(ma(ctx::v(r) + 8, 3)));
+    }
+    /// A 16-byte load from `addr`, into a fresh v128 temporary.
+    fn load128(&mut self, addr: TV) -> u32 {
+        let t = self.tx();
+        let table = self.tlb;
+        let e = self.tlb_hit(addr, 16, table, false);
+        self.open_if(true);
+        self.tlb_address(addr, e, table);
+        self.e(W::V128Load(ga(0, 0)));
+        self.e(W::LocalSet(t));
+        self.e(W::Else);
+        self.push(addr);
+        self.e(W::I32Const(16));
+        self.e(W::Call(F_LOAD128));
+        self.after_rt();
+        self.ctx_addr();
+        self.e(W::V128Load(ma(ctx::SCRATCH, 0)));
+        self.e(W::LocalSet(t));
+        self.close();
+        t
+    }
+    /// A 16-byte store of SIMD register `r` to `addr`.
+    fn store128(&mut self, addr: TV, r: u32) {
+        self.has_store = true;
+        let table = self.tlb;
+        let e = self.tlb_hit(addr, 16, table, true);
+        self.open_if(true);
+        self.tlb_address(addr, e, table);
+        self.ctx_addr();
+        self.e(W::V128Load(ma(ctx::v(r), 0)));
+        self.e(W::V128Store(ga(0, 0)));
+        self.e(W::Else);
+        self.ctx_addr();
+        self.ctx_addr();
+        self.e(W::V128Load(ma(ctx::v(r), 0)));
+        self.e(W::V128Store(ma(ctx::SCRATCH, 0)));
+        self.push(addr);
+        self.e(W::I32Const(16));
+        self.e(W::Call(F_STORE128));
+        self.after_rt();
+        self.close();
+    }
+    /// `a + off`, as a value.
+    fn plus(&mut self, a: TV, off: i64) -> TV {
+        match a {
+            TV::C(c) => TV::C(c.wrapping_add(off as u64)),
+            TV::A(c) => TV::A(c.wrapping_add(off as u64)),
+            _ if off == 0 => a,
+            _ => {
+                self.push(a);
+                self.e(W::I64Const(off));
+                self.e(W::I64Add);
+                self.set64()
+            }
+        }
+    }
+    /// A load or store of SIMD and floating-point registers (not of structures) translated code makes itself, as
+    /// `fp::load_store`. False: not one of these (nothing was emitted).
+    fn vmem(&mut self, i: u32) -> bool {
+        let Some(m) = VMem::of(i) else { return false };
+        self.fp_check();
+        let base = |em: &mut Self, rn: u32| if rn == 31 { em.sp_base() } else { Ops::x(em, rn) };
+        let (addr, wb) = match m.addr {
+            Addr::Literal(off) => (TV::A(self.cur_ip.wrapping_add(off as u64)), None),
+            Addr::Imm { rn, off, post, wb } => {
+                let b = base(self, rn);
+                let a = self.plus(b, off);
+                (if post { b } else { a }, wb.then_some((rn, a)))
+            }
+            Addr::Reg { rn, rm, ext, shift } => {
+                let b = base(self, rn);
+                let x = self.xz(rm);
+                self.push(x);
+                match ext {
+                    Ext::Uxtw => {
+                        self.e(W::I64Const(0xffff_ffff));
+                        self.e(W::I64And);
+                    }
+                    Ext::Sxtw => {
+                        self.e(W::I32WrapI64);
+                        self.e(W::I64ExtendI32S);
+                    }
+                    Ext::X => {}
+                }
+                if shift > 0 {
+                    self.e(W::I64Const(shift as i64));
+                    self.e(W::I64Shl);
+                }
+                self.push(b);
+                self.e(W::I64Add);
+                (self.set64(), None)
+            }
+        };
+        let regs: Vec<u32> = std::iter::once(m.rt).chain(m.rt2).collect();
+        let mut addrs = vec![addr];
+        if m.rt2.is_some() {
+            let a2 = self.plus(addr, m.size as i64);
+            addrs.push(a2);
+        }
+        if m.load {
+            // (every access first, then the registers: a fault leaves them as they were)
+            if m.size == 16 {
+                let ts: Vec<u32> = addrs.iter().map(|&a| self.load128(a)).collect();
+                for (&r, t) in regs.iter().zip(ts) {
+                    self.ctx_addr();
+                    self.e(W::LocalGet(t));
+                    self.e(W::V128Store(ma(ctx::v(r), 0)));
+                }
+            } else {
+                let vs: Vec<TV> = addrs
+                    .iter()
+                    .map(|&a| Ops::load(self, a, m.size, Priv::Current, false))
+                    .collect();
+                for (&r, v) in regs.iter().zip(vs) {
+                    self.set_v_word(r, v);
+                }
+            }
+        } else {
+            for (&r, &a) in regs.iter().zip(&addrs) {
+                if m.size == 16 {
+                    self.store128(a, r);
+                } else {
+                    let v = self.v_word(r, false);
+                    Ops::store(self, a, m.size, v, Priv::Current, false);
+                }
+            }
+        }
+        if let Some((rn, a)) = wb {
+            if rn == 31 {
+                Ops::set_sp(self, a);
+            } else {
+                Ops::set_x(self, rn, a);
+            }
+        }
+        true
+    }
+    /// Advanced SIMD data processing translated code computes itself (`vec::data`). False: nothing was emitted.
+    fn vdata(&mut self, i: u32) -> bool {
+        let ctx_w = self.ctx_w();
+        let Some((code, rd)) = super::vec::data(i, &mut |out, r| {
+            out.push(ctx_w.clone());
+            out.push(W::V128Load(ma(ctx::v(r), 0)));
+        }) else {
+            return false;
+        };
+        self.fp_check();
+        self.ctx_addr();
+        for w in code {
+            self.e(w);
+        }
+        self.e(W::V128Store(ma(ctx::v(rd), 0)));
+        true
+    }
+    /// The moves between general and SIMD registers translated code makes itself: DUP (general), INS (general),
+    /// UMOV, SMOV, FMOV (general), FMOV (register). False: nothing was emitted.
+    fn vmove(&mut self, i: u32) -> bool {
+        use crate::fp::{bit, bits};
+        let (rd, rn) = (bits(i, 4, 0), bits(i, 9, 5));
+        // copy with a general register: 0 Q op 01110000 imm5 0 imm4 1 Rn Rd
+        if i & 0x9fe0_8400 == 0x0e00_0400 && bit(i, 29) == 0 {
+            let q = bit(i, 30) != 0;
+            let imm5 = bits(i, 20, 16);
+            let imm4 = bits(i, 14, 11);
+            if imm5 & 0xf == 0 {
+                return false;
+            }
+            let size = imm5.trailing_zeros();
+            let esize = 8u32 << size;
+            let idx = (imm5 >> (size + 1)) as u8;
+            match imm4 {
+                // DUP (general)
+                0b0001 => {
+                    if esize == 64 && !q {
+                        return false;
+                    }
+                    self.fp_check();
+                    let x = self.xz(rn);
+                    self.ctx_addr();
+                    self.push(x);
+                    if esize < 64 {
+                        self.e(W::I32WrapI64);
+                    }
+                    self.e(match esize {
+                        8 => W::I8x16Splat,
+                        16 => W::I16x8Splat,
+                        32 => W::I32x4Splat,
+                        _ => W::I64x2Splat,
+                    });
+                    if !q {
+                        self.e(W::V128Const(u64::MAX as i128));
+                        self.e(W::V128And);
+                    }
+                    self.e(W::V128Store(ma(ctx::v(rd), 0)));
+                }
+                // INS (general)
+                0b0011 => {
+                    if !q {
+                        return false;
+                    }
+                    self.fp_check();
+                    let x = self.xz(rn);
+                    self.ctx_addr();
+                    self.ctx_addr();
+                    self.e(W::V128Load(ma(ctx::v(rd), 0)));
+                    self.push(x);
+                    if esize < 64 {
+                        self.e(W::I32WrapI64);
+                    }
+                    self.e(match esize {
+                        8 => W::I8x16ReplaceLane(idx),
+                        16 => W::I16x8ReplaceLane(idx),
+                        32 => W::I32x4ReplaceLane(idx),
+                        _ => W::I64x2ReplaceLane(idx),
+                    });
+                    self.e(W::V128Store(ma(ctx::v(rd), 0)));
+                }
+                // SMOV, UMOV
+                0b0101 | 0b0111 => {
+                    let signed = imm4 == 0b0101;
+                    let ok = if signed {
+                        (q && esize <= 32) || (!q && esize <= 16)
+                    } else {
+                        (q && esize == 64) || (!q && esize <= 32)
+                    };
+                    if !ok {
+                        return false;
+                    }
+                    self.fp_check();
+                    self.ctx_addr();
+                    self.e(W::V128Load(ma(ctx::v(rn), 0)));
+                    match (esize, signed) {
+                        (8, false) => self.e(W::I8x16ExtractLaneU(idx)),
+                        (8, true) => self.e(W::I8x16ExtractLaneS(idx)),
+                        (16, false) => self.e(W::I16x8ExtractLaneU(idx)),
+                        (16, true) => self.e(W::I16x8ExtractLaneS(idx)),
+                        (32, _) => self.e(W::I32x4ExtractLane(idx)),
+                        _ => self.e(W::I64x2ExtractLane(idx)),
+                    }
+                    if esize < 64 {
+                        self.e(if signed { W::I64ExtendI32S } else { W::I64ExtendI32U });
+                    }
+                    if signed && !q {
+                        // (a W register: the high half zero)
+                        self.e(W::I64Const(0xffff_ffff));
+                        self.e(W::I64And);
+                    }
+                    let v = self.set64();
+                    self.set_xz(rd, v);
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        // FMOV (general): sf 0 0 11110 type 1 rmode opcode 000000 Rn Rd
+        if i & 0x7f20_fc00 == 0x1e20_0000 {
+            let sf = bit(i, 31);
+            let t = bits(i, 23, 22);
+            let rmode = bits(i, 20, 19);
+            let opcode = bits(i, 18, 16);
+            match (sf, t, rmode, opcode) {
+                // FMOV Wd, Sn / Xd, Dn; FMOV Sd, Wn / Dd, Xn
+                (0, 0, 0, 0b110) | (1, 1, 0, 0b110) => {
+                    self.fp_check();
+                    let v = self.v_word(rn, false);
+                    let v = if sf == 0 {
+                        self.push(v);
+                        self.e(W::I64Const(0xffff_ffff));
+                        self.e(W::I64And);
+                        self.set64()
+                    } else {
+                        v
+                    };
+                    self.set_xz(rd, v);
+                }
+                (0, 0, 0, 0b111) | (1, 1, 0, 0b111) => {
+                    self.fp_check();
+                    let x = self.xz(rn);
+                    let x = if sf == 0 {
+                        self.push(x);
+                        self.e(W::I64Const(0xffff_ffff));
+                        self.e(W::I64And);
+                        self.set64()
+                    } else {
+                        x
+                    };
+                    self.set_v_word(rd, x);
+                }
+                // FMOV Xd, Vn.D[1]; FMOV Vd.D[1], Xn
+                (1, 2, 1, 0b110) => {
+                    self.fp_check();
+                    let v = self.v_word(rn, true);
+                    self.set_xz(rd, v);
+                }
+                (1, 2, 1, 0b111) => {
+                    self.fp_check();
+                    let x = self.xz(rn);
+                    self.ctx_addr();
+                    self.push(x);
+                    self.e(W::I64Store(ma(ctx::v(rd) + 8, 3)));
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        // FMOV (register): 0 0 0 11110 type 1 000000 10000 Rn Rd, single or double
+        if i & 0xff3f_fc00 == 0x1e20_4000 && bits(i, 23, 22) < 2 {
+            let mask: u128 = if bits(i, 23, 22) == 0 {
+                0xffff_ffff
+            } else {
+                u64::MAX as u128
+            };
+            self.fp_check();
+            self.ctx_addr();
+            self.ctx_addr();
+            self.e(W::V128Load(ma(ctx::v(rn), 0)));
+            self.e(W::V128Const(mask as i128));
+            self.e(W::V128And);
+            self.e(W::V128Store(ma(ctx::v(rd), 0)));
+            return true;
+        }
+        false
+    }
+    /// A floating-point or SIMD instruction translated code computes itself. False: nothing was emitted (the
+    /// reference runs it).
+    fn vector(&mut self, i: u32) -> bool {
+        self.vmem(i) || self.vdata(i) || self.vmove(i)
     }
     fn flags_of(size: u32, p: Priv) -> i32 {
         (size | if p == Priv::Unprivileged { 0x100 } else { 0 }) as i32
@@ -1144,6 +1527,7 @@ impl Lowering for Emitter<'_> {
         let before = (self.valid, self.dirty, self.known);
         self.n64 = 0;
         self.n32 = 0;
+        self.nx = 0;
         self.unsupported = false;
         self.has_store = false;
         self.cur_ip = here;
@@ -1155,7 +1539,9 @@ impl Lowering for Emitter<'_> {
                 Flow::Next
             }
             None if crate::step::is_fp_simd(i) => {
-                self.fp(i);
+                if !self.vector(i) {
+                    self.fp(i);
+                }
                 Flow::Next
             }
             None => crate::sem::exec(self, i, here),
@@ -1250,8 +1636,8 @@ pub fn emit(
                 n64: N64,
                 t32: T32,
                 n32: N32,
-                tx: 0,
-                nx: 0,
+                tx: TX,
+                nx: NX,
                 ctx: L_CTX,
                 delta: L_DELTA,
             },
@@ -1275,4 +1661,163 @@ pub fn emit(
         gotos: &[],
     };
     tm_engine::flow::assemble(em, unit, placement)
+}
+
+/// How a load or store of SIMD registers forms its address.
+#[derive(Clone, Copy, Debug)]
+enum Addr {
+    /// the instruction's address plus this
+    Literal(i64),
+    /// the base register plus `off`; `post`: the access is at the base, `off` only written back; `wb`: the base
+    /// is written back
+    Imm { rn: u32, off: i64, post: bool, wb: bool },
+    /// the base plus an index register, extended and shifted
+    Reg { rn: u32, rm: u32, ext: Ext, shift: u32 },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Ext {
+    Uxtw,
+    Sxtw,
+    X,
+}
+
+/// A load or store of one or two SIMD registers of `size` bytes, as `fp::load_store` decodes it.
+#[derive(Clone, Copy, Debug)]
+struct VMem {
+    load: bool,
+    size: u32,
+    rt: u32,
+    rt2: Option<u32>,
+    addr: Addr,
+}
+
+impl VMem {
+    fn of(i: u32) -> Option<VMem> {
+        use crate::fp::{bit, bits};
+        let sx = |v: u32, n: u32| -> i64 { ((v as i64) << (64 - n)) >> (64 - n) };
+        // op0 x1x0 with V: loads and stores of SIMD registers; not the structures (0 Q 0011 0 ...)
+        if bits(i, 27, 27) != 1 || bit(i, 25) != 0 || bit(i, 26) != 1 {
+            return None;
+        }
+        if bit(i, 31) == 0 && bits(i, 29, 25) == 0b00110 {
+            return None;
+        }
+        let rt = bits(i, 4, 0);
+        let rn = bits(i, 9, 5);
+        match bits(i, 29, 27) {
+            0b011 if bits(i, 25, 24) == 0 => {
+                let size = match bits(i, 31, 30) {
+                    0 => 4,
+                    1 => 8,
+                    2 => 16,
+                    _ => return None,
+                };
+                Some(VMem {
+                    load: true,
+                    size,
+                    rt,
+                    rt2: None,
+                    addr: Addr::Literal(sx(bits(i, 23, 5), 19) << 2),
+                })
+            }
+            0b101 => {
+                let size: u32 = match bits(i, 31, 30) {
+                    0 => 4,
+                    1 => 8,
+                    2 => 16,
+                    _ => return None,
+                };
+                let mode = bits(i, 25, 23);
+                if mode > 3 {
+                    return None;
+                }
+                let off = sx(bits(i, 21, 15), 7) * size as i64;
+                Some(VMem {
+                    load: bit(i, 22) != 0,
+                    size,
+                    rt,
+                    rt2: Some(bits(i, 14, 10)),
+                    addr: Addr::Imm {
+                        rn,
+                        off,
+                        post: mode == 0b001,
+                        wb: mode == 0b001 || mode == 0b011,
+                    },
+                })
+            }
+            0b111 => {
+                let (size, load): (u32, bool) = match (bits(i, 31, 30), bits(i, 23, 22)) {
+                    (0, 0) => (1, false),
+                    (0, 1) => (1, true),
+                    (0, 2) => (16, false),
+                    (0, 3) => (16, true),
+                    (1, 0) => (2, false),
+                    (1, 1) => (2, true),
+                    (2, 0) => (4, false),
+                    (2, 1) => (4, true),
+                    (3, 0) => (8, false),
+                    (3, 1) => (8, true),
+                    _ => return None,
+                };
+                let scale = size.trailing_zeros();
+                let addr = if bit(i, 24) != 0 {
+                    Addr::Imm {
+                        rn,
+                        off: (bits(i, 21, 10) as i64) << scale,
+                        post: false,
+                        wb: false,
+                    }
+                } else if bit(i, 21) == 0 {
+                    let off = sx(bits(i, 20, 12), 9);
+                    match bits(i, 11, 10) {
+                        0b00 => Addr::Imm {
+                            rn,
+                            off,
+                            post: false,
+                            wb: false,
+                        },
+                        0b01 => Addr::Imm {
+                            rn,
+                            off,
+                            post: true,
+                            wb: true,
+                        },
+                        0b11 => Addr::Imm {
+                            rn,
+                            off,
+                            post: false,
+                            wb: true,
+                        },
+                        _ => return None,
+                    }
+                } else if bits(i, 11, 10) == 0b10 {
+                    let option = bits(i, 15, 13);
+                    if option & 2 == 0 {
+                        return None;
+                    }
+                    Addr::Reg {
+                        rn,
+                        rm: bits(i, 20, 16),
+                        ext: match option {
+                            0b010 => Ext::Uxtw,
+                            0b110 => Ext::Sxtw,
+                            _ => Ext::X,
+                        },
+                        shift: if bit(i, 12) != 0 { scale } else { 0 },
+                    }
+                } else {
+                    return None;
+                };
+                Some(VMem {
+                    load,
+                    size,
+                    rt,
+                    rt2: None,
+                    addr,
+                })
+            }
+            _ => None,
+        }
+    }
 }

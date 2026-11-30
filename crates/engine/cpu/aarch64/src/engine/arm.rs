@@ -167,9 +167,12 @@ impl Arch for Arm {
             *rt.ctx32(ctx::JSLOT) = 0;
             *rt.ctx32(ctx::WHY) = 0;
         }
+        rt.v_to_ctx();
+        rt.fpen_to_ctx();
     }
     fn from_ctx(v: &mut V) {
         let rt = &mut *v.rt;
+        rt.v_from_ctx();
         unsafe {
             for r in 0..31 {
                 rt.st.x[r] = *rt.ctx64(ctx::X + 8 * r as u64);
