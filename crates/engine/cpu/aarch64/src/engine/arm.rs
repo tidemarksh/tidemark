@@ -338,9 +338,8 @@ impl Arch for Arm {
             );
         }
     }
-    fn key_at(v: &V, va: u64) -> Option<Key> {
-        let st = &v.rt.st;
-        let el = st.pstate.el;
+    fn key_at(v: &mut V, va: u64) -> Option<Key> {
+        let el = v.rt.st.pstate.el;
         // (the page the stage is running code from)
         if v.own.page.va == va & !0xfff && v.own.page.level == el {
             return Some(Key {
@@ -348,13 +347,11 @@ impl Arch for Arm {
                 cpl: el,
             });
         }
-        let a = Access {
-            write: false,
-            fetch: true,
-            el0: el == 0,
-        };
-        let t = translate(st, &v.rt.mem, va, a).ok()?;
-        Some(Key { pa: t.pa, cpl: el })
+        // (through the reference's remembered translations, forgotten whenever the translation may have changed: a
+        // walk for each address the dispatcher looked up took 1% of a boot's busy time)
+        let rt = &mut *v.rt;
+        let pa = rt.ref_tlb.fetch_pa(&rt.st, &rt.core.mem, va).ok()?;
+        Some(Key { pa, cpl: el })
     }
     fn forget_pages(v: &mut V) {
         forget(v);

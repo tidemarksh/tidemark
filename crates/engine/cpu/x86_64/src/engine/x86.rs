@@ -843,7 +843,7 @@ impl Arch for X86 {
     fn from_ctx(v: &mut V) {
         from_ctx(v)
     }
-    fn key_at(v: &V, va: u64) -> Option<Key> {
+    fn key_at(v: &mut V, va: u64) -> Option<Key> {
         key_at(v, va)
     }
     fn forget_pages(v: &mut V) {

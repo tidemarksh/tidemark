@@ -94,8 +94,8 @@ pub trait Arch: Sized + Send + Sync + 'static {
     fn to_ctx(v: &mut TranslatingVcpu<Self>);
     /// and back, after
     fn from_ctx(v: &mut TranslatingVcpu<Self>);
-    /// the key of the code at `va` as the vCPU sees it now
-    fn key_at(v: &TranslatingVcpu<Self>, va: u64) -> Option<Key>;
+    /// the key of the code at `va` as the vCPU sees it now (mutable: the instruction set may remember the translation)
+    fn key_at(v: &mut TranslatingVcpu<Self>, va: u64) -> Option<Key>;
     /// what the block interpreter remembers of code pages goes
     fn forget_pages(v: &mut TranslatingVcpu<Self>);
     /// before the turn's code runs (`attn`: what asked for the vCPU's attention)

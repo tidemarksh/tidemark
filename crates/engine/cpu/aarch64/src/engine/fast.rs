@@ -319,7 +319,9 @@ pub enum Out {
     Ref,
 }
 
-/// Run `o` (decoded at the PC) on `st`.
+/// Run `o` (decoded at the PC) on `st`. (Not inlined: the stage's time stays visible in a profile, as x86-64's
+/// `run_ops`.)
+#[inline(never)]
 pub fn run(o: &Op, st: &mut ArchState, mem: &mut dyn Mem) -> Out {
     let next = st.pc.wrapping_add(4);
     let wd = if o.sf { W::W64 } else { W::W32 };

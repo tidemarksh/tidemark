@@ -136,6 +136,7 @@ impl Stage for Arm {
         &mut v.own.blocks.table[slot].seen
     }
     /// The block's instructions, while each goes on to the next.
+    #[inline(never)]
     fn run_block(
         v: &mut TranslatingVcpu<Arm>,
         machine: &mut (dyn Platform + '_),
