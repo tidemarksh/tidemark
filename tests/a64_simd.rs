@@ -64,7 +64,8 @@ fn module(code: &[W<'static>], rd: u32) -> Vec<u8> {
     let mut exports = ExportSection::new();
     exports.export("f", ExportKind::Func, 0);
     exports.export("memory", ExportKind::Memory, 0);
-    let mut f = Function::new([]);
+    // (local 0: the scratch v128 of `data`)
+    let mut f = Function::new([(1, wasm_encoder::ValType::V128)]);
     f.instruction(&W::I32Const(0));
     for w in code {
         f.instruction(w);
@@ -89,12 +90,20 @@ fn inline_vector_forms_give_what_the_reference_gives() {
     let mut tried = 0usize;
     let mut forms = std::collections::BTreeSet::new();
     for _ in 0..400_000 {
-        // the vector data-processing space: 0 Q U 0111x ...
-        let i = (bits.next() as u32 & 0x60ff_ffff) | if bits.next() & 1 == 0 { 0x0e00_0000 } else { 0x0f00_0000 };
-        let Some((code, rd)) = data(i, &mut |out, r| {
-            out.push(W::I32Const(0));
-            out.push(W::V128Load(ma(16 * r as u64)));
-        }) else {
+        // the vector data-processing space: 0 Q U 0111x ...; and now and then the scalar ADDP
+        let i = if bits.next() % 64 == 0 {
+            0x5ef1_b800 | (bits.next() as u32 & 0x3ff)
+        } else {
+            (bits.next() as u32 & 0x60ff_ffff) | if bits.next() & 1 == 0 { 0x0e00_0000 } else { 0x0f00_0000 }
+        };
+        let Some((code, rd)) = data(
+            i,
+            &mut |out, r| {
+                out.push(W::I32Const(0));
+                out.push(W::V128Load(ma(16 * r as u64)));
+            },
+            0,
+        ) else {
             continue;
         };
         tried += 1;

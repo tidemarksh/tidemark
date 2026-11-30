@@ -752,10 +752,15 @@ impl<'a> Emitter<'a> {
     /// Advanced SIMD data processing translated code computes itself (`vec::data`). False: nothing was emitted.
     fn vdata(&mut self, i: u32) -> bool {
         let ctx_w = self.ctx_w();
-        let Some((code, rd)) = super::vec::data(i, &mut |out, r| {
-            out.push(ctx_w.clone());
-            out.push(W::V128Load(ma(ctx::v(r), 0)));
-        }) else {
+        let tmp = TX + NX - 1;
+        let Some((code, rd)) = super::vec::data(
+            i,
+            &mut |out, r| {
+                out.push(ctx_w.clone());
+                out.push(W::V128Load(ma(ctx::v(r), 0)));
+            },
+            tmp,
+        ) else {
             return false;
         };
         self.fp_check();
@@ -938,7 +943,176 @@ impl<'a> Emitter<'a> {
     /// A floating-point or SIMD instruction translated code computes itself. False: nothing was emitted (the
     /// reference runs it).
     fn vector(&mut self, i: u32) -> bool {
-        self.vmem(i) || self.vdata(i) || self.vmove(i)
+        self.vmem(i) || self.vstruct(i) || self.vdata(i) || self.vmove(i)
+    }
+    /// LD1 and ST1 of one to four registers, of one lane, LD1R: the structures of one element, as
+    /// `simd::structures`. False: not one of these (nothing was emitted).
+    fn vstruct(&mut self, i: u32) -> bool {
+        use crate::fp::{bit, bits};
+        // 0 Q 0011 0 single post L R Rm opcode size Rn Rt
+        if i & 0xbe00_0000 != 0x0c00_0000 {
+            return false;
+        }
+        let q = bit(i, 30) != 0;
+        let l = bit(i, 22) != 0;
+        let post = bit(i, 23) != 0;
+        let single = bit(i, 24) != 0;
+        let (rt, rn, rm) = (bits(i, 4, 0), bits(i, 9, 5), bits(i, 20, 16));
+        let opcode = bits(i, 15, 12);
+        let size = bits(i, 11, 10);
+        if !post && rm != 0 {
+            return false;
+        }
+        enum Form {
+            Regs(u32),
+            Lane { scale: u32, index: u32 },
+            Replicate(u32),
+        }
+        let form = if !single {
+            if bit(i, 21) != 0 {
+                return false;
+            }
+            match opcode {
+                0b0111 => Form::Regs(1),
+                0b1010 => Form::Regs(2),
+                0b0110 => Form::Regs(3),
+                0b0010 => Form::Regs(4),
+                _ => return false,
+            }
+        } else {
+            // (one element: bit 13 of the opcode and R clear)
+            if bit(i, 21) != 0 || opcode >> 1 & 1 != 0 {
+                return false;
+            }
+            let s = bit(i, 12);
+            match opcode >> 2 {
+                0 => Form::Lane {
+                    scale: 0,
+                    index: (bit(i, 30) << 3) | (s << 2) | size,
+                },
+                1 if size & 1 == 0 => Form::Lane {
+                    scale: 1,
+                    index: (bit(i, 30) << 2) | (s << 1) | (size >> 1),
+                },
+                2 if size == 0 => Form::Lane {
+                    scale: 2,
+                    index: (bit(i, 30) << 1) | s,
+                },
+                2 if size == 1 && s == 0 => Form::Lane {
+                    scale: 3,
+                    index: bit(i, 30),
+                },
+                3 if l && s == 0 => Form::Replicate(size),
+                _ => return false,
+            }
+        };
+        self.fp_check();
+        let base = if rn == 31 { self.sp_base() } else { Ops::x(self, rn) };
+        let total: u64 = match form {
+            Form::Regs(n) => {
+                let bytes = if q { 16 } else { 8 };
+                let addrs: Vec<TV> = (0..n).map(|k| self.plus(base, (k * bytes) as i64)).collect();
+                let regs: Vec<u32> = (0..n).map(|k| (rt + k) % 32).collect();
+                if l {
+                    if q {
+                        let ts: Vec<u32> = addrs.iter().map(|&a| self.load128(a)).collect();
+                        for (&r, t) in regs.iter().zip(ts) {
+                            self.ctx_addr();
+                            self.e(W::LocalGet(t));
+                            self.e(W::V128Store(ma(ctx::v(r), 0)));
+                        }
+                    } else {
+                        let vs: Vec<TV> = addrs
+                            .iter()
+                            .map(|&a| Ops::load(self, a, 8, Priv::Current, false))
+                            .collect();
+                        for (&r, v) in regs.iter().zip(vs) {
+                            self.set_v_word(r, v);
+                        }
+                    }
+                } else {
+                    for (&r, &a) in regs.iter().zip(&addrs) {
+                        if q {
+                            self.store128(a, r);
+                        } else {
+                            let v = self.v_word(r, false);
+                            Ops::store(self, a, 8, v, Priv::Current, false);
+                        }
+                    }
+                }
+                (n * bytes) as u64
+            }
+            Form::Lane { scale, index } => {
+                let bytes = 1u32 << scale;
+                let lane = index as u8;
+                if l {
+                    let v = Ops::load(self, base, bytes, Priv::Current, false);
+                    self.ctx_addr();
+                    self.ctx_addr();
+                    self.e(W::V128Load(ma(ctx::v(rt), 0)));
+                    self.push(v);
+                    if bytes < 8 {
+                        self.e(W::I32WrapI64);
+                    }
+                    self.e(match bytes {
+                        1 => W::I8x16ReplaceLane(lane),
+                        2 => W::I16x8ReplaceLane(lane),
+                        4 => W::I32x4ReplaceLane(lane),
+                        _ => W::I64x2ReplaceLane(lane),
+                    });
+                    self.e(W::V128Store(ma(ctx::v(rt), 0)));
+                } else {
+                    self.ctx_addr();
+                    self.e(W::V128Load(ma(ctx::v(rt), 0)));
+                    self.e(match bytes {
+                        1 => W::I8x16ExtractLaneU(lane),
+                        2 => W::I16x8ExtractLaneU(lane),
+                        4 => W::I32x4ExtractLane(lane),
+                        _ => W::I64x2ExtractLane(lane),
+                    });
+                    if bytes < 8 {
+                        self.e(W::I64ExtendI32U);
+                    }
+                    let v = self.set64();
+                    Ops::store(self, base, bytes, v, Priv::Current, false);
+                }
+                bytes as u64
+            }
+            Form::Replicate(size) => {
+                let bytes = 1u32 << size;
+                let v = Ops::load(self, base, bytes, Priv::Current, false);
+                self.ctx_addr();
+                self.push(v);
+                if bytes < 8 {
+                    self.e(W::I32WrapI64);
+                }
+                self.e(match bytes {
+                    1 => W::I8x16Splat,
+                    2 => W::I16x8Splat,
+                    4 => W::I32x4Splat,
+                    _ => W::I64x2Splat,
+                });
+                if !q {
+                    self.e(W::V128Const(u64::MAX as i128));
+                    self.e(W::V128And);
+                }
+                self.e(W::V128Store(ma(ctx::v(rt), 0)));
+                bytes as u64
+            }
+        };
+        if post {
+            let off = if rm == 31 { TV::C(total) } else { Ops::x(self, rm) };
+            self.push(base);
+            self.push(off);
+            self.e(W::I64Add);
+            let a = self.set64();
+            if rn == 31 {
+                Ops::set_sp(self, a);
+            } else {
+                Ops::set_x(self, rn, a);
+            }
+        }
+        true
     }
     fn flags_of(size: u32, p: Priv) -> i32 {
         (size | if p == Priv::Unprivileged { 0x100 } else { 0 }) as i32
@@ -1513,6 +1687,17 @@ impl Lowering for Emitter<'_> {
     fn terminal(&self, at: u64, i: &u32) -> bool {
         probe(*i, at, self.set.el0).terminal()
     }
+    /// (a system call, SVC, and the return from an exception, ERET, change the level: the dispatcher runs them
+    /// itself)
+    fn reference_kind(&self, _at: u64, i: &u32) -> u32 {
+        if *i & 0xffe0_001f == 0xd400_0001 {
+            tm_engine::layout::step::SYSCALL
+        } else if *i == super::ERET {
+            tm_engine::layout::step::SYSRET
+        } else {
+            tm_engine::layout::step::REFERENCE
+        }
+    }
     fn effect(&self, at: u64, i: &u32) -> Effect {
         let info = probe(*i, at, self.set.el0);
         Effect {
@@ -1637,7 +1822,8 @@ pub fn emit(
                 t32: T32,
                 n32: N32,
                 tx: TX,
-                nx: NX,
+                // (the last is the scratch local of `vec::data`)
+                nx: NX - 1,
                 ctx: L_CTX,
                 delta: L_DELTA,
             },

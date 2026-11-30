@@ -353,7 +353,9 @@ fn sys<M: Memory + ?Sized>(
             fx.push(match op2 {
                 0 => SysEffect::TlbFlushAll,
                 2 => SysEffect::TlbFlushAsid((v >> 48) as u16),
-                _ => SysEffect::TlbFlushPage(v << 12 & 0x000f_ffff_ffff_f000),
+                // (VA[55:12] in the operand's bits 43..0; the upper bits as bit 55 says, as the addresses of the
+                // translations are)
+                _ => SysEffect::TlbFlushPage(((v << 20) as i64 >> 8) as u64 & !0xfff),
             });
             Sys::Next
         }
@@ -558,10 +560,16 @@ pub fn write<M: Memory + ?Sized>(
             st.sys.cpacr_el1 = v & (3 << 20);
             fx.push(SysEffect::ModeChanged);
         }
-        TTBR0_EL1 | TTBR1_EL1 | TCR_EL1 | MAIR_EL1 => {
+        TTBR0_EL1 => {
+            st.sys.ttbr0_el1 = v;
+            fx.push(SysEffect::AddressSpaceChanged);
+        }
+        TTBR1_EL1 => {
+            st.sys.ttbr1_el1 = v;
+            fx.push(SysEffect::AddressSpaceChanged);
+        }
+        TCR_EL1 | MAIR_EL1 => {
             match reg {
-                TTBR0_EL1 => st.sys.ttbr0_el1 = v,
-                TTBR1_EL1 => st.sys.ttbr1_el1 = v,
                 TCR_EL1 => st.sys.tcr_el1 = v,
                 _ => st.sys.mair_el1 = v,
             }

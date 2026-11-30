@@ -18,9 +18,11 @@ pub enum SysEffect {
     TlbFlushAsid(u16),
     /// the translations of one page are invalid (its virtual address)
     TlbFlushPage(u64),
-    /// a register of the translation (TTBR0_EL1, TTBR1_EL1, TCR_EL1, MAIR_EL1) changed: what was remembered for
-    /// another ASID or table is not valid for the new one
+    /// a register of the translation (TCR_EL1, MAIR_EL1) changed: nothing remembered is valid
     TranslationChanged,
+    /// a table base (TTBR0_EL1, TTBR1_EL1, with its ASID) changed: what was remembered for the other address space is
+    /// not valid, but the translations of global pages may be kept (a TLB keeps them)
+    AddressSpaceChanged,
     /// the exception level, the stack pointer in use, or the floating-point enable changed
     ModeChanged,
     /// the interrupt masks or the machine's interrupt registers changed: a pending interrupt may now be taken

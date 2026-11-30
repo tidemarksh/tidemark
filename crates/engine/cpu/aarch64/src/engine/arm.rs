@@ -52,10 +52,27 @@ pub(super) fn apply(v: &mut V, effects: &[SysEffect]) {
     let mut broadcast = false;
     for e in effects {
         match e {
-            SysEffect::TlbFlushAll | SysEffect::TlbFlushAsid(_) | SysEffect::TlbFlushPage(_) => {
+            // (a TLBI by ASID drops the non-global translations of every ASID, by address that page's of every ASID:
+            // more than asked, which the architecture allows)
+            SysEffect::TlbFlushAll => {
                 v.rt.forget_walks();
                 v.flush(Flush::All);
                 broadcast = true;
+            }
+            SysEffect::TlbFlushAsid(_) => {
+                v.rt.forget_walks();
+                v.flush(Flush::NonGlobal);
+                broadcast = true;
+            }
+            SysEffect::TlbFlushPage(va) => {
+                v.rt.forget_walks();
+                v.flush(Flush::Page(*va));
+                broadcast = true;
+            }
+            // (a new address space: the translations of global pages stay, as a TLB keeps them)
+            SysEffect::AddressSpaceChanged => {
+                v.rt.forget_walks();
+                v.flush(Flush::NonGlobal);
             }
             SysEffect::TranslationChanged => {
                 v.rt.forget_walks();
@@ -68,6 +85,117 @@ pub(super) fn apply(v: &mut V, effects: &[SysEffect]) {
     if broadcast {
         v.broadcast_tlbi();
     }
+}
+
+/// The state an exception entry and ERET read and write, from the context block (where translated code keeps it):
+/// the PC, the stack pointer in use, the condition flags, DAIF.
+fn state_from_ctx(rt: &mut Runtime) {
+    // SAFETY: the context block is the vCPU's, in the linear memory
+    unsafe {
+        rt.st.pc = *rt.ctx64(ctx::PC);
+        let sp = *rt.ctx64(ctx::SP);
+        rt.st.set_sp(sp);
+        rt.st.pstate.nzcv = rt::materialize(
+            *rt.ctx32(ctx::FK),
+            *rt.ctx64(ctx::FA),
+            *rt.ctx64(ctx::FB),
+            *rt.ctx64(ctx::FR),
+        );
+        rt.st.pstate.daif = *rt.ctx64(ctx::DAIF) as u32;
+    }
+}
+
+/// And back.
+fn state_to_ctx(rt: &mut Runtime) {
+    // SAFETY: as in `state_from_ctx`
+    unsafe {
+        *rt.ctx64(ctx::PC) = rt.st.pc;
+        *rt.ctx64(ctx::SP) = rt.st.sp();
+        *rt.ctx32(ctx::FK) = rt::fk::NZCV;
+        *rt.ctx64(ctx::FR) = rt.st.pstate.nzcv as u64;
+        *rt.ctx64(ctx::DAIF) = rt.st.pstate.daif as u64;
+        *rt.ctx64(ctx::SP_EL0) = rt.st.sp_el0;
+    }
+}
+
+/// The SVC a unit left in front of (`step::SYSCALL`), when the processor's operating system is outside it: what the
+/// reference does for it (the PC past it, no exclusive access open), on the context block, and the stop with its
+/// syndrome. (Each went through a full turn of the dispatcher and the reference's decoding before.)
+fn stop_for_system(v: &mut V, step: u32) -> Option<Exit> {
+    let rt = &mut *v.rt;
+    // SAFETY: translated code runs, so the machine is the run's (`enter`)
+    if step != tm_engine::layout::step::SYSCALL || !unsafe { &*rt.machine }.user_only() {
+        return None;
+    }
+    // SAFETY: the context block is the vCPU's
+    let pc = unsafe { *rt.ctx64(ctx::PC) };
+    let word = rt.ref_tlb.fetch_pa(&rt.st, &rt.core.mem, pc).ok()?;
+    let i = rt.core.mem.read_u32(word).ok()?;
+    if i & 0xffe0_001f != 0xd400_0001 {
+        return None;
+    }
+    let e = crate::exc::Exception {
+        ec: crate::exc::ec::SVC64,
+        iss: (i >> 5) & 0xffff,
+        far: None,
+    };
+    // SAFETY: as above
+    unsafe { *rt.ctx64(ctx::PC) = pc.wrapping_add(4) };
+    rt.st.exclusive = None;
+    Some(crate::user::stop(&e))
+}
+
+/// The SVC at EL0 (`step::SYSCALL`) or the ERET at EL1 (`step::SYSRET`) a unit left in front of, run on the context
+/// block: the exception taken to EL1, or the return from it, as the reference does, and the short path goes on at
+/// the new level. False: not here (the reference runs it).
+fn switch_level(v: &mut V, step: u32) -> bool {
+    let rt = &mut *v.rt;
+    // SAFETY: translated code runs, so the machine is the run's (`enter`)
+    if unsafe { &*rt.machine }.user_only() {
+        return false;
+    }
+    state_from_ctx(rt);
+    let pc = rt.st.pc;
+    if step == tm_engine::layout::step::SYSCALL {
+        if rt.st.pstate.el != 0 {
+            return false;
+        }
+        let Ok(word) = rt.ref_tlb.fetch_pa(&rt.st, &rt.core.mem, pc) else {
+            return false;
+        };
+        let Ok(i) = rt.core.mem.read_u32(word) else {
+            return false;
+        };
+        if i & 0xffe0_001f != 0xd400_0001 {
+            return false;
+        }
+        let e = crate::exc::Exception {
+            ec: crate::exc::ec::SVC64,
+            iss: (i >> 5) & 0xffff,
+            far: None,
+        };
+        crate::exc::take(&mut rt.st, ExcKind::Sync, pc.wrapping_add(4), Some(e));
+    } else {
+        if rt.st.pstate.el == 0 {
+            return false;
+        }
+        let spsr = rt.st.sys.spsr_el1;
+        let saved = (rt.st.pstate, rt.st.sp_el0, rt.st.sp_el1);
+        if rt.st.set_from_spsr(spsr).is_none() {
+            (rt.st.pstate, rt.st.sp_el0, rt.st.sp_el1) = saved;
+            return false;
+        }
+        rt.st.exclusive = None;
+        rt.st.pc = crate::step::branch_addr(&rt.st, rt.st.sys.elr_el1);
+        // (an interrupt the return unmasks, pending: the dispatcher takes it)
+        // SAFETY: as above
+        if unsafe { &mut *rt.machine }.irq_pending() || unsafe { &mut *rt.machine }.fiq_pending() {
+            unsafe { *rt.ctx32(ctx::ATTN) |= ATTN_CHECK };
+        }
+        v.own.look = true;
+    }
+    state_to_ctx(&mut v.rt);
+    true
 }
 
 impl Arch for Arm {
@@ -124,8 +252,8 @@ impl Arch for Arm {
         translate(mode, mem, va, a)
             .map(|t| Mapped {
                 page: t.pa & !0xfff,
-                size: 4096,
-                global: false,
+                size: t.size,
+                global: t.global,
             })
             .map_err(|_| ())
     }
@@ -310,6 +438,12 @@ impl Arch for Arm {
         super::blocks::run(v, machine, fresh)
     }
 
+    fn stop_for_system(v: &mut V, step: u32) -> Option<Exit> {
+        stop_for_system(v, step)
+    }
+    fn switch_level(v: &mut V, step: u32) -> bool {
+        switch_level(v, step)
+    }
     fn discover(
         snap: &Snap<Arm>,
         orig: u64,

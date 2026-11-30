@@ -36,7 +36,7 @@ pub(crate) fn said(effects: &[SysEffect], out: &mut Vec<Said>) {
                     broadcast: true,
                 }
             }
-            SysEffect::TranslationChanged => Said::Flush {
+            SysEffect::TranslationChanged | SysEffect::AddressSpaceChanged => Said::Flush {
                 page: None,
                 broadcast: false,
             },
@@ -50,7 +50,7 @@ pub type Unit = tm_engine::unit::Unit<u32>;
 pub type Block = tm_engine::unit::Block<u32>;
 
 /// ERET: the end of a path (what follows it is not reached from it).
-const ERET: u32 = 0xd69f_03e0;
+pub(super) const ERET: u32 = 0xd69f_03e0;
 
 /// AArch64's instructions, at EL0 or EL1 (which decides what is translated).
 pub struct A64 {

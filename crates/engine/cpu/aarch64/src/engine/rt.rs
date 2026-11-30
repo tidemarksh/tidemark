@@ -11,7 +11,6 @@ use std::cell::{Cell, RefCell};
 use crate::arch::{ArchState, nzcv};
 use crate::exc::{Exception, Fault, FaultKind};
 use crate::mem::{Memory, Priv};
-use crate::mmu::{Access, translate};
 use crate::platform::Platform;
 use crate::tlb::{Tlb, TlbMem};
 
@@ -271,7 +270,7 @@ impl Runtime {
                 let in_memory = self.mem.store_at() + ram;
                 let user = self.st.pstate.el == 0 || p == Priv::Unprivileged;
                 self.core
-                    .tlb_put_at(user, va, in_memory, h.pa, 4096, false, write);
+                    .tlb_put_at(user, va, in_memory, h.pa, h.size, h.global, write);
             }
             _ => unsafe { *self.ctx32(ctx::ATTN) |= ATTN_CHECK },
         }
@@ -368,15 +367,12 @@ pub extern "C" fn rta_flags(kind: u32, a: u64, b: u64, r: u64) -> u64 {
 pub extern "C" fn rta_slot(va: u64) -> i32 {
     let r = rt();
     let el = r.st.pstate.el;
-    let a = Access {
-        write: false,
-        fetch: true,
-        el0: el == 0,
-    };
-    let Ok(t) = translate(&r.st, &r.mem, va, a) else {
+    // (through the translations the reference remembers: a walk for every indirect call that misses the table of
+    // recent calls took a tenth of a boot's busy time in this function's walks)
+    let Ok(pa) = r.ref_tlb.fetch_pa(&r.st, &r.core.mem, va) else {
         return -1;
     };
-    r.slot_at(va, t.pa, el, el == 0)
+    r.slot_at(va, pa, el, el == 0)
 }
 
 /// A load exclusive of `flags & 0xff` bytes (bit 8: a pair, the second register's half to the scratch word): sets

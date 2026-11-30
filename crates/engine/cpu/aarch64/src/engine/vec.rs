@@ -17,14 +17,26 @@ use crate::fp::{bit, bits};
 pub type Load<'a> = &'a mut dyn FnMut(&mut Vec<W<'static>>, u32);
 
 /// The Advanced SIMD vector data-processing instruction `i`: its result pushed (a v128: for a 64-bit form, the high
-/// half zero), and the register it goes to. None: not computed here (nothing is pushed).
-pub fn data(i: u32, load: Load) -> Option<(Vec<W<'static>>, u32)> {
-    // vector forms only: 0 Q U 0111 0 / 0 Q U 01111 0 (the scalar ones are left to the reference)
+/// half zero), and the register it goes to. `tmp`: a v128 local the code may use. None: not computed here (nothing
+/// is pushed).
+pub fn data(i: u32, load: Load, tmp: u32) -> Option<(Vec<W<'static>>, u32)> {
+    let mut out = Vec::new();
+    let rd = bits(i, 4, 0);
+    // ADDP (scalar): 01 0 11110 11 11000 11011 10 Rn Rd
+    if i & 0xffff_fc00 == 0x5ef1_b800 {
+        load(&mut out, bits(i, 9, 5));
+        out.push(W::V128Const(0));
+        let swap: [u8; 16] = std::array::from_fn(|j| ((j + 8) % 16) as u8);
+        out.push(W::I8x16Shuffle(swap));
+        load(&mut out, bits(i, 9, 5));
+        out.push(W::I64x2Add);
+        low_half(&mut out);
+        return Some((out, rd));
+    }
+    // vector forms only: 0 Q U 0111 0 / 0 Q U 01111 0 (the other scalar ones are left to the reference)
     if bit(i, 31) != 0 || bit(i, 28) != 0 {
         return None;
     }
-    let mut out = Vec::new();
-    let rd = bits(i, 4, 0);
     let b2924 = bits(i, 29, 24);
     let ok = if bits(i, 28, 24) == 0b01110 {
         if bits(i, 23, 21) == 0b000 && bit(i, 15) == 0 && bit(i, 10) == 1 {
@@ -40,6 +52,10 @@ pub fn data(i: u32, load: Load) -> Option<(Vec<W<'static>>, u32)> {
             extract(i, load, &mut out)
         } else if bit(i, 21) == 1 && bits(i, 20, 17) == 0 && bits(i, 11, 10) == 0b10 {
             two_misc(i, load, &mut out)
+        } else if bit(i, 21) == 1 && bits(i, 20, 17) == 0b1000 && bits(i, 11, 10) == 0b10 {
+            across(i, load, &mut out, tmp)
+        } else if bit(i, 21) == 1 && bit(i, 10) == 1 && matches!(bits(i, 15, 11), 0b10100 | 0b10101 | 0b10111) {
+            pairwise(i, load, &mut out)
         } else if bit(i, 21) == 1 && bit(i, 10) == 1 {
             three_same(i, load, &mut out)
         } else {
@@ -644,5 +660,101 @@ fn two_misc(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
         _ => return false,
     }
     finish(out, q);
+    true
+}
+
+/// The lane operation for a size (0..3: 8..64 bits): add, signed or unsigned max, min.
+fn lane_op(op: u32, u: bool, size: u32) -> Option<W<'static>> {
+    let k = size as usize;
+    Some(match (op, u) {
+        (0, _) => [W::I8x16Add, W::I16x8Add, W::I32x4Add, W::I64x2Add][k].clone(),
+        (1, false) if k < 3 => [W::I8x16MaxS, W::I16x8MaxS, W::I32x4MaxS][k].clone(),
+        (1, true) if k < 3 => [W::I8x16MaxU, W::I16x8MaxU, W::I32x4MaxU][k].clone(),
+        (2, false) if k < 3 => [W::I8x16MinS, W::I16x8MinS, W::I32x4MinS][k].clone(),
+        (2, true) if k < 3 => [W::I8x16MinU, W::I16x8MinU, W::I32x4MinU][k].clone(),
+        _ => return None,
+    })
+}
+
+/// ADDP, SMAXP, SMINP, UMAXP, UMINP (vector): the even and the odd elements of n then m, each pair by the operation.
+fn pairwise(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
+    let q = bit(i, 30) != 0;
+    let u = bit(i, 29) != 0;
+    let size = bits(i, 23, 22);
+    let opcode = bits(i, 15, 11);
+    if size == 3 && (opcode != 0b10111 || !q) || opcode == 0b10111 && u {
+        return false;
+    }
+    let op = match opcode {
+        0b10100 => 1,
+        0b10101 => 2,
+        _ => 0,
+    };
+    let Some(w) = lane_op(op, u, size) else {
+        return false;
+    };
+    let (rn, rm) = (bits(i, 9, 5), bits(i, 20, 16));
+    let bytes = 1usize << size;
+    let half = if q { 16 } else { 8 };
+    // the bytes of element k of the result's first operand (`odd`: of its second): from n for the first half, m after
+    let pick = |odd: bool| -> [u8; 16] {
+        std::array::from_fn(|b| {
+            let k = b / bytes;
+            let per = half / bytes / 2;
+            if b >= half {
+                return 0;
+            }
+            let (from, j) = if k < per { (0, 2 * k) } else { (16, 2 * (k - per)) };
+            (from + (j + odd as usize) * bytes + b % bytes) as u8
+        })
+    };
+    load(out, rn);
+    load(out, rm);
+    out.push(W::I8x16Shuffle(pick(false)));
+    load(out, rn);
+    load(out, rm);
+    out.push(W::I8x16Shuffle(pick(true)));
+    out.push(w);
+    finish(out, q);
+    true
+}
+
+/// ADDV, SMAXV, UMAXV, SMINV, UMINV: the elements reduced by halves into element 0, the rest zero.
+fn across(i: u32, load: Load, out: &mut Vec<W<'static>>, tmp: u32) -> bool {
+    let q = bit(i, 30) != 0;
+    let u = bit(i, 29) != 0;
+    let size = bits(i, 23, 22);
+    let opcode = bits(i, 16, 12);
+    if size == 3 || (size == 2 && !q) {
+        return false;
+    }
+    let op = match (opcode, u) {
+        (0b11011, false) => 0,
+        (0b01010, _) => 1,
+        (0b11010, _) => 2,
+        _ => return false,
+    };
+    let Some(w) = lane_op(op, u, size) else {
+        return false;
+    };
+    let rn = bits(i, 9, 5);
+    let bytes = 1usize << size;
+    let mut step = if q { 8 } else { 4 };
+    load(out, rn);
+    while step >= bytes {
+        // (the value and a copy of it moved down by `step` bytes, the operation of the two)
+        let down: [u8; 16] = std::array::from_fn(|j| ((j + step) % 16) as u8);
+        out.extend([
+            W::LocalSet(tmp),
+            W::LocalGet(tmp),
+            W::LocalGet(tmp),
+            W::LocalGet(tmp),
+            W::I8x16Shuffle(down),
+            w.clone(),
+        ]);
+        step /= 2;
+    }
+    let keep: u128 = if bytes == 16 { u128::MAX } else { (1u128 << (8 * bytes)) - 1 };
+    out.extend([W::V128Const(keep as i128), W::V128And]);
     true
 }

@@ -6,7 +6,7 @@ use crate::exc::{Fault, FaultKind};
 use crate::mem::{Memory, Priv};
 use crate::mmu::{Access, translate, untag};
 use crate::platform::Platform;
-use tm_engine::interp_tlb::{Hit, NOT_RAM, Table};
+use tm_engine::interp_tlb::{Hit, NOT_RAM, Table, Walked};
 use tm_memory::PhysMem;
 
 /// read, write, fetch, each at EL1 and at EL0
@@ -47,7 +47,12 @@ impl Tlb {
     fn lookup(&mut self, st: &ArchState, mem: &PhysMem, va: u64, a: Access) -> Result<Hit, Fault> {
         let kind = (if a.fetch { 2 } else { a.write as usize }) + if a.el0 { 3 } else { 0 };
         self.table.lookup(kind, va, mem, || {
-            translate(st, mem, va, a).map(|t| (t.pa, t.device))
+            translate(st, mem, va, a).map(|t| Walked {
+                pa: t.pa,
+                device: t.device,
+                size: t.size,
+                global: t.global,
+            })
         })
     }
 }
@@ -68,6 +73,8 @@ pub struct PageHit {
     pub pa: u64,
     pub device: bool,
     pub ram: Option<u64>,
+    pub size: u64,
+    pub global: bool,
 }
 
 fn access(st: &ArchState, write: bool, fetch: bool, p: Priv) -> Access {
@@ -95,6 +102,8 @@ impl TlbMem<'_> {
             pa: h.pa,
             device: h.device,
             ram: (h.ram != NOT_RAM).then_some(h.ram),
+            size: h.size,
+            global: h.global,
         })
     }
 

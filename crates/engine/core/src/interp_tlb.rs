@@ -20,6 +20,8 @@ struct Entry {
     device: bool,
     /// where the page is in the backing store (`NOT_RAM`: not RAM)
     ram: u64,
+    size: u64,
+    global: bool,
 }
 
 const EMPTY: Entry = Entry {
@@ -28,14 +30,28 @@ const EMPTY: Entry = Entry {
     pa_page: 0,
     device: false,
     ram: NOT_RAM,
+    size: 4096,
+    global: false,
 };
 
-/// A translated address: physical, whether device memory, and the byte's place in the backing store.
+/// A translated address: physical, whether device memory, and the byte's place in the backing store; the bytes
+/// the mapping maps, and whether it stays when the address space changes.
 #[derive(Clone, Copy)]
 pub struct Hit {
     pub pa: u64,
     pub device: bool,
     pub ram: u64,
+    pub size: u64,
+    pub global: bool,
+}
+
+/// What a walk found: the physical address, whether device memory, the bytes the mapping maps, whether global.
+#[derive(Clone, Copy)]
+pub struct Walked {
+    pub pa: u64,
+    pub device: bool,
+    pub size: u64,
+    pub global: bool,
 }
 
 pub struct Table {
@@ -62,15 +78,14 @@ impl Table {
         self.generation
     }
 
-    /// The translation of `va` for an access of this kind, remembered, or walked (`walk`: the physical address and
-    /// whether it is device memory).
+    /// The translation of `va` for an access of this kind, remembered, or walked.
     #[inline]
     pub fn lookup<E>(
         &mut self,
         kind: usize,
         va: u64,
         mem: &PhysMem,
-        walk: impl FnOnce() -> Result<(u64, bool), E>,
+        walk: impl FnOnce() -> Result<Walked, E>,
     ) -> Result<Hit, E> {
         let i = kind * ENTRIES + ((va >> 12) as usize & (ENTRIES - 1));
         let e = self.entries[i];
@@ -85,9 +100,16 @@ impl Table {
                 } else {
                     e.ram + low
                 },
+                size: e.size,
+                global: e.global,
             });
         }
-        let (pa, device) = walk()?;
+        let Walked {
+            pa,
+            device,
+            size,
+            global,
+        } = walk()?;
         let pa_page = pa >> 12;
         let ram = mem.locate(pa_page << 12, 4096).unwrap_or(NOT_RAM);
         self.entries[i] = Entry {
@@ -96,11 +118,15 @@ impl Table {
             pa_page,
             device,
             ram,
+            size,
+            global,
         };
         Ok(Hit {
             pa,
             device,
             ram: if ram == NOT_RAM { NOT_RAM } else { ram + low },
+            size,
+            global,
         })
     }
 }

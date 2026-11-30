@@ -29,6 +29,10 @@ pub struct Access {
 pub struct Translation {
     pub pa: u64,
     pub device: bool,
+    /// the bytes the entry the walk ended in maps (4 KiB, 2 MiB or 1 GiB), and whether it is global (nG clear: it
+    /// stays when the address space changes)
+    pub size: u64,
+    pub global: bool,
     /// the memory attributes (MAIR_EL1's byte) and shareability, for PAR_EL1
     pub attr: u8,
     pub sh: u8,
@@ -68,6 +72,8 @@ pub fn translate(st: &ArchState, mem: &PhysMem, va: u64, a: Access) -> Result<Tr
         return Ok(Translation {
             pa: va,
             device: !a.fetch,
+            size: 4096,
+            global: false,
             attr: if a.fetch { 0xff } else { 0 },
             sh: 0,
         });
@@ -180,6 +186,8 @@ pub fn translate(st: &ArchState, mem: &PhysMem, va: u64, a: Access) -> Result<Tr
         return Ok(Translation {
             pa: oa | (va & !oa_mask & ((1u64 << shift) - 1)),
             device: attr >> 4 == 0,
+            size: 1 << shift,
+            global: desc >> 11 & 1 == 0,
             attr,
             sh: (desc >> 8 & 3) as u8,
         });
