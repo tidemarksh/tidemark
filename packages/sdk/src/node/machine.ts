@@ -13,44 +13,23 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
 import { madeCloudInitFiles } from "@tidemarksh/machine";
 import { type Machine as Running, boot, memoryWidth } from "@tidemarksh/user";
 
 import { AGENT_CONFIG } from "../agent-config.ts";
-import { HOSTED } from "../assets.ts";
+import { PACKAGED, kernelPackage } from "../assets.ts";
 import { Agent, type ExecOptions, type ExecResult } from "../agent.ts";
 import { fetchOver } from "../http.ts";
 import type { GuestPort, Machine, MachineEvents, MachineOptions, MachineState, TerminalLike } from "../types.ts";
 import { makeDisk } from "./image.ts";
 
-/** Where this repository's build puts the modules and kernels, as the VM app serves them. */
-const BUILT = new URL("../../../../apps/vm/public/", import.meta.url).pathname;
-
-/** The directory a light kind's files are in: `assets`; else the hosted ones of the package's version, fetched once
- *  into ~/.cache/tidemark/assets; else (from the repository's sources) the VM app's build here. */
-export async function assetsDir(assets: string | undefined, isa: string): Promise<string> {
-  if (assets !== undefined) return assets;
-  if (HOSTED === undefined) return BUILT;
-  const dir = join(homedir(), ".cache", "tidemark", "assets", new URL(HOSTED).pathname);
-  for (const file of Object.values(lightFiles(dir, isa))) {
-    if (existsSync(file)) continue;
-    const url = new URL(relative(dir, file), HOSTED);
-    const r = await fetch(url);
-    if (!r.ok) throw new Error(`${url.href}: ${r.status} ${r.statusText}`);
-    mkdirSync(dirname(file), { recursive: true });
-    // (whole or not at all: a file cut short would be taken as fetched)
-    const part = `${file}.${process.pid}.part`;
-    writeFileSync(part, new Uint8Array(await r.arrayBuffer()));
-    renameSync(part, file);
-  }
-  return dir;
-}
-
-/** The files a light kind runs on, below `assets` (as the VM app serves them). */
+/** The files a light kind runs on, below `assets` (in the layout of the build's target/modules). */
 export function lightFiles(assets: string, isa: string) {
   const at = (path: string) => join(assets, path);
   return {
@@ -61,6 +40,20 @@ export function lightFiles(assets: string, isa: string) {
     devices32: at("user/devices.wasm"),
     devices64: at("user/devices-64.wasm"),
     imageTools: at("x86_64-q35/tidemark.wasm"),
+  };
+}
+
+/** The files a light kind runs on when `assets` is not given: in the npm package, its modules and the kernels'
+ *  package of the instruction set (node_modules); from the repository's sources, the build's target/modules. (This
+ *  file is four directories below the package's root, as below the repository's.) */
+export function ownLightFiles(isa: string) {
+  const top = fileURLToPath(new URL("../../../../", import.meta.url));
+  if (PACKAGED === undefined) return lightFiles(join(top, "target/modules"), isa);
+  const kernels = dirname(createRequire(import.meta.url).resolve(`${kernelPackage(isa)}/package.json`));
+  return {
+    ...lightFiles(join(top, "modules"), isa),
+    kernel32: join(kernels, "vmlinux.wasm"),
+    kernel64: join(kernels, "vmlinux-64.wasm"),
   };
 }
 
@@ -97,7 +90,6 @@ async function imageFile(source: string | Blob | Uint8Array, scratch: string): P
   const response = await fetch(source);
   if (!response.ok) throw new Error(`${source}: ${response.status}`);
   writeFileSync(`${file}.part`, new Uint8Array(await response.arrayBuffer()));
-  const { renameSync } = await import("node:fs");
   renameSync(`${file}.part`, file);
   return file;
 }
@@ -108,7 +100,7 @@ export async function createMachine(options: MachineOptions & { name?: string })
   const isa = /^(x86_64|aarch64)-light$/.exec(options.kind)?.[1];
   if (isa === undefined)
     throw new Error(`${options.kind}: a program runs light machines only (x86_64-light, aarch64-light)`);
-  const f = lightFiles(await assetsDir(options.assets, isa), isa);
+  const f = options.assets === undefined ? ownLightFiles(isa) : lightFiles(options.assets, isa);
   const scratch = join(tmpdir(), `tidemark-${process.pid}-${crypto.randomUUID().slice(0, 8)}`);
   mkdirSync(scratch, { recursive: true });
   const disks: { file: string; bytes: number }[] = [];

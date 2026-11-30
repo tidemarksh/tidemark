@@ -1,18 +1,44 @@
-// The npm package (`pnpm build` here, into packages/sdk/dist): every package the SDK is made of, each TypeScript file
-// turned into JavaScript (Oxc, as Vite does) and its declarations (tsc), in the layout of the repository, so that the
-// relative paths the sources use hold (the workers' among them: `new URL("./cpu.ts", import.meta.url)`). Their imports
-// of each other become relative paths, and `.ts` becomes `.js`. No bundler: a page's build (or none) and Node.js load
-// it as it is.
+// The npm packages (`pnpm build` here, into packages/sdk/dist), of one version, after the modules are built into
+// target/modules (cargo xtask wasm, wasm user, linux x86_64, linux aarch64, firmware, gpu):
+//
+// - dist/sdk, @tidemarksh/sdk: every package the SDK is made of, each TypeScript file turned into JavaScript (Oxc, as
+//   Vite does) with its declarations (tsc), in the layout of the repository, so that the relative paths the sources
+//   use hold (the workers' among them: `new URL("./cpu.ts", import.meta.url)`); their imports of each other become
+//   relative paths, `.ts` becomes `.js`. No bundler: a page's build (or none) and Node.js load it as it is. And
+//   modules/: target/modules but the kernels.
+// - dist/linux-<isa>, @tidemarksh/linux-<isa>: each instruction set's kernels (vmlinux.wasm, vmlinux-64.wasm) with
+//   their license and notice, apart because the packages jsDelivr serves hold at most 150 MB.
 
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { transformWithOxc } from "vite-plus";
 
+import { kernelPackage } from "./src/assets.ts";
+
 const ROOT = new URL("../../", import.meta.url).pathname;
-const OUT = new URL("./dist/", import.meta.url).pathname;
-/** The hosted site of the modules: each version's below it (`v0.1.0/`), as the release uploads them. */
-const ASSETS = "https://assets.tidemark.sh/";
+const DIST = new URL("./dist/", import.meta.url).pathname;
+const OUT = join(DIST, "sdk");
+const MODULES = join(ROOT, "target/modules");
+/** A kernels' package's files, in target/modules/user/<isa>/ (the rest there, machine.json, stays in the SDK's). */
+const KERNEL_FILES = ["vmlinux.wasm", "vmlinux-64.wasm", "COPYING", "LICENSES", "NOTICE.txt"];
+
+const sdk = JSON.parse(readFileSync(join(ROOT, "packages/sdk/package.json"), "utf8"));
+/** The instruction sets of the light kinds built: each a kernels' package. */
+const isas = readdirSync(join(MODULES, "user"), { withFileTypes: true })
+  .filter((d) => d.isDirectory())
+  .map((d) => d.name);
+for (const file of [
+  "machines.json",
+  "user/machines.json",
+  ...isas.flatMap((i) => KERNEL_FILES.map((f) => `user/${i}/${f}`)),
+]) {
+  if (!existsSync(join(MODULES, file))) {
+    throw new Error(
+      `target/modules/${file} is missing: build the modules first (cargo xtask wasm, wasm user, linux x86_64, linux aarch64, firmware, gpu)`,
+    );
+  }
+}
 
 /** The packages the SDK is made of, by name: their directory and their exports (subpath to the source file). */
 const packages = new Map<string, { dir: string; exports: Record<string, string> }>();
@@ -80,7 +106,7 @@ function walk(dir: string): string[] {
   });
 }
 
-rmSync(OUT, { recursive: true, force: true });
+rmSync(DIST, { recursive: true, force: true });
 const sources: string[] = [];
 for (const { dir } of packages.values()) {
   for (const src of walk(join(ROOT, dir, "src"))) {
@@ -130,15 +156,28 @@ for (const d of walk(types)) {
 }
 rmSync(types, { recursive: true, force: true });
 
-// the package's own description: its entries in the layout above
-const sdk = JSON.parse(readFileSync(join(ROOT, "packages/sdk/package.json"), "utf8"));
-// the modules of this version, on the hosted site (src/assets.ts)
+// the package's version, where its modules are looked for (src/assets.ts)
+const assets = join(OUT, "packages/sdk/src/assets.js");
+const unset = "export const PACKAGED = undefined;";
+if (!readFileSync(assets, "utf8").includes(unset)) throw new Error(`${assets} does not say \`${unset}\``);
 writeFileSync(
-  join(OUT, "packages/sdk/src/assets.js"),
-  `export const HOSTED = ${JSON.stringify(`${ASSETS}v${sdk.version}/`)};\n`,
+  assets,
+  readFileSync(assets, "utf8").replace(unset, `export const PACKAGED = ${JSON.stringify(sdk.version)};`),
 );
-writeFileSync(join(OUT, "packages/sdk/src/assets.d.ts"), "export declare const HOSTED: string | undefined;\n");
+
+// the modules, but the kernels
+cpSync(MODULES, join(OUT, "modules"), {
+  recursive: true,
+  filter: (from) => !isas.some((i) => KERNEL_FILES.some((f) => from === join(MODULES, "user", i, f))),
+});
+
+// the package's own description: its entries in the layout above
 const entry = (path: string) => `./packages/sdk/${path}`;
+const repository = (directory: string) => ({
+  type: "git",
+  url: "git+https://github.com/tidemarksh/tidemark.git",
+  directory,
+});
 writeFileSync(
   join(OUT, "package.json"),
   `${JSON.stringify(
@@ -156,7 +195,8 @@ writeFileSync(
         },
       },
       bin: { tidemark: entry("src/node/cli.js") },
-      repository: { type: "git", url: "git+https://github.com/tidemarksh/tidemark.git", directory: "packages/sdk" },
+      dependencies: Object.fromEntries(isas.map((i) => [kernelPackage(i), sdk.version])),
+      repository: repository("packages/sdk"),
     },
     null,
     2,
@@ -164,4 +204,31 @@ writeFileSync(
 );
 cpSync(join(ROOT, "packages/sdk/README.md"), join(OUT, "README.md"));
 for (const license of ["LICENSE-MIT", "LICENSE-APACHE"]) cpSync(join(ROOT, license), join(OUT, license));
-console.log(`${OUT}: ${sources.length} files of ${packages.size} packages`);
+
+// each instruction set's kernels
+for (const isa of isas) {
+  const dir = join(DIST, `linux-${isa}`);
+  mkdirSync(dir, { recursive: true });
+  for (const f of KERNEL_FILES) cpSync(join(MODULES, "user", isa, f), join(dir, f), { recursive: true });
+  writeFileSync(
+    join(dir, "package.json"),
+    `${JSON.stringify(
+      {
+        name: kernelPackage(isa),
+        version: sdk.version,
+        description: `The Linux kernel for WebAssembly (${isa}) that @tidemarksh/sdk's light machines run.`,
+        license: "GPL-2.0-only WITH Linux-syscall-note",
+        repository: repository("third_party/linux"),
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFileSync(
+    join(dir, "README.md"),
+    `# ${kernelPackage(isa)}\n\nThe kernels of @tidemarksh/sdk's ${isa} light machines, of its version: vmlinux.wasm (for a machine of at most 4 GiB) and vmlinux-64.wasm. @tidemarksh/sdk depends on this package and reads them; it is not used by itself.\n\n${readFileSync(join(dir, "NOTICE.txt"), "utf8")}`,
+  );
+}
+console.log(
+  `${DIST}: @tidemarksh/sdk (${sources.length} files of ${packages.size} packages, and modules/), ${isas.map((i) => kernelPackage(i)).join(", ")}`,
+);

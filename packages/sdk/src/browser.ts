@@ -30,7 +30,7 @@ import { UserMachine } from "@tidemarksh/user/machine";
 import { AGENT_CONFIG } from "./agent-config.ts";
 import { Agent, type ExecOptions, type ExecResult } from "./agent.ts";
 import { fetchOver } from "./http.ts";
-import { HOSTED } from "./assets.ts";
+import { PACKAGED, jsdelivr, kernelPackage } from "./assets.ts";
 import type {
   DiskSource,
   GuestPort,
@@ -45,13 +45,32 @@ import type {
 const GIB = 2 ** 30;
 const encoder = new TextEncoder();
 
+/** Where the kinds' modules, firmware and kernels are: `assets`; in the npm package, jsDelivr's copy of its version;
+ *  from the repository's sources, the page's own site. */
+function modulesBase(assets: string | undefined): string {
+  if (assets !== undefined) return assets;
+  if (PACKAGED !== undefined) return `${jsdelivr("@tidemarksh/sdk", PACKAGED)}modules/`;
+  return new URL("./", location.href).href;
+}
+
+/** The files a light kind runs on: below `base`, but (`assets` not given, in the npm package) its kernels in the
+ *  package of their own. */
+function lightFilesOf(base: string, kind: MachineKind, own: boolean): LightFiles {
+  const f = lightFiles(base, kind);
+  if (!own || PACKAGED === undefined) return f;
+  const k = jsdelivr(kernelPackage(kind.isa), PACKAGED);
+  return { ...f, kernel32: `${k}vmlinux.wasm`, kernel64: `${k}vmlinux-64.wasm` };
+}
+
 /** Make a machine, kept in this browser's storage; a machine of `options.name` kept before is that machine again (its
  *  disks as it left them: a page that loads again goes on with it). `options.assets` is where the kinds' modules,
- *  firmware and kernels are served (the app's base URL: `https://vm.tidemark.sh/` serves them). */
+ *  firmware and kernels are served, in the layout of the build's target/modules (by default, in the npm package,
+ *  jsDelivr's copy of its version). */
 export async function createMachine(options: (MachineOptions & { name?: string }) | PreparedOptions): Promise<Machine> {
-  const base = options.assets ?? HOSTED ?? new URL("./", location.href).href;
+  const base = modulesBase(options.assets);
+  const own = options.assets === undefined;
   const [kinds, lightKinds] = await Promise.all([loadMachineKinds(base), loadLightKinds(base)]);
-  if ("prepared" in options) return prepared(options, base, kinds, lightKinds);
+  if ("prepared" in options) return prepared(options, base, own, kinds, lightKinds);
   const kind = [...lightKinds, ...kinds].find((k) => k.kind === options.kind);
   if (kind === undefined) throw new Error(`no machine kind ${options.kind} is served at ${base}`);
   // (the disk tools are in every machine's module: the first kind's)
@@ -62,7 +81,7 @@ export async function createMachine(options: (MachineOptions & { name?: string }
   const make = async (config: VmConfig) => {
     const lock = await lockOf(config.id);
     const running = kind.light
-      ? new UserMachine(config, lightFiles(base, kind), store)
+      ? new UserMachine(config, lightFilesOf(base, kind, own), store)
       : createSystemMachine(config, { files: machineFiles(base, kinds), store });
     return new PageMachine(options.kind, running, config, lock);
   };
@@ -213,6 +232,7 @@ const PREPARED = {
 async function prepared(
   options: PreparedOptions,
   base: string,
+  own: boolean,
   kinds: MachineKind[],
   lightKinds: MachineKind[],
 ): Promise<Machine> {
@@ -222,7 +242,7 @@ async function prepared(
   if (m.version !== 1) throw new Error(`a prepared machine of version ${String(m.version)}`);
   const kind = lightKinds.find((k) => k.kind === m.kind);
   if (kind === undefined) throw new Error(`no machine kind ${m.kind} is served at ${base}`);
-  const files = lightFiles(base, kind);
+  const files = lightFilesOf(base, kind, own);
   if ((await modulesDigest(files, m.memoryMib)) !== m.modules) {
     throw new Error(
       "the prepared machine was made with other modules than those served here: it resumes only on the kernel and devices it was saved on (tidemark prepare makes it again)",

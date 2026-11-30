@@ -23,7 +23,7 @@ import { createGzip } from "node:zlib";
 import { memoryWidth } from "@tidemarksh/user";
 
 import type { MachineKind } from "../types.ts";
-import { MAC, SUBNET, assetsDir, createMachine, diskBytes, lightFiles } from "./machine.ts";
+import { MAC, SUBNET, createMachine, diskBytes, lightFiles, ownLightFiles } from "./machine.ts";
 
 /** What machine.json says. */
 export interface PreparedMachine {
@@ -119,7 +119,7 @@ export async function prepare(o: PrepareOptions): Promise<PreparedMachine> {
     disk: { file: "disk.qcow2", bytes },
     memory: "memory.gz",
     state: "state",
-    modules: modulesDigest(lightFiles(await assetsDir(o.assets, isa), isa), o.memoryMib),
+    modules: modulesDigest(o.assets === undefined ? ownLightFiles(isa) : lightFiles(o.assets, isa), o.memoryMib),
   };
   writeFileSync(join(o.out, "machine.json"), `${JSON.stringify(machine, null, 2)}\n`);
   return machine;
