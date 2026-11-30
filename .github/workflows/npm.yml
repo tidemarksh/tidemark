@@ -1,8 +1,9 @@
 # The SDK's npm packages (@tidemarksh/sdk, @tidemarksh/linux-x86_64, @tidemarksh/linux-aarch64), of the version a
 # tag names (v0.1.0): the modules, kernels and firmware built here in the flake's shells, the packages made from them
 # (packages/sdk/build.ts), and published by npm's trusted publishing (this workflow is each package's trusted
-# publisher on npmjs.com; no token), with provenance. Run by hand, it builds the packages and keeps them as the run's
-# artifact, publishing nothing.
+# publisher on npmjs.com, allowed `npm publish`; no token), with provenance. A package not yet on npm has no settings
+# to name its trusted publisher in: the first release publishes with the secret NPM_TOKEN, removed after. Run by
+# hand, it builds the packages and keeps them as the run's artifact, publishing nothing.
 name: npm
 
 on:
@@ -57,4 +58,6 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: "Publish (the kernels first: the SDK depends on them)"
         if: startsWith(github.ref, 'refs/tags/')
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: for p in linux-x86_64 linux-aarch64 sdk; do (cd "packages/sdk/dist/$p" && npm publish --access public); done
