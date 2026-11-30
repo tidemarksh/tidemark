@@ -173,7 +173,7 @@ mod aarch64 {
 
     /// With a 32-bit guest memory: (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED32: &[(&str, usize, u64)] = &[
-        ("addv", 4298, 0x2008531c7c04467c),
+        ("addv", 4582, 0x7e0560f126272409),
         ("bits", 1751, 0x1899819fced5276f),
         ("calls", 903, 0x16e2f6e566c5fecf),
         ("classify", 957, 0x12acdba6697d5ade),
@@ -181,13 +181,13 @@ mod aarch64 {
         ("dispatch", 1352, 0x36af8e5635147998),
         ("divide", 807, 0x5383bdd0edbd9b87),
         ("helper", 798, 0xa381f8e7083694ba),
-        ("poly", 1578, 0x962862da5f85ad78),
+        ("poly", 1928, 0xe42bb37018d475a9),
         ("strlen_", 916, 0xceaf1e5d705adda5),
         ("sum", 3837, 0xee7a6e1330937aad),
     ];
     /// With a 64-bit guest memory
     const EXPECTED64: &[(&str, usize, u64)] = &[
-        ("addv", 4289, 0xa50c3820075b53d9),
+        ("addv", 4573, 0xc6b9a1605da43368),
         ("bits", 1751, 0x460c20071e27d75f),
         ("calls", 903, 0x7e3ae057ab19609f),
         ("classify", 956, 0x1448aa4324acebbe),
@@ -195,7 +195,7 @@ mod aarch64 {
         ("dispatch", 1351, 0xed538804ea1f1b90),
         ("divide", 807, 0x86950a1e99dac697),
         ("helper", 798, 0x15acd5c9a800ac4a),
-        ("poly", 1577, 0x8b194a30919f461f),
+        ("poly", 1927, 0xe7aa388433b76ba1),
         ("strlen_", 915, 0x41f37b1e07f835bd),
         ("sum", 3832, 0x773e3a534833e1a1),
     ];
@@ -266,7 +266,7 @@ mod aarch64 {
 
     /// As a program's code, with a 32-bit guest memory: the stack plan's code too
     const EXPECTED_USER: &[(&str, usize, u64)] = &[
-        ("addv", 4327, 0x9ab477e92fe7e831),
+        ("addv", 4609, 0x1a9c3cffbcbe1bb8),
         ("bits", 1747, 0x96810361b0a3dc3e),
         ("calls", 903, 0xe06af0583721e1fc),
         ("classify", 961, 0x0c3002d731f37127),
@@ -274,7 +274,7 @@ mod aarch64 {
         ("dispatch", 1356, 0x5315d78836f86e93),
         ("divide", 807, 0xda73319e0427994c),
         ("helper", 798, 0xe5bb389824c051cb),
-        ("poly", 1579, 0xecc348f4d3922050),
+        ("poly", 1928, 0xbb3e8741ee7c7cd7),
         ("strlen_", 920, 0x6fc5bf97c9dc7842),
         ("sum", 3842, 0xbd1a5f04feb04584),
     ];

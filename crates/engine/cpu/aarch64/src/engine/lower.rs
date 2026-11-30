@@ -984,7 +984,61 @@ impl<'a> Emitter<'a> {
     /// A floating-point or SIMD instruction translated code computes itself. False: nothing was emitted (the
     /// reference runs it).
     fn vector(&mut self, i: u32) -> bool {
-        self.vmem(i) || self.vstruct(i) || self.vdata(i) || self.vmove(i) || self.fparith(i)
+        self.vmem(i) || self.vstruct(i) || self.vdata(i) || self.vmove(i) || self.fpmove(i) || self.fparith(i)
+    }
+    /// FMOV (scalar, immediate), FABS, FNEG (scalar), FCSEL: no rounding and no flags (a NaN is moved as it is).
+    /// False: not one of these (nothing was emitted).
+    fn fpmove(&mut self, i: u32) -> bool {
+        use crate::fp::bits;
+        let ty = bits(i, 23, 22);
+        if ty >= 2 || i & 0xff20_0000 != 0x1e20_0000 {
+            return false;
+        }
+        let (rd, rn, rm) = (bits(i, 4, 0), bits(i, 9, 5), bits(i, 20, 16));
+        let (prec, sign) = if ty == 1 {
+            (crate::fpu::Prec::D, i64::MIN)
+        } else {
+            (crate::fpu::Prec::S, 0x8000_0000)
+        };
+        let v = if i & 0x0000_1fe0 == 0x0000_1000 {
+            // FMOV (immediate)
+            TV::C(crate::fp::expand_imm(prec, bits(i, 20, 13)))
+        } else if i & 0x001f_fc00 == 0x0000_c000 || i & 0x001f_fc00 == 0x0001_4000 {
+            // FABS, FNEG
+            self.fp_check();
+            let n = self.v_word(rn, false);
+            self.push(n);
+            if i & 0x001f_fc00 == 0x0000_c000 {
+                self.e(W::I64Const(!sign));
+                self.e(W::I64And);
+            } else {
+                self.e(W::I64Const(sign));
+                self.e(W::I64Xor);
+            }
+            self.set64()
+        } else if bits(i, 11, 10) == 0b11 {
+            // FCSEL
+            self.fp_check();
+            let n = self.v_word(rn, false);
+            let m = self.v_word(rm, false);
+            let c = Ops::cond(self, bits(i, 15, 12));
+            Ops::select(self, c, n, m)
+        } else {
+            return false;
+        };
+        if let TV::C(_) = v {
+            self.fp_check();
+        }
+        let v = if ty == 0 {
+            self.push(v);
+            self.e(W::I64Const(0xffff_ffff));
+            self.e(W::I64And);
+            self.set64()
+        } else {
+            v
+        };
+        self.set_v_word(rd, v);
+        true
     }
     /// Scalar floating-point arithmetic translated code computes itself (`fpa`), where FPCR rounds to nearest without
     /// flushing to zero or the default NaN and the form says its result holds; elsewhere the reference runs the
@@ -1035,14 +1089,47 @@ impl<'a> Emitter<'a> {
             load(self, rn, a);
             load(self, rm, b);
             Kind::Vector(fpa::binary(op, double, a, b, l))
-        } else if scalar_fp && bits(i, 14, 10) == 0b10000 && matches!(bits(i, 20, 15), 0b11 | 0b100 | 0b101) {
+        } else if scalar_fp
+            && bits(i, 14, 10) == 0b10000
+            && matches!(bits(i, 20, 15), 0b11 | 0b100 | 0b101 | 0b1000..=0b1100 | 0b1110 | 0b1111)
+        {
+            if matches!(bits(i, 20, 15), 0b100 | 0b101) && (bits(i, 20, 15) == 0b101) == double {
+                return false;
+            }
             self.fp_check();
             load(self, rn, a);
             Kind::Vector(match bits(i, 20, 15) {
                 0b11 => fpa::sqrt(double, a, l),
-                0b101 if !double => fpa::convert(true, a, l),
-                0b100 if double => fpa::convert(false, a, l),
-                _ => return false,
+                0b101 => fpa::convert(true, a, l),
+                0b100 => fpa::convert(false, a, l),
+                0b1000 => fpa::round(double, fpa::Round::Nearest, false, a, l),
+                0b1001 => fpa::round(double, fpa::Round::Up, false, a, l),
+                0b1010 => fpa::round(double, fpa::Round::Down, false, a, l),
+                0b1011 => fpa::round(double, fpa::Round::Zero, false, a, l),
+                0b1100 => fpa::round(double, fpa::Round::Away, false, a, l),
+                // FRINTX, FRINTI: FPCR's mode, which the result is taken only for when it is to nearest
+                0b1110 => fpa::round(double, fpa::Round::Nearest, true, a, l),
+                _ => fpa::round(double, fpa::Round::Nearest, false, a, l),
+            })
+        } else if i & 0xff00_0000 == 0x1f00_0000 && ty < 2 {
+            // FMADD, FMSUB, FNMADD, FNMSUB
+            let (o1, o0) = (bits(i, 21, 21) != 0, bits(i, 15, 15) != 0);
+            let c = self.t64();
+            self.fp_check();
+            load(self, rn, a);
+            load(self, rm, b);
+            load(self, bits(i, 14, 10), c);
+            Kind::Vector(fpa::mul_add(double, o1 != o0, o1, a, b, c, l))
+        } else if i & 0xdfbf_fc00 == 0x5e21_d800 || i & 0xdfbf_fc00 == 0x5ea1_b800 {
+            // SCVTF, UCVTF, FCVTZS, FCVTZU (scalar, the integer in a SIMD register of the same size)
+            let double = bits(i, 22, 22) != 0;
+            let signed = bits(i, 29, 29) == 0;
+            self.fp_check();
+            load(self, rn, a);
+            Kind::Vector(if bits(i, 16, 12) == 0b11101 {
+                fpa::from_int(double, double, signed, a, l)
+            } else {
+                fpa::to_int(double, double, signed, a, l)
             })
         } else if scalar_fp && bits(i, 15, 10) == 0b001000 && bits(i, 2, 0) == 0 {
             self.fp_check();

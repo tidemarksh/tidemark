@@ -516,3 +516,171 @@ pub fn to_int(double: bool, wide: bool, signed: bool, a: u32, l: Locals) -> Vec<
     flag_if(&mut out, l, IXC);
     out
 }
+
+/// How FRINT rounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Round {
+    /// to nearest, ties to even (FRINTN; FRINTI and FRINTX with FPCR's default mode)
+    Nearest,
+    /// towards plus infinity (FRINTP), minus infinity (FRINTM), zero (FRINTZ)
+    Up,
+    Down,
+    Zero,
+    /// to nearest, ties away from zero (FRINTA)
+    Away,
+}
+
+/// FRINTN, FRINTP, FRINTM, FRINTZ, FRINTA, FRINTI, FRINTX (`exact`: inexact if it changed) of the operand in i64
+/// local `a`: the result is an integer the format holds, so computing in double is exact; holds unless it is a NaN.
+pub fn round(double: bool, mode: Round, exact: bool, a: u32, l: Locals) -> Vec<W<'static>> {
+    let mut out = Vec::new();
+    let [x, _, r, t, ..] = l.f;
+    operand(&mut out, a, double);
+    out.push(W::LocalSet(x));
+    match mode {
+        Round::Nearest => out.extend([W::LocalGet(x), W::F64Nearest]),
+        Round::Up => out.extend([W::LocalGet(x), W::F64Ceil]),
+        Round::Down => out.extend([W::LocalGet(x), W::F64Floor]),
+        Round::Zero => out.extend([W::LocalGet(x), W::F64Trunc]),
+        Round::Away => {
+            // trunc(x), and one more away from zero if the part cut off is at least a half
+            out.extend([
+                W::LocalGet(x),
+                W::F64Trunc,
+                W::LocalTee(t),
+                W::LocalGet(t),
+                c(1.0),
+                W::LocalGet(x),
+                W::F64Copysign,
+                W::F64Add,
+                W::LocalGet(x),
+                W::LocalGet(t),
+                W::F64Sub,
+                W::F64Abs,
+                c(0.5),
+                W::F64Lt,
+                W::Select,
+            ]);
+        }
+    }
+    result(&mut out, double, l, r);
+    out.extend([W::I32Const(0), W::LocalSet(l.flags)]);
+    if exact {
+        out.extend([W::LocalGet(r), W::LocalGet(x), W::F64Ne]);
+        flag_if(&mut out, l, IXC);
+    }
+    out.extend([W::LocalGet(x), W::LocalGet(x), W::F64Eq, W::LocalSet(l.ok)]);
+    out
+}
+
+/// FMADD, FMSUB, FNMADD, FNMSUB: `addend` + `n` * `m` with one rounding, the operands' bits in i64 locals and each
+/// negated as asked. Where the product is exact (always for single precision, computed in double; for double
+/// precision when Dekker's split says so, the operands well inside the format) the fused result is the sum's
+/// rounding: for single precision it holds if the sum is exact in double (then rounding it once to single is the
+/// fused rounding), for double precision always (its inexactness by TwoSum). Elsewhere the reference.
+pub fn mul_add(double: bool, neg_n: bool, neg_a: bool, n: u32, m: u32, addend: u32, l: Locals) -> Vec<W<'static>> {
+    let mut out = Vec::new();
+    let [x, y, r, t0, t1, t2, t3, s] = l.f;
+    let z = r;
+    operand(&mut out, n, double);
+    if neg_n {
+        out.push(W::F64Neg);
+    }
+    out.push(W::LocalSet(x));
+    operand(&mut out, m, double);
+    out.push(W::LocalSet(y));
+    out.extend([W::I32Const(0), W::LocalSet(l.flags)]);
+    // the product, exact or checked so; then the sum's error by TwoSum (into t0) with the addend in `z`
+    out.extend([W::LocalGet(x), W::LocalGet(y), W::F64Mul, W::LocalSet(s)]);
+    if double {
+        product_exact(&mut out, x, y, s, [t0, t1, t2, t3]);
+        out.extend([W::LocalGet(x), c(0.0), W::F64Eq, W::LocalGet(y), c(0.0), W::F64Eq, W::I32Or]);
+        within(&mut out, x, 2f64.powi(-484), 2f64.powi(500));
+        within(&mut out, y, 2f64.powi(-484), 2f64.powi(500));
+        out.extend([W::I32And, W::I32Or, W::I32And, W::LocalSet(l.ok)]);
+    } else {
+        out.extend([W::I32Const(1), W::LocalSet(l.ok)]);
+    }
+    operand(&mut out, addend, double);
+    if neg_a {
+        out.push(W::F64Neg);
+    }
+    out.push(W::LocalSet(z));
+    // x := p + z; error e = (p - (x - bb)) + (z - bb), bb = x - p
+    out.extend([
+        W::LocalGet(s),
+        W::LocalGet(z),
+        W::F64Add,
+        W::LocalTee(x),
+        W::LocalGet(s),
+        W::F64Sub,
+        W::LocalSet(t0),
+        W::LocalGet(s),
+        W::LocalGet(x),
+        W::LocalGet(t0),
+        W::F64Sub,
+        W::F64Sub,
+        W::LocalGet(z),
+        W::LocalGet(t0),
+        W::F64Sub,
+        W::F64Add,
+        c(0.0),
+        W::F64Ne,
+        W::I64ExtendI32U,
+        W::LocalSet(l.r),
+    ]);
+    // (`l.r` holds the error's being non-zero for a moment; then the result)
+    if double {
+        out.extend([W::LocalGet(l.r), W::I32WrapI64]);
+        flag_if(&mut out, l, IXC);
+        out.push(W::LocalGet(x));
+        result(&mut out, true, l, r);
+    } else {
+        // Rounding the double sum to single is the fused rounding if the sum is exact, or else not exactly midway
+        // between two singles (rounding is monotonic and the midpoints are doubles: the exact value and the sum are
+        // on the same side of every midpoint), with the sum above the smallest normal single (tininess is the exact
+        // value's)
+        out.extend([
+            W::LocalGet(l.r),
+            W::I64Eqz,
+            W::LocalGet(x),
+            W::F64Abs,
+            c(2f64.powi(-126)),
+            W::F64Gt,
+            W::LocalGet(x),
+            W::I64ReinterpretF64,
+            W::I64Const(0x1fff_ffff),
+            W::I64And,
+            W::I64Const(0x1000_0000),
+            W::I64Ne,
+            W::I32And,
+            W::I32Or,
+            W::LocalGet(l.ok),
+            W::I32And,
+            W::LocalSet(l.ok),
+            // (inexact: the sum was, or rounding it moved it)
+            W::LocalGet(l.r),
+            W::I32WrapI64,
+            W::LocalSet(l.flags),
+        ]);
+        out.push(W::LocalGet(x));
+        result(&mut out, false, l, r);
+        out.extend([W::LocalGet(r), W::LocalGet(x), W::F64Ne, W::LocalGet(l.flags), W::I32Or, W::LocalSet(l.flags)]);
+        out.extend([W::LocalGet(l.flags), W::I32Const(IXC), W::I32Mul, W::LocalSet(l.flags)]);
+        // underflow: an exact sum below the smallest normal, rounded
+        out.extend([
+            W::LocalGet(r),
+            W::LocalGet(x),
+            W::F64Ne,
+            W::LocalGet(x),
+            W::F64Abs,
+            c(2f64.powi(-126)),
+            W::F64Lt,
+            W::I32And,
+        ]);
+        flag_if(&mut out, l, UFC);
+    }
+    finite(&mut out, r);
+    out.extend([W::LocalGet(l.ok), W::I32And, W::LocalSet(l.ok)]);
+    out
+}

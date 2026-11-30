@@ -67,25 +67,25 @@ fn value(bits: &mut Bits, double: bool) -> u64 {
     }
 }
 
-/// The module: `f(a: i64, b: i64) -> (i64 result, i32 flags, i32 ok)` running `code` on locals 0, 1.
+/// The module: `f(a: i64, b: i64, c: i64) -> (i64 result, i32 flags, i32 ok)` running `code` on locals 0, 1, 2.
 fn module(code: &[W<'static>]) -> Vec<u8> {
     let mut types = TypeSection::new();
     types.ty().function(
-        [ValType::I64, ValType::I64],
+        [ValType::I64, ValType::I64, ValType::I64],
         [ValType::I64, ValType::I32, ValType::I32],
     );
     let mut functions = FunctionSection::new();
     functions.function(0);
     let mut exports = ExportSection::new();
     exports.export("f", ExportKind::Func, 0);
-    // locals: 2 r (i64), 3 flags, 4 ok (i32), 5..13 f64
+    // locals: 3 r (i64), 4 flags, 5 ok (i32), 6..14 f64
     let mut f = Function::new([(1, ValType::I64), (2, ValType::I32), (8, ValType::F64)]);
     for w in code {
         f.instruction(w);
     }
-    f.instruction(&W::LocalGet(2));
     f.instruction(&W::LocalGet(3));
     f.instruction(&W::LocalGet(4));
+    f.instruction(&W::LocalGet(5));
     f.instruction(&W::End);
     let mut c = CodeSection::new();
     c.function(&f);
@@ -95,19 +95,20 @@ fn module(code: &[W<'static>]) -> Vec<u8> {
 }
 
 const L: Locals = Locals {
-    f: [5, 6, 7, 8, 9, 10, 11, 12],
-    r: 2,
-    flags: 3,
-    ok: 4,
+    f: [6, 7, 8, 9, 10, 11, 12, 13],
+    r: 3,
+    flags: 4,
+    ok: 5,
 };
 
 /// What the reference makes of instruction `i` with V1 = a, V2 = b, X1 = a (for the conversions from integers):
 /// (V0's low 64 bits, or X0, or NZCV; FPSR).
-fn reference(i: u32, a: u64, b: u64, into_x: bool, nzcv: bool) -> Option<(u64, u32)> {
+fn reference(i: u32, a: u64, b: u64, c: u64, into_x: bool, nzcv: bool) -> Option<(u64, u32)> {
     let mut st = ArchState::default();
     st.sys.cpacr_el1 = 3 << 20;
     st.v[1] = a as u128;
     st.v[2] = b as u128;
+    st.v[3] = c as u128;
     st.x[1] = a;
     let mut mem = FlatMem {
         base: 0,
@@ -176,6 +177,52 @@ fn inline_floating_point_gives_what_the_reference_gives() {
             }
         }
     }
+    for double in [false, true] {
+        let ty = if double { 1u32 << 22 } else { 0 };
+        let sz = if double { 1u32 << 22 } else { 0 };
+        for (mode, exact, op, name) in [
+            (fpa::Round::Nearest, false, 0b001000u32, "frintn"),
+            (fpa::Round::Up, false, 0b001001, "frintp"),
+            (fpa::Round::Down, false, 0b001010, "frintm"),
+            (fpa::Round::Zero, false, 0b001011, "frintz"),
+            (fpa::Round::Away, false, 0b001100, "frinta"),
+            (fpa::Round::Nearest, true, 0b001110, "frintx"),
+            (fpa::Round::Nearest, false, 0b001111, "frinti"),
+        ] {
+            let i = 0x1e20_4000 | ty | op << 15 | 1 << 5;
+            forms.push((format!("{name} {double}"), i, fpa::round(double, mode, exact, 0, L), double, false, false));
+        }
+        for (o1, o0, name) in [(0u32, 0u32, "fmadd"), (0, 1, "fmsub"), (1, 0, "fnmadd"), (1, 1, "fnmsub")] {
+            let i = 0x1f00_0000 | ty | o1 << 21 | 2 << 16 | o0 << 15 | 3 << 10 | 1 << 5;
+            forms.push((
+                format!("{name} {double}"),
+                i,
+                fpa::mul_add(double, o1 != o0, o1 != 0, 0, 1, 2, L),
+                double,
+                false,
+                false,
+            ));
+        }
+        for signed in [true, false] {
+            let u = if signed { 0 } else { 1u32 << 29 };
+            forms.push((
+                format!("vcvtf {double} {signed}"),
+                0x5e21_d800 | u | sz | 1 << 5,
+                fpa::from_int(double, double, signed, 0, L),
+                double,
+                false,
+                false,
+            ));
+            forms.push((
+                format!("vfcvtz {double} {signed}"),
+                0x5ea1_b800 | u | sz | 1 << 5,
+                fpa::to_int(double, double, signed, 0, L),
+                double,
+                false,
+                false,
+            ));
+        }
+    }
     forms.push(("fcvt s->d".into(), 0x1e22_c000 | 1 << 5, fpa::convert(true, 0, L), false, false, false));
     forms.push(("fcvt d->s".into(), 0x1e62_4000 | 1 << 5, fpa::convert(false, 0, L), true, false, false));
     for (name, i, code, double, into_x, nzcv) in forms {
@@ -184,21 +231,22 @@ fn inline_floating_point_gives_what_the_reference_gives() {
         let m = wasmtime::Module::new(&engine, &wasm).unwrap_or_else(|e| panic!("{name}: {e}"));
         let inst = Instance::new(&mut store, &m, &[]).unwrap();
         let f = inst
-            .get_typed_func::<(i64, i64), (i64, i32, i32)>(&mut store, "f")
+            .get_typed_func::<(i64, i64, i64), (i64, i32, i32)>(&mut store, "f")
             .unwrap();
         let (mut held, mut runs) = (0, 0);
         for _ in 0..20_000 {
-            let int_operand = name.starts_with("cvtf");
+            let int_operand = name.starts_with("cvtf") || name.starts_with("vcvtf");
             let a = if int_operand { bits.next() >> (bits.next() % 64) } else { value(&mut bits, double) };
             let a = if name == "fcvt s->d" { value(&mut bits, false) } else { a };
             let b = value(&mut bits, double);
-            let (r, flags, ok) = f.call(&mut store, (a as i64, b as i64)).unwrap();
+            let c = value(&mut bits, double);
+            let (r, flags, ok) = f.call(&mut store, (a as i64, b as i64, c as i64)).unwrap();
             runs += 1;
             if ok == 0 {
                 continue;
             }
             held += 1;
-            let Some((want, fpsr)) = reference(i, a, b, into_x, nzcv) else {
+            let Some((want, fpsr)) = reference(i, a, b, c, into_x, nzcv) else {
                 panic!("{name}: the reference does not run {i:#010x}");
             };
             assert_eq!(
@@ -209,6 +257,8 @@ fn inline_floating_point_gives_what_the_reference_gives() {
             );
         }
         eprintln!("{name}: {held} of {runs} held");
-        assert!(held * 3 > runs, "{name}: only {held} of {runs} held");
+        // (a double-precision fused product of random values is rarely exact: the reference takes most of those)
+        let least = if name.starts_with("fm") || name.starts_with("fnm") { 8 } else { 3 };
+        assert!(held * least > runs, "{name}: only {held} of {runs} held");
     }
 }
