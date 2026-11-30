@@ -9,6 +9,7 @@ mod arm;
 mod blocks;
 pub mod lower;
 pub mod rt;
+mod switch;
 pub mod fpa;
 pub mod vec;
 
@@ -81,18 +82,29 @@ impl Insns for A64 {
     fn is_padding(&self, i: &u32) -> bool {
         *i == 0
     }
+    fn jump_table(
+        &self,
+        insns: &std::collections::BTreeMap<u64, u32>,
+        at: u64,
+        jump: &u32,
+        entry: u64,
+        read32: &mut dyn FnMut(u64) -> Option<u32>,
+    ) -> Vec<u64> {
+        switch::jump_table(insns, at, *jump, entry, read32)
+    }
 }
 
-/// Follow the code reachable from `entry` and from `more` (see [`tm_engine::unit::discover`]). No jump table is
-/// read yet.
+/// Follow the code reachable from `entry` and from `more` (see [`tm_engine::unit::discover`]); `read32` reads the
+/// guest's memory for the jump tables of `switch`es.
 pub fn discover(
     entry: u64,
     more: &[u64],
     decode: &mut dyn FnMut(u64) -> Option<u32>,
     leaves: &dyn Fn(u64) -> bool,
     el0: bool,
+    read32: &mut dyn FnMut(u64) -> Option<u32>,
 ) -> Option<Unit> {
-    tm_engine::unit::discover(&A64 { el0 }, entry, more, decode, leaves, &mut |_| None)
+    tm_engine::unit::discover(&A64 { el0 }, entry, more, decode, leaves, read32)
 }
 
 /// The blocks control can go to from block `b` (see [`tm_engine::unit::successors`]).
@@ -126,7 +138,7 @@ mod tests {
         .collect();
         let mut decode = |a: u64| code.get(&a).copied();
         let leaves = |t: u64| t >= 0x2000;
-        let u = discover(0x1000, &[], &mut decode, &leaves, false).unwrap();
+        let u = discover(0x1000, &[], &mut decode, &leaves, false, &mut |_| None).unwrap();
         let starts: Vec<u64> = u.blocks.iter().map(|b| b.start).collect();
         assert_eq!(starts, vec![0x1000, 0x1004, 0x100c, 0x1014]);
         assert_eq!(u.entries, vec![0x1000, 0x100c]);

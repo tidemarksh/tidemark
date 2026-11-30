@@ -463,13 +463,15 @@ impl Arch for Arm {
             snap.took(va, 4, pa, second)?;
             Some(u32::from_le_bytes(b))
         };
+        // (a switch's jump table is read with the code, as x86-64's)
+        let mut read32 = |va: u64| snap.read32(va);
         tm_engine::unit::discover(
             &A64 { el0: snap.user() },
             orig,
             more,
             &mut decode,
             leaves,
-            &mut |_| None,
+            &mut read32,
         )
     }
     fn facts(u: &Unit) -> (Vec<u64>, u64, u64, u32) {
