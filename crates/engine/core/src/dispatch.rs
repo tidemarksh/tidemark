@@ -1350,9 +1350,9 @@ pub struct TranslatingVcpu<A: Arch> {
     /// where translated code can be entered: (slot, entry index), by the key of the address
     pub entry_of: Fast<Key, (u32, u32)>,
     heat: Fast<Key, u32>,
-    /// RIP is the target of a call (or the start of a handler): the entry of a function
+    /// the program counter is the target of a call (or the start of a handler): the entry of a function
     pub at_call: bool,
-    /// the reference has just run an instruction that goes on to the next one: RIP is not the target of anything,
+    /// the reference has just run an instruction that goes on to the next one: the program counter is not the target of anything,
     /// so it is neither looked up among the entries nor counted
     pub straight: bool,
     written_spare: Vec<(u64, u64)>,
@@ -1746,9 +1746,9 @@ impl<A: Arch> TranslatingVcpu<A> {
         })
     }
 
-    /// Is the address the vCPU has arrived at (`key`, linear `rip`) an entry of a recipe some vCPU has made? Then:
+    /// Is the address the vCPU has arrived at (`key`, virtual `pc`) an entry of a recipe some vCPU has made? Then:
     /// the unit's slot, and where the unit's code is now relative to where it was translated.
-    fn known_elsewhere(&mut self, key: Key, rip: u64) -> Option<(u32, u64)> {
+    fn known_elsewhere(&mut self, key: Key, pc: u64) -> Option<(u32, u64)> {
         let slot = *self.world.entry_slots.read().unwrap().get(&key)?;
         let r = self.world.recipes.lock().unwrap().get(&slot).cloned()?;
         let e = *r.entries.iter().find(|&&e| {
@@ -1762,7 +1762,7 @@ impl<A: Arch> TranslatingVcpu<A> {
             return None;
         }
         let s = self.slot_of(ukey, orig);
-        (s == slot).then(|| (s, rip.wrapping_sub(e)))
+        (s == slot).then(|| (s, pc.wrapping_sub(e)))
     }
 
     /// The unit is verified for the current mapping with this delta.
@@ -2739,28 +2739,28 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                 Before::Again => continue,
                 Before::Run => {}
             }
-            // translated code, if RIP is an entry of a unit that can run now
-            let rip = A::pc(A::state(&self.rt));
+            // translated code, if the program counter is an entry of a unit that can run now
+            let pc = A::pc(A::state(&self.rt));
             let at_call = std::mem::take(&mut self.at_call);
             let by_jump = std::mem::take(&mut self.by_jump);
             let straight = std::mem::take(&mut self.straight);
             let mut run = None;
-            // Arrivals the block interpreter did not report are counted with this one; whether RIP was seen
+            // Arrivals the block interpreter did not report are counted with this one; whether the program counter was seen
             // not to be an entry of a translated unit
             let weight = std::mem::replace(&mut self.heat_weight, 1);
             let xl0 = self.xl_count;
             let mut not_entry = false;
             if !straight
                 && A::translatable(A::state(&self.rt))
-                && let Some(key) = A::key_at(self, rip)
+                && let Some(key) = A::key_at(self, pc)
             {
-                // (slot, entry, delta) of the entry at RIP, if RIP is one
+                // (slot, entry, delta) of the entry at the program counter, if it is one
                 let at_entry = |me: &Self| {
                     me.entry_of.get(&key).map(|&(slot, idx)| {
                         (
                             slot,
                             idx,
-                            rip.wrapping_sub(
+                            pc.wrapping_sub(
                                 me.units[slot as usize].as_ref().unwrap().entries[idx as usize],
                             ),
                         )
@@ -2795,8 +2795,8 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                         not_entry = true;
                         // a function is translated when it has been called often enough; code that the
                         // dispatcher keeps arriving at some other way, when that has happened much more often
-                        if at_call && !by_jump && self.known_fn.insert((key.cpl, rip)) {
-                            self.world.known.lock().unwrap().insert((key.cpl, rip));
+                        if at_call && !by_jump && self.known_fn.insert((key.cpl, pc)) {
+                            self.world.known.lock().unwrap().insert((key.cpl, pc));
                         }
                         // (2026-11-23) the first arrival here: a recipe another vCPU made is taken at once
                         // (2026-11-24) and again each time the count of arrivals passes a power of two: a recipe
@@ -2809,7 +2809,7 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                         // about 3.8 ms (Node: 0.45 ms): `new WebAssembly.Module` validates every byte again.
                         if (before0 == 0 || (before0 + inc).ilog2() > before0.ilog2())
                             && (before0 + inc) as u64 >= TAKE_HEAT
-                            && let Some((s, delta)) = self.known_elsewhere(key, rip)
+                            && let Some((s, delta)) = self.known_elsewhere(key, pc)
                             && !self.too_big.contains(&s)
                             && self.can_take(s, delta, true)
                             && self.translate(s, machine, None, delta)
@@ -2823,18 +2823,18 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                         // A function that has become warm may be taken along by a translation
                         let warm = self.hot * 8 / WARM_DIV;
                         if at_call && !by_jump && before < warm && *h >= warm && *h < self.hot * 8 {
-                            self.warm_q.push((key, rip));
+                            self.warm_q.push((key, pc));
                         }
                         if *h >= self.hot * 8 {
                             self.heat.remove(&key);
                             // An address that is not the target of a call is, most likely, inside a function
                             // (the head of its hottest loop): it becomes an entry of that function's unit. Only
                             // if no known function contains it is it translated as if a function began there.
-                            let outer = (!self.known_fn.contains(&(key.cpl, rip)))
+                            let outer = (!self.known_fn.contains(&(key.cpl, pc)))
                                 .then(|| {
                                     self.known_fn
                                         .range(
-                                            (key.cpl, rip.saturating_sub(0x1_0000))..(key.cpl, rip),
+                                            (key.cpl, pc.saturating_sub(0x1_0000))..(key.cpl, pc),
                                         )
                                         .next_back()
                                         .copied()
@@ -2846,7 +2846,7 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                                 let fslot = self.slot_of(fkey, f);
                                 let u = self.units[fslot as usize].as_ref().unwrap();
                                 let delta = f.wrapping_sub(u.orig);
-                                let inside = rip.wrapping_sub(delta);
+                                let inside = pc.wrapping_sub(delta);
                                 if u.translated && (u.lo..u.hi).contains(&inside) {
                                     // the function is translated already: the address is collected, and the
                                     // function translated again when enough have been
@@ -2866,8 +2866,8 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                                 }
                             }
                             if !done {
-                                let slot = self.slot_of(key, rip);
-                                let delta = rip
+                                let slot = self.slot_of(key, pc);
+                                let delta = pc
                                     .wrapping_sub(self.units[slot as usize].as_ref().unwrap().orig);
                                 self.translate(slot, machine, None, delta);
                             }
@@ -2890,8 +2890,8 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                 {
                     let cell = self.units[slot as usize].as_ref().unwrap().cell;
                     let generation = unsafe { *self.cell(cell + 4) };
-                    self.recent[(rip >> 1) as usize & (RECENT - 1)] = (
-                        rip,
+                    self.recent[(pc >> 1) as usize & (RECENT - 1)] = (
+                        pc,
                         A::level(A::state(&self.rt)),
                         slot,
                         idx,

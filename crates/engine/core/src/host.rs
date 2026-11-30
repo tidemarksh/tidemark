@@ -6,9 +6,9 @@
 /// The store of built modules is made of pieces of this size.
 pub const STORE_PIECE: u64 = 1 << 30;
 
-/// Status a unit returns: the guest function returned (RIP in the context is the popped return address).
+/// Status a unit returns: the guest function returned (the program counter in the context is the return address).
 pub const RETURNED: u32 = 0;
-/// Status a unit returns: it left for the dispatcher (RIP in the context is where to continue).
+/// Status a unit returns: it left for the dispatcher (the program counter in the context is where to continue).
 pub const EXITED: u32 = 1;
 
 /// Which module a place in the store holds, for the threads that keep the module compiled: a word in the engine's

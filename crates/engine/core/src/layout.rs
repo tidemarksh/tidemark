@@ -11,7 +11,7 @@ pub mod ctx {
     pub const ATTN: u64 = 204;
     /// results of runtime functions, and the transfer area of 16-byte accesses
     pub const SCRATCH: u64 = 208;
-    /// not 0: the instruction at RIP is to be run by the reference (the unit does not translate it); `step::SYSCALL`
+    /// not 0: the instruction at the program counter is to be run by the reference (the unit does not translate it); `step::SYSCALL`
     /// and `step::SYSRET` say it changes privilege, which the dispatcher may do itself (`Arch::switch_level`). (A word
     /// of its own, not the reason a unit left: a callee's reason is replaced by its caller's.)
     pub const STEP: u64 = 240;
@@ -24,7 +24,7 @@ pub mod ctx {
     pub const EPOCH_K: u64 = 268;
     /// which entry of the unit to run (0: the function's entry)
     pub const ENTRY: u64 = 252;
-    /// set by a unit that leaves: RIP is the target of a call (1) or of a jump out of a function (2)
+    /// set by a unit that leaves: the program counter is the target of a call (1) or of a jump out of a function (2)
     pub const CALLT: u64 = 256;
     /// set by a unit that leaves through an indirect jump: its slot + 1
     pub const JSLOT: u64 = 264;
@@ -69,7 +69,7 @@ pub mod why {
     ];
 }
 
-/// What the context's STEP word says of the instruction at RIP.
+/// What the context's STEP word says of the instruction at the program counter.
 pub mod step {
     /// the reference runs it
     pub const REFERENCE: u32 = 1;
