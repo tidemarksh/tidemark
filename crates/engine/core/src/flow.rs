@@ -95,6 +95,21 @@ pub struct Locals {
     pub why: u32,
 }
 
+/// Where an instruction set that plans the stack (`crate::stack`) keeps what the plan needs.
+#[derive(Clone, Copy, Debug)]
+pub struct StackPlace {
+    /// the context block's word of the stack pointer
+    pub sp: u64,
+    /// the bytes a call puts below the stack pointer (the return address), which the callee takes off as it returns
+    pub call_push: i64,
+    /// the locals: whether the window's page was found writable (i32), and its difference to the guest's memory (i64)
+    pub sok: u32,
+    pub sdelta: u32,
+    /// whether a unit with a table of entries (indirect jumps into it) may be planned (the instruction set then marks
+    /// the table's entries planned at another depth, `stack::entries_off_plan`)
+    pub with_tables: bool,
+}
+
 /// What the lowering of one guest instruction came to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lowered {
@@ -175,19 +190,113 @@ pub trait Lowering: Sink + std::ops::DerefMut<Target = Base> {
     fn keep(&self, _user: bool) -> Option<usize> {
         None
     }
-    /// The unit's entries are final: what the instruction set plans for the whole unit (its stack).
-    fn plan(&mut self, _unit: &Unit<<Self::Insns as Insns>::Insn>, _user: bool) {}
-    /// The prologue has taken the entry, the delta and the program counter: what the instruction set checks once
-    /// for the whole activation.
-    fn prologue(&mut self) {}
-    /// The way from block `from` to the code at `to` is about to be emitted.
-    fn edge(&mut self, _from: usize, _to: u64) {}
-    /// A call to another unit is about to be made (the locals are stored): what is kept to look at after it.
-    fn call_begins(&mut self) -> Option<u32> {
+
+    /// The instruction set plans the stack of user units (`crate::stack`): where.
+    const STACK: Option<StackPlace> = None;
+    /// What the instruction does with the stack pointer (for the plan).
+    fn stack_use(&self, _at: u64, _i: &<Self::Insns as Insns>::Insn) -> crate::stack::StackUse {
+        crate::stack::StackUse {
+            spans: Vec::new(),
+            change: crate::stack::Change::Refuse,
+        }
+    }
+    /// The unit has this plan: the accesses inside its window are made directly (the instruction set's).
+    fn set_plan(&mut self, _plan: crate::stack::Plan) {}
+    /// The unit's plan, if it has one: how far below and above the stack pointer at an entry its window lies.
+    fn window(&self) -> Option<(i64, i64)> {
         None
     }
-    /// The callee came back to the address after the call.
-    fn call_returned(&mut self, _kept: Option<u32>) {}
+    /// The offset, in the vCPU's block, of the table of remembered translations of user code.
+    fn user_tlb(&self) -> u64 {
+        crate::layout::TLB_OFF + crate::layout::TLB_BYTES
+    }
+    /// The unit's entries are final: its stack plan, for a user unit of an instruction set that plans.
+    fn plan(&mut self, unit: &Unit<<Self::Insns as Insns>::Insn>, user: bool) {
+        let Some(place) = Self::STACK else { return };
+        if !user || (unit.has_indirect_jump && !place.with_tables) {
+            return;
+        }
+        if let Some(p) = crate::stack::plan(self.insns(), unit, &|a, i| self.stack_use(a, i), place.call_push) {
+            self.set_plan(p);
+        }
+    }
+    /// The prologue has taken the entry, the delta and the program counter: the one stack check of this activation.
+    /// The stack pointer (in the context: nothing is in the locals yet) minus `below` and plus `above` bound every
+    /// address the unit forms from it and a constant; if both ends are in one page and that page is remembered as
+    /// writable, its place is kept for the whole activation.
+    fn prologue(&mut self) {
+        let (Some(place), Some((below, above))) = (Self::STACK, self.window()) else {
+            return;
+        };
+        let a = self.places.t64;
+        let e = self.places.t32;
+        self.ctx_load64(place.sp);
+        self.e(W::I64Const(below));
+        self.e(W::I64Sub);
+        self.e(W::LocalTee(a));
+        self.e(W::I64Const(!0xfff));
+        self.e(W::I64And);
+        self.e(W::LocalGet(a));
+        self.e(W::I64Const(below + above - 1));
+        self.e(W::I64Add);
+        self.e(W::I64Const(!0xfff));
+        self.e(W::I64And);
+        self.e(W::I64Eq);
+        self.e(W::LocalGet(a));
+        self.e(W::I64Const(!0xfff));
+        self.e(W::I64And);
+        self.e(W::LocalGet(a));
+        self.e(W::I32WrapI64);
+        self.e(W::I32Const(12 - crate::layout::TLB_ENTRY_SHIFT as i32));
+        self.e(W::I32ShrU);
+        self.e(W::I32Const(
+            ((crate::layout::TLB_SIZE as i32) - 1) << crate::layout::TLB_ENTRY_SHIFT,
+        ));
+        self.e(W::I32And);
+        let c = self.ctx_plus();
+        let tlb = self.user_tlb();
+        self.e(W::LocalTee(e));
+        self.e(W::I64Load(ma(c + tlb + 8, 3)));
+        self.e(W::I64Eq);
+        self.e(W::I32And);
+        self.e(W::If(BlockType::Empty));
+        self.e(W::LocalGet(e));
+        self.e(W::I64Load(ma(c + tlb + 16, 3)));
+        self.e(W::LocalSet(place.sdelta));
+        self.e(W::I32Const(1));
+        self.e(W::LocalSet(place.sok));
+        self.e(W::Else);
+        self.e(W::End);
+    }
+    /// The way from block `from` to the code at `to` is about to be emitted.
+    fn edge(&mut self, _from: usize, _to: u64) {}
+    /// A call to another unit is about to be made (the locals are stored): the stack pointer as the callee begins,
+    /// when the unit has a plan.
+    fn call_begins(&mut self) -> Option<u32> {
+        let place = Self::STACK?;
+        self.window()?;
+        let t = self.t64();
+        self.ctx_load64(place.sp);
+        self.e(W::LocalSet(t));
+        Some(t)
+    }
+    /// The callee came back to the address after the call. If it did not leave the stack pointer where a return
+    /// leaves it, what the plan says about the stack no longer holds for this activation: from here on every stack
+    /// access is looked up as any other.
+    fn call_returned(&mut self, kept: Option<u32>) {
+        let (Some(t), Some(place)) = (kept, Self::STACK) else {
+            return;
+        };
+        self.ctx_load64(place.sp);
+        self.e(W::LocalGet(t));
+        self.e(W::I64Const(place.call_push));
+        self.e(W::I64Add);
+        self.e(W::I64Ne);
+        self.e(W::If(BlockType::Empty));
+        self.e(W::I32Const(0));
+        self.e(W::LocalSet(place.sok));
+        self.e(W::End);
+    }
     /// An entry index read from a table of the unit is in local `l`, about to be continued at.
     fn entry_from_table(&mut self, _l: u32) {}
     /// The instruction is a jump through one of the guest's tables read when the unit was translated (`gotos`, in

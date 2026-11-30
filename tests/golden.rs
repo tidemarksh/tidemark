@@ -54,6 +54,11 @@ mod x86_64 {
     ];
 
     fn translate(image: &Image, entry: u64, size: u64, guest64: bool) -> Vec<u8> {
+        translate_at(image, entry, size, guest64, false)
+    }
+
+    /// `user`: as user code (the units with a stack plan).
+    fn translate_at(image: &Image, entry: u64, size: u64, guest64: bool, user: bool) -> Vec<u8> {
         let mut decode = |va: u64| -> Option<Instruction> {
             let b = image.at(va)?;
             let i = Decoder::with_ip(64, &b[..b.len().min(15)], va, DecoderOptions::NONE).decode();
@@ -86,7 +91,7 @@ mod x86_64 {
         // (as the engine builds a unit: its function's body, in a module of its own)
         let f = emit::emit(
             &mut u,
-            false,
+            user,
             SLOT,
             0,
             table.map(|t| t.0),
@@ -126,6 +131,39 @@ mod x86_64 {
                 .collect();
             check(what, &got, expected);
         }
+    }
+
+    /// As user code, with a 32-bit guest memory: the stack plan's code too
+    const EXPECTED_USER: &[(&str, usize, u64)] = &[
+        ("addv", 7220, 0xae0abe5d82eac29a),
+        ("bits", 3217, 0x82ab9ee37c0ecf9b),
+        ("calls", 1757, 0x4005cd531192fdf7),
+        ("classify", 1347, 0x0d16dd5c334af79d),
+        ("copy", 8411, 0xe0f1357cad742958),
+        ("dispatch", 6924, 0x10c5fe09e83c3e0d),
+        ("divide", 3201, 0xebc0caa07089c210),
+        ("helper", 1257, 0x003e00d126065457),
+        ("poly", 4154, 0x85dc1ff887c0cc58),
+        ("strlen_", 1315, 0x7700d6b52384156f),
+        ("sum", 3358, 0xa2b568a71fd42d76),
+    ];
+
+    #[test]
+    fn user_translations_are_unchanged() {
+        let image = Image::new(
+            include_bytes!("fixtures/x86_64/fns.bin"),
+            include_str!("fixtures/x86_64/fns.syms"),
+        );
+        let got: Vec<(String, usize, u64)> = image
+            .functions
+            .iter()
+            .map(|(name, a, size)| {
+                let w = translate_at(&image, *a, *size, false, true);
+                validate(name, &w);
+                (name.clone(), w.len(), fnv(&w))
+            })
+            .collect();
+        check("x86_64 user units", &got, EXPECTED_USER);
     }
 }
 

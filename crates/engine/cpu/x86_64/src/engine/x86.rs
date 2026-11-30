@@ -761,7 +761,7 @@ pub(super) fn lower(
     }
     if level == 3
         && let (Some((t, cells)), Some(off)) =
-            (table.as_mut(), emit::entries_off_plan(u, &is_terminal))
+            (table.as_mut(), emit::entries_off_plan(u))
     {
         let hashed = t.mask as usize + 1;
         for (n, c) in cells.iter_mut().enumerate() {

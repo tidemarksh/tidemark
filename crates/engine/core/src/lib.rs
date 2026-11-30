@@ -13,6 +13,7 @@ pub mod isa;
 pub mod layout;
 pub mod rt;
 pub mod shape;
+pub mod stack;
 pub mod stage;
 pub mod translator;
 pub mod unit;

@@ -5,7 +5,7 @@
 //! a call to another unit (the callee reads and writes the context) and when the unit leaves. Control flow inside
 //! the unit is structured wasm control flow; there is no dispatch loop.
 
-use iced_x86::{FlowControl, Instruction};
+use iced_x86::Instruction;
 use wasm_encoder::{BlockType, Instruction as W, MemArg, ValType};
 
 use super::rt::RT_IMPORTS;
@@ -14,14 +14,16 @@ use super::rt::{
 };
 use super::unit::{Unit, X64};
 use super::is_terminal;
-use tm_engine::unit::successors;
 use tm_engine::shape::EntryTable;
 use crate::arch::rflags;
 use crate::flags::FlagKind;
 use crate::ops::{Bin, Cmp, Cond, FOp, Flow, Helper, Ops, RepCond, Un, VImm, VOp};
 use crate::sem;
 use tm_engine::emit::{Base, Places};
-use tm_engine::flow::{Effect, Flow as CFlow, Frame, Locals, Lowered, Lowering, Placement, TB, TV};
+use tm_engine::flow::{
+    Effect, Flow as CFlow, Frame, Locals, Lowered, Lowering, Placement, StackPlace, TB, TV,
+};
+use tm_engine::stack::{Change, Plan, StackUse};
 pub use tm_engine::flow::Emitted;
 use tm_engine::host::EXITED;
 use tm_engine::wasm::{Memories, Sink, ga};
@@ -1932,63 +1934,25 @@ impl Lowering for Emitter<'_> {
     fn keep(&self, user: bool) -> Option<usize> {
         user.then_some(if self.cbase == 0 { KEEP_MULTI } else { KEEP })
     }
-    /// The stack plan of a user unit (the activation's one stack check), if it can have one.
-    fn plan(&mut self, unit: &Unit, user: bool) {
-        if !user {
-            return;
-        }
-        if let Some((offs, lo, hi, below, above, off)) = stack_plan(unit, &is_terminal) {
-            self.sp_off = off;
-            self.sp_plan = Some(offs);
-            self.sp_lo = lo;
-            self.sp_hi = hi;
-            self.sp_window = Some((below, above));
-        }
+    const STACK: Option<StackPlace> = Some(StackPlace {
+        sp: ctx::GPR + 32,
+        call_push: 8,
+        sok: L_SOK,
+        sdelta: L_SDELTA,
+        with_tables: true,
+    });
+    fn stack_use(&self, _at: u64, i: &Instruction) -> StackUse {
+        stack_use(i)
     }
-    /// The one stack check of this activation. rsp (in the context: nothing is in the locals yet) minus `below` and
-    /// plus `above` bound every address the unit forms from rsp and a constant; if both ends are in one page and that
-    /// page is remembered as writable, its place is kept for the whole activation.
-    fn prologue(&mut self) {
-        let Some((below, above)) = self.sp_window else {
-            return;
-        };
-        let a = T64;
-        let e = T32;
-        self.ctx_load64(ctx::GPR + 32);
-        self.e(W::I64Const(below));
-        self.e(W::I64Sub);
-        self.e(W::LocalTee(a));
-        self.e(W::I64Const(!0xfff));
-        self.e(W::I64And);
-        self.e(W::LocalGet(a));
-        self.e(W::I64Const(below + above - 1));
-        self.e(W::I64Add);
-        self.e(W::I64Const(!0xfff));
-        self.e(W::I64And);
-        self.e(W::I64Eq);
-        self.e(W::LocalGet(a));
-        self.e(W::I64Const(!0xfff));
-        self.e(W::I64And);
-        self.e(W::LocalGet(a));
-        self.e(W::I32WrapI64);
-        self.e(W::I32Const(12 - TLB_ENTRY_SHIFT as i32));
-        self.e(W::I32ShrU);
-        self.e(W::I32Const(((TLB_SIZE as i32) - 1) << TLB_ENTRY_SHIFT));
-        self.e(W::I32And);
-        let c = self.ctx_plus();
-        let tlb = self.tlb;
-        self.e(W::LocalTee(e));
-        self.e(W::I64Load(ma(c + tlb + 8, 3)));
-        self.e(W::I64Eq);
-        self.e(W::I32And);
-        self.e(W::If(BlockType::Empty));
-        self.e(W::LocalGet(e));
-        self.e(W::I64Load(ma(c + tlb + 16, 3)));
-        self.e(W::LocalSet(L_SDELTA));
-        self.e(W::I32Const(1));
-        self.e(W::LocalSet(L_SOK));
-        self.e(W::Else);
-        self.e(W::End);
+    fn set_plan(&mut self, p: Plan) {
+        self.sp_off = p.off;
+        self.sp_plan = Some(p.offs);
+        self.sp_lo = p.lo;
+        self.sp_hi = p.hi;
+        self.sp_window = Some((p.below, p.above));
+    }
+    fn window(&self) -> Option<(i64, i64)> {
+        self.sp_window
     }
     /// This way arrives at another depth of the stack than the target was planned at
     fn edge(&mut self, from: usize, to: u64) {
@@ -1996,31 +1960,6 @@ impl Lowering for Emitter<'_> {
             self.e(W::I32Const(0));
             self.e(W::LocalSet(L_SOK));
         }
-    }
-    /// The stack pointer as it is when the callee begins (the return address is pushed)
-    fn call_begins(&mut self) -> Option<u32> {
-        if self.sp_plan.is_none() {
-            return None;
-        }
-        let t = self.t64();
-        self.ctx_load64(ctx::GPR + 32);
-        self.e(W::LocalSet(t));
-        Some(t)
-    }
-    /// The callee came back to the right address; if it did not leave the stack pointer where a return leaves it,
-    /// what the plan says about the stack no longer holds for this activation: from here on every stack reference
-    /// is looked up as any other
-    fn call_returned(&mut self, kept: Option<u32>) {
-        let Some(t) = kept else { return };
-        self.ctx_load64(ctx::GPR + 32);
-        self.e(W::LocalGet(t));
-        self.e(W::I64Const(8));
-        self.e(W::I64Add);
-        self.e(W::I64Ne);
-        self.e(W::If(BlockType::Empty));
-        self.e(W::I32Const(0));
-        self.e(W::LocalSet(L_SOK));
-        self.e(W::End);
     }
     fn entry_from_table(&mut self, l: u32) {
         if self.sp_plan.is_some() {
@@ -2052,223 +1991,69 @@ const KEEP: usize = 6;
 /// own). (2026-11-24: 4 was tried; alternated with 6, the differences in all four workloads were within their spread.)
 const KEEP_MULTI: usize = 6;
 
-/// For a unit whose every change of rsp is by a constant: per instruction
-/// address, rsp minus the function's rsp at its entry; the lowest and highest such offset the unit reaches
-/// through rsp plus a constant (pushes, pops, calls, returns, `[rsp + disp]`); and how far below and above the
-/// rsp of any of its entries those lie. None if rsp is changed otherwise, or the flow does not agree.
-type StackPlan = (
-    std::collections::HashMap<u64, i64>,
-    i64,
-    i64,
-    i64,
-    i64,
-    std::collections::HashSet<(usize, u64)>,
-);
-fn stack_plan_why(
-    unit: &Unit,
-    is_terminal: &dyn Fn(&Instruction) -> bool,
-) -> Result<StackPlan, (usize, String)> {
+/// What an x86-64 instruction does with rsp, for the stack plan (`tm_engine::stack`): the bytes it reaches through
+/// rsp and a displacement (each counted as 16, whatever its size), and its change of rsp: pushes and pops, ADD and
+/// SUB of an immediate, a return. Any other write of rsp (LEAVE, ENTER, a move, XCHG) refuses the plan.
+fn stack_use(i: &Instruction) -> StackUse {
     use iced_x86::{Mnemonic as M, OpKind, Register};
-    let n = unit.blocks.len();
-    let mut at: Vec<Option<i64>> = vec![None; n];
-    let mut offs = std::collections::HashMap::new();
-    let (mut lo, mut hi) = (0i64, 8i64);
-    let mut jumps_out: Option<i64> = None;
-    let mut work = vec![*unit.index.get(&unit.entry).ok_or((0, String::new()))?];
-    at[work[0]] = Some(0);
-    // A way that reaches a block at another depth than the block was planned at does not refuse the unit:
-    // it is an edge off the plan (taking it ends the unchecked mode for the activation). The way on after a call is
-    // looked at last (after a call that never returns, what follows is reached at whatever depth).
-    let mut off: std::collections::HashSet<(usize, u64)> = Default::default();
-    let mut late: Vec<(usize, i64, usize)> = Vec::new();
-    loop {
-        loop {
-            let b = match work.pop() {
-                Some(b) => b,
-                None => {
-                    let Some((t, cur, from)) = late.pop() else {
-                        break;
-                    };
-                    match at[t] {
-                        None => {
-                            at[t] = Some(cur);
-                            t
-                        }
-                        Some(o) => {
-                            if o != cur {
-                                off.insert((from, unit.blocks[t].start));
-                            }
-                            continue;
-                        }
-                    }
-                }
-            };
-            let mut cur = at[b].unwrap();
-            let blk = &unit.blocks[b];
-            let mut ended = false;
-            for (_, i) in &blk.insns {
-                offs.insert(i.ip(), cur);
-                if is_terminal(i) {
-                    ended = true;
-                    break;
-                }
-                let mut span = |a: i64, b: i64| {
-                    lo = lo.min(a);
-                    hi = hi.max(b);
-                };
-                for k in 0..i.op_count() {
-                    if i.op_kind(k) == OpKind::Memory
-                        && i.memory_base() == Register::RSP
-                        && i.memory_index() == Register::None
-                    {
-                        let d = i.memory_displacement64() as i64;
-                        span(cur + d, cur + d + 16);
-                    }
-                }
-                match i.mnemonic() {
-                    M::Call => span(cur - 8, cur),
-                    M::Ret => {
-                        span(cur, cur + 8);
-                        ended = true;
-                        break;
-                    }
-                    M::Leave | M::Enter => return Err((1, format!("{i}"))),
-                    m => {
-                        let mut inc = i.stack_pointer_increment() as i64;
-                        let to_rsp = i.op_count() > 0
-                            && i.op_kind(0) == OpKind::Register
-                            && i.op0_register().full_register() == Register::RSP;
-                        if to_rsp
-                            && i.op0_register() == Register::RSP
-                            && matches!(m, M::Add | M::Sub)
-                            && i.op_count() == 2
-                            && matches!(
-                                i.op_kind(1),
-                                OpKind::Immediate8to64
-                                    | OpKind::Immediate32to64
-                                    | OpKind::Immediate8
-                                    | OpKind::Immediate32
-                            )
-                        {
-                            let v = i.immediate(1) as i64;
-                            inc = if m == M::Add { v } else { -v };
-                        }
-                        let other_rsp = i.op_count() > 1
-                            && i.op_kind(1) == OpKind::Register
-                            && i.op1_register().full_register() == Register::RSP
-                            && m == M::Xchg;
-                        if other_rsp
-                            || (to_rsp
-                                && !(matches!(m, M::Add | M::Sub) && inc != 0)
-                                && !matches!(m, M::Cmp | M::Test | M::Push))
-                        {
-                            return Err((2, format!("{i}")));
-                        }
-                        if inc < 0 {
-                            span(cur + inc, cur);
-                        } else {
-                            span(cur, cur + inc);
-                        }
-                        cur += inc;
-                    }
-                }
-            }
-            if ended {
-                continue;
-            }
-            let (_, last) = blk.insns.last().ok_or((0, String::new()))?;
-            if matches!(last.flow_control(), FlowControl::IndirectBranch) {
-                if jumps_out.is_some_and(|o| o != cur) {
-                    return Err((3, String::new()));
-                }
-                jumps_out = Some(cur);
-            }
-            let after_call = matches!(
-                last.flow_control(),
-                FlowControl::Call | FlowControl::IndirectCall
-            );
-            for t in successors(&X64, unit, b) {
-                if after_call {
-                    late.push((t, cur, b));
-                    continue;
-                }
-                match at[t] {
-                    None => {
-                        at[t] = Some(cur);
-                        work.push(t);
-                    }
-                    Some(o) if o != cur => {
-                        off.insert((b, unit.blocks[t].start));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        // entries nothing leads to but an indirect jump: at the offset the indirect jumps of the unit leave with
-        let mut more = false;
-        for e in &unit.entries {
-            let t = unit.index[e];
-            if at[t].is_none() {
-                at[t] = Some(jumps_out.ok_or((5, format!("{e:#x}")))?);
-                work.push(t);
-                more = true;
-            }
-        }
-        if !more {
-            break;
-        }
-    }
-    // (Measured 2026-11-16: giving a plan to the units where two ways reach a block at different depths, with the
-    // unchecked mode ended on the later way's edge, made the second run 0.4 to 3.3 s longer in three pairs of three;
-    // the evaluation loop is one of them. Such a unit has no plan.)
-    if !off.is_empty() {
-        return Err((4, String::new()));
-    }
-    let ent: Vec<i64> = unit
-        .entries
-        .iter()
-        .map(|e| at[unit.index[e]].unwrap())
-        .collect();
-    let below = ent.iter().max().unwrap() - lo;
-    let above = hi - ent.iter().min().unwrap();
-    if below + above > 2048 || below < 0 || above <= 0 {
-        return Err((6, format!("{below} {above}")));
-    }
-    Ok((offs, lo, hi, below, above, off))
-}
-
-/// For a unit that has a stack plan: per entry, whether it was planned at another depth of the stack
-/// than the one the unit's indirect jumps leave with (every entry, if no such depth is known).
-pub fn entries_off_plan(
-    unit: &Unit,
-    is_terminal: &dyn Fn(&Instruction) -> bool,
-) -> Option<Vec<bool>> {
-    let (offs, ..) = stack_plan_why(unit, is_terminal).ok()?;
-    let mut out_at: Option<i64> = None;
-    for b in &unit.blocks {
-        let Some((_, l)) = b.insns.last() else { continue };
-        if !matches!(l.flow_control(), FlowControl::IndirectBranch)
-            || b.insns
-                .iter()
-                .any(|(_, i)| is_terminal(i) || i.mnemonic() == iced_x86::Mnemonic::Ret)
+    let mut spans = Vec::new();
+    for k in 0..i.op_count() {
+        if i.op_kind(k) == OpKind::Memory
+            && i.memory_base() == Register::RSP
+            && i.memory_index() == Register::None
         {
-            continue;
-        }
-        if let Some(&o) = offs.get(&l.ip()) {
-            out_at = Some(o);
+            let d = i.memory_displacement64() as i64;
+            spans.push((d, d + 16));
         }
     }
-    Some(
-        unit.entries
-            .iter()
-            .map(|e| out_at.is_none() || offs.get(e).copied() != out_at)
-            .collect(),
-    )
+    let change = match i.mnemonic() {
+        // (the return address is the plan's: `StackPlace::call_push`)
+        M::Call => Change::None,
+        M::Ret => {
+            spans.push((0, 8));
+            Change::Ends
+        }
+        M::Leave | M::Enter => Change::Refuse,
+        m => {
+            let mut inc = i.stack_pointer_increment() as i64;
+            let to_rsp = i.op_count() > 0
+                && i.op_kind(0) == OpKind::Register
+                && i.op0_register().full_register() == Register::RSP;
+            if to_rsp
+                && i.op0_register() == Register::RSP
+                && matches!(m, M::Add | M::Sub)
+                && i.op_count() == 2
+                && matches!(
+                    i.op_kind(1),
+                    OpKind::Immediate8to64 | OpKind::Immediate32to64 | OpKind::Immediate8 | OpKind::Immediate32
+                )
+            {
+                let v = i.immediate(1) as i64;
+                inc = if m == M::Add { v } else { -v };
+            }
+            let other_rsp = i.op_count() > 1
+                && i.op_kind(1) == OpKind::Register
+                && i.op1_register().full_register() == Register::RSP
+                && m == M::Xchg;
+            if other_rsp
+                || (to_rsp
+                    && !(matches!(m, M::Add | M::Sub) && inc != 0)
+                    && !matches!(m, M::Cmp | M::Test | M::Push))
+            {
+                Change::Refuse
+            } else {
+                Change::By(inc)
+            }
+        }
+    };
+    StackUse { spans, change }
 }
 
-/// The stack plan of a user unit (the activation's one stack check), if it can have one.
-fn stack_plan(unit: &Unit, is_terminal: &dyn Fn(&Instruction) -> bool) -> Option<StackPlan> {
-    stack_plan_why(unit, is_terminal).ok()
+/// For a unit that has a stack plan: per entry, whether it was planned at another depth of the stack than the one
+/// the unit's indirect jumps leave with (every entry, if no such depth is known).
+pub fn entries_off_plan(unit: &Unit) -> Option<Vec<bool>> {
+    let plan = tm_engine::stack::plan(&X64, unit, &|_, i| stack_use(i), 8)?;
+    Some(tm_engine::stack::entries_off_plan(&X64, unit, &plan))
 }
 
 /// A unit's function: x86-64's emitter on the shared assembly of the function ([`tm_engine::flow::assemble`]).
