@@ -50,7 +50,13 @@ pub fn data(i: u32, load: Load, tmp: u32) -> Option<(Vec<W<'static>>, u32)> {
         let size = imm5.trailing_zeros() as usize;
         let bytes = 1usize << size;
         let idx = (imm5 >> (size + 1)) as usize;
-        let lanes: [u8; 16] = std::array::from_fn(|j| if j < bytes { (idx * bytes + j) as u8 } else { 16 });
+        let lanes: [u8; 16] = std::array::from_fn(|j| {
+            if j < bytes {
+                (idx * bytes + j) as u8
+            } else {
+                16
+            }
+        });
         load(&mut out, bits(i, 9, 5));
         out.extend([W::V128Const(0), W::I8x16Shuffle(lanes)]);
         return Some((out, rd));
@@ -59,7 +65,11 @@ pub fn data(i: u32, load: Load, tmp: u32) -> Option<(Vec<W<'static>>, u32)> {
     if i & 0xdfe0_fc00 == 0x5ee0_8400 {
         load(&mut out, bits(i, 9, 5));
         load(&mut out, bits(i, 20, 16));
-        out.push(if bit(i, 29) == 0 { lane(Int::Add, I64) } else { lane(Int::Sub, I64) });
+        out.push(if bit(i, 29) == 0 {
+            lane(Int::Add, I64)
+        } else {
+            lane(Int::Sub, I64)
+        });
         low_half(&mut out);
         return Some((out, rd));
     }
@@ -84,7 +94,10 @@ pub fn data(i: u32, load: Load, tmp: u32) -> Option<(Vec<W<'static>>, u32)> {
             two_misc(i, load, &mut out)
         } else if bit(i, 21) == 1 && bits(i, 20, 17) == 0b1000 && bits(i, 11, 10) == 0b10 {
             across(i, load, &mut out, tmp)
-        } else if bit(i, 21) == 1 && bit(i, 10) == 1 && matches!(bits(i, 15, 11), 0b10100 | 0b10101 | 0b10111) {
+        } else if bit(i, 21) == 1
+            && bit(i, 10) == 1
+            && matches!(bits(i, 15, 11), 0b10100 | 0b10101 | 0b10111)
+        {
             pairwise(i, load, &mut out)
         } else if bit(i, 21) == 1 && bit(i, 10) == 1 {
             three_same(i, load, &mut out)
@@ -104,8 +117,6 @@ pub fn data(i: u32, load: Load, tmp: u32) -> Option<(Vec<W<'static>>, u32)> {
     };
     ok.then_some((out, rd))
 }
-
-
 
 fn finish(out: &mut Vec<W<'static>>, q: bool) {
     if !q {
@@ -195,7 +206,11 @@ fn three_same(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
             load(out, rd);
             load(out, rn);
             load(out, rm);
-            out.push(if size == 1 { lane(Int::Mul, I16) } else { lane(Int::Mul, I32) });
+            out.push(if size == 1 {
+                lane(Int::Mul, I16)
+            } else {
+                lane(Int::Mul, I32)
+            });
             out.push(match (u, size) {
                 (false, 1) => lane(Int::Add, I16),
                 (false, _) => lane(Int::Add, I32),
@@ -731,7 +746,11 @@ fn pairwise(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
             if b >= half {
                 return 0;
             }
-            let (from, j) = if k < per { (0, 2 * k) } else { (16, 2 * (k - per)) };
+            let (from, j) = if k < per {
+                (0, 2 * k)
+            } else {
+                (16, 2 * (k - per))
+            };
             (from + (j + odd as usize) * bytes + b % bytes) as u8
         })
     };
@@ -781,7 +800,11 @@ fn across(i: u32, load: Load, out: &mut Vec<W<'static>>, tmp: u32) -> bool {
         ]);
         step /= 2;
     }
-    let keep: u128 = if bytes == 16 { u128::MAX } else { (1u128 << (8 * bytes)) - 1 };
+    let keep: u128 = if bytes == 16 {
+        u128::MAX
+    } else {
+        (1u128 << (8 * bytes)) - 1
+    };
     out.extend([W::V128Const(keep as i128), W::V128And]);
     true
 }
@@ -859,14 +882,19 @@ fn three_diff(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
                 for j in 0..(64 / esize) {
                     v |= (half as u128) << (2 * esize * j);
                 }
-                out.extend([W::V128Const(v as i128), lane(Int::Add, Lanes::of_log2(k as u32 + 1))]);
+                out.extend([
+                    W::V128Const(v as i128),
+                    lane(Int::Add, Lanes::of_log2(k as u32 + 1)),
+                ]);
             }
             let wide = lane(Int::ShrU, Lanes::of_log2(k as u32 + 1));
             out.extend([W::I32Const(esize as i32), wide]);
             let bytes = (esize / 8) as usize;
-            let lanes: [u8; 16] = std::array::from_fn(|j| ((j % 8) / bytes * 2 * bytes + j % bytes) as u8);
+            let lanes: [u8; 16] =
+                std::array::from_fn(|j| ((j % 8) / bytes * 2 * bytes + j % bytes) as u8);
             if q {
-                let both: [u8; 16] = std::array::from_fn(|j| if j < 8 { j as u8 } else { 16 + lanes[j - 8] });
+                let both: [u8; 16] =
+                    std::array::from_fn(|j| if j < 8 { j as u8 } else { 16 + lanes[j - 8] });
                 let narrowed = std::mem::take(out);
                 load(out, rd);
                 out.extend(narrowed);

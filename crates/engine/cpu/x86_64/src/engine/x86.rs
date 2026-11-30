@@ -2,7 +2,6 @@
 //! interpreter of decoded blocks, with the reference for what it does not decode), the effects of system
 //! instructions on the address translation.
 
-
 use iced_x86::Instruction;
 use tm_engine_api::PhysMem;
 
@@ -689,7 +688,9 @@ pub(super) fn discover(
     };
     let mut read32 = |va: u64| snap.read32(va);
     // (only the code that has run: the stage marks it, `tm_engine::dispatch::Ran`)
-    unit::discover(orig, more, &mut decode, leaves, &mut read32, &|va| snap.ran(va))
+    unit::discover(orig, more, &mut decode, leaves, &mut read32, &|va| {
+        snap.ran(va)
+    })
 }
 
 /// The targets the unit's code calls or jumps to outside itself (sorted), and of those, the ones it calls.
@@ -719,7 +720,9 @@ pub(super) fn lower(
     if let Some((_, cells)) = table.as_mut() {
         use iced_x86::{Mnemonic, OpKind, Register};
         for b in &u.blocks {
-            let Some((_, i)) = b.insns.last() else { continue };
+            let Some((_, i)) = b.insns.last() else {
+                continue;
+            };
             if i.mnemonic() != Mnemonic::Jmp
                 || i.op0_kind() != OpKind::Memory
                 || i.memory_base() != Register::None
@@ -748,8 +751,7 @@ pub(super) fn lower(
         }
     }
     if level == 3
-        && let (Some((t, cells)), Some(off)) =
-            (table.as_mut(), emit::entries_off_plan(u))
+        && let (Some((t, cells)), Some(off)) = (table.as_mut(), emit::entries_off_plan(u))
     {
         let hashed = t.mask as usize + 1;
         for (n, c) in cells.iter_mut().enumerate() {

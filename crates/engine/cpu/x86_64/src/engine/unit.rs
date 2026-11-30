@@ -23,14 +23,18 @@ impl Insns for X64 {
             // run by the reference; if it falls through, the function goes on after it (a system call comes back
             // after itself, as a call does)
             return Flow::Reference {
-                falls_through: i.flow_control() == FlowControl::Next || i.mnemonic() == Mnemonic::Syscall,
+                falls_through: i.flow_control() == FlowControl::Next
+                    || i.mnemonic() == Mnemonic::Syscall,
             };
         }
         match i.flow_control() {
             FlowControl::Next => Flow::Next,
             FlowControl::Call => Flow::Call(
-                matches!(i.op0_kind(), OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64)
-                    .then(|| i.near_branch_target()),
+                matches!(
+                    i.op0_kind(),
+                    OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
+                )
+                .then(|| i.near_branch_target()),
             ),
             FlowControl::IndirectCall => Flow::Call(None),
             FlowControl::UnconditionalBranch => Flow::Branch(i.near_branch_target()),

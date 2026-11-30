@@ -118,7 +118,8 @@ pub fn decode(i: u32) -> Op {
         if !o.sf && bit(i, 22) != 0 {
             return Op::default();
         }
-        let Some((m, _)) = crate::sem::decode_bit_masks(bit(i, 22), bits(i, 15, 10), bits(i, 21, 16), true, w)
+        let Some((m, _)) =
+            crate::sem::decode_bit_masks(bit(i, 22), bits(i, 15, 10), bits(i, 21, 16), true, w)
         else {
             return Op::default();
         };
@@ -137,7 +138,11 @@ pub fn decode(i: u32) -> Op {
     } else if i & 0x1f00_0000 == 0x1000_0000 {
         let imm = sx((bits(i, 23, 5) << 2 | bits(i, 30, 29)) as u64, 21);
         o.op = bit(i, 31) as u8;
-        o.imm = if o.op == 0 { imm as u64 } else { (imm << 12) as u64 };
+        o.imm = if o.op == 0 {
+            imm as u64
+        } else {
+            (imm << 12) as u64
+        };
         K::Adr
     } else if i & 0x1f80_0000 == 0x1300_0000 {
         let opc = bits(i, 30, 29);
@@ -278,7 +283,11 @@ fn set_xsp(st: &mut ArchState, r: u8, v: u64) {
 }
 
 fn shifted(v: u64, sh: u8, amt: u8, sf: bool) -> u64 {
-    let (m, w) = if sf { (u64::MAX, 64) } else { (0xffff_ffff, 32) };
+    let (m, w) = if sf {
+        (u64::MAX, 64)
+    } else {
+        (0xffff_ffff, 32)
+    };
     let v = v & m;
     let a = amt as u32;
     (match sh & 3 {
@@ -329,7 +338,11 @@ pub fn run(o: &Op, st: &mut ArchState, mem: &mut dyn Mem) -> Out {
     match o.k {
         K::Ref => return Out::Ref,
         K::AddImm | K::AddReg => {
-            let a = if o.k == K::AddImm { xsp(st, o.rn) } else { xz(st, o.rn) } & m;
+            let a = if o.k == K::AddImm {
+                xsp(st, o.rn)
+            } else {
+                xz(st, o.rn)
+            } & m;
             let b = if o.k == K::AddImm {
                 o.imm
             } else {
@@ -394,9 +407,17 @@ pub fn run(o: &Op, st: &mut ArchState, mem: &mut dyn Mem) -> Out {
             let src = xz(st, o.rn) & m;
             let w = if o.sf { 64 } else { 32 };
             let r = o.amt as u32;
-            let ror = if r == 0 { src } else { ((src >> r) | (src << (w - r))) & m };
+            let ror = if r == 0 {
+                src
+            } else {
+                ((src >> r) | (src << (w - r))) & m
+            };
             let bot = ror & o.imm;
-            let top = if o.op != 0 && src >> o.r2 & 1 != 0 { m } else { 0 };
+            let top = if o.op != 0 && src >> o.r2 & 1 != 0 {
+                m
+            } else {
+                0
+            };
             set_xz(st, o.rd, (top & !o.imm2 | bot & o.imm2) & m);
         }
         K::Csel => {
@@ -532,7 +553,8 @@ mod tests {
             u64::from_le_bytes(b)
         }
         fn store(&mut self, at: u64, size: u32, v: u64) {
-            self.0[at as usize..at as usize + size as usize].copy_from_slice(&v.to_le_bytes()[..size as usize]);
+            self.0[at as usize..at as usize + size as usize]
+                .copy_from_slice(&v.to_le_bytes()[..size as usize]);
         }
     }
 

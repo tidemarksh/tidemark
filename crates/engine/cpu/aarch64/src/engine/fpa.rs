@@ -94,7 +94,11 @@ pub fn binary(op: Bin, double: bool, a: u32, b: u32, l: Locals) -> Vec<W<'static
             out.extend([
                 W::LocalGet(x),
                 W::LocalGet(y),
-                if matches!(op, Bin::Max | Bin::MaxNm) { W::F64Max } else { W::F64Min },
+                if matches!(op, Bin::Max | Bin::MaxNm) {
+                    W::F64Max
+                } else {
+                    W::F64Min
+                },
             ]);
             result(&mut out, double, l, r);
             out.extend([
@@ -164,7 +168,15 @@ pub fn binary(op: Bin, double: bool, a: u32, b: u32, l: Locals) -> Vec<W<'static
                 flag_if(&mut out, l, IXC);
                 // holds: finite, and either operand 0, or both well inside the format
                 finite(&mut out, r);
-                out.extend([W::LocalGet(x), c(0.0), W::F64Eq, W::LocalGet(y), c(0.0), W::F64Eq, W::I32Or]);
+                out.extend([
+                    W::LocalGet(x),
+                    c(0.0),
+                    W::F64Eq,
+                    W::LocalGet(y),
+                    c(0.0),
+                    W::F64Eq,
+                    W::I32Or,
+                ]);
                 within(&mut out, x, 2f64.powi(-484), 2f64.powi(500));
                 within(&mut out, y, 2f64.powi(-484), 2f64.powi(500));
                 out.extend([W::I32And, W::I32Or, W::I32And, W::LocalSet(l.ok)]);
@@ -202,11 +214,26 @@ pub fn binary(op: Bin, double: bool, a: u32, b: u32, l: Locals) -> Vec<W<'static
                 out.extend([W::LocalGet(r), W::LocalGet(y), W::F64Mul, W::LocalTee(s)]);
                 out.extend([W::LocalGet(x), W::F64Eq]);
                 product(&mut out, r, y, s, [t0, t1, t2, t3]);
-                out.extend([W::I32And, W::I32Eqz, W::LocalGet(x), c(0.0), W::F64Ne, W::I32And]);
+                out.extend([
+                    W::I32And,
+                    W::I32Eqz,
+                    W::LocalGet(x),
+                    c(0.0),
+                    W::F64Ne,
+                    W::I32And,
+                ]);
                 flag_if(&mut out, l, IXC);
                 // holds: finite, and x 0 (y not), or both well inside the format
                 finite(&mut out, r);
-                out.extend([W::LocalGet(x), c(0.0), W::F64Eq, W::LocalGet(y), c(0.0), W::F64Ne, W::I32And]);
+                out.extend([
+                    W::LocalGet(x),
+                    c(0.0),
+                    W::F64Eq,
+                    W::LocalGet(y),
+                    c(0.0),
+                    W::F64Ne,
+                    W::I32And,
+                ]);
                 within(&mut out, x, 2f64.powi(-240), 2f64.powi(240));
                 within(&mut out, y, 2f64.powi(-240), 2f64.powi(240));
                 out.extend([W::I32And, W::I32Or, W::I32And, W::LocalSet(l.ok)]);
@@ -256,9 +283,23 @@ pub fn sqrt(double: bool, a: u32, l: Locals) -> Vec<W<'static>> {
     result(&mut out, double, l, r);
     out.extend([W::I32Const(0), W::LocalSet(l.flags)]);
     if double {
-        out.extend([W::LocalGet(r), W::LocalGet(r), W::F64Mul, W::LocalTee(s), W::LocalGet(x), W::F64Eq]);
+        out.extend([
+            W::LocalGet(r),
+            W::LocalGet(r),
+            W::F64Mul,
+            W::LocalTee(s),
+            W::LocalGet(x),
+            W::F64Eq,
+        ]);
         product(&mut out, r, r, s, [t0, t1, t2, t3]);
-        out.extend([W::I32And, W::I32Eqz, W::LocalGet(x), c(0.0), W::F64Ne, W::I32And]);
+        out.extend([
+            W::I32And,
+            W::I32Eqz,
+            W::LocalGet(x),
+            c(0.0),
+            W::F64Ne,
+            W::I32And,
+        ]);
         flag_if(&mut out, l, IXC);
         out.extend([W::LocalGet(x), c(0.0), W::F64Eq]);
         out.extend([
@@ -273,7 +314,13 @@ pub fn sqrt(double: bool, a: u32, l: Locals) -> Vec<W<'static>> {
             W::LocalSet(l.ok),
         ]);
     } else {
-        out.extend([W::LocalGet(r), W::LocalGet(r), W::F64Mul, W::LocalGet(x), W::F64Ne]);
+        out.extend([
+            W::LocalGet(r),
+            W::LocalGet(r),
+            W::F64Mul,
+            W::LocalGet(x),
+            W::F64Ne,
+        ]);
         flag_if(&mut out, l, IXC);
         // (a negative operand gives a NaN: the reference; -0 and +0 give themselves)
         finite(&mut out, r);
@@ -362,7 +409,14 @@ pub fn from_int(double: bool, wide: bool, signed: bool, a: u32, l: Locals) -> Ve
     let mut out = Vec::new();
     out.push(W::LocalGet(a));
     if !wide {
-        out.extend([W::I32WrapI64, if signed { W::I64ExtendI32S } else { W::I64ExtendI32U }]);
+        out.extend([
+            W::I32WrapI64,
+            if signed {
+                W::I64ExtendI32S
+            } else {
+                W::I64ExtendI32U
+            },
+        ]);
     }
     // (every 32-bit integer is exact in either format but a single from a wide one; a 64-bit one through i64)
     let (conv, back, edge) = match (double, signed) {
@@ -383,7 +437,16 @@ pub fn from_int(double: bool, wide: bool, signed: bool, a: u32, l: Locals) -> Ve
     }
     // back to the integer: different, or the positive edge (rounded up from below it, where saturation would give the
     // integer back), inexact
-    out.extend([back, W::LocalGet(l.r), W::I64Ne, W::LocalGet(x), c(edge), W::F64Eq, W::I32Or, W::LocalSet(v)]);
+    out.extend([
+        back,
+        W::LocalGet(l.r),
+        W::I64Ne,
+        W::LocalGet(x),
+        c(edge),
+        W::F64Eq,
+        W::I32Or,
+        W::LocalSet(v),
+    ]);
     out.extend([W::I32Const(0), W::LocalSet(l.flags), W::LocalGet(v)]);
     flag_if(&mut out, l, IXC);
     out.push(W::LocalGet(x));
@@ -422,7 +485,11 @@ pub fn to_int(double: bool, wide: bool, signed: bool, a: u32, l: Locals) -> Vec<
         W::I32And,
         W::LocalSet(l.ok),
         W::LocalGet(x),
-        if signed { W::I64TruncSatF64S } else { W::I64TruncSatF64U },
+        if signed {
+            W::I64TruncSatF64S
+        } else {
+            W::I64TruncSatF64U
+        },
     ]);
     if !wide {
         out.extend([W::I64Const(0xffff_ffff), W::I64And]);
@@ -501,7 +568,15 @@ pub fn round(double: bool, mode: Round, exact: bool, a: u32, l: Locals) -> Vec<W
 /// precision when Dekker's split says so, the operands well inside the format) the fused result is the sum's
 /// rounding: for single precision it holds if the sum is exact in double (then rounding it once to single is the
 /// fused rounding), for double precision always (its inexactness by TwoSum). Elsewhere the reference.
-pub fn mul_add(double: bool, neg_n: bool, neg_a: bool, n: u32, m: u32, addend: u32, l: Locals) -> Vec<W<'static>> {
+pub fn mul_add(
+    double: bool,
+    neg_n: bool,
+    neg_a: bool,
+    n: u32,
+    m: u32,
+    addend: u32,
+    l: Locals,
+) -> Vec<W<'static>> {
     let mut out = Vec::new();
     let [x, y, r, t0, t1, t2, t3, s] = l.f;
     let z = r;
@@ -517,7 +592,15 @@ pub fn mul_add(double: bool, neg_n: bool, neg_a: bool, n: u32, m: u32, addend: u
     out.extend([W::LocalGet(x), W::LocalGet(y), W::F64Mul, W::LocalSet(s)]);
     if double {
         product(&mut out, x, y, s, [t0, t1, t2, t3]);
-        out.extend([W::LocalGet(x), c(0.0), W::F64Eq, W::LocalGet(y), c(0.0), W::F64Eq, W::I32Or]);
+        out.extend([
+            W::LocalGet(x),
+            c(0.0),
+            W::F64Eq,
+            W::LocalGet(y),
+            c(0.0),
+            W::F64Eq,
+            W::I32Or,
+        ]);
         within(&mut out, x, 2f64.powi(-484), 2f64.powi(500));
         within(&mut out, y, 2f64.powi(-484), 2f64.powi(500));
         out.extend([W::I32And, W::I32Or, W::I32And, W::LocalSet(l.ok)]);
@@ -588,8 +671,20 @@ pub fn mul_add(double: bool, neg_n: bool, neg_a: bool, n: u32, m: u32, addend: u
         ]);
         out.push(W::LocalGet(x));
         result(&mut out, false, l, r);
-        out.extend([W::LocalGet(r), W::LocalGet(x), W::F64Ne, W::LocalGet(l.flags), W::I32Or, W::LocalSet(l.flags)]);
-        out.extend([W::LocalGet(l.flags), W::I32Const(IXC), W::I32Mul, W::LocalSet(l.flags)]);
+        out.extend([
+            W::LocalGet(r),
+            W::LocalGet(x),
+            W::F64Ne,
+            W::LocalGet(l.flags),
+            W::I32Or,
+            W::LocalSet(l.flags),
+        ]);
+        out.extend([
+            W::LocalGet(l.flags),
+            W::I32Const(IXC),
+            W::I32Mul,
+            W::LocalSet(l.flags),
+        ]);
         // underflow: an exact sum below the smallest normal, rounded
         out.extend([
             W::LocalGet(r),

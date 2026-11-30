@@ -397,7 +397,9 @@ pub extern "C" fn rta_store128(addr: u64, flags: u32) {
     let r = rt();
     let mut b = [0u8; 16];
     // SAFETY: as in `rta_load128`
-    unsafe { std::ptr::copy_nonoverlapping(r.ctx64(ctx::SCRATCH) as *const u8, b.as_mut_ptr(), 16) };
+    unsafe {
+        std::ptr::copy_nonoverlapping(r.ctx64(ctx::SCRATCH) as *const u8, b.as_mut_ptr(), 16)
+    };
     r.access(addr, &mut b, true, priv_of(flags));
 }
 

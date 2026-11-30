@@ -125,7 +125,11 @@ fn guard_at(run: &[(u64, u32)], index: u32) -> Option<u64> {
         return None;
     }
     let n = (bits(cmp, 21, 10) as u64) << (12 * bit(cmp, 22));
-    Some(if matches!(b & 0xf, 0b1000 | 0b1001) { n + 1 } else { n })
+    Some(if matches!(b & 0xf, 0b1000 | 0b1001) {
+        n + 1
+    } else {
+        n
+    })
 }
 
 /// The guard on the index register: in the instructions just before the jump; or else (the guard is in a block that
@@ -151,7 +155,9 @@ fn guard(back: &[(u64, u32)], insns: &BTreeMap<u64, u32>, index: u32) -> Option<
             if a == start {
                 return true;
             }
-            let Some(&i) = insns.get(&a) else { return false };
+            let Some(&i) = insns.get(&a) else {
+                return false;
+            };
             if i & 0xfc00_0000 == 0x1400_0000 {
                 let t = a.wrapping_add(((((i & 0x03ff_ffff) as i64) << 38) >> 36) as u64);
                 return t == start;
@@ -223,7 +229,12 @@ pub fn jump_table(
     let i = back[k].1;
     // ADD (extended register) or ADD (shifted register, LSL), 64-bit: Xt = Xb + extend(Re) << s
     let (rb, re, ext, s) = if i & 0xffe0_0000 == 0x8b20_0000 {
-        (bits(i, 9, 5), bits(i, 20, 16), Some(bits(i, 15, 13)), bits(i, 12, 10))
+        (
+            bits(i, 9, 5),
+            bits(i, 20, 16),
+            Some(bits(i, 15, 13)),
+            bits(i, 12, 10),
+        )
     } else if i & 0xffe0_0000 == 0x8b00_0000 {
         (bits(i, 9, 5), bits(i, 20, 16), None, bits(i, 15, 10))
     } else {
@@ -267,7 +278,9 @@ pub fn jump_table(
             (4, true) => raw as u32 as i32 as i64 as u64,
             // (64-bit entries: two words)
             _ => {
-                let Some(hi) = read32((a & !3) + 4) else { break };
+                let Some(hi) = read32((a & !3) + 4) else {
+                    break;
+                };
                 (raw & 0xffff_ffff) | (hi as u64) << 32
             }
         };

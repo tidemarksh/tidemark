@@ -325,7 +325,11 @@ pub fn vop_inline(op: VOp, a: u32, b: u32, out: &mut Vec<W<'static>>) -> bool {
             out.extend([
                 W::LocalGet(b),
                 W::LocalGet(b),
-                if f64 { float(Float::Ne, true) } else { float(Float::Ne, false) },
+                if f64 {
+                    float(Float::Ne, true)
+                } else {
+                    float(Float::Ne, false)
+                },
             ]);
             out.push(W::V128Bitselect);
         }
@@ -379,9 +383,19 @@ fn pick(out: &mut Vec<W<'static>>, a: u32, b: u32, cmp: W<'static>) {
 /// cmpps / cmppd with predicate `p & 7` (`exec::cmp_pred`): all ones where it holds.
 fn compare(out: &mut Vec<W<'static>>, a: u32, b: u32, p: u8, f64: bool) {
     let (eq, ne, lt, le) = if f64 {
-        (float(Float::Eq, true), float(Float::Ne, true), float(Float::Lt, true), float(Float::Le, true))
+        (
+            float(Float::Eq, true),
+            float(Float::Ne, true),
+            float(Float::Lt, true),
+            float(Float::Le, true),
+        )
     } else {
-        (float(Float::Eq, false), float(Float::Ne, false), float(Float::Lt, false), float(Float::Le, false))
+        (
+            float(Float::Eq, false),
+            float(Float::Ne, false),
+            float(Float::Lt, false),
+            float(Float::Le, false),
+        )
     };
     let ab = [W::LocalGet(a), W::LocalGet(b)];
     match p & 7 {
