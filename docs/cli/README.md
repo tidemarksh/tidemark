@@ -1,7 +1,8 @@
 # The `tidemark` command
 
-Light machines from the terminal, on the SDK in Node.js ([SDK](../sdk/README.md)). From a checkout, run
-`packages/sdk/src/node/cli.ts` with Node.js (TypeScript through `tests/user/ts-loader.mjs`).
+Light machines from the terminal, on the SDK in Node.js ([SDK](../sdk/README.md)): `npx tidemark` where
+`@tidemarksh/sdk` is installed, `npx @tidemarksh/sdk` anywhere. From a checkout, run `packages/sdk/src/node/cli.ts`
+with Node.js (TypeScript through `tests/user/ts-loader.mjs`).
 
 |                                  |                                                   |
 | -------------------------------- | ------------------------------------------------- |

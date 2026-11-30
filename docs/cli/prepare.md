@@ -8,7 +8,7 @@ Boots the image on a light machine until an HTTP server answers on `PORT`, suspe
 A page then resumes it instead of booting ([SDK](../sdk/README.md)):
 
 ```ts
-const vm = await createMachine({ name: "editor", prepared: "https://example.org/prepared/editor/", relay, assets });
+const vm = await createMachine({ name: "editor", prepared: "https://example.org/prepared/editor/", relay });
 await vm.start(); // resumes where it was prepared
 ```
 
