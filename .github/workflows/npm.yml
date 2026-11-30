@@ -1,9 +1,20 @@
 # The SDK's npm packages (@tidemarksh/sdk, @tidemarksh/linux-x86_64, @tidemarksh/linux-aarch64), of the version a
-# tag names (v0.1.0): the modules, kernels and firmware built here in the flake's shells, the packages made from them
-# (packages/sdk/build.ts), and published by npm's trusted publishing (this workflow is each package's trusted
-# publisher on npmjs.com, allowed `npm publish`; no token), with provenance. A package not yet on npm has no settings
-# to name its trusted publisher in: the first release publishes with the secret NPM_TOKEN, removed after. Run by
-# hand, it builds the packages and keeps them as the run's artifact, publishing nothing.
+# tag names (v0.1.0), published by npm's trusted publishing (this workflow is each package's trusted publisher on
+# npmjs.com, allowed `npm publish`; no token), with provenance. A package not yet on npm has no settings to name its
+# trusted publisher in: the first release publishes with the secret NPM_TOKEN, removed after. Run by hand, it builds
+# the packages and keeps them as the run's artifact, publishing nothing.
+#
+# The parts are built side by side, each in the flake's shell of its own tools (flake.nix), and each only when what it
+# is built from changed: its output is kept in the Actions cache under a key made of its inputs (their files, and its
+# shell's derivation, which names every tool's version).
+#   kernel (x86_64, aarch64)  the slowest part. Its wasm-ld (third_party/llvm's change to lld) is not in nixpkgs'
+#                             binary cache: built once, then kept in a binary cache of the job's own. The compiler's
+#                             results are kept by ccache, so a change to the kernel compiles again only what it touches.
+#   modules                   the machines', engine's and devices' wasm and the GPU renderers; the renderers' libraries
+#                             (Mesa's, virglrenderer's) apart, built again only when their projects change; cargo's
+#                             registry and builds kept, so the dependencies and the standard library are not rebuilt
+#   firmware                  the UEFI firmware
+# One job then takes their outputs, makes the packages (packages/sdk/build.ts) and, from a tag, publishes them.
 name: npm
 
 on:
@@ -15,37 +26,260 @@ permissions:
   contents: read
   id-token: write
 
+env:
+  # the jobs' binary cache of the store paths nixpkgs' does not have (the changed lld)
+  NIX_CACHE: /home/runner/nix-cache
+  CCACHE_DIR: /home/runner/ccache
+
 jobs:
-  packages:
+  version:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
     steps:
-      - name: Room on the disk (the runner's SDKs this does not use)
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
       - uses: actions/checkout@v5
-      - uses: cachix/install-nix-action@v31
-      - name: The tag is the package's version
+      - name: The tag is the packages' version
         if: startsWith(github.ref, 'refs/tags/')
         run: test "v$(jq -r .version packages/sdk/package.json)" = "$GITHUB_REF_NAME"
-      - name: The shells
-        run: nix develop --command true && nix develop .#firmware --command true
-      - run: nix develop --command pnpm install --frozen-lockfile
-      - name: The GPU renderers' libraries
+
+  kernel:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      matrix:
+        isa: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - name: The keys (the shell's and the changed lld's derivations)
+        id: keys
         run: |
-          nix develop --command cargo xtask third-party mesa
-          nix develop --command cargo xtask third-party virglrenderer
-      - name: The modules
+          echo "shell=$(nix eval --raw .#devShells.x86_64-linux.kernel.drvPath | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "lld=$(nix eval --raw .#lld.drvPath | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: The kernels, if built from the same before
+        id: built
+        uses: actions/cache/restore@v4
+        with:
+          path: target/modules/user/${{ matrix.isa }}
+          key: kernel-${{ matrix.isa }}-${{ steps.keys.outputs.shell }}-${{ hashFiles('third_party/linux/**', 'xtask/src/linux.rs', 'xtask/src/third_party.rs') }}
+      - name: Room on the disk (the runner's SDKs this does not use)
+        if: steps.built.outputs.cache-hit != 'true'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - name: The changed lld, if built before
+        id: lld
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.NIX_CACHE }}
+          key: nix-lld-${{ steps.keys.outputs.lld }}
+      # (the binary cache is named only when it was restored: the daemon, which is root, would make its directories in an
+      # empty one, and the job could not write the changed lld into them)
+      - name: The shell
+        if: steps.built.outputs.cache-hit != 'true'
         run: |
-          nix develop --command cargo xtask wasm
-          nix develop --command cargo xtask wasm user
+          if [ "${{ steps.lld.outputs.cache-hit }}" = true ]; then
+            nix develop .#kernel --option extra-substituters "file://$NIX_CACHE?trusted=true" --command true
+          else
+            nix develop .#kernel --command true
+          fi
+      - name: Keep the changed lld
+        if: steps.built.outputs.cache-hit != 'true' && steps.lld.outputs.cache-hit != 'true'
+        run: mkdir -p "$NIX_CACHE" && nix copy --no-recursive --to "file://$NIX_CACHE?compression=zstd" .#lld
+      - if: steps.built.outputs.cache-hit != 'true' && steps.lld.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.NIX_CACHE }}
+          key: ${{ steps.lld.outputs.cache-primary-key }}
+      - name: The compiler's results from before
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ matrix.isa }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.isa }}-
       - name: The kernels
+        if: steps.built.outputs.cache-hit != 'true'
+        # (no CCACHE_BASEDIR: it makes the compiler's paths relative, and the kernel's file names in it longer)
+        env:
+          CCACHE_MAXSIZE: 3G
         run: |
-          nix develop --command cargo xtask linux x86_64
-          nix develop --command cargo xtask linux aarch64
+          nix develop .#kernel --command bash -c '
+            ccache --zero-stats
+            CC_wasm32_wasip1="ccache $CC_wasm32_wasip1" cargo xtask linux ${{ matrix.isa }}
+            ok=$?
+            ccache --show-stats
+            exit $ok'
+      - if: always() && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ matrix.isa }}-${{ github.sha }}
+      - if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: target/modules/user/${{ matrix.isa }}
+          key: ${{ steps.built.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ matrix.isa }}
+          path: target/modules/user/${{ matrix.isa }}
+          retention-days: 1
+
+  modules:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - name: The key of the shell
+        id: keys
+        run: echo "shell=$(nix eval --raw .#devShells.x86_64-linux.modules.drvPath | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: The modules, if built from the same before
+        id: built
+        uses: actions/cache/restore@v4
+        with:
+          path: target/modules
+          key: modules-${{ steps.keys.outputs.shell }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/**', 'crates/**', 'tools/**', 'xtask/**', 'third_party/mesa/**', 'third_party/virglrenderer/**') }}
+      - name: Room on the disk (the runner's SDKs this does not use)
+        if: steps.built.outputs.cache-hit != 'true'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - name: The shell
+        if: steps.built.outputs.cache-hit != 'true'
+        run: nix develop .#modules --command true
+      - name: The GPU renderers' libraries, if built from the same before
+        id: libraries
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/third_party/mesa
+            target/third_party/virglrenderer
+            target/third_party/emscripten-cache-*
+          key: libraries-${{ steps.keys.outputs.shell }}-${{ hashFiles('third_party/mesa/**', 'third_party/virglrenderer/**', 'xtask/src/third_party.rs') }}
+      - name: The GPU renderers' libraries
+        if: steps.built.outputs.cache-hit != 'true' && steps.libraries.outputs.cache-hit != 'true'
+        run: |
+          nix develop .#modules --command cargo xtask third-party mesa
+          nix develop .#modules --command cargo xtask third-party virglrenderer
+      - if: steps.built.outputs.cache-hit != 'true' && steps.libraries.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target/third_party/mesa
+            target/third_party/virglrenderer
+            target/third_party/emscripten-cache-*
+          key: ${{ steps.libraries.outputs.cache-primary-key }}
+      - name: Cargo's registry and builds from before
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/wasm
+            target/release
+            target/debug
+          key: cargo-${{ steps.keys.outputs.shell }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            cargo-${{ steps.keys.outputs.shell }}-${{ hashFiles('Cargo.lock') }}-
+            cargo-${{ steps.keys.outputs.shell }}-
+      - name: The modules
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          nix develop .#modules --command cargo xtask wasm
+          nix develop .#modules --command cargo xtask wasm user
+      - if: always() && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/wasm
+            target/release
+            target/debug
+          key: cargo-${{ steps.keys.outputs.shell }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+      - if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: target/modules
+          key: ${{ steps.built.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: modules
+          path: target/modules
+          retention-days: 1
+
+  firmware:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - name: The key of the shell
+        id: keys
+        run: echo "shell=$(nix eval --raw .#devShells.x86_64-linux.firmware.drvPath | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: The firmware, if built from the same before
+        id: built
+        uses: actions/cache/restore@v4
+        with:
+          path: target/modules/*/firmware
+          key: firmware-${{ steps.keys.outputs.shell }}-${{ hashFiles('third_party/edk2/**', 'xtask/src/main.rs') }}
+      - name: Room on the disk (the runner's SDKs this does not use)
+        if: steps.built.outputs.cache-hit != 'true'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
       - name: The firmware
+        if: steps.built.outputs.cache-hit != 'true'
         run: nix develop .#firmware --command cargo xtask firmware
+      - if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: target/modules/*/firmware
+          key: ${{ steps.built.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: target/modules/*/firmware
+          retention-days: 1
+
+  packages:
+    needs: [kernel, modules, firmware]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - uses: actions/download-artifact@v4
+        with:
+          name: modules
+          path: target/modules
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+          path: target/modules
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-x86_64
+          path: target/modules/user/x86_64
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-aarch64
+          path: target/modules/user/aarch64
+      - name: The light kinds' list (each kernel job wrote its own alone; this is the list `cargo xtask linux` writes)
+        working-directory: target/modules/user
+        run: |
+          printf '[%s]\n' "$(for m in */machine.json; do printf '"%s-light",' "${m%%/*}"; done | sed 's/,$//')" > machines.json
+          cat machines.json
+      - name: The pnpm store from before
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-
+      - run: nix develop .#web --command pnpm install --frozen-lockfile --store-dir ~/.local/share/pnpm/store
       - name: The packages
-        run: nix develop --command pnpm --filter @tidemarksh/sdk build && du -sh packages/sdk/dist/* && df -h /
+        run: nix develop .#web --command pnpm --filter @tidemarksh/sdk build && du -sh packages/sdk/dist/*
       - uses: actions/upload-artifact@v4
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
