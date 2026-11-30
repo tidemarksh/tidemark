@@ -53,7 +53,7 @@ impl Build for Virt {
         }
         // the disks, the seed (read only), then the network cards
         for &bytes in &cfg.disks {
-            let bar = virt.pci.next_bar();
+            let bar = virt.pci.next_bar(&pci::WINDOWS);
             virt.pci.add(Function::Blk(VirtioBlk::new(
                 bytes,
                 cfg.signal.clone(),
@@ -62,7 +62,7 @@ impl Build for Virt {
             )));
         }
         if let Some(bytes) = cfg.seed {
-            let bar = virt.pci.next_bar();
+            let bar = virt.pci.next_bar(&pci::WINDOWS);
             virt.pci.add(Function::Blk(VirtioBlk::new(
                 bytes,
                 cfg.signal.clone(),
@@ -71,13 +71,13 @@ impl Build for Virt {
             )));
         }
         for n in &cfg.nics {
-            let bar = virt.pci.next_bar();
+            let bar = virt.pci.next_bar(&pci::WINDOWS);
             virt.pci
                 .add(Function::Net(VirtioNet::new(n.mac, bar, n.wake.clone())));
         }
         // the screen: a virtio GPU (with VirGL if asked; there is no standard VGA), the tablet and the keyboard
         if cfg.screen != Screen::None {
-            let bar = virt.pci.next_bar();
+            let bar = virt.pci.next_bar(&pci::WINDOWS);
             virt.pci.add(Function::Gpu(VirtioGpu::new(
                 bar,
                 1280,
@@ -91,14 +91,14 @@ impl Build for Virt {
                     window: map::PCIE_MMIO_HIGH,
                 }),
             )));
-            let bar = virt.pci.next_bar();
+            let bar = virt.pci.next_bar(&pci::WINDOWS);
             virt.pci.add(Function::Input(VirtioInput::new(bar)));
-            let bar = virt.pci.next_bar();
+            let bar = virt.pci.next_bar(&pci::WINDOWS);
             virt.pci.add(Function::Input(VirtioInput::keyboard(bar)));
         }
         // the CD/DVD drives, each a virtio SCSI host
         for &size in &cfg.cds {
-            let bar = virt.pci.next_bar();
+            let bar = virt.pci.next_bar(&pci::WINDOWS);
             virt.pci.add(Function::Scsi(VirtioScsi::new(
                 size,
                 cfg.signal.clone(),
@@ -111,12 +111,12 @@ impl Build for Virt {
             virt.fw_cfg.file("bootorder", Content::Bytes(order));
         }
         // the console with a size (the guest's hvc0): the terminal's keys go to it once the guest's driver is ready
-        let bar = virt.pci.next_bar();
+        let bar = virt.pci.next_bar(&pci::WINDOWS);
         virt.pci
             .add(Function::Console(VirtioConsole::new(bar, 80, 24)));
         // the guest agent's port (last: a machine saved before it had the port restores every other device, by
         // order)
-        let bar = virt.pci.next_bar();
+        let bar = virt.pci.next_bar(&pci::WINDOWS);
         virt.pci.add(Function::Serial(VirtioSerial::new(bar)));
         let (cpus, ram_mib) = (cfg.cpus, cfg.ram >> 20);
         // (the arguments a device tree dumped for diagnosis carries)

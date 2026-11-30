@@ -132,7 +132,12 @@ impl Virt {
         f.end();
         f.end();
 
-        self.pci.device_tree(&mut f, 1);
+        self.pci.device_tree(
+            &mut f,
+            &format!("pcie@{:x}", map::PCIE_MMIO),
+            &pci::WINDOWS,
+            &pci::INTX,
+        );
 
         f.begin(&format!("fw-cfg@{:x}", map::FW_CFG));
         f.strings("compatible", &["qemu,fw-cfg-mmio"]);
