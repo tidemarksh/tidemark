@@ -1,7 +1,8 @@
 //! AArch64's stage, on the shared frame ([`tm_engine::stage`]): a block (the instructions from an address up to the
 //! first that may branch, or to the end of its page) is fetched once and kept, with its words, by physical address and
-//! exception level; it is run again if the words are still those in memory. Its instructions are run by the
-//! reference, one after another while each goes on to the next.
+//! exception level; it is run again if the words are still those in memory. Its instructions are run one after
+//! another while each goes on to the next: the common ones by their forms decoded with the block (`fast`, as x86-64's
+//! stage does), with their loads and stores through the inline table of translations; the others by the reference.
 
 use std::sync::atomic::Ordering;
 
@@ -25,8 +26,9 @@ const BLOCKS: usize = 1 << 14;
 struct Block {
     pa: u64,
     el: u8,
-    /// the instructions' bytes, as fetched
+    /// the instructions' bytes, as fetched, and their forms
     raw: Vec<u8>,
+    ops: Vec<super::fast::Op>,
     /// what the stage's frame keeps of it
     seen: Seen,
 }
@@ -113,10 +115,15 @@ impl Stage for Arm {
                 .position(|c| ends_block(u32::from_le_bytes(c.try_into().unwrap())))
                 .map_or(raw.len(), |j| 4 * (j + 1));
             raw.truncate(end);
+            let ops = raw
+                .chunks_exact(4)
+                .map(|c| super::fast::decode(u32::from_le_bytes(c.try_into().unwrap())))
+                .collect();
             v.own.blocks.table[k] = Block {
                 pa,
                 el,
                 raw,
+                ops,
                 seen: Seen {
                     checked: u32::MAX,
                     arrivals: 0,
@@ -138,16 +145,29 @@ impl Stage for Arm {
     ) -> Option<(bool, Option<Exit>)> {
         let pc = v.rt.st.pc;
         let raw = std::mem::take(&mut v.own.blocks.table[k].raw);
+        let ops = std::mem::take(&mut v.own.blocks.table[k].ops);
         let mut fx = std::mem::take(&mut v.rt.fx);
         let attention = v.rt.ctx32(ctx::ATTN) as *const std::sync::atomic::AtomicU32;
+        // (the inline table of translations of the level's accesses, as translated code has it)
+        let mut inline = Inline {
+            tlb: v.rt.core.tlb_entry(v.rt.st.pstate.el == 0, 0),
+            mem: &v.rt.core.mem as *const tm_engine_api::PhysMem,
+            store_at: v.rt.core.mem.store_at(),
+        };
         let ((ran, step, last), _) = v.rt.with_memory(machine, |m, st| {
             let mut ran = 0u32;
             let mut last = 0u32;
             let mut step = Step::Done;
-            for c in raw.chunks_exact(4) {
+            for (c, op) in raw.chunks_exact(4).zip(&ops) {
                 let w = u32::from_le_bytes(c.try_into().unwrap());
                 let next = st.pc.wrapping_add(4);
-                step = execute(st, m, w, &mut fx);
+                step = if op.k != super::fast::K::Ref
+                    && super::fast::run(op, st, &mut inline) == super::fast::Out::Done
+                {
+                    Step::Done
+                } else {
+                    execute(st, m, w, &mut fx)
+                };
                 ran += 1;
                 last = w;
                 // SAFETY: the word is in the linear memory, which outlives every vCPU
@@ -159,6 +179,7 @@ impl Stage for Arm {
             (ran, step, last)
         });
         v.own.blocks.table[k].raw = raw;
+        v.own.blocks.table[k].ops = ops;
         p.n += ran;
         v.stats.interpreted += ran as u64;
         let taken = v.rt.st.pc != pc.wrapping_add(4 * ran as u64);
@@ -188,6 +209,36 @@ impl Stage for Arm {
             return Some((p.straight(), None));
         }
         None
+    }
+}
+
+/// The guest's memory as the stage's forms reach it: through the inline table of translations (an entry says the
+/// page may be read or written directly, and where it is; the last byte's page must be the entry's, so an access
+/// that crosses a page is the reference's).
+struct Inline {
+    tlb: *mut tm_engine::layout::TlbEntry,
+    mem: *const tm_engine_api::PhysMem,
+    store_at: u64,
+}
+
+impl super::fast::Mem for Inline {
+    fn place(&mut self, va: u64, size: u32, write: bool) -> Option<u64> {
+        let k = (va >> 12) as usize & (tm_engine::layout::TLB_SIZE - 1);
+        // SAFETY: the table is the vCPU's, in the linear memory, of `TLB_SIZE` entries
+        let e = unsafe { &*self.tlb.add(k) };
+        let tag = if write { e.write } else { e.read };
+        if tag != va.wrapping_add(size as u64 - 1) & !0xfff {
+            return None;
+        }
+        Some(va.wrapping_add(e.delta).wrapping_sub(self.store_at))
+    }
+    fn load(&mut self, at: u64, size: u32) -> u64 {
+        // SAFETY: the vCPU's memory outlives the run of a block
+        unsafe { &*self.mem }.load_store(at, size)
+    }
+    fn store(&mut self, at: u64, size: u32, v: u64) {
+        // SAFETY: as in `load`
+        unsafe { &*self.mem }.put_store(at, size, v)
     }
 }
 

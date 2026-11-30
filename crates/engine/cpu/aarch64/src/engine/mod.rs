@@ -10,6 +10,7 @@ mod blocks;
 pub mod lower;
 pub mod rt;
 mod switch;
+pub mod fast;
 pub mod fpa;
 pub mod vec;
 
