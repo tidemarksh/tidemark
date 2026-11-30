@@ -201,26 +201,31 @@ mod aarch64 {
     ];
 
     fn translate(image: &Image, entry: u64, size: u64, guest64: bool) -> Vec<u8> {
+        translate_at(image, entry, size, guest64, false)
+    }
+
+    /// `el0`: as a program's code (the units with a stack plan).
+    fn translate_at(image: &Image, entry: u64, size: u64, guest64: bool, el0: bool) -> Vec<u8> {
         let mut decode = |va: u64| -> Option<u32> {
             image
                 .at(va)?
                 .get(..4)
                 .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
         };
-        let mut u = unit::discover(entry, &[], &mut decode, &leaves(entry), false)
+        let mut u = unit::discover(entry, &[], &mut decode, &leaves(entry), el0)
             .unwrap_or_else(|| panic!("nothing found at {entry:#x}"));
         assert!(
             u.hi <= entry + size + 16,
             "the unit stays near the function"
         );
-        emit::settle_entries(&mut u, false);
+        emit::settle_entries(&mut u, el0);
         let table = u
             .has_indirect_jump
             .then(|| emit::EntryTable::plan(&u.entries, u.lo));
         // (as the engine builds a unit: its function, in a module of its own)
         let f = emit::emit(
             &mut u,
-            false,
+            el0,
             SLOT,
             0,
             table.as_ref().map(|t| t.0),
@@ -258,4 +263,85 @@ mod aarch64 {
             check(what, &got, expected);
         }
     }
+
+    /// As a program's code, with a 32-bit guest memory: the stack plan's code too
+    const EXPECTED_USER: &[(&str, usize, u64)] = &[
+        ("addv", 4327, 0x9ab477e92fe7e831),
+        ("bits", 1747, 0x96810361b0a3dc3e),
+        ("calls", 903, 0xe06af0583721e1fc),
+        ("classify", 961, 0x0c3002d731f37127),
+        ("copy", 4333, 0xb7b00dc30c68420d),
+        ("dispatch", 1356, 0x5315d78836f86e93),
+        ("divide", 807, 0xda73319e0427994c),
+        ("helper", 798, 0xe5bb389824c051cb),
+        ("poly", 1579, 0xecc348f4d3922050),
+        ("strlen_", 920, 0x6fc5bf97c9dc7842),
+        ("sum", 3842, 0xbd1a5f04feb04584),
+    ];
+
+    #[test]
+    fn user_translations_are_unchanged() {
+        let image = Image::new(
+            include_bytes!("fixtures/aarch64/fns.bin"),
+            include_str!("fixtures/aarch64/fns.syms"),
+        );
+        let got: Vec<(String, usize, u64)> = image
+            .functions
+            .iter()
+            .map(|(name, a, size)| {
+                let w = translate_at(&image, *a, *size, false, true);
+                validate(name, &w);
+                (name.clone(), w.len(), fnv(&w))
+            })
+            .collect();
+        check("aarch64 user units", &got, EXPECTED_USER);
+    }
+
+    /// A function with a stack frame, as compilers make one: the stack plan's window is the frame, and its accesses
+    /// through SP are made directly.
+    const FRAME: [u32; 11] = [
+        0xa9be_7bfd, // stp x29, x30, [sp, #-32]!
+        0x9100_03fd, // mov x29, sp
+        0xf900_0be0, // str x0, [sp, #16]
+        0xf940_0be1, // ldr x1, [sp, #16]
+        0x9100_0420, // add x0, x1, #1
+        0xb900_1be0, // str w0, [sp, #24]
+        0xb940_1be2, // ldr w2, [sp, #24]
+        0x8b02_0000, // add x0, x0, x2
+        0xa8c2_7bfd, // ldp x29, x30, [sp], #32
+        0xd65f_03c0, // ret
+        0xd503_201f, // nop
+    ];
+    const FRAME_AT: u64 = 0x40_0000;
+
+    #[test]
+    fn a_stack_frame_has_a_plan() {
+        let mut decode = |va: u64| -> Option<u32> {
+            FRAME.get(va.checked_sub(FRAME_AT)? as usize / 4).copied()
+        };
+        let mut u = unit::discover(FRAME_AT, &[], &mut decode, &|_| false, true).unwrap();
+        emit::settle_entries(&mut u, true);
+        let set = tm_cpu_aarch64::engine::A64 { el0: true };
+        let p = tm_engine::stack::plan(&set, &u, &|a, i| emit::stack_use(*i, a, true), 0)
+            .expect("the frame has a plan");
+        assert_eq!((p.lo, p.hi, p.below, p.above), (-32, 0, 32, 0));
+        assert_eq!(p.offs[&(FRAME_AT + 8)], -32);
+        assert_eq!(p.offs[&(FRAME_AT + 36)], 0);
+        let w = {
+            let table = None;
+            let f = emit::emit(&mut u, true, SLOT, 0, table, &mut slot_for, false);
+            emit::module(
+                &[&f],
+                tm_engine::wasm::Memories {
+                    shared: true,
+                    guest64: false,
+                },
+            )
+        };
+        validate("frame", &w);
+        check("aarch64 stack frame", &[("frame".to_string(), w.len(), fnv(&w))], EXPECTED_FRAME);
+    }
+    const EXPECTED_FRAME: &[(&str, usize, u64)] = &[
+        ("frame", 2323, 0xdc04e279ae0523c0),
+    ];
 }

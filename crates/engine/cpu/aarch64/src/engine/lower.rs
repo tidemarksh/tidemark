@@ -56,11 +56,16 @@ const NX: u32 = 8;
 // locals: f64 (the floating-point arithmetic translated code computes, `fpa`)
 const TF: u32 = TX + NX;
 const NF: u32 = 8;
-const LOCALS: [(u32, ValType); 4] = [
+/// the stack plan's: the stack window's page difference to the guest's memory (i64), and whether it was found (i32)
+const L_SDELTA: u32 = TF + NF;
+const L_SOK: u32 = L_SDELTA + 1;
+const LOCALS: [(u32, ValType); 6] = [
     (T64 + N64, ValType::I64),
     (7 + N32, ValType::I32),
     (NX, ValType::V128),
     (NF, ValType::F64),
+    (1, ValType::I64),
+    (1, ValType::I32),
 ];
 
 // imported functions (after them comes the unit's own function)
@@ -153,6 +158,15 @@ pub struct Emitter<'a> {
     slot_for: &'a mut dyn FnMut(u64) -> Option<(u32, u64)>,
     /// the instructions as the unit search sees them (at the unit's level)
     set: A64,
+    /// The unit's stack plan (`tm_engine::stack`): per instruction address, SP minus the function's SP at its entry;
+    /// the offsets the activation's one check covers; how far below and above SP at an entry the window lies
+    sp_plan: Option<std::collections::HashMap<u64, i64>>,
+    sp_lo: i64,
+    sp_hi: i64,
+    sp_window: Option<(i64, i64)>,
+    /// SP's offset where code is being emitted, and the temporaries that are SP at the entry plus a known offset
+    sp_cur: Option<i64>,
+    sp_prov: Vec<(u32, i64)>,
 }
 
 impl std::ops::Deref for Emitter<'_> {
@@ -569,6 +583,29 @@ impl<'a> Emitter<'a> {
                 self.e(W::Call(F_DCZVA));
                 self.after_rt();
             }
+        }
+    }
+    /// SP plus a known offset (from SP at the function's entry), if `v` is such a value.
+    fn sp_of(&self, v: TV) -> Option<i64> {
+        match v {
+            TV::L(L_SP) => self.sp_cur,
+            TV::L(l) => self.sp_prov.iter().rev().find(|p| p.0 == l).map(|p| p.1),
+            _ => None,
+        }
+    }
+    /// Whether the access is inside what the activation's one stack check covers: then it is made without a look-up,
+    /// at the address plus `L_SDELTA` when `L_SOK` is 1.
+    fn direct(&self, addr: TV, size: u32) -> bool {
+        self.sp_of(addr)
+            .is_some_and(|o| o >= self.sp_lo && o + size as i64 <= self.sp_hi)
+    }
+    fn direct_address(&mut self, addr: TV) {
+        self.push(addr);
+        self.e(W::LocalGet(L_SDELTA));
+        self.e(W::I64Add);
+        // (a 32-bit guest memory takes an i32 address)
+        if !self.guest64 {
+            self.e(W::I32WrapI64);
         }
     }
     /// Translated code may run a floating-point or SIMD instruction itself only where CPACR_EL1.FPEN lets it;
@@ -1296,6 +1333,7 @@ impl<'a> Ops for Emitter<'a> {
         TV::L(L_SP)
     }
     fn set_sp(&mut self, v: TV) {
+        self.sp_cur = self.sp_of(v);
         self.push(v);
         self.e(W::LocalSet(L_SP));
         self.def(SP);
@@ -1398,6 +1436,10 @@ impl<'a> Ops for Emitter<'a> {
         };
         if op == Bin::Eor && b == TV::C(w.mask()) {
             self.not = Some((r, a, w));
+        }
+        if let (Bin::Add | Bin::Sub, Width::W64, Some(o), TV::C(c), TV::L(l)) = (op, w, self.sp_of(a), b, r) {
+            self.sp_prov
+                .push((l, if op == Bin::Add { o.wrapping_add(c as i64) } else { o.wrapping_sub(c as i64) }));
         }
         r
     }
@@ -1735,6 +1777,28 @@ impl<'a> Ops for Emitter<'a> {
         if aligned {
             self.alignment(addr, size);
         }
+        if p == Priv::Current && self.direct(addr, size) {
+            let v = self.t64();
+            self.e(W::LocalGet(L_SOK));
+            self.open_if(true);
+            self.direct_address(addr);
+            self.e(match size {
+                1 => W::I64Load8U(ga(0, 0)),
+                2 => W::I64Load16U(ga(0, 0)),
+                4 => W::I64Load32U(ga(0, 0)),
+                _ => W::I64Load(ga(0, 0)),
+            });
+            self.e(W::LocalSet(v));
+            self.e(W::Else);
+            // (the look-up as any other access: nothing is SP-relative for it)
+            let (prov, cur) = (std::mem::take(&mut self.sp_prov), self.sp_cur.take());
+            let w = Ops::load(self, addr, size, p, false);
+            (self.sp_prov, self.sp_cur) = (prov, cur);
+            self.push(w);
+            self.e(W::LocalSet(v));
+            self.close();
+            return TV::L(v);
+        }
         let table = self.table_of(p);
         let v = self.t64();
         let e = self.tlb_hit(addr, size, table, false);
@@ -1759,6 +1823,25 @@ impl<'a> Ops for Emitter<'a> {
     fn store(&mut self, addr: TV, size: u32, v: TV, p: Priv, aligned: bool) {
         if aligned {
             self.alignment(addr, size);
+        }
+        if p == Priv::Current && self.direct(addr, size) {
+            self.has_store = true;
+            self.e(W::LocalGet(L_SOK));
+            self.open_if(true);
+            self.direct_address(addr);
+            self.push(v);
+            self.e(match size {
+                1 => W::I64Store8(ga(0, 0)),
+                2 => W::I64Store16(ga(0, 0)),
+                4 => W::I64Store32(ga(0, 0)),
+                _ => W::I64Store(ga(0, 0)),
+            });
+            self.e(W::Else);
+            let (prov, cur) = (std::mem::take(&mut self.sp_prov), self.sp_cur.take());
+            Ops::store(self, addr, size, v, p, false);
+            (self.sp_prov, self.sp_cur) = (prov, cur);
+            self.close();
+            return;
         }
         self.has_store = true;
         let table = self.table_of(p);
@@ -1871,6 +1954,8 @@ impl Lowering for Emitter<'_> {
         self.cur_ip = here;
         self.cur_insn = i;
         self.not = None;
+        self.sp_prov.clear();
+        self.sp_cur = self.sp_plan.as_ref().and_then(|p| p.get(&here).copied());
         let flow = match sys_op(i, self.set.el0) {
             Some(op) => {
                 self.sys(op);
@@ -1939,6 +2024,118 @@ impl Lowering for Emitter<'_> {
     fn slot_for(&mut self, t: u64) -> Option<(u32, u64)> {
         (self.slot_for)(t)
     }
+    /// (the return address is in X30: a call puts nothing on the stack)
+    const STACK: Option<tm_engine::flow::StackPlace> = Some(tm_engine::flow::StackPlace {
+        sp: ctx::SP,
+        call_push: 0,
+        sok: L_SOK,
+        sdelta: L_SDELTA,
+        with_tables: false,
+    });
+    fn stack_use(&self, at: u64, i: &u32) -> tm_engine::stack::StackUse {
+        stack_use(*i, at, self.set.el0)
+    }
+    fn set_plan(&mut self, p: tm_engine::stack::Plan) {
+        self.sp_plan = Some(p.offs);
+        self.sp_lo = p.lo;
+        self.sp_hi = p.hi;
+        self.sp_window = Some((p.below, p.above));
+    }
+    fn window(&self) -> Option<(i64, i64)> {
+        self.sp_window
+    }
+}
+
+/// What an AArch64 instruction does with SP, for the stack plan: the loads and stores of general registers (single,
+/// pair) and of SIMD registers through SP and an immediate, with their writebacks; ADD and SUB of an immediate to SP;
+/// RET ends the function. Any other write of SP refuses the plan.
+pub fn stack_use(i: u32, at: u64, el0: bool) -> tm_engine::stack::StackUse {
+    use crate::fp::{bit, bits};
+    use tm_engine::stack::{Change, StackUse};
+    let sx = |v: u32, n: u32| -> i64 { ((v as i64) << (64 - n)) >> (64 - n) };
+    let none = StackUse::default();
+    let info = probe(i, at, el0);
+    let writes_sp = info.defs & SP != 0;
+    if matches!(info.kind, Kind::Ret) {
+        return StackUse {
+            spans: Vec::new(),
+            change: Change::Ends,
+        };
+    }
+    // ADD, SUB (immediate), 64-bit, not setting flags: sf op 0 100010 sh imm12 Rn Rd
+    if i & 0x5f80_0000 == 0x1100_0000 && bit(i, 31) == 1 {
+        let (rd, rn) = (bits(i, 4, 0), bits(i, 9, 5));
+        if rd == 31 {
+            if rn != 31 {
+                return StackUse {
+                    spans: Vec::new(),
+                    change: Change::Refuse,
+                };
+            }
+            let imm = (bits(i, 21, 10) as i64) << (12 * bit(i, 22));
+            return StackUse {
+                spans: Vec::new(),
+                change: Change::By(if bit(i, 30) == 0 { imm } else { -imm }),
+            };
+        }
+        return none;
+    }
+    // loads and stores (op0 x1x0)
+    if bits(i, 27, 27) == 1 && bit(i, 25) == 0 && bits(i, 9, 5) == 31 {
+        let simd = bit(i, 26) == 1;
+        let span = |off: i64, n: i64| vec![(off, off + n)];
+        match bits(i, 29, 27) {
+            // pair
+            0b101 => {
+                let size: i64 = match (simd, bits(i, 31, 30)) {
+                    (false, 0) | (true, 0) => 4,
+                    (false, 1) => 4,
+                    (false, 2) | (true, 1) => 8,
+                    (true, 2) => 16,
+                    _ => return StackUse { spans: Vec::new(), change: Change::Refuse },
+                };
+                let off = sx(bits(i, 21, 15), 7) * size;
+                return match bits(i, 25, 23) {
+                    0b000 | 0b010 => StackUse { spans: span(off, 2 * size), change: Change::None },
+                    0b001 => StackUse { spans: span(0, 2 * size), change: Change::By(off) },
+                    0b011 => StackUse { spans: span(off, 2 * size), change: Change::By(off) },
+                    _ => StackUse { spans: Vec::new(), change: Change::Refuse },
+                };
+            }
+            // single register
+            0b111 => {
+                let size: i64 = if simd && bits(i, 31, 30) == 0 && bit(i, 23) == 1 {
+                    16
+                } else {
+                    1 << bits(i, 31, 30)
+                };
+                if bit(i, 24) == 1 {
+                    let off = (bits(i, 21, 10) as i64) * size;
+                    return StackUse { spans: span(off, size), change: Change::None };
+                }
+                if bit(i, 21) == 0 {
+                    let off = sx(bits(i, 20, 12), 9);
+                    return match bits(i, 11, 10) {
+                        0b00 | 0b10 => StackUse { spans: span(off, size), change: Change::None },
+                        0b01 => StackUse { spans: span(0, size), change: Change::By(off) },
+                        _ => StackUse { spans: span(off, size), change: Change::By(off) },
+                    };
+                }
+                // register offset: no span (looked up as any other access)
+                return none;
+            }
+            _ => {}
+        }
+        // the structures (LD1 ... with a post-index) and the exclusive forms: a writeback of SP refuses
+        if bit(i, 23) == 1 && bits(i, 29, 25) == 0b00110 {
+            return StackUse { spans: Vec::new(), change: Change::Refuse };
+        }
+        return none;
+    }
+    if writes_sp {
+        return StackUse { spans: Vec::new(), change: Change::Refuse };
+    }
+    none
 }
 
 /// The entries that structured control flow makes necessary are added to the unit: after this its entries are
@@ -1991,6 +2188,12 @@ pub fn emit(
         not: None,
         slot_for,
         set: A64 { el0 },
+        sp_plan: None,
+        sp_lo: 0,
+        sp_hi: 0,
+        sp_window: None,
+        sp_cur: None,
+        sp_prov: Vec::new(),
     };
     let placement = Placement {
         slot,
