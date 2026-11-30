@@ -1,5 +1,5 @@
 //! Vector and floating-point operations translated code computes itself, in wasm's SIMD and floating-point
-//! instructions, instead of calling the runtime (`rt_vop`, `rt_fop`), which works them out one by one through
+//! instructions (made of the shared set, `tm_engine::simd`: x86-64's operations mapped onto it), instead of calling the runtime (`rt_vop`, `rt_fop`), which works them out one by one through
 //! `exec::vop_eval` and `exec::fop_eval`. Each gives what those give, bit for bit (`tests/simd.rs` compares them on
 //! values that include NaNs, infinities, zeros of both signs, denormals and conversions out of range).
 //!
@@ -11,6 +11,9 @@
 //! of a NaN), both are the host's instructions: the runtime's Rust and the translated code's wasm come to the same
 //! instructions of the host.
 
+use tm_engine::simd::{
+    Float, Int, Lanes, elements, ext_mul, extend, float, int, narrow, splat32, splat64,
+};
 use wasm_encoder::Instruction as W;
 
 use crate::arch::rflags::{CF, PF, ZF};
@@ -19,44 +22,39 @@ use crate::ops::{FOp, VOp};
 const QUIET32: u32 = 0x0040_0000;
 const QUIET64: u64 = 0x0008_0000_0000_0000;
 
-fn splat32(v: u32) -> W<'static> {
-    W::V128Const(i128::from_le_bytes(
-        [v.to_le_bytes(); 4].concat().try_into().unwrap(),
-    ))
-}
-fn splat64(v: u64) -> W<'static> {
-    W::V128Const(i128::from_le_bytes(
-        [v.to_le_bytes(); 2].concat().try_into().unwrap(),
-    ))
+/// A lane operation of the shared set that wasm has (`tm_engine::simd::int`).
+fn lane(op: Int, l: Lanes) -> W<'static> {
+    int(op, l).expect("a lane operation wasm has")
 }
 
 /// The vector operation `op` of the v128 locals `a` and `b`, onto the stack; false: not computed here (the runtime
 /// does it).
 pub fn vop_inline(op: VOp, a: u32, b: u32, out: &mut Vec<W<'static>>) -> bool {
     use VOp::*;
+    use tm_engine::simd::Lanes::{I8, I16, I32, I64};
     let ab = |out: &mut Vec<W<'static>>, w: W<'static>| {
         out.extend([W::LocalGet(a), W::LocalGet(b), w]);
     };
     match op {
-        SubSatU8 => ab(out, W::I8x16SubSatU),
-        SubSatU16 => ab(out, W::I16x8SubSatU),
-        AddSatU8 => ab(out, W::I8x16AddSatU),
-        AddSatU16 => ab(out, W::I16x8AddSatU),
-        AddSatS8 => ab(out, W::I8x16AddSatS),
-        AddSatS16 => ab(out, W::I16x8AddSatS),
-        SubSatS8 => ab(out, W::I8x16SubSatS),
-        SubSatS16 => ab(out, W::I16x8SubSatS),
-        MulLo16 => ab(out, W::I16x8Mul),
-        MulLo32 => ab(out, W::I32x4Mul),
-        MinS16 => ab(out, W::I16x8MinS),
-        MaxS16 => ab(out, W::I16x8MaxS),
-        AvgU8 => ab(out, W::I8x16AvgrU),
-        AvgU16 => ab(out, W::I16x8AvgrU),
+        SubSatU8 => ab(out, lane(Int::SubSatU, I8)),
+        SubSatU16 => ab(out, lane(Int::SubSatU, I16)),
+        AddSatU8 => ab(out, lane(Int::AddSatU, I8)),
+        AddSatU16 => ab(out, lane(Int::AddSatU, I16)),
+        AddSatS8 => ab(out, lane(Int::AddSatS, I8)),
+        AddSatS16 => ab(out, lane(Int::AddSatS, I16)),
+        SubSatS8 => ab(out, lane(Int::SubSatS, I8)),
+        SubSatS16 => ab(out, lane(Int::SubSatS, I16)),
+        MulLo16 => ab(out, lane(Int::Mul, I16)),
+        MulLo32 => ab(out, lane(Int::Mul, I32)),
+        MinS16 => ab(out, lane(Int::MinS, I16)),
+        MaxS16 => ab(out, lane(Int::MaxS, I16)),
+        AvgU8 => ab(out, lane(Int::AvgrU, I8)),
+        AvgU16 => ab(out, lane(Int::AvgrU, I16)),
         MAddWd => ab(out, W::I32x4DotI16x8S),
         // (the operands of the packs are signed; wasm's narrowing reads them so too)
-        PackSs16To8 => ab(out, W::I8x16NarrowI16x8S),
-        PackUs16To8 => ab(out, W::I8x16NarrowI16x8U),
-        PackSs32To16 => ab(out, W::I16x8NarrowI32x4S),
+        PackSs16To8 => ab(out, narrow(I16, true)),
+        PackUs16To8 => ab(out, narrow(I16, false)),
+        PackSs32To16 => ab(out, narrow(I32, true)),
         MulU32x2 => {
             // the low halves of the 64-bit lanes, multiplied: the product of two 32-bit numbers fits 64 bits
             out.extend([
@@ -66,7 +64,7 @@ pub fn vop_inline(op: VOp, a: u32, b: u32, out: &mut Vec<W<'static>>) -> bool {
                 W::LocalGet(b),
                 splat64(0xffff_ffff),
                 W::V128And,
-                W::I64x2Mul,
+                lane(Int::Mul, I64),
             ]);
         }
         MulHiS16 | MulHiU16 => {
@@ -74,17 +72,17 @@ pub fn vop_inline(op: VOp, a: u32, b: u32, out: &mut Vec<W<'static>>) -> bool {
             // no saturation happens)
             let (lo, hi, shr, narrow) = if op == MulHiS16 {
                 (
-                    W::I32x4ExtMulLowI16x8S,
-                    W::I32x4ExtMulHighI16x8S,
-                    W::I32x4ShrS,
-                    W::I16x8NarrowI32x4S,
+                    ext_mul(I16, true, false),
+                    ext_mul(I16, true, true),
+                    lane(Int::ShrS, I32),
+                    narrow(I32, true),
                 )
             } else {
                 (
-                    W::I32x4ExtMulLowI16x8U,
-                    W::I32x4ExtMulHighI16x8U,
-                    W::I32x4ShrU,
-                    W::I16x8NarrowI32x4U,
+                    ext_mul(I16, false, false),
+                    ext_mul(I16, false, true),
+                    lane(Int::ShrU, I32),
+                    narrow(I32, false),
                 )
             };
             out.extend([
@@ -107,62 +105,62 @@ pub fn vop_inline(op: VOp, a: u32, b: u32, out: &mut Vec<W<'static>>) -> bool {
             let sums = [
                 W::LocalGet(a),
                 W::LocalGet(b),
-                W::I8x16MaxU,
+                lane(Int::MaxU, I8),
                 W::LocalGet(a),
                 W::LocalGet(b),
-                W::I8x16MinU,
-                W::I8x16Sub,
+                lane(Int::MinU, I8),
+                lane(Int::Sub, I8),
                 W::I16x8ExtAddPairwiseI8x16U,
                 W::I32x4ExtAddPairwiseI16x8U,
             ];
             out.extend(sums.clone());
             out.extend([splat64(0xffff_ffff), W::V128And]);
             out.extend(sums);
-            out.extend([W::I32Const(32), W::I64x2ShrU, W::I64x2Add]);
+            out.extend([W::I32Const(32), lane(Int::ShrU, I64), lane(Int::Add, I64)]);
         }
         AddF32 | SubF32 | MulF32 | DivF32 => {
             let w = match op {
-                AddF32 => W::F32x4Add,
-                SubF32 => W::F32x4Sub,
-                MulF32 => W::F32x4Mul,
-                _ => W::F32x4Div,
+                AddF32 => float(Float::Add, false),
+                SubF32 => float(Float::Sub, false),
+                MulF32 => float(Float::Mul, false),
+                _ => float(Float::Div, false),
             };
             nan_first(out, a, b, w, false);
         }
         AddF64 | SubF64 | MulF64 | DivF64 => {
             let w = match op {
-                AddF64 => W::F64x2Add,
-                SubF64 => W::F64x2Sub,
-                MulF64 => W::F64x2Mul,
-                _ => W::F64x2Div,
+                AddF64 => float(Float::Add, true),
+                SubF64 => float(Float::Sub, true),
+                MulF64 => float(Float::Mul, true),
+                _ => float(Float::Div, true),
             };
             nan_first(out, a, b, w, true);
         }
         // (a when a < b, else b: no NaN is quieted, a NaN on either side gives b)
-        MinF32 => pick(out, a, b, W::F32x4Lt),
-        MaxF32 => pick(out, a, b, W::F32x4Gt),
-        MinF64 => pick(out, a, b, W::F64x2Lt),
-        MaxF64 => pick(out, a, b, W::F64x2Gt),
-        SqrtF32 => out.extend([W::LocalGet(b), W::F32x4Sqrt]),
-        SqrtF64 => out.extend([W::LocalGet(b), W::F64x2Sqrt]),
+        MinF32 => pick(out, a, b, float(Float::Lt, false)),
+        MaxF32 => pick(out, a, b, float(Float::Gt, false)),
+        MinF64 => pick(out, a, b, float(Float::Lt, true)),
+        MaxF64 => pick(out, a, b, float(Float::Gt, true)),
+        SqrtF32 => out.extend([W::LocalGet(b), float(Float::Sqrt, false)]),
+        SqrtF64 => out.extend([W::LocalGet(b), float(Float::Sqrt, true)]),
         CmpF32(p) => compare(out, a, b, p, false),
         CmpF64(p) => compare(out, a, b, p, true),
         // x86-64-v2's
-        MinS8 => ab(out, W::I8x16MinS),
-        MaxS8 => ab(out, W::I8x16MaxS),
-        MinU16 => ab(out, W::I16x8MinU),
-        MaxU16 => ab(out, W::I16x8MaxU),
-        MinS32 => ab(out, W::I32x4MinS),
-        MaxS32 => ab(out, W::I32x4MaxS),
-        MinU32 => ab(out, W::I32x4MinU),
-        MaxU32 => ab(out, W::I32x4MaxU),
-        Eq64 => ab(out, W::I64x2Eq),
-        Gt64S => ab(out, W::I64x2GtS),
-        PackUs32To16 => ab(out, W::I16x8NarrowI32x4U),
+        MinS8 => ab(out, lane(Int::MinS, I8)),
+        MaxS8 => ab(out, lane(Int::MaxS, I8)),
+        MinU16 => ab(out, lane(Int::MinU, I16)),
+        MaxU16 => ab(out, lane(Int::MaxU, I16)),
+        MinS32 => ab(out, lane(Int::MinS, I32)),
+        MaxS32 => ab(out, lane(Int::MaxS, I32)),
+        MinU32 => ab(out, lane(Int::MinU, I32)),
+        MaxU32 => ab(out, lane(Int::MaxU, I32)),
+        Eq64 => ab(out, lane(Int::Eq, I64)),
+        Gt64S => ab(out, lane(Int::GtS, I64)),
+        PackUs32To16 => ab(out, narrow(I32, false)),
         // (wasm's absolute value of the most negative number is itself, as x86's read unsigned)
-        Abs8 => out.extend([W::LocalGet(b), W::I8x16Abs]),
-        Abs16 => out.extend([W::LocalGet(b), W::I16x8Abs]),
-        Abs32 => out.extend([W::LocalGet(b), W::I32x4Abs]),
+        Abs8 => out.extend([W::LocalGet(b), lane(Int::Abs, I8)]),
+        Abs16 => out.extend([W::LocalGet(b), lane(Int::Abs, I16)]),
+        Abs32 => out.extend([W::LocalGet(b), lane(Int::Abs, I32)]),
         // a byte of a for each byte of b: its low four bits, or zero for its top bit (swizzle gives zero from 16 up)
         Shufb => out.extend([
             W::LocalGet(a),
@@ -191,22 +189,15 @@ pub fn vop_inline(op: VOp, a: u32, b: u32, out: &mut Vec<W<'static>>) -> bool {
                 _ => 8,
             };
             out.extend([W::LocalGet(a), W::LocalGet(b)]);
-            out.push(W::I8x16Shuffle(std::array::from_fn(|k| {
-                (k + if m >> (k / w) & 1 != 0 { 16 } else { 0 }) as u8
+            out.push(W::I8x16Shuffle(elements(w, |e| {
+                e + if m >> e & 1 != 0 { 16 / w } else { 0 }
             })));
         }
         Extend { from, to, signed } => {
             out.push(W::LocalGet(b));
             let mut at = from;
             while at < to {
-                out.push(match (at, signed) {
-                    (1, true) => W::I16x8ExtendLowI8x16S,
-                    (1, false) => W::I16x8ExtendLowI8x16U,
-                    (2, true) => W::I32x4ExtendLowI16x8S,
-                    (2, false) => W::I32x4ExtendLowI16x8U,
-                    (_, true) => W::I64x2ExtendLowI32x4S,
-                    (_, false) => W::I64x2ExtendLowI32x4U,
-                });
+                out.push(extend(Lanes::of_bytes(at as usize), signed, false));
                 at *= 2;
             }
         }
@@ -216,12 +207,12 @@ pub fn vop_inline(op: VOp, a: u32, b: u32, out: &mut Vec<W<'static>>) -> bool {
                 out.extend([
                     W::LocalGet(x),
                     W::I32Const(32),
-                    W::I64x2Shl,
+                    lane(Int::Shl, I64),
                     W::I32Const(32),
-                    W::I64x2ShrS,
+                    lane(Int::ShrS, I64),
                 ]);
             }
-            out.push(W::I64x2Mul);
+            out.push(lane(Int::Mul, I64));
         }
         MulHrsW => {
             // wasm's rounding Q15 product saturates the one case x86's wraps: -32768 times -32768 (0x7fff, not
@@ -235,19 +226,19 @@ pub fn vop_inline(op: VOp, a: u32, b: u32, out: &mut Vec<W<'static>>) -> bool {
                 W::I16x8Q15MulrSatS,
                 W::LocalGet(a),
                 min.clone(),
-                W::I16x8Eq,
+                lane(Int::Eq, I16),
                 W::LocalGet(b),
                 min,
-                W::I16x8Eq,
+                lane(Int::Eq, I16),
                 W::V128And,
                 W::V128Xor,
             ]);
         }
         Sign8 | Sign16 | Sign32 => {
             let (sub, lt, ne) = match op {
-                Sign8 => (W::I8x16Sub, W::I8x16LtS, W::I8x16Ne),
-                Sign16 => (W::I16x8Sub, W::I16x8LtS, W::I16x8Ne),
-                _ => (W::I32x4Sub, W::I32x4LtS, W::I32x4Ne),
+                Sign8 => (lane(Int::Sub, I8), lane(Int::LtS, I8), lane(Int::Ne, I8)),
+                Sign16 => (lane(Int::Sub, I16), lane(Int::LtS, I16), lane(Int::Ne, I16)),
+                _ => (lane(Int::Sub, I32), lane(Int::LtS, I32), lane(Int::Ne, I32)),
             };
             // -a where b < 0, a elsewhere; then zero where b is zero
             out.extend([
@@ -271,43 +262,42 @@ pub fn vop_inline(op: VOp, a: u32, b: u32, out: &mut Vec<W<'static>>) -> bool {
             let even_a = [
                 W::LocalGet(a),
                 W::I32Const(8),
-                W::I16x8Shl,
+                lane(Int::Shl, I16),
                 W::I32Const(8),
-                W::I16x8ShrU,
+                lane(Int::ShrU, I16),
             ];
             let even_b = [
                 W::LocalGet(b),
                 W::I32Const(8),
-                W::I16x8Shl,
+                lane(Int::Shl, I16),
                 W::I32Const(8),
-                W::I16x8ShrS,
+                lane(Int::ShrS, I16),
             ];
             out.extend(even_a);
             out.extend(even_b);
-            out.push(W::I16x8Mul);
-            out.extend([W::LocalGet(a), W::I32Const(8), W::I16x8ShrU]);
-            out.extend([W::LocalGet(b), W::I32Const(8), W::I16x8ShrS]);
-            out.extend([W::I16x8Mul, W::I16x8AddSatS]);
+            out.push(lane(Int::Mul, I16));
+            out.extend([W::LocalGet(a), W::I32Const(8), lane(Int::ShrU, I16)]);
+            out.extend([W::LocalGet(b), W::I32Const(8), lane(Int::ShrS, I16)]);
+            out.extend([lane(Int::Mul, I16), lane(Int::AddSatS, I16)]);
         }
         HAdd16 | HAddSat16 | HSub16 | HSubSat16 | HAdd32 | HSub32 => {
             // the even lanes of a then of b, against the odd ones
             let w = if matches!(op, HAdd32 | HSub32) { 4 } else { 2 };
             let pick = |odd: usize| -> [u8; 16] {
-                std::array::from_fn(|k| {
-                    let lane = k / w;
-                    let from = if lane < 8 / w { 0 } else { 16 };
-                    (from + (2 * (lane % (8 / w)) + odd) * w + k % w) as u8
+                elements(w, |e| {
+                    let from = if e < 8 / w { 0 } else { 16 / w };
+                    from + 2 * (e % (8 / w)) + odd
                 })
             };
             out.extend([W::LocalGet(a), W::LocalGet(b), W::I8x16Shuffle(pick(0))]);
             out.extend([W::LocalGet(a), W::LocalGet(b), W::I8x16Shuffle(pick(1))]);
             out.push(match op {
-                HAdd16 => W::I16x8Add,
-                HAddSat16 => W::I16x8AddSatS,
-                HSub16 => W::I16x8Sub,
-                HSubSat16 => W::I16x8SubSatS,
-                HAdd32 => W::I32x4Add,
-                _ => W::I32x4Sub,
+                HAdd16 => lane(Int::Add, I16),
+                HAddSat16 => lane(Int::AddSatS, I16),
+                HSub16 => lane(Int::Sub, I16),
+                HSubSat16 => lane(Int::SubSatS, I16),
+                HAdd32 => lane(Int::Add, I32),
+                _ => lane(Int::Sub, I32),
             });
         }
         RoundF32(m) | RoundF64(m) => {
@@ -323,19 +313,19 @@ pub fn vop_inline(op: VOp, a: u32, b: u32, out: &mut Vec<W<'static>>) -> bool {
             });
             out.push(W::LocalGet(b));
             out.push(match (mode, f64) {
-                (0, true) => W::F64x2Nearest,
-                (1, true) => W::F64x2Floor,
-                (2, true) => W::F64x2Ceil,
-                (_, true) => W::F64x2Trunc,
-                (0, false) => W::F32x4Nearest,
-                (1, false) => W::F32x4Floor,
-                (2, false) => W::F32x4Ceil,
-                (_, false) => W::F32x4Trunc,
+                (0, true) => float(Float::Nearest, true),
+                (1, true) => float(Float::Floor, true),
+                (2, true) => float(Float::Ceil, true),
+                (_, true) => float(Float::Trunc, true),
+                (0, false) => float(Float::Nearest, false),
+                (1, false) => float(Float::Floor, false),
+                (2, false) => float(Float::Ceil, false),
+                (_, false) => float(Float::Trunc, false),
             });
             out.extend([
                 W::LocalGet(b),
                 W::LocalGet(b),
-                if f64 { W::F64x2Ne } else { W::F32x4Ne },
+                if f64 { float(Float::Ne, true) } else { float(Float::Ne, false) },
             ]);
             out.push(W::V128Bitselect);
         }
@@ -347,9 +337,9 @@ pub fn vop_inline(op: VOp, a: u32, b: u32, out: &mut Vec<W<'static>>) -> bool {
 /// `w` of a and b, but where a lane of a is a NaN, a's lane quieted; else where b's is, b's quieted (x86's order).
 fn nan_first(out: &mut Vec<W<'static>>, a: u32, b: u32, w: W<'static>, f64: bool) {
     let (quiet, ne) = if f64 {
-        (splat64(QUIET64), W::F64x2Ne)
+        (splat64(QUIET64), float(Float::Ne, true))
     } else {
-        (splat32(QUIET32), W::F32x4Ne)
+        (splat32(QUIET32), float(Float::Ne, false))
     };
     out.extend([
         // a quieted (taken where a is a NaN)
@@ -389,9 +379,9 @@ fn pick(out: &mut Vec<W<'static>>, a: u32, b: u32, cmp: W<'static>) {
 /// cmpps / cmppd with predicate `p & 7` (`exec::cmp_pred`): all ones where it holds.
 fn compare(out: &mut Vec<W<'static>>, a: u32, b: u32, p: u8, f64: bool) {
     let (eq, ne, lt, le) = if f64 {
-        (W::F64x2Eq, W::F64x2Ne, W::F64x2Lt, W::F64x2Le)
+        (float(Float::Eq, true), float(Float::Ne, true), float(Float::Lt, true), float(Float::Le, true))
     } else {
-        (W::F32x4Eq, W::F32x4Ne, W::F32x4Lt, W::F32x4Le)
+        (float(Float::Eq, false), float(Float::Ne, false), float(Float::Lt, false), float(Float::Le, false))
     };
     let ab = [W::LocalGet(a), W::LocalGet(b)];
     match p & 7 {

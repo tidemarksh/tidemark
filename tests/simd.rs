@@ -294,3 +294,45 @@ fn inlined_scalar_operations_give_what_the_runtime_gives() {
         }
     }
 }
+
+/// FNV-1a of the bytes.
+fn fnv_bytes(b: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in b {
+        h ^= *x as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+/// The code's bytes as wasm encodes it.
+fn encoded(code: &[W<'static>]) -> Vec<u8> {
+    use wasm_encoder::Encode;
+    let mut b = Vec::new();
+    for w in code {
+        w.encode(&mut b);
+    }
+    b
+}
+
+/// The code every inline form makes is as pinned (a change of the shared SIMD part must not change x86-64's code).
+#[test]
+fn inline_forms_are_unchanged() {
+    let mut all = Vec::new();
+    for op in vops() {
+        let mut out = Vec::new();
+        let ok = vop_inline(op, 3, 4, &mut out);
+        all.push(ok as u8);
+        all.extend(encoded(&out));
+    }
+    for op in fops() {
+        let mut out = Vec::new();
+        let ok = fop_inline(op, 3, 4, &mut out);
+        all.push(ok as u8);
+        all.extend(encoded(&out));
+    }
+    let h = fnv_bytes(&all);
+    eprintln!("x86-64 inline forms: {} bytes, {h:#018x}", all.len());
+    assert_eq!(h, PINNED, "x86-64's inline SIMD and floating-point code changed");
+}
+const PINNED: u64 = 0x7ba9_59b5_3fb9_6ea8;

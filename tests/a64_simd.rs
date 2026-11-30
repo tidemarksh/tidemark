@@ -148,3 +148,55 @@ fn inline_vector_forms_give_what_the_reference_gives() {
     eprintln!("{tried} instruction words of {} forms", forms.len());
     assert!(tried > 1000);
 }
+
+/// FNV-1a of the bytes.
+fn fnv_bytes(b: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in b {
+        h ^= *x as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+/// The code's bytes as wasm encodes it.
+fn encoded(code: &[W<'static>]) -> Vec<u8> {
+    use wasm_encoder::Encode;
+    let mut b = Vec::new();
+    for w in code {
+        w.encode(&mut b);
+    }
+    b
+}
+
+/// The code of the inline forms, for the same instruction words as above, is as pinned.
+#[test]
+fn inline_forms_are_unchanged() {
+    let mut bits = Bits(0x9e37_79b9_7f4a_7c15);
+    let mut all = Vec::new();
+    for _ in 0..400_000 {
+        let i = if bits.next() % 64 == 0 {
+            0x5ef1_b800 | (bits.next() as u32 & 0x3ff)
+        } else if bits.next() % 16 == 0 {
+            (bits.next() as u32 & 0x20ff_ffff) | if bits.next() & 1 == 0 { 0x5e00_0000 } else { 0x5f00_0000 }
+        } else {
+            (bits.next() as u32 & 0x60ff_ffff) | if bits.next() & 1 == 0 { 0x0e00_0000 } else { 0x0f00_0000 }
+        };
+        if let Some((code, rd)) = data(
+            i,
+            &mut |out, r| {
+                out.push(W::I32Const(0));
+                out.push(W::V128Load(ma(16 * r as u64)));
+            },
+            0,
+        ) {
+            all.extend(i.to_le_bytes());
+            all.push(rd as u8);
+            all.extend(encoded(&code));
+        }
+    }
+    let h = fnv_bytes(&all);
+    eprintln!("aarch64 inline SIMD forms: {} bytes, {h:#018x}", all.len());
+    assert_eq!(h, PINNED, "AArch64's inline SIMD code changed");
+}
+const PINNED: u64 = 0xdf52_7a10_ae06_65aa;

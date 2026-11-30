@@ -8,8 +8,10 @@
 //! while nothing overflows or underflows: the forms ask for operands well inside the format), a quotient q of a by b is
 //! exact if q * b is a, a square root r of a if r * r is a. Single precision is computed in double precision, where the
 //! products of two singles are exact and rounding twice gives what rounding once does (53 >= 2 * 24 + 2).
-//! `tests/a64_fp.rs` compares every form with the reference on special and random values.
+//! The checks are the shared ones (`tm_engine::simd::exact`). `tests/a64_fp.rs` compares every form with the
+//! reference on special and random values.
 
+use tm_engine::simd::exact::{self, c, finite, product, within};
 use wasm_encoder::Instruction as W;
 
 /// FPSR's cumulative flags.
@@ -42,10 +44,6 @@ pub struct Locals {
     pub ok: u32,
 }
 
-fn c(v: f64) -> W<'static> {
-    W::F64Const(v.into())
-}
-
 /// The operand in i64 local `x` (its bits), as an f64 (a single, exactly).
 fn operand(out: &mut Vec<W<'static>>, x: u32, double: bool) {
     out.push(W::LocalGet(x));
@@ -75,84 +73,9 @@ fn result(out: &mut Vec<W<'static>>, double: bool, l: Locals, into: u32) {
     }
 }
 
-/// Whether the f64 in local `x` is finite (an i32 on the stack): x - x is 0, not a NaN.
-fn finite(out: &mut Vec<W<'static>>, x: u32) {
-    out.extend([W::LocalGet(x), W::LocalGet(x), W::F64Sub, c(0.0), W::F64Eq]);
-}
-
-/// Whether |x| (local) is in [lo, hi] (an i32 on the stack).
-fn within(out: &mut Vec<W<'static>>, x: u32, lo: f64, hi: f64) {
-    out.extend([
-        W::LocalGet(x),
-        W::F64Abs,
-        c(lo),
-        W::F64Ge,
-        W::LocalGet(x),
-        W::F64Abs,
-        c(hi),
-        W::F64Le,
-        W::I32And,
-    ]);
-}
-
-/// Dekker's split of local `x` into `hi` and `lo` (x = hi + lo, each of at most 26 bits).
-fn split(out: &mut Vec<W<'static>>, x: u32, hi: u32, lo: u32) {
-    out.extend([
-        c(134_217_729.0),
-        W::LocalGet(x),
-        W::F64Mul,
-        W::LocalTee(hi),
-        W::LocalGet(hi),
-        W::LocalGet(x),
-        W::F64Sub,
-        W::F64Sub,
-        W::LocalTee(hi),
-        W::LocalGet(x),
-        W::LocalGet(hi),
-        W::F64Sub,
-        W::LocalSet(lo),
-        W::Drop,
-    ]);
-}
-
-/// Whether x * y, rounded, is p and exact (an i32 on the stack): the error of the rounded product (in locals `x`, `y`,
-/// `p` = x * y as rounded) is 0. Uses `t[0..4]`.
-fn product_exact(out: &mut Vec<W<'static>>, x: u32, y: u32, p: u32, t: [u32; 4]) {
-    let [xh, xl, yh, yl] = t;
-    split(out, x, xh, xl);
-    split(out, y, yh, yl);
-    out.extend([
-        W::LocalGet(xh),
-        W::LocalGet(yh),
-        W::F64Mul,
-        W::LocalGet(p),
-        W::F64Sub,
-        W::LocalGet(xh),
-        W::LocalGet(yl),
-        W::F64Mul,
-        W::F64Add,
-        W::LocalGet(xl),
-        W::LocalGet(yh),
-        W::F64Mul,
-        W::F64Add,
-        W::LocalGet(xl),
-        W::LocalGet(yl),
-        W::F64Mul,
-        W::F64Add,
-        c(0.0),
-        W::F64Eq,
-    ]);
-}
-
 /// A flag (on the stack: the condition, an i32 of 0 or 1) added to `l.flags` as `flag`.
 fn flag_if(out: &mut Vec<W<'static>>, l: Locals, flag: i32) {
-    out.extend([
-        W::I32Const(flag),
-        W::I32Mul,
-        W::LocalGet(l.flags),
-        W::I32Or,
-        W::LocalSet(l.flags),
-    ]);
+    exact::flag_if(out, l.flags, flag)
 }
 
 /// The code of FADD, FSUB, FMUL, FNMUL, FDIV, FMAX, FMIN, FMAXNM, FMINNM of the operands in i64 locals `a` and `b`
@@ -226,7 +149,7 @@ pub fn binary(op: Bin, double: bool, a: u32, b: u32, l: Locals) -> Vec<W<'static
             result(&mut out, double, l, r);
             if double {
                 // inexact: the product's error is not 0 (and neither operand is 0)
-                product_exact(&mut out, x, y, s, [t0, t1, t2, t3]);
+                product(&mut out, x, y, s, [t0, t1, t2, t3]);
                 out.extend([
                     W::I32Eqz,
                     W::LocalGet(x),
@@ -278,7 +201,7 @@ pub fn binary(op: Bin, double: bool, a: u32, b: u32, l: Locals) -> Vec<W<'static
                 // exact if r * y is x: the product (as rounded) is x, and its error 0
                 out.extend([W::LocalGet(r), W::LocalGet(y), W::F64Mul, W::LocalTee(s)]);
                 out.extend([W::LocalGet(x), W::F64Eq]);
-                product_exact(&mut out, r, y, s, [t0, t1, t2, t3]);
+                product(&mut out, r, y, s, [t0, t1, t2, t3]);
                 out.extend([W::I32And, W::I32Eqz, W::LocalGet(x), c(0.0), W::F64Ne, W::I32And]);
                 flag_if(&mut out, l, IXC);
                 // holds: finite, and x 0 (y not), or both well inside the format
@@ -334,7 +257,7 @@ pub fn sqrt(double: bool, a: u32, l: Locals) -> Vec<W<'static>> {
     out.extend([W::I32Const(0), W::LocalSet(l.flags)]);
     if double {
         out.extend([W::LocalGet(r), W::LocalGet(r), W::F64Mul, W::LocalTee(s), W::LocalGet(x), W::F64Eq]);
-        product_exact(&mut out, r, r, s, [t0, t1, t2, t3]);
+        product(&mut out, r, r, s, [t0, t1, t2, t3]);
         out.extend([W::I32And, W::I32Eqz, W::LocalGet(x), c(0.0), W::F64Ne, W::I32And]);
         flag_if(&mut out, l, IXC);
         out.extend([W::LocalGet(x), c(0.0), W::F64Eq]);
@@ -593,7 +516,7 @@ pub fn mul_add(double: bool, neg_n: bool, neg_a: bool, n: u32, m: u32, addend: u
     // the product, exact or checked so; then the sum's error by TwoSum (into t0) with the addend in `z`
     out.extend([W::LocalGet(x), W::LocalGet(y), W::F64Mul, W::LocalSet(s)]);
     if double {
-        product_exact(&mut out, x, y, s, [t0, t1, t2, t3]);
+        product(&mut out, x, y, s, [t0, t1, t2, t3]);
         out.extend([W::LocalGet(x), c(0.0), W::F64Eq, W::LocalGet(y), c(0.0), W::F64Eq, W::I32Or]);
         within(&mut out, x, 2f64.powi(-484), 2f64.powi(500));
         within(&mut out, y, 2f64.powi(-484), 2f64.powi(500));

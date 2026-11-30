@@ -262,3 +262,59 @@ fn inline_floating_point_gives_what_the_reference_gives() {
         assert!(held * least > runs, "{name}: only {held} of {runs} held");
     }
 }
+
+/// FNV-1a of the bytes.
+fn fnv_bytes(b: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in b {
+        h ^= *x as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+/// The code's bytes as wasm encodes it.
+fn encoded(code: &[W<'static>]) -> Vec<u8> {
+    use wasm_encoder::Encode;
+    let mut b = Vec::new();
+    for w in code {
+        w.encode(&mut b);
+    }
+    b
+}
+
+/// The code of every inline floating-point form is as pinned.
+#[test]
+fn inline_forms_are_unchanged() {
+    let mut all = Vec::new();
+    for double in [false, true] {
+        for op in [Bin::Add, Bin::Sub, Bin::Mul, Bin::Nmul, Bin::Div, Bin::Max, Bin::Min, Bin::MaxNm, Bin::MinNm] {
+            all.extend(encoded(&fpa::binary(op, double, 0, 1, L)));
+        }
+        all.extend(encoded(&fpa::sqrt(double, 0, L)));
+        for zero in [false, true] {
+            all.extend(encoded(&fpa::compare(double, 0, 1, zero, L)));
+        }
+        for wide in [false, true] {
+            for signed in [false, true] {
+                all.extend(encoded(&fpa::from_int(double, wide, signed, 0, L)));
+                all.extend(encoded(&fpa::to_int(double, wide, signed, 0, L)));
+            }
+        }
+        for mode in [fpa::Round::Nearest, fpa::Round::Up, fpa::Round::Down, fpa::Round::Zero, fpa::Round::Away] {
+            for exact in [false, true] {
+                all.extend(encoded(&fpa::round(double, mode, exact, 0, L)));
+            }
+        }
+        for (n, a) in [(false, false), (true, false), (false, true), (true, true)] {
+            all.extend(encoded(&fpa::mul_add(double, n, a, 0, 1, 2, L)));
+        }
+    }
+    for to_double in [false, true] {
+        all.extend(encoded(&fpa::convert(to_double, 0, L)));
+    }
+    let h = fnv_bytes(&all);
+    eprintln!("aarch64 inline floating-point forms: {} bytes, {h:#018x}", all.len());
+    assert_eq!(h, PINNED, "AArch64's inline floating-point code changed");
+}
+const PINNED: u64 = 0x7151_56ac_1ec7_d5a0;

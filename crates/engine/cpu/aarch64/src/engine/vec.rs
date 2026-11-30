@@ -1,4 +1,5 @@
-//! Advanced SIMD data processing that translated code computes itself, in wasm's SIMD instructions, instead of
+//! Advanced SIMD data processing that translated code computes itself, in wasm's SIMD instructions (made of the
+//! shared set, `tm_engine::simd`: AArch64's operations mapped onto it), instead of
 //! calling the runtime (`rt_fp`), which runs the reference meaning ([`crate::simd`]) on the state. Each form gives
 //! what the reference gives, bit for bit (`tests/a64_simd.rs` runs both on random registers). Only the forms that
 //! touch neither FPCR nor FPSR are here: integer and bitwise operations, shifts, moves of elements, immediates;
@@ -9,9 +10,16 @@
 //! The loads and stores of SIMD registers took most of it, then shifts by an immediate, the three-same group and
 //! EXT.)
 
+use tm_engine::simd::Lanes::{I8, I16, I32, I64};
+use tm_engine::simd::{Int, Lanes, ext_mul, extend, int, low_half, splat64};
 use wasm_encoder::Instruction as W;
 
 use crate::fp::{bit, bits};
+
+/// A lane operation of the shared set that wasm has (`tm_engine::simd::int`).
+fn lane(op: Int, l: Lanes) -> W<'static> {
+    int(op, l).expect("a lane operation wasm has")
+}
 
 /// The instruction's operands: `load(out, r)` pushes register `r` (a v128).
 pub type Load<'a> = &'a mut dyn FnMut(&mut Vec<W<'static>>, u32);
@@ -29,7 +37,7 @@ pub fn data(i: u32, load: Load, tmp: u32) -> Option<(Vec<W<'static>>, u32)> {
         let swap: [u8; 16] = std::array::from_fn(|j| ((j + 8) % 16) as u8);
         out.push(W::I8x16Shuffle(swap));
         load(&mut out, bits(i, 9, 5));
-        out.push(W::I64x2Add);
+        out.push(lane(Int::Add, I64));
         low_half(&mut out);
         return Some((out, rd));
     }
@@ -51,7 +59,7 @@ pub fn data(i: u32, load: Load, tmp: u32) -> Option<(Vec<W<'static>>, u32)> {
     if i & 0xdfe0_fc00 == 0x5ee0_8400 {
         load(&mut out, bits(i, 9, 5));
         load(&mut out, bits(i, 20, 16));
-        out.push(if bit(i, 29) == 0 { W::I64x2Add } else { W::I64x2Sub });
+        out.push(if bit(i, 29) == 0 { lane(Int::Add, I64) } else { lane(Int::Sub, I64) });
         low_half(&mut out);
         return Some((out, rd));
     }
@@ -97,14 +105,7 @@ pub fn data(i: u32, load: Load, tmp: u32) -> Option<(Vec<W<'static>>, u32)> {
     ok.then_some((out, rd))
 }
 
-fn splat64(v: u64) -> W<'static> {
-    W::V128Const(((v as u128) | (v as u128) << 64) as i128)
-}
 
-/// The high 64 bits zeroed (a result of a 64-bit form).
-fn low_half(out: &mut Vec<W<'static>>) {
-    out.extend([W::V128Const(u64::MAX as i128), W::V128And]);
-}
 
 fn finish(out: &mut Vec<W<'static>>, q: bool) {
     if !q {
@@ -179,68 +180,68 @@ fn three_same(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
         return false;
     }
     let w = match (opcode, u, size) {
-        (0b10000, false, 0) => W::I8x16Add,
-        (0b10000, false, 1) => W::I16x8Add,
-        (0b10000, false, 2) => W::I32x4Add,
-        (0b10000, false, _) => W::I64x2Add,
-        (0b10000, true, 0) => W::I8x16Sub,
-        (0b10000, true, 1) => W::I16x8Sub,
-        (0b10000, true, 2) => W::I32x4Sub,
-        (0b10000, true, _) => W::I64x2Sub,
-        (0b10011, false, 1) => W::I16x8Mul,
-        (0b10011, false, 2) => W::I32x4Mul,
+        (0b10000, false, 0) => lane(Int::Add, I8),
+        (0b10000, false, 1) => lane(Int::Add, I16),
+        (0b10000, false, 2) => lane(Int::Add, I32),
+        (0b10000, false, _) => lane(Int::Add, I64),
+        (0b10000, true, 0) => lane(Int::Sub, I8),
+        (0b10000, true, 1) => lane(Int::Sub, I16),
+        (0b10000, true, 2) => lane(Int::Sub, I32),
+        (0b10000, true, _) => lane(Int::Sub, I64),
+        (0b10011, false, 1) => lane(Int::Mul, I16),
+        (0b10011, false, 2) => lane(Int::Mul, I32),
         // MLA, MLS: d plus or minus the product
         (0b10010, _, 1 | 2) => {
             load(out, rd);
             load(out, rn);
             load(out, rm);
-            out.push(if size == 1 { W::I16x8Mul } else { W::I32x4Mul });
+            out.push(if size == 1 { lane(Int::Mul, I16) } else { lane(Int::Mul, I32) });
             out.push(match (u, size) {
-                (false, 1) => W::I16x8Add,
-                (false, _) => W::I32x4Add,
-                (true, 1) => W::I16x8Sub,
-                (true, _) => W::I32x4Sub,
+                (false, 1) => lane(Int::Add, I16),
+                (false, _) => lane(Int::Add, I32),
+                (true, 1) => lane(Int::Sub, I16),
+                (true, _) => lane(Int::Sub, I32),
             });
             finish(out, q);
             return true;
         }
         // CMEQ
-        (0b10001, true, 0) => W::I8x16Eq,
-        (0b10001, true, 1) => W::I16x8Eq,
-        (0b10001, true, 2) => W::I32x4Eq,
-        (0b10001, true, _) => W::I64x2Eq,
+        (0b10001, true, 0) => lane(Int::Eq, I8),
+        (0b10001, true, 1) => lane(Int::Eq, I16),
+        (0b10001, true, 2) => lane(Int::Eq, I32),
+        (0b10001, true, _) => lane(Int::Eq, I64),
         // CMGT, CMHI
-        (0b00110, false, 0) => W::I8x16GtS,
-        (0b00110, false, 1) => W::I16x8GtS,
-        (0b00110, false, 2) => W::I32x4GtS,
-        (0b00110, false, _) => W::I64x2GtS,
-        (0b00110, true, 0) => W::I8x16GtU,
-        (0b00110, true, 1) => W::I16x8GtU,
-        (0b00110, true, 2) => W::I32x4GtU,
+        (0b00110, false, 0) => lane(Int::GtS, I8),
+        (0b00110, false, 1) => lane(Int::GtS, I16),
+        (0b00110, false, 2) => lane(Int::GtS, I32),
+        (0b00110, false, _) => lane(Int::GtS, I64),
+        (0b00110, true, 0) => lane(Int::GtU, I8),
+        (0b00110, true, 1) => lane(Int::GtU, I16),
+        (0b00110, true, 2) => lane(Int::GtU, I32),
         // CMGE, CMHS
-        (0b00111, false, 0) => W::I8x16GeS,
-        (0b00111, false, 1) => W::I16x8GeS,
-        (0b00111, false, 2) => W::I32x4GeS,
-        (0b00111, false, _) => W::I64x2GeS,
-        (0b00111, true, 0) => W::I8x16GeU,
-        (0b00111, true, 1) => W::I16x8GeU,
-        (0b00111, true, 2) => W::I32x4GeU,
+        (0b00111, false, 0) => lane(Int::GeS, I8),
+        (0b00111, false, 1) => lane(Int::GeS, I16),
+        (0b00111, false, 2) => lane(Int::GeS, I32),
+        (0b00111, false, _) => lane(Int::GeS, I64),
+        (0b00111, true, 0) => lane(Int::GeU, I8),
+        (0b00111, true, 1) => lane(Int::GeU, I16),
+        (0b00111, true, 2) => lane(Int::GeU, I32),
         // SMAX, UMAX, SMIN, UMIN
-        (0b01100, false, 0) => W::I8x16MaxS,
-        (0b01100, false, 1) => W::I16x8MaxS,
-        (0b01100, false, 2) => W::I32x4MaxS,
-        (0b01100, true, 0) => W::I8x16MaxU,
-        (0b01100, true, 1) => W::I16x8MaxU,
-        (0b01100, true, 2) => W::I32x4MaxU,
-        (0b01101, false, 0) => W::I8x16MinS,
-        (0b01101, false, 1) => W::I16x8MinS,
-        (0b01101, false, 2) => W::I32x4MinS,
-        (0b01101, true, 0) => W::I8x16MinU,
-        (0b01101, true, 1) => W::I16x8MinU,
-        (0b01101, true, 2) => W::I32x4MinU,
+        (0b01100, false, 0) => lane(Int::MaxS, I8),
+        (0b01100, false, 1) => lane(Int::MaxS, I16),
+        (0b01100, false, 2) => lane(Int::MaxS, I32),
+        (0b01100, true, 0) => lane(Int::MaxU, I8),
+        (0b01100, true, 1) => lane(Int::MaxU, I16),
+        (0b01100, true, 2) => lane(Int::MaxU, I32),
+        (0b01101, false, 0) => lane(Int::MinS, I8),
+        (0b01101, false, 1) => lane(Int::MinS, I16),
+        (0b01101, false, 2) => lane(Int::MinS, I32),
+        (0b01101, true, 0) => lane(Int::MinU, I8),
+        (0b01101, true, 1) => lane(Int::MinU, I16),
+        (0b01101, true, 2) => lane(Int::MinU, I32),
         // URHADD
-        (0b00010, true, 0) => W::I8x16AvgrU,
-        (0b00010, true, 1) => W::I16x8AvgrU,
+        (0b00010, true, 0) => lane(Int::AvgrU, I8),
+        (0b00010, true, 1) => lane(Int::AvgrU, I16),
         // CMTST: (a & b) != 0
         (0b10001, false, _) => {
             load(out, rn);
@@ -249,10 +250,10 @@ fn three_same(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
                 W::V128And,
                 W::V128Const(0),
                 match size {
-                    0 => W::I8x16Ne,
-                    1 => W::I16x8Ne,
-                    2 => W::I32x4Ne,
-                    _ => W::I64x2Ne,
+                    0 => lane(Int::Ne, I8),
+                    1 => lane(Int::Ne, I16),
+                    2 => lane(Int::Ne, I32),
+                    _ => lane(Int::Ne, I64),
                 },
             ]);
             finish(out, q);
@@ -284,13 +285,13 @@ fn shift_imm(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
     let right = 2 * esize - immhb;
     let left = immhb - esize;
     let k = esize.trailing_zeros() - 3;
-    let (shl, shr_s, shr_u, add) = [
-        (W::I8x16Shl, W::I8x16ShrS, W::I8x16ShrU, W::I8x16Add),
-        (W::I16x8Shl, W::I16x8ShrS, W::I16x8ShrU, W::I16x8Add),
-        (W::I32x4Shl, W::I32x4ShrS, W::I32x4ShrU, W::I32x4Add),
-        (W::I64x2Shl, W::I64x2ShrS, W::I64x2ShrU, W::I64x2Add),
-    ][k as usize]
-    .clone();
+    let l = Lanes::of_log2(k);
+    let (shl, shr_s, shr_u, add) = (
+        lane(Int::Shl, l),
+        lane(Int::ShrS, l),
+        lane(Int::ShrU, l),
+        lane(Int::Add, l),
+    );
     // `x` shifted right by `right` (1..=esize), signed or not: wasm takes the count modulo the lane's size
     let shr = |out: &mut Vec<W<'static>>, signed: bool| {
         if signed {
@@ -307,7 +308,7 @@ fn shift_imm(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
             if esize == 64 {
                 return false;
             }
-            let wide = [W::I16x8ShrU, W::I32x4ShrU, W::I64x2ShrU][k as usize].clone();
+            let wide = lane(Int::ShrU, Lanes::of_log2(k as u32 + 1));
             let half = (esize / 8) as usize;
             // the low `half` bytes of each wide element, in order, into the low 8 bytes
             let mut lanes = [0u8; 16];
@@ -337,21 +338,8 @@ fn shift_imm(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
             if esize == 64 {
                 return false;
             }
-            let ext = match (k, u, q) {
-                (0, false, false) => W::I16x8ExtendLowI8x16S,
-                (0, false, true) => W::I16x8ExtendHighI8x16S,
-                (0, true, false) => W::I16x8ExtendLowI8x16U,
-                (0, true, true) => W::I16x8ExtendHighI8x16U,
-                (1, false, false) => W::I32x4ExtendLowI16x8S,
-                (1, false, true) => W::I32x4ExtendHighI16x8S,
-                (1, true, false) => W::I32x4ExtendLowI16x8U,
-                (1, true, true) => W::I32x4ExtendHighI16x8U,
-                (_, false, false) => W::I64x2ExtendLowI32x4S,
-                (_, false, true) => W::I64x2ExtendHighI32x4S,
-                (_, true, false) => W::I64x2ExtendLowI32x4U,
-                (_, true, true) => W::I64x2ExtendHighI32x4U,
-            };
-            let wshl = [W::I16x8Shl, W::I32x4Shl, W::I64x2Shl][k as usize].clone();
+            let ext = extend(Lanes::of_log2(k as u32), !u, q);
+            let wshl = lane(Int::Shl, Lanes::of_log2(k as u32 + 1));
             load(out, rn);
             out.push(ext);
             if left > 0 {
@@ -578,7 +566,7 @@ fn table(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
         if k > 0 {
             out.extend([
                 W::V128Const(i128::from_le_bytes([(16 * k) as u8; 16])),
-                W::I8x16Sub,
+                lane(Int::Sub, I8),
             ]);
         }
         out.push(W::I8x16Swizzle);
@@ -592,7 +580,7 @@ fn table(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
         load(out, rm);
         out.extend([
             W::V128Const(i128::from_le_bytes([(16 * len) as u8; 16])),
-            W::I8x16LtU,
+            lane(Int::LtU, I8),
             // (the table's byte where the mask is set)
             W::V128Bitselect,
         ]);
@@ -635,7 +623,7 @@ fn two_misc(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
         // CNT
         (0b00101, false) if size == 0 => {
             load(out, rn);
-            out.push(W::I8x16Popcnt);
+            out.push(lane(Int::Popcnt, I8));
         }
         // NOT (MVN)
         (0b00101, true) if size == 0 => {
@@ -649,14 +637,14 @@ fn two_misc(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
             }
             load(out, rn);
             out.push(match (u, size) {
-                (false, 0) => W::I8x16Abs,
-                (false, 1) => W::I16x8Abs,
-                (false, 2) => W::I32x4Abs,
-                (false, _) => W::I64x2Abs,
-                (true, 0) => W::I8x16Neg,
-                (true, 1) => W::I16x8Neg,
-                (true, 2) => W::I32x4Neg,
-                (true, _) => W::I64x2Neg,
+                (false, 0) => lane(Int::Abs, I8),
+                (false, 1) => lane(Int::Abs, I16),
+                (false, 2) => lane(Int::Abs, I32),
+                (false, _) => lane(Int::Abs, I64),
+                (true, 0) => lane(Int::Neg, I8),
+                (true, 1) => lane(Int::Neg, I16),
+                (true, 2) => lane(Int::Neg, I32),
+                (true, _) => lane(Int::Neg, I64),
             });
         }
         // CMGT, CMGE, CMEQ, CMLE, CMLT (zero)
@@ -666,11 +654,11 @@ fn two_misc(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
             }
             let k = size as usize;
             let w = match (opcode, u) {
-                (0b01000, false) => [W::I8x16GtS, W::I16x8GtS, W::I32x4GtS, W::I64x2GtS][k].clone(),
-                (0b01000, true) => [W::I8x16GeS, W::I16x8GeS, W::I32x4GeS, W::I64x2GeS][k].clone(),
-                (0b01001, false) => [W::I8x16Eq, W::I16x8Eq, W::I32x4Eq, W::I64x2Eq][k].clone(),
-                (0b01001, true) => [W::I8x16LeS, W::I16x8LeS, W::I32x4LeS, W::I64x2LeS][k].clone(),
-                _ => [W::I8x16LtS, W::I16x8LtS, W::I32x4LtS, W::I64x2LtS][k].clone(),
+                (0b01000, false) => lane(Int::GtS, Lanes::of_log2(k as u32)),
+                (0b01000, true) => lane(Int::GeS, Lanes::of_log2(k as u32)),
+                (0b01001, false) => lane(Int::Eq, Lanes::of_log2(k as u32)),
+                (0b01001, true) => lane(Int::LeS, Lanes::of_log2(k as u32)),
+                _ => lane(Int::LtS, Lanes::of_log2(k as u32)),
             };
             load(out, rn);
             out.extend([W::V128Const(0), w]);
@@ -706,11 +694,11 @@ fn two_misc(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
 fn lane_op(op: u32, u: bool, size: u32) -> Option<W<'static>> {
     let k = size as usize;
     Some(match (op, u) {
-        (0, _) => [W::I8x16Add, W::I16x8Add, W::I32x4Add, W::I64x2Add][k].clone(),
-        (1, false) if k < 3 => [W::I8x16MaxS, W::I16x8MaxS, W::I32x4MaxS][k].clone(),
-        (1, true) if k < 3 => [W::I8x16MaxU, W::I16x8MaxU, W::I32x4MaxU][k].clone(),
-        (2, false) if k < 3 => [W::I8x16MinS, W::I16x8MinS, W::I32x4MinS][k].clone(),
-        (2, true) if k < 3 => [W::I8x16MinU, W::I16x8MinU, W::I32x4MinU][k].clone(),
+        (0, _) => lane(Int::Add, Lanes::of_log2(k as u32)),
+        (1, false) if k < 3 => lane(Int::MaxS, Lanes::of_log2(k as u32)),
+        (1, true) if k < 3 => lane(Int::MaxU, Lanes::of_log2(k as u32)),
+        (2, false) if k < 3 => lane(Int::MinS, Lanes::of_log2(k as u32)),
+        (2, true) if k < 3 => lane(Int::MinU, Lanes::of_log2(k as u32)),
         _ => return None,
     })
 }
@@ -812,38 +800,12 @@ fn three_diff(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
     }
     let k = size as usize;
     // the wide lanes' operations
-    let add = [W::I16x8Add, W::I32x4Add, W::I64x2Add][k].clone();
-    let sub = [W::I16x8Sub, W::I32x4Sub, W::I64x2Sub][k].clone();
-    let abs = [W::I16x8Abs, W::I32x4Abs, W::I64x2Abs][k].clone();
+    let add = lane(Int::Add, Lanes::of_log2(k as u32 + 1));
+    let sub = lane(Int::Sub, Lanes::of_log2(k as u32 + 1));
+    let abs = lane(Int::Abs, Lanes::of_log2(k as u32 + 1));
     // a narrow operand widened (its low or high half, signed or not), and the widening product
-    let ext = match (k, u, q) {
-        (0, false, false) => W::I16x8ExtendLowI8x16S,
-        (0, false, true) => W::I16x8ExtendHighI8x16S,
-        (0, true, false) => W::I16x8ExtendLowI8x16U,
-        (0, true, true) => W::I16x8ExtendHighI8x16U,
-        (1, false, false) => W::I32x4ExtendLowI16x8S,
-        (1, false, true) => W::I32x4ExtendHighI16x8S,
-        (1, true, false) => W::I32x4ExtendLowI16x8U,
-        (1, true, true) => W::I32x4ExtendHighI16x8U,
-        (_, false, false) => W::I64x2ExtendLowI32x4S,
-        (_, false, true) => W::I64x2ExtendHighI32x4S,
-        (_, true, false) => W::I64x2ExtendLowI32x4U,
-        (_, true, true) => W::I64x2ExtendHighI32x4U,
-    };
-    let extmul = match (k, u, q) {
-        (0, false, false) => W::I16x8ExtMulLowI8x16S,
-        (0, false, true) => W::I16x8ExtMulHighI8x16S,
-        (0, true, false) => W::I16x8ExtMulLowI8x16U,
-        (0, true, true) => W::I16x8ExtMulHighI8x16U,
-        (1, false, false) => W::I32x4ExtMulLowI16x8S,
-        (1, false, true) => W::I32x4ExtMulHighI16x8S,
-        (1, true, false) => W::I32x4ExtMulLowI16x8U,
-        (1, true, true) => W::I32x4ExtMulHighI16x8U,
-        (_, false, false) => W::I64x2ExtMulLowI32x4S,
-        (_, false, true) => W::I64x2ExtMulHighI32x4S,
-        (_, true, false) => W::I64x2ExtMulLowI32x4U,
-        (_, true, true) => W::I64x2ExtMulHighI32x4U,
-    };
+    let ext = extend(Lanes::of_log2(k as u32), !u, q);
+    let extmul = ext_mul(Lanes::of_log2(k as u32), !u, q);
     match opcode {
         0b0000 | 0b0010 => {
             load(out, rn);
@@ -897,9 +859,9 @@ fn three_diff(i: u32, load: Load, out: &mut Vec<W<'static>>) -> bool {
                 for j in 0..(64 / esize) {
                     v |= (half as u128) << (2 * esize * j);
                 }
-                out.extend([W::V128Const(v as i128), [W::I16x8Add, W::I32x4Add, W::I64x2Add][k].clone()]);
+                out.extend([W::V128Const(v as i128), lane(Int::Add, Lanes::of_log2(k as u32 + 1))]);
             }
-            let wide = [W::I16x8ShrU, W::I32x4ShrU, W::I64x2ShrU][k].clone();
+            let wide = lane(Int::ShrU, Lanes::of_log2(k as u32 + 1));
             out.extend([W::I32Const(esize as i32), wide]);
             let bytes = (esize / 8) as usize;
             let lanes: [u8; 16] = std::array::from_fn(|j| ((j % 8) / bytes * 2 * bytes + j % bytes) as u8);
