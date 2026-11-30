@@ -40,6 +40,10 @@ path = "simd.rs"
 name = "a64_simd"
 path = "a64_simd.rs"
 
+[[test]]
+name = "a64_fp"
+path = "a64_fp.rs"
+
 [dev-dependencies]
 tm-devices = { path = "../crates/io/devices" }
 tm-cpu-aarch64 = { path = "../crates/engine/cpu/aarch64" }

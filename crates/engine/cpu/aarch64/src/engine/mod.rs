@@ -9,6 +9,7 @@ mod arm;
 mod blocks;
 pub mod lower;
 pub mod rt;
+pub mod fpa;
 pub mod vec;
 
 use tm_engine::interp::Said;

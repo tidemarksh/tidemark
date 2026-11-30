@@ -53,10 +53,14 @@ const N32: u32 = 12;
 // locals: v128
 const TX: u32 = T32 + N32;
 const NX: u32 = 8;
-const LOCALS: [(u32, ValType); 3] = [
+// locals: f64 (the floating-point arithmetic translated code computes, `fpa`)
+const TF: u32 = TX + NX;
+const NF: u32 = 8;
+const LOCALS: [(u32, ValType); 4] = [
     (T64 + N64, ValType::I64),
     (7 + N32, ValType::I32),
     (NX, ValType::V128),
+    (NF, ValType::F64),
 ];
 
 // imported functions (after them comes the unit's own function)
@@ -943,7 +947,156 @@ impl<'a> Emitter<'a> {
     /// A floating-point or SIMD instruction translated code computes itself. False: nothing was emitted (the
     /// reference runs it).
     fn vector(&mut self, i: u32) -> bool {
-        self.vmem(i) || self.vstruct(i) || self.vdata(i) || self.vmove(i)
+        self.vmem(i) || self.vstruct(i) || self.vdata(i) || self.vmove(i) || self.fparith(i)
+    }
+    /// Scalar floating-point arithmetic translated code computes itself (`fpa`), where FPCR rounds to nearest without
+    /// flushing to zero or the default NaN and the form says its result holds; elsewhere the reference runs the
+    /// instruction (called from here, as `fp` does). False: not one of these (nothing was emitted).
+    fn fparith(&mut self, i: u32) -> bool {
+        use super::fpa;
+        use crate::fp::bits;
+        enum Kind {
+            /// a result into Vd (from SIMD registers)
+            Vector(Vec<W<'static>>),
+            /// NZCV
+            Compare(Vec<W<'static>>),
+            /// a result into a general register
+            General(Vec<W<'static>>),
+        }
+        let (rd, rn, rm) = (bits(i, 4, 0), bits(i, 9, 5), bits(i, 20, 16));
+        let ty = bits(i, 23, 22);
+        let double = ty == 1;
+        let scalar_fp = i & 0xff20_0000 == 0x1e20_0000 && ty < 2;
+        let ok = self.t32();
+        let flags = self.t32();
+        let r = self.t64();
+        let l = fpa::Locals {
+            f: std::array::from_fn(|k| TF + k as u32),
+            r,
+            flags,
+            ok,
+        };
+        let a = self.t64();
+        let b = self.t64();
+        let load = |em: &mut Self, reg: u32, into: u32| {
+            em.ctx_load64(ctx::v(reg));
+            em.e(W::LocalSet(into));
+        };
+        let kind = if scalar_fp && bits(i, 11, 10) == 0b10 && bits(i, 15, 12) <= 8 {
+            let op = match bits(i, 15, 12) {
+                0 => fpa::Bin::Mul,
+                1 => fpa::Bin::Div,
+                2 => fpa::Bin::Add,
+                3 => fpa::Bin::Sub,
+                4 => fpa::Bin::Max,
+                5 => fpa::Bin::Min,
+                6 => fpa::Bin::MaxNm,
+                7 => fpa::Bin::MinNm,
+                _ => fpa::Bin::Nmul,
+            };
+            self.fp_check();
+            load(self, rn, a);
+            load(self, rm, b);
+            Kind::Vector(fpa::binary(op, double, a, b, l))
+        } else if scalar_fp && bits(i, 14, 10) == 0b10000 && matches!(bits(i, 20, 15), 0b11 | 0b100 | 0b101) {
+            self.fp_check();
+            load(self, rn, a);
+            Kind::Vector(match bits(i, 20, 15) {
+                0b11 => fpa::sqrt(double, a, l),
+                0b101 if !double => fpa::convert(true, a, l),
+                0b100 if double => fpa::convert(false, a, l),
+                _ => return false,
+            })
+        } else if scalar_fp && bits(i, 15, 10) == 0b001000 && bits(i, 2, 0) == 0 {
+            self.fp_check();
+            load(self, rn, a);
+            load(self, rm, b);
+            Kind::Compare(fpa::compare(double, a, b, bits(i, 3, 3) != 0, l))
+        } else if i & 0x7f20_fc00 == 0x1e20_0000 && ty < 2 {
+            let wide = bits(i, 31, 31) != 0;
+            match (bits(i, 20, 19), bits(i, 18, 16)) {
+                (0b00, 0b010 | 0b011) => {
+                    self.fp_check();
+                    let x = self.xz(rn);
+                    self.push(x);
+                    self.e(W::LocalSet(a));
+                    Kind::Vector(fpa::from_int(double, wide, bits(i, 16, 16) == 0, a, l))
+                }
+                (0b11, 0b000 | 0b001) => {
+                    self.fp_check();
+                    load(self, rn, a);
+                    Kind::General(fpa::to_int(double, wide, bits(i, 16, 16) == 0, a, l))
+                }
+                _ => return false,
+            }
+        } else {
+            return false;
+        };
+        // (the slow path calls the runtime, which reads and writes the context block)
+        self.sync();
+        let code = match &kind {
+            Kind::Vector(c) | Kind::Compare(c) | Kind::General(c) => c.clone(),
+        };
+        for w in code {
+            self.e(w);
+        }
+        // the result holds, and FPCR's modes are the defaults (RMode, FZ, DN clear)
+        self.e(W::LocalGet(ok));
+        self.ctx_load32(ctx::FPCR);
+        self.e(W::I32Const(0x03c0_0000));
+        self.e(W::I32And);
+        self.e(W::I32Eqz);
+        self.e(W::I32And);
+        self.open_if(true);
+        let wrote = match &kind {
+            Kind::Vector(_) => 0,
+            Kind::Compare(_) => FLAGS,
+            Kind::General(_) if rd != 31 => 1 << rd,
+            Kind::General(_) => 0,
+        };
+        match kind {
+            Kind::Vector(_) => {
+                self.ctx_addr();
+                self.e(W::LocalGet(r));
+                self.e(W::I64Store(ma(ctx::v(rd), 3)));
+                self.ctx_addr();
+                self.e(W::I64Const(0));
+                self.e(W::I64Store(ma(ctx::v(rd) + 8, 3)));
+            }
+            Kind::Compare(_) => {
+                self.ctx_addr();
+                self.e(W::I32Const(fk::NZCV as i32));
+                self.e(W::I32Store(ma(ctx::FK, 2)));
+                self.ctx_addr();
+                self.e(W::LocalGet(r));
+                self.e(W::I64Store(ma(ctx::FR, 3)));
+            }
+            Kind::General(_) => {
+                if rd != 31 {
+                    self.ctx_addr();
+                    self.e(W::LocalGet(r));
+                    self.e(W::I64Store(ma(ctx::X + 8 * rd as u64, 3)));
+                }
+            }
+        }
+        self.ctx_addr();
+        self.ctx_load32(ctx::FPSR);
+        self.e(W::LocalGet(flags));
+        self.e(W::I32Or);
+        self.e(W::I32Store(ma(ctx::FPSR, 2)));
+        self.e(W::Else);
+        self.e(W::I32Const(i as i32));
+        let at = self.cur_ip;
+        self.push(TV::A(at));
+        self.e(W::Call(F_FP));
+        self.after_rt();
+        self.close();
+        // (both ways wrote the flags or the general register to the context block: the local is read again)
+        self.valid &= !wrote;
+        if wrote & FLAGS != 0 {
+            self.known = None;
+        }
+        true
     }
     /// LD1 and ST1 of one to four registers, of one lane, LD1R: the structures of one element, as
     /// `simd::structures`. False: not one of these (nothing was emitted).

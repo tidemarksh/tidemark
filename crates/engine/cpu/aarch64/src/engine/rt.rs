@@ -38,11 +38,13 @@ pub mod ctx {
     pub const TPIDRRO_EL0: u64 = TPIDR_EL0 + 8;
     pub const TPIDR_EL1: u64 = TPIDRRO_EL0 + 8;
     pub const DAIF: u64 = TPIDR_EL1 + 8;
-    /// CPACR_EL1.FPEN (its bits 21..20), which translated code looks at before a floating-point or SIMD instruction
-    /// it computes itself
+    /// CPACR_EL1.FPEN (its bits 21..20, a u32), which translated code looks at before a floating-point or SIMD
+    /// instruction it computes itself; FPCR and FPSR (u32 each), which it reads and adds flags to
     pub const FPEN: u64 = DAIF + 8;
+    pub const FPCR: u64 = FPEN + 4;
+    pub const FPSR: u64 = FPEN + 8;
     /// V12..V31 (16 bytes each); V0..V11 are at `V_LOW`, in the bytes before the shared words
-    pub const V_HIGH: u64 = FPEN + 8;
+    pub const V_HIGH: u64 = FPEN + 16;
     pub const V_LOW: u64 = 0;
     pub const END: u64 = V_HIGH + 20 * 16;
     /// Where SIMD and floating-point register `r` is while translated code runs (the reference's are the state's,
@@ -228,10 +230,19 @@ impl Runtime {
             }
         }
     }
-    /// CPACR_EL1.FPEN into the context block.
+    /// CPACR_EL1.FPEN, FPCR and FPSR into the context block.
     pub fn fpen_to_ctx(&mut self) {
         // SAFETY: as in `v_to_ctx`
-        unsafe { *self.ctx64(ctx::FPEN) = self.st.sys.cpacr_el1 >> 20 & 3 };
+        unsafe {
+            *self.ctx32(ctx::FPEN) = (self.st.sys.cpacr_el1 >> 20 & 3) as u32;
+            *self.ctx32(ctx::FPCR) = self.st.fpcr;
+            *self.ctx32(ctx::FPSR) = self.st.fpsr;
+        }
+    }
+    /// FPSR from the context block (translated code adds flags to it there).
+    pub fn fpsr_from_ctx(&mut self) {
+        // SAFETY: as in `v_to_ctx`
+        self.st.fpsr = unsafe { *self.ctx32(ctx::FPSR) };
     }
     pub fn forget_walks(&mut self) {
         self.ref_tlb.flush();
@@ -520,6 +531,7 @@ pub extern "C" fn rta_dczva(v: u64) {
 #[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_mrs"))]
 pub extern "C" fn rta_mrs(insn: u32) -> u64 {
     let r = rt();
+    r.fpsr_from_ctx();
     let machine = r.machine;
     let mut fx = Vec::new();
     let (res, _) = r.with_memory(unsafe { &mut *machine }, |m, st| {
@@ -549,6 +561,7 @@ pub extern "C" fn rta_mrs(insn: u32) -> u64 {
 #[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_msr"))]
 pub extern "C" fn rta_msr(insn: u32, v: u64) {
     let r = rt();
+    r.fpsr_from_ctx();
     let t = insn as usize & 31;
     if t != 31 {
         r.st.x[t] = v;
@@ -569,6 +582,7 @@ pub extern "C" fn rta_msr(insn: u32, v: u64) {
         *r.ctx64(ctx::TPIDRRO_EL0) = r.st.sys.tpidrro_el0;
         *r.ctx64(ctx::TPIDR_EL1) = r.st.sys.tpidr_el1;
     }
+    // (FPEN, FPCR and FPSR as the write left them)
     r.fpen_to_ctx();
     if fx.contains(&crate::step::SysEffect::InterruptWindow) {
         unsafe { *r.ctx32(ctx::ATTN) |= ATTN_CHECK };
@@ -617,6 +631,7 @@ pub extern "C" fn rta_fp(insn: u32, pc: u64) {
     }
     r.st.pc = pc;
     r.v_named_from_ctx(insn);
+    r.fpsr_from_ctx();
     let machine = r.machine;
     let (res, code) = r.with_memory(unsafe { &mut *machine }, |m, st| {
         crate::fp::exec(st, m, insn)
@@ -644,6 +659,8 @@ pub extern "C" fn rta_fp(insn: u32, pc: u64) {
         *r.ctx64(ctx::FR) = r.st.pstate.nzcv as u64;
     }
     r.v_named_to_ctx(insn);
+    // SAFETY: the context block's word
+    unsafe { *r.ctx32(ctx::FPSR) = r.st.fpsr };
 }
 
 /// The high 64 bits of the 128-bit product (`signed`: of the operands as signed numbers).

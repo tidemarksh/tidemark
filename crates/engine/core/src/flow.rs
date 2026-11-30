@@ -1286,7 +1286,7 @@ pub fn assemble<E: Lowering>(
     let mut renumbered = [0u8; 128];
     let mut declared: Vec<(u32, ValType)> = Vec::new();
     let mut next = 0u8;
-    for t in [ValType::I64, ValType::I32, ValType::V128] {
+    for t in [ValType::I64, ValType::I32, ValType::V128, ValType::F64] {
         let first = next;
         for (l, k) in kinds.iter().enumerate() {
             if used[l] && *k == t {

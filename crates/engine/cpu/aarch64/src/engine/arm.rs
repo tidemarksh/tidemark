@@ -301,6 +301,7 @@ impl Arch for Arm {
     fn from_ctx(v: &mut V) {
         let rt = &mut *v.rt;
         rt.v_from_ctx();
+        rt.fpsr_from_ctx();
         unsafe {
             for r in 0..31 {
                 rt.st.x[r] = *rt.ctx64(ctx::X + 8 * r as u64);
