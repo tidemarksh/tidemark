@@ -175,6 +175,11 @@
           PYTHON_COMMAND = "python3";
           # EDK2's GCC toolchain finds the AArch64 compiler by this prefix
           GCC_AARCH64_PREFIX = pkgs.pkgsCross.aarch64-multiplatform.stdenv.cc.targetPrefix;
+          # (the AArch64 compiler's setup names itself CC and CXX; EDK2's BaseTools are programs for this machine, made
+          # with CC: the host's)
+          shellHook = ''
+            export CC=gcc CXX=g++
+          '';
         };
 
         # the Code OSS task (cargo xtask code-oss): the Node.js its release builds with, and what its native modules

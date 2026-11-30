@@ -45,6 +45,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
+      # (each kernel's build is kept apart: one that fails does not cancel the other)
+      fail-fast: false
       matrix:
         isa: [x86_64, aarch64]
     steps:
@@ -83,7 +85,8 @@ jobs:
           fi
       - name: Keep the changed lld
         if: steps.built.outputs.cache-hit != 'true' && steps.lld.outputs.cache-hit != 'true'
-        run: mkdir -p "$NIX_CACHE" && nix copy --no-recursive --to "file://$NIX_CACHE?compression=zstd" .#lld
+        # (with what it refers to: a binary cache holds whole closures)
+        run: mkdir -p "$NIX_CACHE" && nix copy --to "file://$NIX_CACHE?compression=zstd" .#lld
       - if: steps.built.outputs.cache-hit != 'true' && steps.lld.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
