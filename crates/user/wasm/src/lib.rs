@@ -1,5 +1,5 @@
 //! The program product's devices as one wasm module for the browser (`cargo xtask wasm user` writes
-//! `apps/vm/public/user/devices.wasm`, and `devices-64.wasm` for a 64-bit guest memory): io's devices
+//! `target/modules/user/devices.wasm`, and `devices-64.wasm` for a 64-bit guest memory): io's devices
 //! (`tm_devices`) on a PCI bus behind an ECAM window, as Linux's generic PCI host finds them (`pci-host-ecam-generic`), in
 //! the device tree this module writes for the kernel; their messages (MSI-X) go to the CPUs (the kernel's
 //! arch/wasm/kernel/msi.c); a thread of its own serves the disks.

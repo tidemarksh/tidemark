@@ -29,6 +29,6 @@ pub struct Info {
     /// it gives the guest SMBIOS tables (OEM strings reach the guest)
     pub smbios: bool,
     /// its instruction set, as Rust and QEMU name it: the engine's module it runs on
-    /// (`apps/vm/public/engine/<isa>/`)
+    /// (`target/modules/engine/<isa>/`)
     pub isa: &'static str,
 }

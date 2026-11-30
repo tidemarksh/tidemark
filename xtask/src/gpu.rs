@@ -1,6 +1,6 @@
 //! The renderers' modules for the machine tab's GPU worker: each `crates/io/gpu/<crate>/module.toml` is that crate built
 //! for wasm (a static library, without std: its allocator is the module's malloc) and linked by Emscripten with the
-//! third_party libraries it names (`cargo xtask third-party` builds them), into `apps/vm/public/<out>`, with
+//! third_party libraries it names (`cargo xtask third-party` builds them), into `target/modules/<out>`, with
 //! their notices beside it. This file knows how to build and link, not any renderer.
 
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use crate::{Hidden, need, run};
 
 #[derive(Deserialize)]
 struct Module {
-    /// where it goes under apps/vm/public (its wasm beside it)
+    /// where it goes under target/modules (its wasm beside it)
     out: String,
     /// the third_party static libraries it links: `<project>/<library>` (or `<project>`: its library of its name)
     libraries: Vec<String>,
@@ -155,7 +155,7 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
                 }
             }
         }
-        let out = root.join("apps/vm/public").join(&m.out);
+        let out = root.join(crate::MODULES).join(&m.out);
         let out_dir = out.parent().unwrap();
         std::fs::create_dir_all(out_dir).expect("create the module's directory");
         let exports = format!(
@@ -227,7 +227,7 @@ pub fn build(root: &Path, hidden: &Hidden) -> ExitCode {
         std::fs::write(out_dir.join("NOTICE.txt"), notice).expect("write the notice");
         let wasm = out.with_extension("wasm");
         println!(
-            "apps/vm/public/{}: {} bytes, its wasm {} bytes",
+            "target/modules/{}: {} bytes, its wasm {} bytes",
             m.out,
             std::fs::metadata(&out).map_or(0, |m| m.len()),
             std::fs::metadata(&wasm).map_or(0, |m| m.len())

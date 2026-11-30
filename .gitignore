@@ -4,7 +4,6 @@ node_modules/
 /design/
 
 # What `cargo xtask wasm`, `firmware` and `third-party` build for the web UI to serve: built, never committed
-/apps/vm/public/
 /apps/play/public/code-oss/
 /apps/play/public/code-oss-server-*.tar.gz
 /apps/play/public/images/

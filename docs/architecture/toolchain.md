@@ -7,7 +7,7 @@ versions.
 
 | Command                 | Builds                                                           |
 | ----------------------- | ---------------------------------------------------------------- |
-| `wasm`                  | machine, engine and GPU renderer modules, into `apps/vm/public/` |
+| `wasm`                  | machine, engine and GPU renderer modules, into `target/modules/` |
 | `wasm engine`           | engine modules                                                   |
 | `wasm user`             | engine modules and the light machine devices module              |
 | `firmware [kind]`       | UEFI firmware                                                    |

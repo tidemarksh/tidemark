@@ -1,5 +1,5 @@
 // The guest Vulkan renderer in the GPU worker: its module (crates/io/gpu/venus, built by `cargo xtask wasm` into
-// apps/vm/public/gpu/venus/) on the VM's own memory, in a room of its own, on this
+// target/modules/gpu/venus/) on the VM's own memory, in a room of its own, on this
 // worker's WebGPU device. The module runs what the device hands it; this drives it, as only a worker can: it
 // waits for the device's doorbell, and gives the module its turns (soon again while the renderer's threads are busy).
 

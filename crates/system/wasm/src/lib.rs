@@ -1,5 +1,5 @@
 //! The machine as one wasm module per machine kind: the crate built with that kind's feature (`x86_64-q35`,
-//! `aarch64-virt`; `cargo xtask wasm` puts each in `apps/vm/public/<kind>/tidemark.wasm`). Every module exports
+//! `aarch64-virt`; `cargo xtask wasm` puts each in `target/modules/<kind>/tidemark.wasm`). Every module exports
 //! the same `tm_*` functions ([`entry`]), so the host drives each the same way. It runs on its instruction set's
 //! engine, a module of its own on the same guest memory ([`engine`]).
 //!

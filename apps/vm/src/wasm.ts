@@ -11,9 +11,8 @@ import {
 } from "@tidemarksh/machine";
 
 // Where the VM's modules and the UEFI firmware are served (built by `cargo xtask wasm` and `cargo xtask firmware`
-// into public/: each machine kind's in `<kind>/`): with the page, or where the build was told (VITE_TIDEMARK_ASSETS:
-// the hosted site's directory of the release's version, which serves them with CORS).
-const BASE: string = import.meta.env.VITE_TIDEMARK_ASSETS ?? import.meta.env.BASE_URL;
+// into target/modules, the page's static files: each machine kind's in `<kind>/`).
+const BASE = import.meta.env.BASE_URL;
 
 /** The download module (TLS and the relay's protocol), for downloads through the relay. */
 export const DOWNLOAD_WASM_URL = `${BASE}tidemark-download.wasm`;

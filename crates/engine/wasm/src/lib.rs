@@ -1,5 +1,5 @@
 //! The engine as one wasm module for the browser, for one instruction set: the crate built with its feature
-//! (`x86_64`, `aarch64`; `cargo xtask wasm` writes `apps/vm/public/engine/<instruction set>/engine.wasm`, and
+//! (`x86_64`, `aarch64`; `cargo xtask wasm` writes `target/modules/engine/<instruction set>/engine.wasm`, and
 //! `engine-64.wasm` for a 64-bit guest memory). A product's module (the machine: `crates/system/wasm`) drives it
 //! through the `tm_engine_*` and `tm_vcpu_*` exports, on the same guest memory; the page (`packages/engine`)
 //! compiles its translated code and gives it the `host_*` imports.

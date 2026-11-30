@@ -1,6 +1,6 @@
 # How `cargo xtask firmware` builds this machine kind's UEFI firmware (EDK2, with the tools of
 # `nix develop .#firmware`: the repository's flake.nix), and what it says of it. The code and the empty variable store
-# go to apps/vm/public/<kind>/firmware/ (code.fd, vars.fd), with NOTICE.txt and LICENSES/.
+# go to target/modules/<kind>/firmware/ (code.fd, vars.fd), with NOTICE.txt and LICENSES/.
 
 what = "The UEFI firmware of the AArch64 machine: EDK2's ArmVirtQemu (AARCH64)"
 

@@ -1,6 +1,6 @@
 # How `cargo xtask wasm` makes the guest OpenGL renderer's module: this crate built for wasm (a static library), linked
 # with Emscripten together with the third_party libraries it names (built by `cargo xtask third-party`), into
-# apps/vm/public/<out>, with their notices beside it.
+# target/modules/<out>, with their notices beside it.
 
 out = "gpu/virgl/virgl.mjs"
 libraries = ["virglrenderer"]

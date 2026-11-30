@@ -1,5 +1,5 @@
 // The guest OpenGL renderer in the GPU worker: its module (crates/io/gpu/virgl, built by `cargo xtask wasm` into
-// apps/vm/public/gpu/virgl/) on the screen's canvas and on the VM's own memory. The module runs what the device
+// target/modules/gpu/virgl/) on the screen's canvas and on the VM's own memory. The module runs what the device
 // (crates/io/devices/src/virtio/gpu/context.rs) hands it through their link; this drives it, as only a worker can: it
 // waits for the device's doorbell, gives the module its turns, and has the screen show what it draws.
 

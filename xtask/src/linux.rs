@@ -98,7 +98,15 @@ pub fn linux(only: Option<&str>) -> ExitCode {
             eprintln!("linux: no base configuration for {isa} (third_party/linux/build.toml)");
             return ExitCode::FAILURE;
         };
-        if !build(&root, &src, isa, &dir.join(base)) {
+        // (beside the kernels: Linux is GPL-2.0, and its source is this repository's third_party/linux)
+        let notice = format!(
+            "The Linux kernel {} for WebAssembly ({isa}), vmlinux.wasm and vmlinux-64.wasm: Linux at {} {} with \
+             Tidemark's changes, as https://github.com/tidemarksh/tidemark builds it (third_party/linux: build.toml \
+             names the commit, the patches and the configuration; arch/wasm and abi are the architecture). \
+             GPL-2.0-only with the Linux-syscall-note: COPYING and LICENSES/.\n",
+            b.source.about, b.source.url, b.source.commit
+        );
+        if !build(&root, &src, isa, &dir.join(base), &notice) {
             return ExitCode::FAILURE;
         }
     }
@@ -125,7 +133,7 @@ fn link(at: &Path, ours: &Path) -> std::io::Result<()> {
 
 /// Configure the kernel for `isa` from `base` (its modules built in) with the instruction set's defconfig over it, build
 /// it out of the tree, and copy it out.
-fn build(root: &Path, src: &Path, isa: &str, base: &Path) -> bool {
+fn build(root: &Path, src: &Path, isa: &str, base: &Path, notice: &str) -> bool {
     let out = root.join(format!("target/third_party/linux-build/{isa}"));
     std::fs::create_dir_all(&out).expect("create the build directory");
     // the kernel is compiled for wasm64 by an unwrapped clang (Nix's wrapper adds options for the host): `nix
@@ -221,13 +229,23 @@ fn build(root: &Path, src: &Path, isa: &str, base: &Path) -> bool {
         return false;
     }
     eprintln!("linux: {} and {}", k32.display(), k64.display());
-    // (and where the page serves the program product's modules: apps/vm/public/user/)
-    let served = root.join(format!("apps/vm/public/user/{isa}"));
-    std::fs::create_dir_all(&served).expect("create the page's directory of the kernels");
+    // (and with the other modules: target/modules/user/)
+    let served = root.join(crate::MODULES).join("user").join(isa);
+    std::fs::create_dir_all(&served).expect("create the modules' directory of the kernels");
     for k in [&k32, &k64] {
         std::fs::copy(k, served.join(k.file_name().unwrap()))
             .expect("copy the kernel for the page");
     }
+    for license in [
+        "COPYING",
+        "LICENSES/preferred/GPL-2.0",
+        "LICENSES/exceptions/Linux-syscall-note",
+    ] {
+        let to = served.join(license);
+        std::fs::create_dir_all(to.parent().unwrap()).expect("create the licenses' directory");
+        std::fs::copy(src.join(license), &to).expect("copy Linux's license");
+    }
+    std::fs::write(served.join("NOTICE.txt"), notice).expect("write the kernel's notice");
     // the machine kind these kernels make (a light one: `MachineKind` in packages/machine/src/machines.ts), and the
     // list of the light kinds served
     let names = [("x86_64", "x86-64"), ("aarch64", "AArch64")];
