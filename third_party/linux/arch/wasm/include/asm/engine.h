@@ -17,6 +17,12 @@
 WASM_ENGINE(tm_vcpu_kick) void tm_vcpu_kick(u32 k, u32 reason);
 /* nonzero: the page has things for this thread, which it can hand over only outside the modules */
 WASM_ENGINE(tm_vcpu_inbox) u32 tm_vcpu_inbox(void);
+/*
+ * the CPU is idle: the engine lets go of its translations unused for a while;
+ * nonzero: the thread is to be given back to the page (wasm_host_take_sent),
+ * which lets go of the modules that are gone
+ */
+WASM_ENGINE(tm_vcpu_idle) u32 tm_vcpu_idle(void);
 /* the page tables changed: 0 every translation, 1 all but global pages', 2 the page of addr */
 WASM_ENGINE(tm_vcpu_flush) void tm_vcpu_flush(u32 kind, u64 addr);
 #define TM_FLUSH_ALL		0

@@ -14,6 +14,7 @@
 #include <linux/reboot.h>
 #include <linux/sched.h>
 #include <linux/smp.h>
+#include <asm/engine.h>
 #include <asm/irq_regs.h>
 #include <asm/wasm.h>
 
@@ -126,6 +127,13 @@ void arch_local_irq_restore(unsigned long flags)
 		wasm_do_interrupts();
 }
 
+/* the engine's look at this CPU's translations while it is idle (arch_cpu_idle) */
+static void wasm_idle_look(void)
+{
+	if (READ_ONCE(wasm_vcpu_made[smp_processor_id()]) && tm_vcpu_idle())
+		wasm_host_take_sent();
+}
+
 /*
  * Wait for an interrupt (called with interrupts off; returns with them on):
  * look for a while, then sleep on the area until the watcher wakes the CPU.
@@ -140,8 +148,18 @@ void arch_cpu_idle(void)
 			break;
 		cpu_relax();
 	}
-	while (!__atomic_load_n(pending, __ATOMIC_ACQUIRE))
-		__builtin_wasm_memory_atomic_wait32((int *)pending, 0, -1);
+	/*
+	 * (on each idle, and every few seconds of a long one, the engine looks at
+	 * what this CPU's programs ran: translations unused for a while are let
+	 * go even when no program runs to give it a turn; it looks at most once
+	 * a second)
+	 */
+	wasm_idle_look();
+	while (!__atomic_load_n(pending, __ATOMIC_ACQUIRE)) {
+		if (__builtin_wasm_memory_atomic_wait32((int *)pending, 0,
+							5000000000LL) == 2)
+			wasm_idle_look();
+	}
 	raw_local_irq_enable();
 }
 

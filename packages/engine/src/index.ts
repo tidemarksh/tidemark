@@ -98,6 +98,7 @@ class Collector {
   private bytes = 64 * 2 ** 20;
   private checkedAt = 0;
   private checkedCollected = 0;
+  private promptedAt = 0;
   private saidAt = 0;
 
   constructor(
@@ -137,6 +138,11 @@ class Collector {
       if (this.checkedAt > 0 && this.bytes < 2 ** 34) this.bytes *= 2;
       this.checkedAt = now;
     }
+    // (at the largest size with nothing seen collected, once every 5 s at most: in Node.js a processor's thread that
+    // gets turns only from its idle CPU (the kernel's idle look) does not run the finalizers that count what was
+    // collected, and prompted a collection on every turn for as long as the machine lived)
+    if (this.bytes >= 2 ** 34 && now - this.promptedAt < 5000) return;
+    this.promptedAt = now;
     try {
       (new ArrayBuffer(this.bytes) as ArrayBuffer & { transfer?(length: number): ArrayBuffer }).transfer?.(0);
       this.prompts++;

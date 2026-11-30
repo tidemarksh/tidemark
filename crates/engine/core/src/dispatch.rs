@@ -1590,10 +1590,10 @@ impl<A: Arch> TranslatingVcpu<A> {
 
     /// Now and then (every `LOOK_NS`): the modules of units that ran since the last look are in use; the units of
     /// modules found idle (or gone) are dropped; and the world looks for idle modules.
-    fn look_at_use(&mut self) {
+    fn look_at_use(&mut self) -> bool {
         let now = self.world.space.now_ns();
         if now.saturating_sub(self.looked) < LOOK_NS {
-            return;
+            return false;
         }
         self.looked = now;
         let mut idle = Vec::new();
@@ -1630,6 +1630,16 @@ impl<A: Arch> TranslatingVcpu<A> {
         }
         self.world.free_handed();
         self.world.sweep(now);
+        true
+    }
+
+    /// The processor is idle (its operating system waits for an interrupt): what `look_at_use` does on a dispatcher's
+    /// turn, done now, so that translations unused for `idle_ns` are let go while nothing runs. (2026-11-30: a light
+    /// machine's vCPU runs only its programs' code, so an idle machine never looked: the machine code of everything
+    /// it had run stayed, 110 MiB two minutes after the work in Node.js.) True: it looked (at most once a second),
+    /// and the thread should be given back to the page, which lets go of the modules that are gone only then.
+    pub fn idle_look(&mut self) -> bool {
+        self.look_at_use()
     }
 
     /// Code has run at physical address `pa` (`Ran`: the stage marks where it starts its blocks).

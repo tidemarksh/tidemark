@@ -395,6 +395,19 @@ pub extern "C" fn tm_vcpu_kick(k: u32, reason: u32) {
     }
 }
 
+/// The kernel's idle loop, now and then while the CPU waits for an interrupt: the engine lets go of translations
+/// unused for a while (`TranslatingVcpu::idle_look`). Nonzero: it looked, and the kernel gives the thread back to the
+/// page (`wasm_host_take_sent`), which lets go of the modules that are gone.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_vcpu_idle() -> u32 {
+    // (on the CPU's own thread: its translations' table entries are its own)
+    VCPU.with(|v| {
+        v.borrow_mut()
+            .as_mut()
+            .is_some_and(|(_, vcpu)| vcpu.idle_look()) as u32
+    })
+}
+
 /// Nonzero: the page has things for this thread that it can hand over only between two calls into the modules (the
 /// modules the threads that compile ahead made): the product's run gives the thread back.
 #[unsafe(no_mangle)]
