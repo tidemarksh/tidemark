@@ -235,6 +235,43 @@ struct UnitInfo {
     version: u32,
     /// this vCPU's table of entries by address: (offset, cells it has room for)
     table: (u64, u64),
+    /// the slots the installed translation calls or jumps to directly (its recipe's `callees`)
+    callees: Vec<u32>,
+}
+
+/// A slot that holds no unit (`World::slot_info`): its key's level is no level.
+const FREE_SLOT: (Key, u64) = (
+    Key {
+        pa: 0,
+        cpl: u8::MAX,
+    },
+    0,
+);
+
+/// Giving slots back (`design/engine-warm-ja.md`, スロットを返す). A slot is a unit's number for good: other units'
+/// code calls it as a constant, and the vCPUs find it by address (their maps, the tables of call targets in linear
+/// memory, the table of recent arrivals). So a slot is given back in rounds. Above `RETURN_ABOVE` slots taken, a round
+/// takes as candidates the slots no recipe holds or calls, and no job or result names (`World::start_return`). The
+/// translations running when it started are waited for (they may call a candidate, and their recipes are not made
+/// yet: `World::advance_return`). Then each vCPU, when it looks, keeps a candidate it has installed, is translating,
+/// or whose number its installed units call (a veto), and forgets every other (`TranslatingVcpu::return_slots`).
+/// Meanwhile a candidate whose key anyone looks up is kept (`World::slot_of`). When every vCPU has looked, the
+/// candidates left are free (`World::finish_return`), and new units take them first.
+#[derive(Default)]
+struct Ret {
+    /// the last round started (0: none yet), and whether it goes on: waiting for the translations (`settling`), or
+    /// for the vCPUs
+    round: u64,
+    active: bool,
+    settling: bool,
+    candidates: HashSet<u32>,
+    /// the round each vCPU (by its index) last looked at
+    acked: HashMap<usize, u64>,
+    /// slots given back, taken first; the next slot never used
+    free: Vec<u32>,
+    next: u32,
+    /// slots given back in all
+    returned: u64,
 }
 
 /// Writes made to guest RAM by others (devices, the reference meaning), noted until the dispatcher looks.
@@ -438,6 +475,13 @@ pub struct World<A: Arch> {
     /// The slot of every unit, and the linear address its entry had when the slot was made: the same for all vCPUs,
     /// so that the code of a unit (which calls other units by slot) is the same for all.
     slots: Mutex<HashMap<Key, (u32, u64)>>,
+    /// giving slots back (`Ret`); `ret_active`: a round goes on; `ret_round`: the round the vCPUs look at (0: none,
+    /// or it waits for the translations); `building`: the round each translation running now started in
+    ret: Mutex<Ret>,
+    ret_active: std::sync::atomic::AtomicBool,
+    ret_round: AtomicU64,
+    building: Mutex<Vec<u64>>,
+    return_above: u64,
     /// the vector and floating-point operations translated code refers to by index
     pub ops: std::sync::RwLock<Vec<A::Op>>,
     /// How each unit was last translated, by slot: a vCPU that needs the unit translates it the same way, and gets
@@ -530,6 +574,8 @@ pub const IDLE_NS: u64 = 60_000_000_000;
 /// How often a vCPU looks at what of its units ran, and the world at which modules are idle; how often the world says
 /// in the log what it keeps.
 const LOOK_NS: u64 = 1_000_000_000;
+/// Above this many slots taken, the world gives back those no unit needs (`World::start_return`).
+const RETURN_ABOVE: u64 = layout::GLUE_BASE * 3 / 4;
 const SWEEP_NS: u64 = 5_000_000_000;
 const SAY_NS: u64 = 60_000_000_000;
 
@@ -859,13 +905,15 @@ impl<A: Arch> World<A> {
         let recipes_len = recipes.len();
         recipes.retain(|_, r| !r.module.idle.load(Ordering::Relaxed));
         drop(recipes);
+        self.start_return();
+        self.advance_return();
         if say {
             self.said.store(now, Ordering::Relaxed);
             self.space.log(&format!(
                 "engine: kept {} modules, {} KiB of units (kernel {} KiB, user {} KiB); idle, dropped now: {} modules, \
                  {} KiB; the store's end at {} MiB; {} units dropped as idle; {} recipes holding {} MiB; the arena's \
                  blocks {} MiB, tables of entries {} MiB; {} modules alive; {} slots of {} taken; the engine's memory \
-                 {} MiB; arrivals at places not translated yet {}, translations again for them {}",
+                 {} MiB; arrivals at places not translated yet {}, translations again for them {}; slots given back {}",
                 modules.len(),
                 (kernel + user) >> 10,
                 kernel >> 10,
@@ -883,24 +931,154 @@ impl<A: Arch> World<A> {
                 layout::GLUE_BASE,
                 self.space.memory_bytes() >> 20,
                 self.cold_exits.load(Ordering::Relaxed),
-                self.cold_asks.load(Ordering::Relaxed)
+                self.cold_asks.load(Ordering::Relaxed),
+                self.ret.lock().unwrap().returned
             ));
         }
     }
 
     /// The slot of the unit with this key, and the address its code is translated at (`va`, if this makes the slot).
+    /// (A candidate to give back that is looked up is kept: `Ret`.)
     fn slot_of(&self, key: Key, va: u64) -> (u32, u64) {
         let mut slots = self.slots.lock().unwrap();
-        let next = slots.len() as u32;
-        let s = *slots.entry(key).or_insert((next, va));
+        if let Some(&s) = slots.get(&key) {
+            if self.ret_active.load(Ordering::SeqCst) {
+                self.ret.lock().unwrap().candidates.remove(&s.0);
+            }
+            return s;
+        }
+        let slot = {
+            let mut r = self.ret.lock().unwrap();
+            r.free.pop().unwrap_or_else(|| {
+                r.next += 1;
+                r.next - 1
+            })
+        };
         assert!(
-            (s.0 as u64) < layout::GLUE_BASE,
+            (slot as u64) < layout::GLUE_BASE,
             "more units than there are slots"
         );
-        if s.0 == next {
-            self.slot_info.lock().unwrap().push((key, va));
+        slots.insert(key, (slot, va));
+        let mut info = self.slot_info.lock().unwrap();
+        if info.len() <= slot as usize {
+            info.resize(slot as usize + 1, FREE_SLOT);
         }
-        s
+        info[slot as usize] = (key, va);
+        (slot, va)
+    }
+
+    /// The slots a recipe holds or calls, a job or a result names: no round gives them back.
+    fn slots_needed(&self) -> HashSet<u32> {
+        let mut keep = HashSet::new();
+        for (&s, r) in self.recipes.lock().unwrap().iter() {
+            keep.insert(s);
+            keep.extend(r.callees.iter().copied());
+        }
+        for j in self.jobs.lock().unwrap().iter() {
+            keep.extend(j.items.iter().map(|it| it.slot));
+        }
+        for d in self.done.lock().unwrap().iter() {
+            keep.extend(d.slots.iter().copied());
+            for (s, r, _) in &d.units {
+                keep.insert(*s);
+                keep.extend(r.callees.iter().copied());
+            }
+        }
+        keep
+    }
+
+    /// A round of giving slots back starts if more than `return_above` are taken (`Ret`; by the sweep).
+    fn start_return(&self) {
+        if self.ret_active.load(Ordering::SeqCst)
+            || self.slots.lock().unwrap().len() as u64 <= self.return_above
+        {
+            return;
+        }
+        let keep = self.slots_needed();
+        let slots = self.slots.lock().unwrap();
+        let mut r = self.ret.lock().unwrap();
+        if r.active {
+            return;
+        }
+        let candidates: HashSet<u32> = slots
+            .values()
+            .map(|v| v.0)
+            .filter(|s| !keep.contains(s))
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        r.round += 1;
+        r.candidates = candidates;
+        r.active = true;
+        r.settling = true;
+        self.ret_active.store(true, Ordering::SeqCst);
+    }
+
+    /// Once the translations that were running when the round started are done, the vCPUs look at its candidates
+    /// (those a recipe made meanwhile needs are kept).
+    fn advance_return(&self) {
+        if !self.ret_active.load(Ordering::SeqCst) || self.ret_round.load(Ordering::SeqCst) != 0 {
+            return;
+        }
+        let round = {
+            let r = self.ret.lock().unwrap();
+            if !r.active || !r.settling {
+                return;
+            }
+            r.round
+        };
+        if self.building.lock().unwrap().iter().any(|&b| b < round) {
+            return;
+        }
+        let keep = self.slots_needed();
+        let mut r = self.ret.lock().unwrap();
+        if r.round != round || !r.settling {
+            return;
+        }
+        r.candidates.retain(|s| !keep.contains(s));
+        r.settling = false;
+        self.ret_round.store(round, Ordering::SeqCst);
+    }
+
+    /// Every vCPU has looked at the round: its candidates left are free.
+    fn finish_return(&self, round: u64) {
+        let keep = self.slots_needed();
+        let mut slots = self.slots.lock().unwrap();
+        let mut r = self.ret.lock().unwrap();
+        let n = self.peers.lock().unwrap().len();
+        if r.round != round
+            || !r.active
+            || r.settling
+            || !(0..n).all(|v| r.acked.get(&v) == Some(&round))
+        {
+            return;
+        }
+        let freed: HashSet<u32> = r.candidates.drain().filter(|s| !keep.contains(s)).collect();
+        slots.retain(|_, v| !freed.contains(&v.0));
+        {
+            let mut info = self.slot_info.lock().unwrap();
+            for &s in &freed {
+                info[s as usize] = FREE_SLOT;
+                self.versions[s as usize].store(0, Ordering::SeqCst);
+            }
+        }
+        self.entry_slots
+            .write()
+            .unwrap()
+            .retain(|_, s| !freed.contains(s));
+        r.returned += freed.len() as u64;
+        r.free.extend(freed.iter().copied());
+        r.active = false;
+        self.ret_round.store(0, Ordering::SeqCst);
+        self.ret_active.store(false, Ordering::SeqCst);
+        let (taken, free, all) = (slots.len(), r.free.len(), r.returned);
+        drop(r);
+        drop(slots);
+        self.space.log(&format!(
+            "engine: round {round} gave back {} slots ({taken} taken, {free} free, {all} given back in all)",
+            freed.len()
+        ));
     }
 
     /// The index of an operation in the list translated code refers to.
@@ -1077,6 +1255,8 @@ pub struct TranslatingEngine<A: Arch> {
     cpus: std::sync::atomic::AtomicUsize,
     /// how long a module may go unused before it is dropped (`World::idle_ns`)
     idle_ns: AtomicU64,
+    /// above how many slots taken they are given back (`World::return_above`)
+    return_above: AtomicU64,
 }
 
 impl<A: Arch> TranslatingEngine<A> {
@@ -1088,6 +1268,12 @@ impl<A: Arch> TranslatingEngine<A> {
     /// How long a module may go unused before it is dropped (before the RAM is made; `IDLE_NS` unless told).
     pub fn set_idle(&self, ns: u64) {
         self.idle_ns.store(ns, Ordering::Relaxed);
+    }
+
+    /// Above how many slots taken those no unit needs are given back (before the RAM is made; `RETURN_ABOVE` unless
+    /// told: tests make it small, so that slots are given back and taken again often).
+    pub fn set_return_above(&self, slots: u64) {
+        self.return_above.store(slots, Ordering::Relaxed);
     }
 
     /// `make_space(ram_bytes)` creates the linear memory (with room for the RAM and the engine's data). A unit is
@@ -1109,9 +1295,18 @@ impl<A: Arch> TranslatingEngine<A> {
                     q = world.jobs_cv.wait(q).unwrap();
                 }
             };
+            // (the round it starts in: a round waits for the translations that started before it, `Ret`)
+            let round = world.ret.lock().unwrap().round;
+            world.building.lock().unwrap().push(round);
             let done = run_job(&world, &mut *host, job);
             world.done.lock().unwrap().push(done);
             world.done_n.fetch_add(1, Ordering::SeqCst);
+            {
+                let mut b = world.building.lock().unwrap();
+                if let Some(k) = b.iter().position(|&x| x == round) {
+                    b.swap_remove(k);
+                }
+            }
         }
     }
 
@@ -1125,6 +1320,7 @@ impl<A: Arch> TranslatingEngine<A> {
             hot: hot.max(1),
             cpus: Default::default(),
             idle_ns: AtomicU64::new(IDLE_NS),
+            return_above: AtomicU64::new(RETURN_ABOVE),
         }
     }
 }
@@ -1148,6 +1344,9 @@ impl<A: Arch> crate::translator::Translator for TranslatingEngine<A> {
     }
     fn set_idle(&self, ns: u64) {
         TranslatingEngine::set_idle(self, ns)
+    }
+    fn set_return_above(&self, slots: u64) {
+        TranslatingEngine::set_return_above(self, slots)
     }
     fn serve(&self) {
         TranslatingEngine::serve(self)
@@ -1193,6 +1392,11 @@ impl<A: Arch> Engine for TranslatingEngine<A> {
             code_log: Mutex::new(Vec::new()),
             peers: Mutex::new(Vec::new()),
             slots: Mutex::new(HashMap::new()),
+            ret: Default::default(),
+            ret_active: Default::default(),
+            ret_round: AtomicU64::new(0),
+            building: Default::default(),
+            return_above: self.return_above.load(Ordering::Relaxed),
             ops: Default::default(),
             recipes: Mutex::new(HashMap::new()),
             entry_slots: Default::default(),
@@ -1312,6 +1516,7 @@ impl<A: Arch> Engine for TranslatingEngine<A> {
             placements_seen,
             in_use: HashMap::new(),
             looked: 0,
+            ret_acked: 0,
             said: 0,
             id,
             hot,
@@ -1362,6 +1567,8 @@ pub struct TranslatingVcpu<A: Arch> {
     /// the modules of the units installed here, by slot, and when this vCPU last looked at which of them ran
     in_use: HashMap<u32, std::sync::Weak<Stored<A>>>,
     looked: u64,
+    /// the last round of giving slots back this vCPU looked at (`Ret`)
+    ret_acked: u64,
     /// when this vCPU last said what it holds
     said: u64,
     id: VcpuId,
@@ -1554,6 +1761,7 @@ impl<A: Arch> TranslatingVcpu<A> {
             wasm: 0,
             version: 0,
             table: (0, 0),
+            callees: Vec::new(),
         }));
         self.by_key.insert(key, slot);
         slot
@@ -1630,7 +1838,125 @@ impl<A: Arch> TranslatingVcpu<A> {
         }
         self.world.free_handed();
         self.world.sweep(now);
+        self.world.advance_return();
+        let round = self.world.ret_round.load(Ordering::SeqCst);
+        if round != 0 && round != self.ret_acked {
+            self.return_slots(round);
+        }
         true
+    }
+
+    /// This vCPU's look at a round of giving slots back (`Ret`): of the candidates, it keeps those it has installed,
+    /// is translating or waits to install, and those its installed units call; it forgets every other.
+    fn return_slots(&mut self, round: u64) {
+        let candidates: Vec<u32> = {
+            let r = self.world.ret.lock().unwrap();
+            if r.round != round || r.settling {
+                return;
+            }
+            r.candidates.iter().copied().collect()
+        };
+        let mut needed: HashSet<u32> = HashSet::new();
+        for u in self.units.iter().flatten() {
+            if u.translated {
+                needed.extend(u.callees.iter().copied());
+            }
+        }
+        for p in &self.pending {
+            for (s, r, _) in &p.units {
+                needed.insert(*s);
+                needed.extend(r.callees.iter().copied());
+            }
+        }
+        let (mut veto, mut gone) = (Vec::new(), HashSet::new());
+        for s in candidates {
+            let installed = self
+                .units
+                .get(s as usize)
+                .and_then(|u| u.as_ref())
+                .is_some_and(|u| u.translated);
+            if installed
+                || needed.contains(&s)
+                || self.inflight.contains(&s)
+                || self.replacing.contains(&s)
+            {
+                veto.push(s);
+            } else {
+                gone.insert(s);
+            }
+        }
+        self.forget_slots(&gone);
+        let all = {
+            let mut r = self.world.ret.lock().unwrap();
+            if r.round != round || r.settling {
+                return;
+            }
+            for s in &veto {
+                r.candidates.remove(s);
+            }
+            r.acked.insert(self.me, round);
+            let n = self.world.peers.lock().unwrap().len();
+            (0..n).all(|v| r.acked.get(&v) == Some(&round))
+        };
+        self.ret_acked = round;
+        if all {
+            self.world.finish_return(round);
+        }
+    }
+
+    /// Everything this vCPU knows by these slots goes: their records, the maps from addresses and keys, the tables of
+    /// call targets in linear memory, the table of recent arrivals, the pages' lists (none of them is installed).
+    fn forget_slots(&mut self, gone: &HashSet<u32>) {
+        if gone.is_empty() {
+            return;
+        }
+        for &s in gone {
+            if let Some(Some(u)) = self.units.get(s as usize) {
+                let cell = u.cell;
+                // SAFETY: the cell is in the vCPU's block, in the linear memory
+                unsafe {
+                    std::ptr::write_bytes(
+                        self.rt.base.wrapping_add(cell as usize),
+                        0,
+                        layout::CELL_BYTES as usize,
+                    )
+                };
+                self.host.clear(s);
+            }
+            if let Some(u) = self.units.get_mut(s as usize) {
+                *u = None;
+            }
+            self.in_use.remove(&s);
+            self.too_big.remove(&s);
+        }
+        self.by_key.retain(|_, s| !gone.contains(s));
+        self.entry_of.retain(|_, e| !gone.contains(&e.0));
+        self.rt.by_pa.retain(|_, e| !gone.contains(&e.0));
+        self.rt.code_pages.retain(|_, v| {
+            v.retain(|e| !gone.contains(&e.0));
+            !v.is_empty()
+        });
+        self.rt.dirty_units.retain(|s| !gone.contains(s));
+        self.kernel_nonglobal.retain(|s| !gone.contains(s));
+        for r in self.recent.iter_mut() {
+            if gone.contains(&r.2) {
+                *r = (1, 0, 0, 0, 0, 0, 0);
+            }
+        }
+        // (the tables of call targets: (linear address, table index + 1, delta, ..), CALLS each, for both levels)
+        let tbase = self.rt.tbase as u64;
+        for t in self.rt.calls {
+            let p = self.rt.base.wrapping_add(t as usize) as *mut u64;
+            for k in 0..layout::CALLS {
+                // SAFETY: the tables are in the vCPU's block, in the linear memory
+                unsafe {
+                    let idx = *p.add(4 * k + 1);
+                    if idx > tbase && gone.contains(&((idx - tbase - 1) as u32)) {
+                        std::ptr::write_bytes(p.add(4 * k), 0, 4);
+                    }
+                }
+            }
+        }
     }
 
     /// The processor is idle (its operating system waits for an interrupt): what `look_at_use` does on a dispatcher's
@@ -2536,6 +2862,7 @@ impl<A: Arch> TranslatingVcpu<A> {
         u.insns = r.insns;
         u.version = r.version;
         u.wasm = r.size as u32;
+        u.callees = r.callees.clone();
         u.translated = true;
         u.lo = r.lo;
         u.hi = r.hi;

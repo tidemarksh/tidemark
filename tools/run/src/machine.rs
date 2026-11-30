@@ -98,6 +98,9 @@ where
             if let Some(ns) = a.idle_after {
                 engine.set_idle(ns);
             }
+            if let Some(n) = a.return_above {
+                engine.set_return_above(n);
+            }
             go::<M, _>(engine, a, None, |v| {
                 eprintln!("[{}]", T::report(v));
                 T::steps(v)

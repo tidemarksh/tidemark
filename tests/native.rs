@@ -324,7 +324,12 @@ fn initramfs_run(
     timeout: Duration,
 ) -> Vec<String> {
     let (deb, console) = debian(kind);
-    // ("translate@N": the translating engine letting a module go once it went unused for N ms)
+    // ("translate@N": the translating engine letting a module go once it went unused for N ms; "translate#N", or
+    // "translate@N#M": giving back the slots no unit needs once more than N, or M, are taken)
+    let (engine, returns) = match engine.split_once('#') {
+        Some((e, n)) => (e, Some(n)),
+        None => (engine, None),
+    };
     let (engine, idle) = match engine.split_once('@') {
         Some((e, ms)) => (e, Some(ms)),
         None => (engine, None),
@@ -332,6 +337,9 @@ fn initramfs_run(
     let mut run = Command::new(root().join("target/release/tm-run"));
     if let Some(ms) = idle {
         run.args(["--idle-after", ms]);
+    }
+    if let Some(n) = returns {
+        run.args(["--return-above", n]);
     }
     let out = run
         .args(["--machine", kind, "--engine", engine])

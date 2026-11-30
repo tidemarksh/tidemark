@@ -22,6 +22,8 @@ pub trait Translator: tm_engine_api::Engine + Sized {
     fn set_cpus(&self, _cpus: usize) {}
     /// How long a built module may go unused before it is dropped (before the RAM is made).
     fn set_idle(&self, _ns: u64) {}
+    /// Above how many slots taken the engine gives back those no unit needs (before the RAM is made).
+    fn set_return_above(&self, _slots: u64) {}
     /// Translate for the vCPUs on the calling thread, a thread of its own, for as long as the machine runs; returns
     /// at once for an engine that translates on the vCPUs' threads.
     fn serve(&self) {}
