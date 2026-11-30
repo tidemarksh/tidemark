@@ -1,32 +1,60 @@
-# @tidemarksh/sdk to npm when a version's tag (v0.1.0) is pushed: npm's trusted publishing (this workflow is the
-# package's trusted publisher on npmjs.com; no token), with provenance. The tag must be the package's version, and the
-# modules of that version must be on the hosted site first (the package reads them there).
+# The SDK's npm packages (@tidemarksh/sdk, @tidemarksh/linux-x86_64, @tidemarksh/linux-aarch64), of the version a
+# tag names (v0.1.0): the modules, kernels and firmware built here in the flake's shells, the packages made from them
+# (packages/sdk/build.ts), and published by npm's trusted publishing (this workflow is each package's trusted
+# publisher on npmjs.com; no token), with provenance. Run by hand, it builds the packages and keeps them as the run's
+# artifact, publishing nothing.
 name: npm
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
   id-token: write
 
 jobs:
-  publish:
+  packages:
     runs-on: ubuntu-latest
+    timeout-minutes: 360
     steps:
+      - name: Room on the disk (the runner's SDKs this does not use)
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
       - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
+      - uses: cachix/install-nix-action@v31
+      - name: The tag is the package's version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "v$(jq -r .version packages/sdk/package.json)" = "$GITHUB_REF_NAME"
+      - name: The shells
+        run: nix develop --command true && nix develop .#firmware --command true
+      - run: nix develop --command pnpm install --frozen-lockfile
+      - name: The GPU renderers' libraries
+        run: |
+          nix develop --command cargo xtask third-party mesa
+          nix develop --command cargo xtask third-party virglrenderer
+      - name: The modules
+        run: |
+          nix develop --command cargo xtask wasm
+          nix develop --command cargo xtask wasm user
+      - name: The kernels
+        run: |
+          nix develop --command cargo xtask linux x86_64
+          nix develop --command cargo xtask linux aarch64
+      - name: The firmware
+        run: nix develop .#firmware --command cargo xtask firmware
+      - name: The packages
+        run: nix develop --command pnpm --filter @tidemarksh/sdk build && du -sh packages/sdk/dist/* && df -h /
+      - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          name: packages
+          path: packages/sdk/dist
       - uses: actions/setup-node@v5
+        if: startsWith(github.ref, 'refs/tags/')
         with:
           node-version: 24
-          cache: pnpm
           registry-url: https://registry.npmjs.org
-      - run: pnpm install --frozen-lockfile
-      - name: The tag is the package's version
-        run: test "v$(node -p 'require("./packages/sdk/package.json").version')" = "$GITHUB_REF_NAME"
-      - name: The modules of this version are on the hosted site
-        run: curl -fsSI "https://assets.tidemark.sh/$GITHUB_REF_NAME/machines.json"
-      - run: pnpm --filter @tidemarksh/sdk build
-      - run: npm publish --access public
-        working-directory: packages/sdk/dist
+      - name: Publish (the kernels first: the SDK depends on them)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: for p in linux-x86_64 linux-aarch64 sdk; do (cd "packages/sdk/dist/$p" && npm publish --access public); done

@@ -44,7 +44,7 @@ fn print_usage() {
          firmware   build the UEFI firmware of each machine kind (third_party/edk2/<kind>.toml) into\n             \
          target/modules/<kind>/firmware/; `firmware <kind>` builds one\n  \
          third-party  build the external projects the browser side uses (third_party/<project>/build.toml;\n             \
-         the project and its toolchain fetched) into target/modules/third_party/<project>/;\n             \
+         the project and its toolchain fetched) into target/third_party/<project>/;\n             \
          `third-party <project>` builds one\n  \
          code-oss     build Code OSS's workbench and its server (third_party/code-oss/build.toml) into apps/play/public/,\n             \
          for the demo's editor (in `nix develop .#code-oss`)\n  \
