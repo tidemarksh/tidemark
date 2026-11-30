@@ -104,6 +104,13 @@ impl<A: crate::dispatch::Arch> Core<A> {
         }
         any
     }
+    /// Whether a tag of an entry lets nothing through: `NO_PAGE`, or 0 (an entry never written: the tables are not
+    /// filled when they are made, so that only the pages of them in use take memory). A tag of 0 could only match page
+    /// 0 (never remembered), which only the entries at index 0 and, for an access that wraps past the top of the
+    /// address space, at the last index are compared with: those two are `EMPTY` from the start.
+    pub fn vacant(tag: u64) -> bool {
+        tag == NO_PAGE || tag == 0
+    }
     pub fn tlb_entry(&self, user: bool, va: u64) -> *mut TlbEntry {
         let k = (va >> 12) as usize & (TLB_SIZE - 1);
         (self.base.wrapping_add(self.tlb[user as usize] as usize) as *mut TlbEntry).wrapping_add(k)
@@ -118,10 +125,14 @@ impl<A: crate::dispatch::Arch> Core<A> {
         {
             let p = self.base.wrapping_add(*t as usize) as *mut TlbEntry;
             if used.len() + global.len() >= TLB_SIZE {
-                // (the lists have grown past the table: entries were filled again after single-page flushes)
+                // (the lists have grown past the table: entries were filled again after single-page flushes; an
+                // entry that lets nothing through is not written, so that pages of the table never used stay unused)
                 for k in 0..TLB_SIZE {
                     // SAFETY: the tables are in the linear memory
-                    unsafe { *p.add(k) = EMPTY };
+                    let e = unsafe { &mut *p.add(k) };
+                    if !Self::vacant(e.read) || !Self::vacant(e.write) {
+                        *e = EMPTY;
+                    }
                 }
             } else {
                 for &k in used.iter().chain(global.iter()) {
@@ -153,7 +164,7 @@ impl<A: crate::dispatch::Arch> Core<A> {
                 // SAFETY: the tables are in the linear memory
                 let e = unsafe { &mut *p.add(k as usize) };
                 // (an entry of a global page here was filled over one that was not: its index is in the other list)
-                if e.read != NO_PAGE && e._pad & 1 == 0 {
+                if !Self::vacant(e.read) && e._pad & 1 == 0 {
                     *e = EMPTY;
                 }
             }
@@ -164,19 +175,23 @@ impl<A: crate::dispatch::Arch> Core<A> {
                 global.clear();
                 for k in 0..TLB_SIZE {
                     let e = unsafe { &*p.add(k) };
-                    if e.read != NO_PAGE && e._pad & 1 != 0 {
+                    if !Self::vacant(e.read) && e._pad & 1 != 0 {
                         global.push(k as u32);
                     }
                 }
             }
         }
     }
-    /// Every entry of both tables is made empty (when they are created).
+    /// The tables, when they are created (in memory never used, all zero): the two entries a tag of 0 could be
+    /// compared at are made empty (`vacant`); the others stay as they are, untouched until they are filled.
+    /// (2026-11-30: filling both tables took 16 MiB of every vCPU's memory, most of it never used.)
     pub fn tlb_init(&mut self) {
         for t in self.tlb {
             let p = self.base.wrapping_add(t as usize) as *mut TlbEntry;
-            for k in 0..TLB_SIZE {
-                unsafe { *p.add(k) = EMPTY };
+            // SAFETY: the tables are in the linear memory
+            unsafe {
+                *p = EMPTY;
+                *p.add(TLB_SIZE - 1) = EMPTY;
             }
         }
     }
@@ -204,7 +219,7 @@ impl<A: crate::dispatch::Arch> Core<A> {
             {
                 // SAFETY: the tables are in the linear memory
                 let e = unsafe { &mut *p.add(k as usize) };
-                if e.write != NO_PAGE && e.write.wrapping_add(e.delta) == in_memory {
+                if !Self::vacant(e.write) && e.write.wrapping_add(e.delta) == in_memory {
                     e.write = NO_PAGE;
                 }
             }
@@ -219,13 +234,16 @@ impl<A: crate::dispatch::Arch> Core<A> {
         for n in 0..2 {
             let p = self.base.wrapping_add(self.tlb[n] as usize) as *mut TlbEntry;
             // SAFETY: the tables are in the linear memory
-            unsafe { *self.tlb_entry(n == 1, va) = EMPTY };
+            let e = unsafe { &mut *self.tlb_entry(n == 1, va) };
+            if !Self::vacant(e.read) || !Self::vacant(e.write) {
+                *e = EMPTY;
+            }
             if self.tlb_2m[n] {
                 // the 512 places the pieces of the 2 MiB region of `va` have in the table
                 let first = (va >> 12) & !511;
                 for i in 0..512u64 {
                     let e = unsafe { &mut *p.add((first + i) as usize & (TLB_SIZE - 1)) };
-                    if e.read != NO_PAGE && e._pad & 2 != 0 && e.read >> 21 == va >> 21 {
+                    if !Self::vacant(e.read) && e._pad & 2 != 0 && e.read >> 21 == va >> 21 {
                         *e = EMPTY;
                     }
                 }
@@ -236,7 +254,7 @@ impl<A: crate::dispatch::Arch> Core<A> {
                     .chain(self.tlb_used_global[n].iter())
                 {
                     let e = unsafe { &mut *p.add(k as usize) };
-                    if e.read != NO_PAGE && e._pad & 4 != 0 && e.read >> 30 == va >> 30 {
+                    if !Self::vacant(e.read) && e._pad & 4 != 0 && e.read >> 30 == va >> 30 {
                         *e = EMPTY;
                     }
                 }
@@ -276,11 +294,15 @@ impl<A: crate::dispatch::Arch> Core<A> {
         writable: bool,
     ) {
         let page = va & !0xfff;
+        // (page 0 is never remembered: a tag of 0 is an entry never written, `vacant`)
+        if page == 0 {
+            return;
+        }
         let e = unsafe { &mut *self.tlb_entry(user, va) };
         let moved = e.read == page && e.delta != in_memory.wrapping_sub(page);
         if e.read != page || moved {
             let k = (va >> 12) as u32 & (TLB_SIZE as u32 - 1);
-            if e.read != NO_PAGE {
+            if !Self::vacant(e.read) {
                 if (e._pad & 1 != 0) != global {
                     if global {
                         self.tlb_used_global[user as usize].push(k)
@@ -326,7 +348,7 @@ impl<A: crate::dispatch::Arch> Core<A> {
                 for j in 0..TLB_SIZE {
                     // SAFETY: the tables are in the linear memory
                     let x = unsafe { &*p.add(j) };
-                    if x.read != NO_PAGE {
+                    if !Self::vacant(x.read) {
                         if x._pad & 1 != 0 {
                             global.push(j as u32)
                         } else {
