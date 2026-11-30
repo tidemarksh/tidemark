@@ -1,5 +1,6 @@
 # Every tool the project is built and checked with, pinned once (flake.lock): `nix develop` for the code, the web UI,
-# the tests and the external projects; `nix develop .#firmware` adds what builds the UEFI firmware. The tasks
+# the tests and the external projects; `nix develop .#firmware` adds what builds the UEFI firmware (and .#kernel,
+# .#modules, .#web: a part's tools alone, for the release's jobs). The tasks
 # themselves (`cargo xtask ...`, pnpm) do not call Nix: they use the tools on PATH, so the same versions installed by
 # hand work as well (README lists them).
 {
@@ -75,26 +76,20 @@
           '';
         };
 
-      # the tools of the code, the web UI, the tests and the external projects
-      tools = [
+      # The tools, by what they build. The default shell has them all; the release's jobs (.github/workflows/npm.yml)
+      # each take the shell of their part only, so that none waits for tools it does not use.
+
+      # every task: Rust (xtask), git (the external projects are fetched with it)
+      common = [
         rust
-        pkgs.nodejs_26
-        pkgs.pnpm_11
         pkgs.git
-        # the third_party projects' generated files (virglrenderer's, Mesa's)
-        (pkgs.python3.withPackages (ps: [ ps.pyyaml ps.mako ps.packaging ]))
-        # the Rust bindings of C headers (cargo xtask bindings): unwrapped, as Nix's wrapper adds the host's headers
-        pkgs.rust-bindgen-unwrapped
-        emscripten
-        # the browser tests
-        pkgs.chromium
-        # the comparisons with QEMU (qemu-img, qemu-aarch64) and the test programs built for them
-        pkgs.qemu-utils
-        pkgs.qemu-user
+      ];
+      # the Linux kernel for wasm (third_party/linux): clang, wasm-ld that reads linker scripts, Binaryen, which turns
+      # the kernel built for a 64-bit memory into one for a 32-bit memory, and what Linux's build calls; ccache, which
+      # the release's build keeps the compiler's results in
+      kernelTools = [
         pkgs.clang
         pkgs.llvm
-        # the Linux kernel for wasm (third_party/linux): wasm-ld that reads linker scripts, Binaryen, which turns the
-        # kernel built for a 64-bit memory into one for a 32-bit memory, and what Linux's build calls
         lld
         pkgs.binaryen
         pkgs.bc
@@ -104,19 +99,60 @@
         # (extract-cert, a tool of Linux's build: the kernel's keyrings; pkg-config finds this OpenSSL, not the host's)
         pkgs.openssl
         pkgs.pkg-config
+        pkgs.ccache
+        # (also the Rust bindings of C headers, cargo xtask bindings: unwrapped, as Nix's wrapper adds the host's
+        # headers. Linux's configuration looks for it, with rustc, to say whether Rust is available: without it, the
+        # same tree makes another kernel)
+        pkgs.rust-bindgen-unwrapped
       ];
+      # the modules (cargo xtask wasm, wasm user) and the GPU renderers' libraries (cargo xtask third-party): Emscripten,
+      # the third_party projects' generated files (virglrenderer's, Mesa's), clang for ring's C in the download module
+      moduleTools = [
+        pkgs.nodejs_26
+        (pkgs.python3.withPackages (ps: [ ps.pyyaml ps.mako ps.packaging ]))
+        emscripten
+        pkgs.clang
+        pkgs.llvm
+      ];
+      # the web UI and the npm packages
+      webTools = [
+        pkgs.nodejs_26
+        pkgs.pnpm_11
+      ];
+      # the rest of the default shell
+      otherTools = [
+        # the browser tests
+        pkgs.chromium
+        # the comparisons with QEMU (qemu-img, qemu-aarch64) and the test programs built for them
+        pkgs.qemu-utils
+        pkgs.qemu-user
+      ];
+
+      # C for wasm32-wasip1 (ring, in the download module; the kernel's clang too): the unwrapped clang, as Nix's
+      # wrapper is for the host
+      wasmC = {
+        CC_wasm32_wasip1 = "${pkgs.clang.cc}/bin/clang";
+        CFLAGS_wasm32_wasip1 = "-resource-dir ${pkgs.clang}/resource-root";
+        AR_wasm32_wasip1 = "${pkgs.llvm}/bin/llvm-ar";
+      };
     in
     {
-      packages.${system}.emscripten = emscripten;
+      packages.${system} = {
+        inherit emscripten;
+        # (built here, not in nixpkgs' binary cache: the release's kernel jobs keep it in a binary cache of their own)
+        inherit lld;
+      };
 
       devShells.${system} = {
-        default = pkgs.mkShell {
-          packages = tools;
-          # C for wasm32-wasip1 (ring, in the download module): the unwrapped clang, as Nix's wrapper is for the host
-          CC_wasm32_wasip1 = "${pkgs.clang.cc}/bin/clang";
-          CFLAGS_wasm32_wasip1 = "-resource-dir ${pkgs.clang}/resource-root";
-          AR_wasm32_wasip1 = "${pkgs.llvm}/bin/llvm-ar";
-        };
+        default = pkgs.mkShell (
+          {
+            packages = pkgs.lib.unique (common ++ kernelTools ++ moduleTools ++ webTools ++ otherTools);
+          }
+          // wasmC
+        );
+        kernel = pkgs.mkShell ({ packages = common ++ kernelTools; } // wasmC);
+        modules = pkgs.mkShell ({ packages = common ++ moduleTools; } // wasmC);
+        web = pkgs.mkShell { packages = webTools; };
 
         # the firmware task (cargo xtask firmware) and EDK2's tools: its compiler for x86-64 (the host's, gcc) and for
         # AArch64, assembler, ACPI compiler and Python (no other compiler on PATH, which EDK2's build could pick up)
