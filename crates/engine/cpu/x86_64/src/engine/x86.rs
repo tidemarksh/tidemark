@@ -828,7 +828,6 @@ pub(super) fn lower(
     }
     let out = emit::emit(
         u,
-        &is_terminal,
         level == 3,
         slot,
         tbase,

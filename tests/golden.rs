@@ -22,7 +22,7 @@ fn slot_for(t: u64) -> Option<(u32, u64)> {
 mod x86_64 {
     use super::*;
     use iced_x86::{Decoder, DecoderOptions, Instruction};
-    use tm_cpu_x86_64::engine::{emit, is_terminal, rt, unit};
+    use tm_cpu_x86_64::engine::{emit, rt, unit};
 
     /// With a 32-bit guest memory: (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED32: &[(&str, usize, u64)] = &[
@@ -86,7 +86,6 @@ mod x86_64 {
         // (as the engine builds a unit: its function's body, in a module of its own)
         let f = emit::emit(
             &mut u,
-            &is_terminal,
             false,
             SLOT,
             0,
@@ -136,31 +135,31 @@ mod aarch64 {
 
     /// With a 32-bit guest memory: (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED32: &[(&str, usize, u64)] = &[
-        ("addv", 3390, 0xebfaa3002fd8c738),
-        ("bits", 1573, 0x37eae992579cd6b3),
-        ("calls", 866, 0x0702b0ab00d73db7),
-        ("classify", 961, 0x90bc2ecc6a9fc31f),
-        ("copy", 3808, 0xf29eb38df5250818),
-        ("dispatch", 1364, 0x6e2e61a03093f36d),
-        ("divide", 770, 0xf7cf919944c84b51),
-        ("helper", 761, 0x0217d9199a5365bb),
-        ("poly", 1622, 0xfa9e1e8112b7591f),
-        ("strlen_", 904, 0x7fef077912ec3607),
-        ("sum", 3205, 0x3ac54402b8f0a449),
+        ("addv", 2959, 0x5b2b22876e06fcb9),
+        ("bits", 1525, 0x1cf4075282074c2b),
+        ("calls", 866, 0x4b36c83ea7b44f83),
+        ("classify", 920, 0x0537f0c7a9c1221a),
+        ("copy", 3157, 0x1bdb502353bb31a3),
+        ("dispatch", 1315, 0x03d00da540790854),
+        ("divide", 770, 0x839dc2bf5a5b6d67),
+        ("helper", 761, 0x46df77615ada228e),
+        ("poly", 1483, 0x9dcdf5829fb3ff01),
+        ("strlen_", 879, 0xa94b5504cf168e61),
+        ("sum", 2993, 0x5ca2792b10abf36a),
     ];
     /// With a 64-bit guest memory
     const EXPECTED64: &[(&str, usize, u64)] = &[
-        ("addv", 3390, 0xff805f6caa318528),
-        ("bits", 1573, 0xaab285c69938e183),
-        ("calls", 866, 0xcd39fb5d14d21dc7),
-        ("classify", 960, 0x7c4c6772f30641b5),
-        ("copy", 3806, 0x3c675c8d78997b76),
-        ("dispatch", 1363, 0xfebeccd31e39fcfb),
-        ("divide", 770, 0x79f0156b219129e1),
-        ("helper", 761, 0x21b30d846d586c8b),
-        ("poly", 1622, 0x7dc163022a8f288f),
-        ("strlen_", 903, 0x49a5526943a81c2d),
-        ("sum", 3204, 0x46a1b79c7e5c9c0f),
+        ("addv", 2959, 0x527fe6e07d1868c9),
+        ("bits", 1525, 0xa8301e6f9261057b),
+        ("calls", 866, 0x92f9d941df328f33),
+        ("classify", 919, 0x1708c3685fb587de),
+        ("copy", 3155, 0x706f53c9baa99455),
+        ("dispatch", 1314, 0x112bc20659e838cc),
+        ("divide", 770, 0x5b262de02dd36017),
+        ("helper", 761, 0xe0b2d435efa8bdbe),
+        ("poly", 1483, 0xe1fe2292fbea98b1),
+        ("strlen_", 878, 0xe2b031e0b5f34415),
+        ("sum", 2992, 0x703f6fbd3e21ecc2),
     ];
 
     fn translate(image: &Image, entry: u64, size: u64, guest64: bool) -> Vec<u8> {

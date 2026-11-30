@@ -387,10 +387,10 @@ impl Arch for Arm {
         (out, table)
     }
     fn size(e: &lower::Emitted) -> usize {
-        e.code.code.len()
+        e.body.len()
     }
-    fn over(_e: &lower::Emitted) -> bool {
-        false
+    fn over(e: &lower::Emitted) -> bool {
+        e.over
     }
     fn module(fns: &[&lower::Emitted], m: Memories) -> Vec<u8> {
         lower::module(fns, m)

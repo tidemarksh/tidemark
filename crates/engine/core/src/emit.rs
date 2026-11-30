@@ -42,6 +42,13 @@ pub struct Base {
     /// the code of one unit grew until the VM's heap was used up, 22 s into the first run.)
     pub over: bool,
     pub frames: Vec<Frame>,
+    /// The frames (by their place in `frames`) of shared exits that some exit branches to
+    pub shared_used: Vec<usize>,
+    /// the kinds of glue function the unit calls, in the order of their types (an instruction set that has glue)
+    pub glue_types: Vec<u32>,
+    /// for the log: the calls to other units the unit makes, and the places it leaves for the reference
+    pub calls: u32,
+    pub interp_exits: u32,
     /// the temporaries the instruction being translated has taken
     pub n64: u32,
     pub n32: u32,
@@ -83,6 +90,10 @@ impl Base {
             local_at: Vec::new(),
             over: false,
             frames: Vec::new(),
+            shared_used: Vec::new(),
+            glue_types: Vec::new(),
+            calls: 0,
+            interp_exits: 0,
             n64: 0,
             n32: 0,
             nx: 0,

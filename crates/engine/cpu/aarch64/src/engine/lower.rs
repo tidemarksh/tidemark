@@ -17,7 +17,7 @@ use crate::mem::Priv;
 use crate::ops::{Barrier, Bin, Cmp, Flow, Ops, Un, W as Width};
 use crate::probe::{ALL, FLAGS, Kind, SP, SysOp, SysSrc, probe, sys_op};
 use tm_engine::emit::{Base, Places};
-use tm_engine::flow::{Effect, Frame, Locals, Lowering, Placement, TB, TV};
+use tm_engine::flow::{Effect, Locals, Lowered, Lowering, Placement, TB, TV};
 use tm_engine::host::EXITED;
 use tm_engine::wasm::{Sink, ga, ma};
 
@@ -186,36 +186,6 @@ impl<'a> Emitter<'a> {
     }
 
     /// Leave the unit: the dispatcher (or the calling unit) continues at `pc`.
-    fn exit(&mut self, pc: TV, status: u32, reason: u32) {
-        if let Some(k) = self
-            .frames
-            .iter()
-            .rposition(|f| *f == Frame::Shared(self.dirty))
-        {
-            self.push(pc);
-            self.e(W::LocalSet(L_PC));
-            self.e(W::I32Const(status as i32));
-            self.e(W::LocalSet(L_STATUS));
-            self.e(W::I32Const(reason as i32));
-            self.e(W::LocalSet(L_WHY));
-            self.e(W::Br(self.depth_of(k)));
-            return;
-        }
-        self.store_bits(self.dirty);
-        self.ctx_addr();
-        self.e(W::I32Const(reason as i32));
-        self.e(W::I32Store(ma(ctx::WHY, 2)));
-        self.push(pc);
-        self.e(W::LocalSet(L_PC));
-        self.e(W::I32Const(status as i32));
-        self.e(W::LocalSet(L_STATUS));
-        let k = self
-            .frames
-            .iter()
-            .position(|f| *f == Frame::Exit)
-            .expect("exit frame");
-        self.e(W::Br(self.depth_of(k)));
-    }
     /// The instruction is left to the reference after all (a case it is rare in): leave in front of it. (Nothing
     /// of the guest's state has been written by it yet: the meaning does every check and access first.)
     fn bail(&mut self) {
@@ -1152,6 +1122,7 @@ impl Lowering for Emitter<'_> {
     const PC: u64 = ctx::PC;
     const F_SLOT: u32 = F_SLOT;
     const ALL: u64 = ALL;
+    const LOCAL_KINDS: &'static [(u32, ValType)] = &LOCALS;
 
     fn insns(&self) -> &A64 {
         &self.set
@@ -1167,7 +1138,7 @@ impl Lowering for Emitter<'_> {
             resets: info.syncs || matches!(info.kind, Kind::Call(_) | Kind::CallInd),
         }
     }
-    fn lower(&mut self, here: u64, i: u32) -> Option<tm_engine::flow::Flow> {
+    fn lower(&mut self, here: u64, i: u32, _after: Option<&u32>) -> Lowered {
         use tm_engine::flow::Flow as F;
         let (frames, mark) = (self.frames.len(), self.code.len());
         let before = (self.valid, self.dirty, self.known);
@@ -1192,12 +1163,15 @@ impl Lowering for Emitter<'_> {
         if self.unsupported || matches!(flow, Flow::Other | Flow::Undefined) {
             // take the instruction's code back: the reference runs it
             self.code.truncate(mark);
+            while self.local_at.last().is_some_and(|p| *p as usize >= mark) {
+                self.local_at.pop();
+            }
             self.frames.truncate(frames);
             self.hints.retain(|h| (h.0 as usize) < mark);
             (self.valid, self.dirty, self.known) = before;
-            return None;
+            return Lowered::Reference;
         }
-        Some(match flow {
+        Lowered::Flow(match flow {
             Flow::Next => F::Next,
             Flow::Branch(t) => F::Branch(t),
             Flow::CondBranch(c, t) => F::CondBranch(c, t),
@@ -1238,9 +1212,6 @@ impl Lowering for Emitter<'_> {
     fn sync(&mut self) {
         Emitter::sync(self);
     }
-    fn exit(&mut self, pc: TV, status: u32, why: u32) {
-        Emitter::exit(self, pc, status, why);
-    }
     fn slot_for(&mut self, t: u64) -> Option<(u32, u64)> {
         (self.slot_for)(t)
     }
@@ -1252,22 +1223,11 @@ pub fn settle_entries(unit: &mut Unit, el0: bool) {
     tm_engine::unit::settle_entries(&A64 { el0 }, unit);
 }
 
-/// A unit's function (`() -> i32`: the status), to be put into a module with others (`module`).
-pub struct Emitted {
-    pub code: tm_engine::wasm::Code,
-    pub name: String,
-}
+pub use tm_engine::flow::Emitted;
 
 /// The module of some units' functions (function `k` exported as `f<k>`).
 pub fn module(fns: &[&Emitted], m: tm_engine::wasm::Memories) -> Vec<u8> {
-    let fns: Vec<tm_engine::wasm::UnitFn> = fns
-        .iter()
-        .map(|e| tm_engine::wasm::UnitFn {
-            code: &e.code,
-            name: &e.name,
-        })
-        .collect();
-    tm_engine::wasm::units_module(&fns, &RT_IMPORTS, &LOCALS, m)
+    tm_engine::wasm::units_module(fns, &RT_IMPORTS, &|_| unreachable!("no glue"), m)
 }
 
 /// A unit's function. `el0`: the unit runs at EL0. `table`: its table of entries by address, if it has indirect
@@ -1312,14 +1272,7 @@ pub fn emit(
         tbase,
         table,
         user: el0,
+        gotos: &[],
     };
-    let mut em = tm_engine::flow::assemble(em, unit, placement);
-    let code = tm_engine::wasm::Code {
-        code: std::mem::take(&mut em.code),
-        hints: em.hints.iter().map(|&(at, v)| (at, v as u32)).collect(),
-    };
-    Emitted {
-        code,
-        name: format!("g{:x}", unit.entry),
-    }
+    tm_engine::flow::assemble(em, unit, placement)
 }
