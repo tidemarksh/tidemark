@@ -6,6 +6,7 @@ members = [
   "crates/engine/api",
   "crates/engine/core",
   "crates/engine/cpu/aarch64",
+  "crates/engine/cpu/riscv64",
   "crates/engine/cpu/x86_64",
   "crates/engine/memory",
   "crates/engine/wasm",

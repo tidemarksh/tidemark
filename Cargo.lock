@@ -1830,6 +1830,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tm-cpu-riscv64"
+version = "0.1.0"
+dependencies = [
+ "rustc_apfloat",
+ "serde",
+ "tm-engine",
+ "tm-engine-api",
+ "tm-memory",
+ "wasm-encoder 0.262.0",
+]
+
+[[package]]
 name = "tm-cpu-x86_64"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,20 @@
+[package]
+name = "tm-cpu-riscv64"
+description = "RISC-V (RV64, S-mode and U-mode, up to the RVA23 profile) as the guest sees it: architectural state, instruction semantics and the events of the system semantics. Independent of how an engine represents guest code."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[features]
+# The runtime functions translated code calls are exports of the module (the engine's wasm module: rt_<name>).
+runtime-exports = []
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+tm-memory = { path = "../../memory" }
+tm-engine-api = { path = "../../api" }
+rustc_apfloat = "0.2.3"
+# the translating engine: its ISA-independent part, and the wasm it writes
+tm-engine = { path = "../../core" }
+wasm-encoder = "0.262"
