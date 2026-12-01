@@ -308,6 +308,55 @@ fn every_engine_answers_alike() {
     }
 }
 
+/// Vector code on riscv64-virt with the RVA23 CPU model: tests/fixtures/initramfs/vector-riscv64.c (compiled here with
+/// clang for RV64GCV, its loops vectorized) as /init under Debian's kernel, with each engine: the same output as under
+/// QEMU's user mode (`qemu-riscv64 -cpu rva23s64`).
+#[test]
+#[ignore = "needs Debian's riscv64 kernel (TM_IMAGES) and clang with lld (`nix develop`)"]
+fn vector_code_agrees() {
+    let images =
+        PathBuf::from(std::env::var("TM_IMAGES").expect("TM_IMAGES: the images' directory"));
+    let dir = root().join("target/native/vector-riscv64");
+    std::fs::create_dir_all(&dir).unwrap();
+    let init = dir.join("init");
+    let cc = std::env::var("CC_wasm32_wasip1").unwrap_or_else(|_| "clang".into());
+    let out = Command::new(cc)
+        .args(["--target=riscv64-linux-gnu", "-march=rv64gcv", "-O3"])
+        .args(["-ffreestanding", "-fno-stack-protector", "-fno-builtin"])
+        .args(["-nostdlib", "-static", "-fuse-ld=lld", "-Wl,-e,_start", "-o"])
+        .arg(&init)
+        .arg(root().join("tests/fixtures/initramfs/vector-riscv64.c"))
+        .output()
+        .expect("run clang (`nix develop` has it)");
+    assert!(
+        out.status.success(),
+        "vector-riscv64.c: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let initrd = dir.join("initramfs.cpio");
+    let program = std::fs::read(&init).unwrap();
+    std::fs::write(
+        &initrd,
+        tm_tests::cpio(&[("dev", 0o040755, &[]), ("init", 0o100755, &program)]),
+    )
+    .unwrap();
+    for engine in ["translate", "interp"] {
+        let lines = initramfs_run(
+            "riscv64-virt",
+            engine,
+            &images,
+            &initrd,
+            Some("RVA23"),
+            Duration::from_secs(600),
+        );
+        assert_eq!(
+            lines,
+            ["VECTOR 000001f6b47992a8 4160dcc3160398a3 5f88dbe2ca47d9f3 00000000000000c9"],
+            "{engine}: the vector program's output"
+        );
+    }
+}
+
 /// The Debian name of a machine kind's instruction set (busybox-static's, the kernel's), and its serial console.
 fn debian(kind: &str) -> (&'static str, &'static str) {
     match kind {
@@ -324,6 +373,7 @@ fn initramfs_run(
     engine: &str,
     images: &Path,
     initrd: &Path,
+    cpu: Option<&str>,
     timeout: Duration,
 ) -> Vec<String> {
     let (deb, console) = debian(kind);
@@ -346,6 +396,7 @@ fn initramfs_run(
     }
     let out = run
         .args(["--machine", kind, "--engine", engine])
+        .args(cpu.iter().flat_map(|c| ["--cpu", c]))
         .arg("--kernel")
         .arg(images.join(format!("linux-{deb}")))
         .arg("--initrd")
@@ -429,7 +480,7 @@ fn interp_and_translation_agree() {
         let mut seen: Vec<(String, Vec<String>)> = Vec::new();
         for engine in list("TM_NATIVE_ENGINES", "translate,interp") {
             let t = Instant::now();
-            let lines = initramfs_run(&kind, &engine, &images, &initrd, timeout);
+            let lines = initramfs_run(&kind, &engine, &images, &initrd, None, timeout);
             eprintln!(
                 "{kind} {engine}: {:.0} s; {lines:?}",
                 t.elapsed().as_secs_f64()
