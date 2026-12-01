@@ -355,6 +355,10 @@ impl Runtime {
         // (a vector instruction, or a CSR instruction that may read or write the vector unit's CSRs)
         self.v_from_ctx();
         self.st.pc = pc;
+        // (a vector load or store: its base address, whose page is remembered for translated code after it, as a
+        // scalar access that missed the inline table is; else every later vector access to the page misses again)
+        let vector_access = (crate::vec::is_vector(insn) && matches!(insn & 0x7f, 0x07 | 0x27))
+            .then(|| (self.st.x[(insn >> 15 & 31) as usize], insn & 0x7f == 0x27));
         let machine = self.machine;
         let mut fx = std::mem::take(&mut self.fx);
         let (res, code) = self.with_memory(unsafe { &mut *machine }, |m, st| {
@@ -382,6 +386,9 @@ impl Runtime {
         }
         if code && unsafe { *self.ctx32(ctx::EXC) } == 0 {
             unsafe { *self.ctx32(ctx::EXC) = 2 };
+        }
+        if let Some((base, write)) = vector_access {
+            self.remember(base, 1, write);
         }
         self.x_to_ctx();
         if fp {
