@@ -3,6 +3,7 @@
 // in a Node.js program (the entry for Node.js): only the places and the network differ.
 
 import { makeMachine } from "./machine.ts";
+import { piecesFor } from "./pieces.ts";
 import { preparedOptions } from "./prepared.ts";
 import type { Machine, MachineOptions, NetOptions } from "./types.ts";
 import { webPlatform } from "./web-platform.ts";
@@ -25,6 +26,11 @@ export type {
   TerminalLike,
 } from "./types.ts";
 export { type GuestWebSocket, connectWebSocket } from "./websocket.ts";
+export type { DiskTools, MachineKind as KindInfo, RawTarget, Relay, UrlCheck } from "./pieces.ts";
+export type { BootDevice, FwCfgItem, RelayLink } from "@tidemarksh/machine";
+
+export const { listKinds, diskTools, testRelay, checkUrl, checkUrlThroughRelay, fetchThroughRelay } =
+  piecesFor(webPlatform);
 
 /** A machine made from `options`, in this page's workers (not started). */
 export function createMachine(options: MachineOptions): Promise<Machine> {

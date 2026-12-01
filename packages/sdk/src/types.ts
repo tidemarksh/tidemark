@@ -28,7 +28,8 @@ export interface DiskOptions {
 /** A disk file at a place, and the images it is over (its qcow2 backing files, by the names it gives them). */
 export interface DiskFile {
   file: FileAt;
-  over?: { name: string; file: FileAt }[];
+  /** `remote`: an image that is a copy of the file at its URL, filled as it is read (`fetched` marks the pieces) */
+  over?: { name: string; file: FileAt; remote?: { url: string; size: number; fetched: FileAt } }[];
 }
 
 /** A disk: one made from an image, a disk file at a place, or one with the images it is over. */
@@ -39,6 +40,9 @@ export interface CloudInitOptions {
   password?: string;
   /** the password's crypt hash, as cloud-init takes it (instead of `password`) */
   passwordHash?: string;
+  /** add the guest agent to the user-data made from the fields (what exec, readFile and writeFile use; by default
+   *  yes) */
+  agent?: boolean;
   sshKeys?: string[];
   /** written as given; the rest are made from the user, password and keys */
   userData?: string;
@@ -72,6 +76,11 @@ export interface Snapshot {
 
 export interface MachineOptions {
   kind: MachineKind;
+  /** the machine's identity: its SMBIOS UUID and cloud-init's instance-id (by default a new one: a machine that
+   *  starts again from the same disk should keep it, or cloud-init sets the guest up again) */
+  uuid?: string;
+  /** the guest's host name cloud-init sets (by default made from the kind) */
+  hostname?: string;
   cpus?: number;
   memoryMib?: number;
   /** a CPU model the kind offers (`x86-64-v2` by default on x86-64) */

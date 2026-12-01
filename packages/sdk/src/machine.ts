@@ -77,7 +77,7 @@ export async function makeMachine(platform: Platform, options: MachineOptions): 
   const assets = await openAssets(options.assets ?? platform.assetsBase(), platform, own);
   const kind = [...assets.lightKinds, ...assets.kinds].find((k) => k.kind === options.kind);
   if (kind === undefined) throw new Error(`no machine kind ${options.kind} is served at ${assets.base}`);
-  const id = crypto.randomUUID();
+  const id = options.uuid ?? crypto.randomUUID();
   const threads = platform.threads;
   const tools: Tools = threads
     ? {
@@ -141,8 +141,10 @@ export async function makeMachine(platform: Platform, options: MachineOptions): 
     if ("file" in d) {
       // (a disk file over images, which it names)
       for (const o of d.over ?? []) {
-        if (!below.some((b) => b.name === o.name))
-          below.push({ name: o.name, file: o.file, bytes: await sizeOf(o.file) });
+        if (!below.some((b) => b.name === o.name)) {
+          const bytes = o.remote?.size ?? (await sizeOf(o.file));
+          below.push({ name: o.name, file: o.file, bytes, ...(o.remote ? { remote: o.remote } : {}) });
+        }
       }
       disks.push({ file: d.file, bytes: await sizeOf(d.file) });
       continue;
@@ -198,7 +200,7 @@ export async function makeMachine(platform: Platform, options: MachineOptions): 
     return { network: nic.network.id, mac: nic.mac };
   });
   const leases = new Map(networks.map((n) => [n.id, n.leases ?? new Uint8Array(0)]));
-  const made = newVmConfig(id, `${options.kind} ${id.slice(0, 8)}`, kind);
+  const made = newVmConfig(id, options.hostname ?? `${options.kind} ${id.slice(0, 8)}`, kind);
   let config: VmConfig = {
     ...made,
     firmware: options.firmware ?? made.firmware,
@@ -235,7 +237,7 @@ export async function makeMachine(platform: Platform, options: MachineOptions): 
       },
     };
     // (the guest agent is what runs commands and moves files: a seed made from the fields installs it)
-    if (cloudInit.custom.userData === null) {
+    if (cloudInit.custom.userData === null && ci.agent !== false) {
       cloudInit.custom.userData = madeCloudInitFiles(config, cloudInit).userData + AGENT_CONFIG;
     }
     config = { ...config, cloudInit };
