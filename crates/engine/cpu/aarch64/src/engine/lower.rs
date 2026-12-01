@@ -76,18 +76,17 @@ const F_SLOT: u32 = 3;
 const F_LDX: u32 = 4;
 const F_STX: u32 = 5;
 const F_CLREX: u32 = 6;
-const F_MULH: u32 = 7;
-const F_DCZVA: u32 = 8;
-const F_MRS: u32 = 9;
-const F_DAIF: u32 = 10;
-const F_FP: u32 = 11;
-const F_MSR: u32 = 12;
-const F_LOAD128: u32 = 13;
-const F_STORE128: u32 = 14;
+const F_DCZVA: u32 = 7;
+const F_MRS: u32 = 8;
+const F_DAIF: u32 = 9;
+const F_FP: u32 = 10;
+const F_MSR: u32 = 11;
+const F_LOAD128: u32 = 12;
+const F_STORE128: u32 = 13;
 
 /// Names, parameters and results of the runtime functions a unit imports (module "rt"), in order (`rt.rs`'s
 /// `rta_*`, exported by the engine's module as `rt_*`).
-pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 15] = {
+pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 14] = {
     use ValType::{I32, I64};
     [
         ("load", &[I64, I32], &[I64]),
@@ -97,7 +96,6 @@ pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 15] = {
         ("ldx", &[I64, I32], &[I64]),
         ("stx", &[I64, I32, I64, I64], &[I32]),
         ("clrex", &[], &[]),
-        ("mulh", &[I64, I64, I32], &[I64]),
         ("dczva", &[I64], &[]),
         ("mrs", &[I32], &[I64]),
         ("daif", &[I32, I64], &[]),
@@ -1512,10 +1510,19 @@ impl<'a> Ops for Emitter<'a> {
         let w32 = w == Width::W32;
         let r = match op {
             Bin::UMulH | Bin::SMulH => {
+                // (the high half of the product, as x86's and RISC-V's: SMULH less each operand where the other is
+                // negative)
+                let (la, lb, t, u) = (self.t64(), self.t64(), self.t64(), self.t64());
                 self.push(a);
+                self.e(W::LocalSet(la));
                 self.push(b);
-                self.e(W::I32Const((op == Bin::SMulH) as i32));
-                self.e(W::Call(F_MULH));
+                self.e(W::LocalSet(lb));
+                let signed: &[(u32, u32)] = if op == Bin::SMulH {
+                    &[(la, lb), (lb, la)]
+                } else {
+                    &[]
+                };
+                tm_engine::wasm::mul_high(self, la, lb, [t, u], signed);
                 self.set64()
             }
             Bin::UDiv => {

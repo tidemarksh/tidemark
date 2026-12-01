@@ -665,19 +665,9 @@ pub extern "C" fn rta_fp(insn: u32, pc: u64) {
     unsafe { *r.ctx32(ctx::FPSR) = r.st.fpsr };
 }
 
-/// The high 64 bits of the 128-bit product (`signed`: of the operands as signed numbers).
-#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_mulh"))]
-pub extern "C" fn rta_mulh(a: u64, b: u64, signed: u32) -> u64 {
-    if signed != 0 {
-        ((a as i64 as i128 * b as i64 as i128) >> 64) as u64
-    } else {
-        ((a as u128 * b as u128) >> 64) as u64
-    }
-}
-
 /// The runtime functions translated code imports.
 pub fn runtime() -> Vec<tm_engine::host::RtFn> {
-    let addrs: [*const (); 15] = [
+    let addrs: [*const (); 14] = [
         rta_load as *const (),
         rta_store as *const (),
         rta_flags as *const (),
@@ -685,7 +675,6 @@ pub fn runtime() -> Vec<tm_engine::host::RtFn> {
         rta_ldx as *const (),
         rta_stx as *const (),
         rta_clrex as *const (),
-        rta_mulh as *const (),
         rta_dczva as *const (),
         rta_mrs as *const (),
         rta_daif as *const (),
