@@ -18,8 +18,8 @@ M-mode: the machine answers SBI itself, as KVM does for QEMU's `virt`.
 - `mmu.rs`: Sv39, Sv48, Sv57 with Svade (A and D set by software). `tlb.rs` caches translations for the reference.
 - `platform.rs`: device memory, the machine's CSRs (`time`, `stimecmp`), SBI, the interrupt lines.
 
-The CPU models are RVA20 and RVA23 (`crates/system/platform/riscv64-virt/src/model.rs`), without H, Sscofpmf and
-Supm. `tests/qemu.rs` compares U-mode code, vector code included, with QEMU's user mode.
+The CPU models are RVA20 and RVA23 (`crates/system/platform/riscv64-virt/src/model.rs`), without H and
+Sscofpmf. `tests/qemu.rs` compares U-mode code, vector code included, with QEMU's user mode.
 
 ## Translation
 
@@ -29,9 +29,9 @@ Supm. `tests/qemu.rs` compares U-mode code, vector code included, with QEMU's us
 - `engine/rt.rs`, `engine/glue.rs`: runtime functions, and the glue on a miss of the inline TLB.
 - `engine/switch.rs`: the targets of a switch's jump table.
 
-Floating-point arithmetic, the high half of a product and the common AMOs are computed in wasm, and so are the
-common vector instructions (`engine/vec.rs`) for the configuration of the `vsetvli` before them; the other vector
-instructions, LR and SC, and the CSRs call the reference from translated code. RVA23 is the default model.
+Floating-point arithmetic, the high half of a product, the common AMOs, LR and SC are computed in wasm, and so
+are the common vector instructions (`engine/vec.rs`) for the configuration of the `vsetvli` before them; the other
+vector instructions and the CSRs call the reference from translated code. RVA23 is the default model.
 
 ## Light machines
 
