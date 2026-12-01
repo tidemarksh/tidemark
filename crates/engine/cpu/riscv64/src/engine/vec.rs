@@ -69,20 +69,14 @@ enum Op {
 /// A v128 of `v` in every lane.
 fn splat_const(v: u64, l: Lanes) -> W<'static> {
     let n = l.bytes();
-    let mut b = [0u8; 16];
-    for k in 0..16 {
-        b[k] = (v >> (8 * (k % n))) as u8;
-    }
+    let b: [u8; 16] = std::array::from_fn(|k| (v >> (8 * (k % n))) as u8);
     W::V128Const(i128::from_le_bytes(b))
 }
 
 /// The lanes' indices plus `from`.
 fn indices(from: u64, l: Lanes) -> W<'static> {
     let n = l.bytes();
-    let mut b = [0u8; 16];
-    for k in 0..16 {
-        b[k] = ((from + (k / n) as u64) >> (8 * (k % n))) as u8;
-    }
+    let b: [u8; 16] = std::array::from_fn(|k| ((from + (k / n) as u64) >> (8 * (k % n))) as u8);
     W::V128Const(i128::from_le_bytes(b))
 }
 
