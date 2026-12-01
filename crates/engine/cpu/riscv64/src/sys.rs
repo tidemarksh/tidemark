@@ -456,7 +456,12 @@ pub enum Interrupts {
 
 /// The interrupts pending and enabled in `sie`, as bits of `sip` (the machine's lines with the software bits).
 pub fn pending<M: Memory + ?Sized>(st: &mut ArchState, mem: &mut M) -> u64 {
-    let lines = mem.platform().interrupts();
+    pending_on(st, mem.platform())
+}
+
+/// [`pending`], asking the machine itself.
+pub fn pending_on(st: &mut ArchState, machine: &mut dyn crate::Platform) -> u64 {
+    let lines = machine.interrupts();
     st.csr.sip |= lines & (1 << irq::SSI);
     let sip = st.csr.sip | (lines & ((1 << irq::SEI) | (1 << irq::STI)));
     sip & st.csr.sie
