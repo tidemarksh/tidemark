@@ -33,13 +33,15 @@ pub mod ctx {
     pub const FS: u64 = FCSR + 4;
     /// `sstatus.VS` (u32: 0 off), which translated code looks at before a vector instruction it computes itself;
     /// then `vl`, `vtype`, `vstart` (u64 each) and v0..v31 (16 bytes each, 16-byte aligned), copied in and out while
-    /// the vector unit is on (else they are the state's alone)
+    /// the vector unit is on (else they are the state's alone, and `vtype` here is `VTYPE_OFF`, which no translated
+    /// instruction expects)
     pub const VS: u64 = FS + 4;
     pub const VL: u64 = VS + 4;
     pub const VTYPE: u64 = VL + 8;
     pub const VSTART: u64 = VTYPE + 8;
     pub const V: u64 = (VSTART + 8 + 15) & !15;
     pub const END: u64 = V + 32 * 16;
+    pub const VTYPE_OFF: u64 = u64::MAX;
 }
 const _: () = assert!(ctx::END <= TLB_OFF);
 
@@ -170,7 +172,9 @@ impl Runtime {
         // be 8-byte aligned: unaligned accesses)
         unsafe {
             *self.ctx32(ctx::VS) = on as u32;
-            if on {
+            if !on {
+                *self.ctx64(ctx::VTYPE) = ctx::VTYPE_OFF;
+            } else {
                 *self.ctx64(ctx::VL) = self.st.vl;
                 *self.ctx64(ctx::VTYPE) = self.st.vtype;
                 *self.ctx64(ctx::VSTART) = self.st.vstart;

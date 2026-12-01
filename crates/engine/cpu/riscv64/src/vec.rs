@@ -109,13 +109,14 @@ impl Cfg {
 }
 
 /// VLMAX = LMUL * VLEN / SEW.
-fn vlmax(sew_log: i32, lmul_log: i32) -> u64 {
+pub fn vlmax(sew_log: i32, lmul_log: i32) -> u64 {
     let s = 7 + lmul_log - (3 + sew_log);
     if s >= 0 { 1 << s } else { 0 }
 }
 
-/// The SEW and LMUL (log2) of a `vtype` value; `None` if the processor does not support it (`vill`).
-fn decode_vtype(v: u64) -> Option<(i32, i32)> {
+/// The SEW (log2 of its bytes) and LMUL (log2) of a `vtype` value; `None` if the processor does not support it
+/// (`vill`).
+pub fn decode_vtype(v: u64) -> Option<(i32, i32)> {
     if v & VILL != 0 || v >> 8 != 0 {
         return None;
     }

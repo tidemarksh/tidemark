@@ -8,9 +8,11 @@
 //! The floating-point registers stay in the context block: loads, stores, moves and sign injections are done here,
 //! the arithmetic by the shared forms (`tm_engine::fpa`) where they hold and the rounding is to nearest, ties to even,
 //! else by the reference's meaning, called with its operands (`rt_fp`). The atomic instructions are the
-//! reference's too (`rt_atomic`), and the CSRs and the vector instructions (`rt_ref`, on the registers in the context
-//! block; the vector registers are the reference's state). What changes the translation or the level (a write of
-//! `satp`, SFENCE.VMA, ECALL, SRET, WFI) is left to the reference: the unit leaves before it.
+//! reference's too (`rt_atomic`), and the CSRs (`rt_ref`, on the registers in the context block). The common vector
+//! instructions are computed here in wasm's SIMD (`super::vec`, vsetvli, the unit-stride and whole-register loads and
+//! stores) for the configuration of the vsetvli before them, where it holds; the others, and those where it does not,
+//! are the reference's (`rt_ref`). What changes the translation or the level (a write of `satp`, SFENCE.VMA, ECALL,
+//! SRET, WFI) is left to the reference: the unit leaves before it.
 
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
@@ -195,6 +197,8 @@ pub struct Emitter<'a> {
     /// where the module's region of the table starts (the glue functions are at `GLUE_BASE` and after, from it)
     tbase: u32,
     set: RvCode,
+    /// the `vtype` each vector instruction is translated for (`vtypes`)
+    vtypes: std::collections::HashMap<u64, u64>,
     /// The unit's stack plan (`tm_engine::stack`): per instruction address, sp minus the function's sp at its entry;
     /// the offsets the activation's one check covers; how far below and above sp at an entry the window lies
     sp_plan: Option<std::collections::HashMap<u64, i64>>,
@@ -765,10 +769,17 @@ impl Emitter<'_> {
         let next = self.cur_ip.wrapping_add(self.cur_len as u64);
         self.attention_check(next);
     }
-    /// A vector instruction: the reference runs it, called from here, on the registers in the context block (it may
-    /// write an integer or a floating-point register: they are read from the context block again after it).
+    /// A vector instruction, computed here where it may be, else by the reference (it may write an integer or a
+    /// floating-point register: they are read from the context block again after it).
     fn vector(&mut self, i: u32) {
         self.sync();
+        if !self.vector_inline(i) {
+            self.vector_by_reference(i);
+        }
+        self.valid = 0;
+    }
+    /// The reference runs the vector instruction, called from here, on the registers in the context block.
+    fn vector_by_reference(&mut self, i: u32) {
         self.e(W::I32Const(i as i32));
         let at = self.cur_ip;
         self.e(W::I32Const(4));
@@ -776,7 +787,261 @@ impl Emitter<'_> {
         self.e(W::I32Const(1));
         self.e(W::Call(F_REF));
         self.after_rt();
-        self.valid = 0;
+    }
+    /// The vector instruction computed here (`super::vec`), with the reference where the guard fails: the vector unit
+    /// on, `vstart` 0, `vtype` the one the instruction is translated for, and for a load or a store its bytes on one
+    /// page the inline table has. False: not one of these (nothing was emitted).
+    fn vector_inline(&mut self, i: u32) -> bool {
+        use super::vec;
+        let (rd, rs1) = (bits(i, 11, 7), bits(i, 19, 15));
+        if i & 0x707f == 0x7057 {
+            return self.vsetvl(i);
+        }
+        let mem = matches!(i & 0x7f, 0x07 | 0x27);
+        let whole = mem && bits(i, 27, 20) == 0b0000_1000 && bits(i, 28, 28) == 0;
+        let vt = self.vtypes.get(&self.cur_ip).copied();
+        let cfg = vt.and_then(crate::vec::decode_vtype);
+        if cfg.is_none() && !whole {
+            return false;
+        }
+        let (sew, lmul) = cfg.unwrap_or((0, 0));
+        let k = vec::Locals {
+            ctx: self.t32(),
+            c: self.t32(),
+            vl: self.t32(),
+            x: self.t64(),
+            t: [self.tx(), self.tx()],
+        };
+        let p = vec::Places {
+            v: ctx::V,
+            vl: ctx::VL,
+        };
+        self.ctx_addr();
+        self.e(W::LocalSet(k.ctx));
+        // the scalar operand (x0: 0)
+        if rs1 == 0 {
+            self.e(W::I64Const(0));
+        } else {
+            self.ctx_load64(ctx::X + 8 * rs1 as u64);
+        }
+        self.e(W::LocalSet(k.x));
+        if mem {
+            return self.vector_memory(i, whole, sew, lmul, vt, k, p);
+        }
+        enum Code {
+            Regs(Vec<W<'static>>),
+            X(Vec<W<'static>>, u32),
+        }
+        let code = if let Some((c, r)) = vec::to_x(i, sew, p, k) {
+            Code::X(c, r)
+        } else if let Some(c) = vec::from_x(i, sew, p, k) {
+            Code::Regs(c)
+        } else if let Some(c) = vec::arith(i, sew, lmul, p, k) {
+            Code::Regs(c)
+        } else {
+            return false;
+        };
+        self.vector_guard(vt);
+        self.open_if(true);
+        match code {
+            Code::Regs(c) => {
+                for w in c {
+                    self.e(w);
+                }
+            }
+            Code::X(c, r) => {
+                if r != 0 {
+                    self.ctx_addr();
+                    for w in c {
+                        self.e(w);
+                    }
+                    self.e(W::I64Store(ma(ctx::X + 8 * r as u64, 3)));
+                }
+            }
+        }
+        self.e(W::Else);
+        self.vector_by_reference(i);
+        self.close();
+        let _ = rd;
+        true
+    }
+    /// The guard of a vector instruction translated for `vtype` (none: one that does not depend on it, which needs the
+    /// unit on): an i32 pushed, 1 where the code may run.
+    fn vector_guard(&mut self, vtype: Option<u64>) {
+        match vtype {
+            // (`vtype` in the context block is VTYPE_OFF while the unit is off)
+            Some(vt) => {
+                self.ctx_load64(ctx::VTYPE);
+                self.e(W::I64Const(vt as i64));
+                self.e(W::I64Eq);
+            }
+            None => {
+                self.ctx_load32(ctx::VS);
+                self.e(W::I32Const(0));
+                self.e(W::I32Ne);
+            }
+        }
+        self.ctx_load64(ctx::VSTART);
+        self.e(W::I64Eqz);
+        self.e(W::I32And);
+    }
+    /// vsetvli and vsetivli of a valid `vtype`: `vl` from the AVL and VLMAX, `vtype`, `vstart` 0, rd `vl`; with
+    /// rd and rs1 x0, `vl` kept where it is within the new VLMAX (else the reference makes `vtype` ill). False: not
+    /// one of these (nothing was emitted).
+    fn vsetvl(&mut self, i: u32) -> bool {
+        let (rd, rs1) = (bits(i, 11, 7), bits(i, 19, 15));
+        let (vt, avl) = if bits(i, 31, 31) == 0 {
+            (bits(i, 30, 20) as u64, None)
+        } else if bits(i, 31, 30) == 3 {
+            (bits(i, 29, 20) as u64, Some(rs1 as u64))
+        } else {
+            return false;
+        };
+        let Some((sew, lmul)) = crate::vec::decode_vtype(vt) else {
+            return false;
+        };
+        let max = crate::vec::vlmax(sew, lmul);
+        let keep = avl.is_none() && rs1 == 0 && rd == 0;
+        let vl = self.t64();
+        match avl {
+            Some(a) => self.e(W::I64Const(a.min(max) as i64)),
+            None if rs1 != 0 => {
+                // min(x[rs1], VLMAX), unsigned
+                let x = self.t64();
+                self.ctx_load64(ctx::X + 8 * rs1 as u64);
+                self.e(W::LocalTee(x));
+                self.e(W::I64Const(max as i64));
+                self.e(W::LocalGet(x));
+                self.e(W::I64Const(max as i64));
+                self.e(W::I64LtU);
+                self.e(W::Select);
+            }
+            None if rd != 0 => self.e(W::I64Const(max as i64)),
+            None => self.ctx_load64(ctx::VL),
+        }
+        self.e(W::LocalSet(vl));
+        self.vector_guard(None);
+        if keep {
+            self.e(W::LocalGet(vl));
+            self.e(W::I64Const(max as i64));
+            self.e(W::I64LeU);
+            self.e(W::I32And);
+        }
+        self.open_if(true);
+        for (off, v) in [
+            (ctx::VL, TV::L(vl)),
+            (ctx::VTYPE, TV::C(vt)),
+            (ctx::VSTART, TV::C(0)),
+        ] {
+            self.ctx_addr();
+            self.push(v);
+            self.e(W::I64Store(ma(off, 3)));
+        }
+        if rd != 0 {
+            self.ctx_addr();
+            self.e(W::LocalGet(vl));
+            self.e(W::I64Store(ma(ctx::X + 8 * rd as u64, 3)));
+        }
+        self.e(W::Else);
+        self.vector_by_reference(i);
+        self.close();
+        true
+    }
+    /// The unit-stride loads and stores (unmasked, one field) of EEW elements, and the whole-register ones, where
+    /// their bytes are on one page the inline table has: as 16-byte accesses (a load's elements from `vl` on are left
+    /// as they were; a unit-stride store only where `vl` is VLMAX and the registers are whole). False: not one of
+    /// these (nothing was emitted).
+    #[allow(clippy::too_many_arguments)]
+    fn vector_memory(
+        &mut self,
+        i: u32,
+        whole: bool,
+        sew: i32,
+        lmul: i32,
+        vt: Option<u64>,
+        k: super::vec::Locals,
+        p: super::vec::Places,
+    ) -> bool {
+        let store = i & 0x7f == 0x27;
+        let vd = bits(i, 11, 7);
+        let nf = bits(i, 31, 29) + 1;
+        let Some(eew) =
+            [Some(0), None, None, None, None, Some(1), Some(2), Some(3)][bits(i, 14, 12) as usize]
+        else {
+            return false;
+        };
+        // (mop 0, vm 1, mew 0; lumop 0, one field: unit-stride; lumop 01000: whole registers)
+        if bits(i, 27, 25) != 1 {
+            return false;
+        }
+        let (regs, emul) = if whole {
+            if !matches!(nf, 1 | 2 | 4 | 8) || !vd.is_multiple_of(nf) || (store && eew != 0) {
+                return false;
+            }
+            (nf, 0)
+        } else {
+            let emul = eew - sew + lmul;
+            if bits(i, 24, 20) != 0 || nf != 1 || !(-3..=3).contains(&emul) {
+                return false;
+            }
+            let regs = 1u32 << emul.max(0);
+            if !vd.is_multiple_of(regs) || (store && emul < 0) {
+                return false;
+            }
+            (regs, emul)
+        };
+        let table = self.tlb;
+        let addr = TV::L(k.x);
+        let e = self.tlb_hit(addr, 16 * regs, table, store);
+        self.vector_guard(if whole { None } else { vt });
+        self.e(W::I32And);
+        if store && !whole {
+            // (all of the registers: vl is VLMAX)
+            self.ctx_load64(ctx::VL);
+            self.e(W::I64Const(crate::vec::vlmax(sew, lmul) as i64));
+            self.e(W::I64Eq);
+            self.e(W::I32And);
+        }
+        self.open_if(true);
+        let mut code = Vec::new();
+        if !whole && !store {
+            super::vec::vl_local(&mut code, p, k);
+        }
+        for w in code {
+            self.e(w);
+        }
+        for g in 0..regs {
+            if store {
+                self.has_store = true;
+                self.tlb_address(addr, e, table);
+                self.e(W::LocalGet(k.ctx));
+                self.e(W::V128Load(ma(p.v + 16 * (vd + g) as u64, 3)));
+                self.e(W::V128Store(ga(16 * g as u64, 0)));
+            } else {
+                self.e(W::LocalGet(k.ctx));
+                self.tlb_address(addr, e, table);
+                self.e(W::V128Load(ga(16 * g as u64, 0)));
+                if !whole {
+                    // (the elements from vl on as they were)
+                    let mut c = Vec::new();
+                    c.extend([
+                        W::LocalGet(k.ctx),
+                        W::V128Load(ma(p.v + 16 * (vd + g) as u64, 3)),
+                    ]);
+                    super::vec::active_lanes(&mut c, g, eew, k);
+                    c.push(W::V128Bitselect);
+                    for w in c {
+                        self.e(w);
+                    }
+                }
+                self.e(W::V128Store(ma(p.v + 16 * (vd + g) as u64, 3)));
+            }
+        }
+        let _ = emul;
+        self.e(W::Else);
+        self.vector_by_reference(i);
+        self.close();
+        true
     }
     /// An atomic instruction (LR, SC, the AMOs, AMOCAS of up to 8 bytes) by the reference's meaning (`rt_atomic`):
     /// atomic with every other processor's.
@@ -1408,6 +1673,32 @@ pub fn stack_use(raw: u32, at: u64) -> tm_engine::stack::StackUse {
     StackUse::default()
 }
 
+/// The `vtype` each vector instruction of the unit is translated for: that of the nearest vsetvli or vsetivli before
+/// it by address (a vsetvl, whose `vtype` is a register's, leaves the ones after it without).
+fn vtypes(unit: &Unit) -> std::collections::HashMap<u64, u64> {
+    let mut all: Vec<(u64, u32)> = unit.blocks.iter().flat_map(|b| b.at()).collect();
+    all.sort_unstable_by_key(|a| a.0);
+    let mut out = std::collections::HashMap::new();
+    let mut last = None;
+    for (at, raw) in all {
+        let Some((i, _)) = decode(raw) else { continue };
+        if i & 0x707f == 0x7057 {
+            last = if bits(i, 31, 31) == 0 {
+                Some(bits(i, 30, 20) as u64)
+            } else if bits(i, 31, 30) == 3 {
+                Some(bits(i, 29, 20) as u64)
+            } else {
+                None
+            };
+        } else if crate::vec::is_vector(i)
+            && let Some(v) = last
+        {
+            out.insert(at, v);
+        }
+    }
+    out
+}
+
 /// The entries that structured control flow makes necessary are added to the unit: after this its entries are
 /// final.
 pub fn settle_entries(unit: &mut Unit) {
@@ -1462,6 +1753,7 @@ pub fn emit(
         sp_window: None,
         sp_cur: None,
         sp_prov: Vec::new(),
+        vtypes: vtypes(unit),
     };
     let placement = Placement {
         slot,

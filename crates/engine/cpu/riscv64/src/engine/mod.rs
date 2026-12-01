@@ -12,6 +12,7 @@ pub mod lower;
 pub mod rt;
 mod rv;
 mod switch;
+pub mod vec;
 
 use tm_engine::interp::{Interpret, Said, Slice};
 use tm_engine_api::{Exit, PhysMem};
