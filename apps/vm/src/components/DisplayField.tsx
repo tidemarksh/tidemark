@@ -2,7 +2,8 @@
 // the serial terminal only, as the machine's kind offers them.
 
 import { Show } from "solid-js";
-import { type DisplayMode, type MachineKind, type ScreenDevice } from "@tidemarksh/sdk/vm";
+import { type KindInfo as MachineKind } from "@tidemarksh/sdk";
+import { type DisplayMode, type ScreenDevice } from "../store/config.ts";
 
 type Choice = "vga" | "virtio" | "virgl" | "terminal";
 

@@ -1,9 +1,8 @@
-// A machine of the program product as the web UI drives a machine (packages/machine's `Machine`): made from the same
-// settings (`VmConfig`) and the same storage (`VmStore`: the images, the networks and their leases) as the system
+// A light machine as a machine is driven (packages/machine's `Machine`): made from the same settings (`VmConfig`) and
+// places (`MachinePlaces`: its images, firmware-less, its saved state, the networks and their leases) as the system
 // product's, started with the program product's kernel for wasm (third_party/linux) instead of firmware. The disks are
-// the machine's images in the origin's private file system (raw or qcow2, as the system product imports them), the
-// cloud-init seed is made from the settings as the system product's, the network cards are on the same networks and
-// the same relay; the console is the kernel's (hvc0) in the page's text terminal.
+// files at their places (raw or qcow2), the cloud-init seed is made from the settings as the system product's, the
+// network cards are on the same networks and the same relay; the console is the kernel's (hvc0).
 import {
   type Machine,
   type MachineConsole,

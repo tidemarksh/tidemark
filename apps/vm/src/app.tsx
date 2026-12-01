@@ -10,18 +10,10 @@ import {
   onSettled,
   refresh,
 } from "solid-js";
-import {
-  type HostInfo,
-  type ImageSummary,
-  type MachineState,
-  type NetworkSummary,
-  type RelayLink,
-  type VmCommandName,
-  VmStatusChannel,
-  type VmStore,
-  type VmSummary,
-  hostInfo,
-} from "@tidemarksh/sdk/vm";
+import { type MachineState, type RelayLink } from "@tidemarksh/sdk";
+import { type HostInfo, hostInfo } from "./store/host.ts";
+import { type ImageSummary, type NetworkSummary, type VmStore, type VmSummary } from "./store/store.ts";
+import { type VmCommandName, VmStatusChannel } from "./store/tabs.ts";
 
 import { type Theme, createTheme } from "./theme.ts";
 

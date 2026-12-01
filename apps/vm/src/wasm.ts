@@ -1,49 +1,46 @@
-import {
-  type Assets,
-  type Machine,
-  type MachineKind,
-  type VmConfig,
-  type VmStore,
-  openAssets,
-} from "@tidemarksh/sdk/vm";
+import { type DiskTools, type KindInfo as MachineKind, diskTools, listKinds } from "@tidemarksh/sdk";
 
 // Where the VM's modules and the UEFI firmware are served (built by `cargo xtask wasm` and `cargo xtask firmware`
 // into target/modules, the page's static files: each machine kind's in `<kind>/`).
 const BASE = import.meta.env.BASE_URL;
 
-/** The download module (TLS and the relay's protocol), for downloads through the relay. */
-export const DOWNLOAD_WASM_URL = `${BASE}tidemark-download.wasm`;
+/** Where the kinds' modules, firmware and kernels are served (the SDK's `assets`). */
+export function assetsBase(): string {
+  return new URL(BASE, location.href).href;
+}
 
 /** The machine kinds this page serves (loaded before the page renders). */
-let assets: Assets;
+let kinds: MachineKind[] = [];
+let lightKinds: MachineKind[] = [];
 
 /** Read the machine kinds this page serves (`machines.json` and each kind's `machine.json`, and the light ones'). */
 export async function loadKinds(): Promise<void> {
-  assets = await openAssets(BASE);
+  ({ kinds, lightKinds } = await listKinds(assetsBase()));
 }
 
 /** The light kinds (x86-64's first), none if the page serves none (`cargo xtask linux <isa>`). */
 export function machineLightKinds(): MachineKind[] {
-  return assets.lightKinds;
+  return lightKinds;
 }
 
 /** The PC kinds, the usual one first. */
 export function machineKinds(): MachineKind[] {
-  return assets.kinds;
+  return kinds;
 }
 
-/** The kind of a machine's configuration: a light one it names, else the first kind for one that names none or one not
- *  served. */
+/** The kind of a machine's configuration: a light one it names, else the PC kind it names (by its name or one it had
+ *  before), else the first (a machine saved before kinds were stored was of the first kind, the PC). */
 export function machineKind(name: string): MachineKind {
-  return assets.kind(name);
+  return (
+    lightKinds.find((k) => k.kind === name) ??
+    kinds.find((k) => k.kind === name || k.formerly.includes(name)) ??
+    kinds[0]
+  );
 }
 
-/** A VM module, for the disk tools every module has (images, hashes): the first kind's. */
-export function wasmUrl(): string {
-  return assets.toolsWasm;
-}
+let toolsOf: Promise<DiskTools> | undefined;
 
-/** The machine of a configuration, on the kind it names (not started). */
-export function runMachine(config: VmConfig, store: VmStore): Machine {
-  return assets.run(config, store);
+/** The disk tools (on the first kind's module), made once. */
+export function tools(): Promise<DiskTools> {
+  return (toolsOf ??= diskTools(assetsBase()));
 }

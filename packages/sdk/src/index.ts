@@ -12,6 +12,7 @@ export { Agent, AgentError, type AgentPort, type ExecOptions, type ExecResult } 
 export { type FileAt, type GuestConnection, opfs } from "@tidemarksh/machine";
 export type {
   CloudInitOptions,
+  DiskFile,
   DiskOption,
   DiskOptions,
   GuestPort,
@@ -22,6 +23,7 @@ export type {
   MachineOptions,
   MachineState,
   NetOptions,
+  NetworkOptions,
   Snapshot,
   TerminalLike,
 } from "./types.ts";

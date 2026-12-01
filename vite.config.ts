@@ -21,8 +21,8 @@ export default defineConfig({
             {
               patterns: [
                 {
-                  group: ["@tidemarksh/*", "!@tidemarksh/sdk", "!@tidemarksh/sdk/*"],
-                  message: "an app uses the SDK's public entries only (@tidemarksh/sdk, @tidemarksh/sdk/vm)",
+                  group: ["@tidemarksh/*", "!@tidemarksh/sdk"],
+                  message: "an app uses the SDK's public entry only (@tidemarksh/sdk)",
                 },
               ],
             },

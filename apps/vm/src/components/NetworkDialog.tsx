@@ -6,10 +6,10 @@ import {
   type NetworkConfig,
   newNetworkConfig,
   parseSubnet,
-  readRelaySettings,
   subnetPlan,
   validateNetworkConfig,
-} from "@tidemarksh/sdk/vm";
+} from "../store/network.ts";
+import { readRelaySettings } from "../store/relay.ts";
 
 import { AppContext } from "../app.tsx";
 import { CancelIcon, CreateIcon, SaveIcon } from "../icons.ts";

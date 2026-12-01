@@ -3,15 +3,7 @@
 
 export {
   type RawTarget,
-  createDisk,
-  type Base,
-  baseOfImage,
-  diskFromImage,
-  diskOver,
-  exportDiskRaw,
-  growDisk,
   hashPassword,
-  importDisk,
   importImage,
   growImage,
   makeDisk,

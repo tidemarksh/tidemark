@@ -14,22 +14,18 @@ import {
   type FwCfgItem,
   type KernelBoot,
   LIMITS,
-  NO_CUSTOM_FILES,
-  type Nic,
-  type OsType,
-  type ScreenDevice,
-  type VmConfig,
-  createDisk,
-  diskFromImage,
-  downloadThroughRelay,
-  hashPassword,
-  importDisk,
   madeCloudInitFiles,
   newMac,
   newVmConfig,
-  readRelaySettings,
+  type Nic,
+  NO_CUSTOM_FILES,
+  type OsType,
+  type ScreenDevice,
   validateVmConfig,
-} from "@tidemarksh/sdk/vm";
+  type VmConfig,
+} from "../store/config.ts";
+import { createDisk, diskFromImage, downloadThroughRelay, importDisk } from "../store/images.ts";
+import { readRelaySettings } from "../store/relay.ts";
 
 import { AppContext } from "../app.tsx";
 import { GIB, formatBytes, nameFromIso, openMachineTab, uniqueName } from "../format.ts";
@@ -45,7 +41,7 @@ import {
   ExpandedIcon,
   IsoIcon,
 } from "../icons.ts";
-import { DOWNLOAD_WASM_URL, machineKind, machineKinds, machineLightKinds, wasmUrl } from "../wasm.ts";
+import { machineKind, machineKinds, machineLightKinds, tools } from "../wasm.ts";
 import { DisplayField } from "./DisplayField.tsx";
 import { CloudInitFilesEditor } from "./CloudInitFields.tsx";
 import { GuestDataFields } from "./GuestDataFields.tsx";
@@ -403,7 +399,6 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
               : relay !== null
                 ? await downloadThroughRelay(
                     store,
-                    DOWNLOAD_WASM_URL,
                     relay,
                     imageKind,
                     from.url,
@@ -418,7 +413,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
         let cloudInit: VmConfig["cloudInit"] = null;
         if (src === "iso") iso = await keep("iso", "ISO");
         if ((src === "iso" || src === "empty") && chosen.newDisk) {
-          diskIds.push((await createDisk(store, wasmUrl(), `${machineName} disk`, chosen.diskSizeGib * GIB)).id);
+          diskIds.push((await createDisk(store, `${machineName} disk`, chosen.diskSizeGib * GIB)).id);
         }
         if (src === "cloud") {
           // the image is kept as it came; the machine's disk is its own copy, as large as the size's disk (the guest
@@ -426,12 +421,11 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
           const image = await keep("cloud", "Cloud image");
           if (image === null) throw new Error("No cloud image was chosen.");
           diskIds.push(
-            (await diskFromImage(store, wasmUrl(), image, `${machineName} disk`, chosen.diskSizeGib * GIB, converting))
-              .id,
+            (await diskFromImage(store, image, `${machineName} disk`, chosen.diskSizeGib * GIB, converting)).id,
           );
           cloudInit = {
             user: chosen.user.trim(),
-            passwordHash: chosen.password === "" ? null : await hashPassword(wasmUrl(), chosen.password),
+            passwordHash: chosen.password === "" ? null : await (await tools()).hashPassword(chosen.password),
             sshKeys: sshKeys(chosen.sshKey),
             custom: { ...chosen.custom },
           };
@@ -440,9 +434,7 @@ export function CreateVmDialog(props: { onClose: () => void; initial?: { start: 
           // a file becomes the machine's disk (converted); a disk in the storage is used as it is
           if (from.type === "kept") diskIds.push(from.id);
           else if (from.type === "file") {
-            diskIds.push(
-              (await importDisk(store, wasmUrl(), from.file, converting, { name: `${machineName} disk` })).id,
-            );
+            diskIds.push((await importDisk(store, from.file, converting, { name: `${machineName} disk` })).id);
           }
         }
         let kernelBoot: KernelBoot | null = null;

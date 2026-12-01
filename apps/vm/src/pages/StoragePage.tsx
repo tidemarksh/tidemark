@@ -1,18 +1,12 @@
 import { For, Loading, Show, createMemo, createSignal, useContext } from "solid-js";
-import {
-  type ImageKind,
-  type ImageSummary,
-  type RawTarget,
-  exportDiskRaw,
-  growDisk,
-  importDisk,
-} from "@tidemarksh/sdk/vm";
+import { type RawTarget } from "@tidemarksh/sdk";
+import { exportDiskRaw, growDisk, importDisk } from "../store/images.ts";
+import { type ImageKind, type ImageSummary } from "../store/store.ts";
 
 import { AppContext } from "../app.tsx";
 import { ImportImageDialog } from "../components/ImportImageDialog.tsx";
 import { GIB, formatBytes, formatDate } from "../format.ts";
 import { DeleteIcon, ExportIcon, GrowIcon, ImportFileIcon } from "../icons.ts";
-import { wasmUrl } from "../wasm.ts";
 
 /** Files dropped on the page become ISOs by their extension and disk images otherwise. */
 function kindOf(file: File): ImageKind {
@@ -55,9 +49,7 @@ export function StoragePage() {
         const report = (bytes: number, total: number | undefined) =>
           progress(total ? bytes / total : undefined, `${formatBytes(bytes)} of ${formatBytes(total ?? file.size)}`);
         // (a disk is converted to the format machines use; ISOs and boot files are kept as they are)
-        return kind === "disk"
-          ? importDisk(app.store, wasmUrl(), file, report)
-          : app.store.importImage(kind, { file }, report);
+        return kind === "disk" ? importDisk(app.store, file, report) : app.store.importImage(kind, { file }, report);
       })
       .catch(() => {});
     app.reload();
@@ -101,7 +93,7 @@ export function StoragePage() {
     };
     await app
       .runTask(`Export ${image.name}`, (progress) =>
-        exportDiskRaw(app.store, wasmUrl(), image.id, target, (bytes, total) =>
+        exportDiskRaw(app.store, image.id, target, (bytes, total) =>
           progress(bytes / total, `${formatBytes(bytes)} of ${formatBytes(total)}`),
         ),
       )
@@ -121,9 +113,7 @@ export function StoragePage() {
       window.alert("A disk can only grow: give a size larger than it has now.");
       return;
     }
-    await app
-      .runTask(`Grow ${image.name}`, () => growDisk(app.store, wasmUrl(), image.id, Math.round(gib * GIB)))
-      .catch(() => {});
+    await app.runTask(`Grow ${image.name}`, () => growDisk(app.store, image.id, Math.round(gib * GIB))).catch(() => {});
     app.reload();
   };
 

@@ -1,10 +1,9 @@
 // Downloads through the relay, for URLs whose servers do not let this page read them (CORS): the download thread
 // (`download-worker.ts`) speaks Wisp to the relay and TLS and HTTP over it, so the relay sees where, not what.
 
-import { type FileAt, opfs } from "./file.ts";
+import type { FileAt } from "./file.ts";
 import { type UrlCheck, fileNameOf } from "./download.ts";
 import type { RelaySettings } from "./relay.ts";
-import type { ImageMeta, PlainImageKind, VmStore } from "./store.ts";
 import type { DownloadReply, DownloadRequest } from "./download-worker.ts";
 
 type Request = DownloadRequest extends infer R ? (R extends unknown ? Omit<R, "wasmUrl" | "relay"> : never) : never;
@@ -48,21 +47,6 @@ export async function checkUrlThroughRelay(wasmUrl: string, relay: RelaySettings
   } catch (error) {
     return { ok: false, reason: "relay", message: error instanceof Error ? error.message : String(error) };
   }
-}
-
-/** An ISO, a boot file or a cloud image downloaded through the relay into the store. */
-export function downloadThroughRelay(
-  store: VmStore,
-  wasmUrl: string,
-  relay: RelaySettings,
-  kind: PlainImageKind,
-  url: string,
-  onProgress?: (bytes: number, total: number | undefined) => void,
-  name?: string,
-): Promise<ImageMeta> {
-  return store.addImage(kind, name ?? fileNameOf(url), { type: "url", url }, ({ path }) =>
-    fetchThroughRelay(wasmUrl, relay, url, opfs(path.join("/")), onProgress),
-  );
 }
 
 /** The file at `url`, downloaded through the relay to `at` (the relay needs no CORS of the server). Returns its size. */

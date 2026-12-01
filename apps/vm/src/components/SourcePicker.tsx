@@ -4,17 +4,13 @@
 // with the way around it.
 
 import { For, Show, createSignal } from "solid-js";
-import {
-  type ImageSummary,
-  type UrlCheck,
-  checkUrl,
-  checkUrlThroughRelay,
-  readRelaySettings,
-} from "@tidemarksh/sdk/vm";
+import { checkUrl, checkUrlThroughRelay, type UrlCheck } from "@tidemarksh/sdk";
+import { readRelaySettings } from "../store/relay.ts";
+import { type ImageSummary } from "../store/store.ts";
 
 import { formatBytes, formatDate } from "../format.ts";
 import { ImportFileIcon } from "../icons.ts";
-import { DOWNLOAD_WASM_URL } from "../wasm.ts";
+import { assetsBase } from "../wasm.ts";
 
 export type SourceTab = "file" | "url" | "kept";
 
@@ -117,7 +113,7 @@ export function SourcePicker(props: {
         .then(async (check) => {
           const relay = readRelaySettings();
           if (check.ok || check.reason !== "refused" || relay === null) return check;
-          return checkUrlThroughRelay(DOWNLOAD_WASM_URL, relay, url.trim());
+          return checkUrlThroughRelay(relay, url.trim(), assetsBase());
         })
         .then(
           (check) => {

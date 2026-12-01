@@ -11,7 +11,7 @@
 
 import { type VmConfig, VM_CONFIG_VERSION, migrateVmConfig } from "./config.ts";
 import { type StoreDirectory, openOpfsRoot } from "./directory.ts";
-import { fileNameOf } from "./download.ts";
+import { fileNameOf } from "./file-name.ts";
 import { DEFAULT_NETWORK_NAME, type NetworkConfig, NETWORK_CONFIG_VERSION, newNetworkConfig } from "./network.ts";
 
 /** An installer's ISO, a machine's disk, a file to boot directly (a kernel, an initrd), or a cloud image kept as it

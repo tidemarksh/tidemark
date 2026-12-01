@@ -3,16 +3,11 @@
 // later, the guests' connections to the internet. It sees where they go; what goes over HTTPS stays unreadable to it.
 
 import { Show, createSignal } from "solid-js";
-import {
-  type RelaySettings,
-  checkRelayUrl,
-  readRelaySettings,
-  testRelay,
-  writeRelaySettings,
-} from "@tidemarksh/sdk/vm";
+import { testRelay } from "@tidemarksh/sdk";
+import { checkRelayUrl, readRelaySettings, type RelaySettings, writeRelaySettings } from "../store/relay.ts";
 
 import { NetworkIcon, SaveIcon } from "../icons.ts";
-import { DOWNLOAD_WASM_URL } from "../wasm.ts";
+import { assetsBase } from "../wasm.ts";
 
 type Status = { kind: "idle" } | { kind: "testing" } | { kind: "ok" } | { kind: "failed"; why: string };
 
@@ -37,7 +32,7 @@ export function RelaySettingsPanel() {
   const test = async () => {
     setStatus({ kind: "testing" });
     try {
-      await testRelay(DOWNLOAD_WASM_URL, settings());
+      await testRelay(settings(), assetsBase());
       setStatus({ kind: "ok" });
     } catch (error) {
       setStatus({ kind: "failed", why: error instanceof Error ? error.message : String(error) });

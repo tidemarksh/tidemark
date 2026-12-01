@@ -13,15 +13,8 @@ import {
   untrack,
   useContext,
 } from "solid-js";
-import {
-  type Firmware,
-  type ImageSummary,
-  LIMITS,
-  type VmConfig,
-  type VmSummary,
-  madeCloudInitFiles,
-  validateVmConfig,
-} from "@tidemarksh/sdk/vm";
+import { type Firmware, LIMITS, madeCloudInitFiles, validateVmConfig, type VmConfig } from "../store/config.ts";
+import { type ImageSummary, type VmSummary } from "../store/store.ts";
 
 import { AppContext } from "../app.tsx";
 import { DisplayField } from "../components/DisplayField.tsx";

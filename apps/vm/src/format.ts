@@ -1,4 +1,6 @@
-import { type MachineState, type NetworkSummary, type Nic } from "@tidemarksh/sdk/vm";
+import { type MachineState } from "@tidemarksh/sdk";
+import { type Nic } from "./store/config.ts";
+import { type NetworkSummary } from "./store/store.ts";
 
 const UNITS = ["B", "KiB", "MiB", "GiB", "TiB"];
 

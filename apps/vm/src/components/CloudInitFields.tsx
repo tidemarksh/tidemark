@@ -4,16 +4,10 @@
 // uses them at the machine's first boot.
 
 import { For, Show, createSignal } from "solid-js";
-import {
-  CLOUD_INIT_FILES,
-  type CloudInit,
-  type CloudInitCustom,
-  NO_CUSTOM_FILES,
-  hashPassword,
-} from "@tidemarksh/sdk/vm";
+import { CLOUD_INIT_FILES, type CloudInit, type CloudInitCustom, NO_CUSTOM_FILES } from "../store/config.ts";
 
 import { CollapsedIcon, ExpandedIcon } from "../icons.ts";
-import { wasmUrl } from "../wasm.ts";
+import { tools } from "../wasm.ts";
 
 export const NEW_CLOUD_INIT: CloudInit = {
   user: "user",
@@ -39,7 +33,7 @@ export function CloudInitFields(props: {
   const setNewPassword = async () => {
     setHashing(true);
     try {
-      props.onEdit({ passwordHash: await hashPassword(wasmUrl(), password()) });
+      props.onEdit({ passwordHash: await (await tools()).hashPassword(password()) });
       setPassword("");
     } finally {
       setHashing(false);

@@ -5,16 +5,12 @@ import { WTerm } from "@wterm/dom";
 import "@wterm/dom/src/terminal.css";
 import { useParams } from "@solidjs/router";
 import { For, Loading, Show, createMemo, createSignal, createStore, onSettled, useContext } from "solid-js";
-import {
-  type Machine,
-  type MachineState,
-  VmStatusChannel,
-  type VmSummary,
-  acquireVmLock,
-  attachScreen,
-} from "@tidemarksh/sdk/vm";
+import { type Machine, type MachineState } from "@tidemarksh/sdk";
+import { type VmSummary } from "../store/store.ts";
+import { acquireVmLock, VmStatusChannel } from "../store/tabs.ts";
 
-import { runMachine } from "../wasm.ts";
+import { openMachine, suspendMachine } from "../run.ts";
+import type { VmConfig } from "../store/config.ts";
 import { AppContext } from "../app.tsx";
 import { StateBadge } from "../components/StateBadge.tsx";
 import { POWER_OFF_HINT, SHUT_DOWN_HINT, START_ASKED, nicsText } from "../format.ts";
@@ -37,7 +33,6 @@ import {
   TerminalIcon,
 } from "../icons.ts";
 
-const encoder = new TextEncoder();
 /** How many log lines the tab keeps. */
 const KEPT_LOG_LINES = 500;
 /** How often a running machine sends a preview of its screen to the other tabs. */
@@ -77,6 +72,11 @@ function MachineView(props: { vm: VmSummary }) {
   let terminalHost: HTMLDivElement | undefined;
   let powerMenu: HTMLDivElement | undefined;
   let machine: Machine | undefined;
+  /** the settings the machine was made with, and what ends what was attached to it */
+  let madeWith: VmConfig | undefined;
+  let detach: (() => void)[] = [];
+  /** the terminal the machine's console is shown in */
+  const typed = new Set<(data: string) => void>();
 
   const active = () => {
     const current = state();
@@ -92,15 +92,17 @@ function MachineView(props: { vm: VmSummary }) {
         state,
         cpus: config.cpu.count,
         memoryMib: config.memoryMib,
-        relay: machine?.relayLink ?? null,
+        relay: machine?.relay ?? null,
       });
     // wterm keeps the terminal's rows as DOM text (selection, find, screen readers, and tests read them) and follows
     // its element's size by itself; a hidden terminal reports no size, which is not passed on to the machine.
     const terminal = new WTerm(terminalHost!, {
       cursorBlink: true,
-      onData: (data) => machine?.console.write(encoder.encode(data)),
+      onData: (data) => {
+        for (const listener of typed) listener(data);
+      },
       onResize: (cols, rows) => {
-        if (cols > 0 && rows > 0) machine?.console.resize(cols, rows);
+        if (cols > 0 && rows > 0) machine?.resizeTerminal(cols, rows);
       },
     });
     const cleanups: (() => void)[] = [];
@@ -141,37 +143,20 @@ function MachineView(props: { vm: VmSummary }) {
         return;
       }
       document.title = `${config.name} - Tidemark`;
-      // (a light machine is Linux on Tidemark's own kernel: the program product's)
-      const running = runMachine(config, app.store);
-      machine = running;
       cleanups.push(
-        running.onState((next) => {
-          setState(next);
-          announce(next);
-        }),
-        running.onRelayLink(() => announce(running.state)),
-        running.onLog((line) =>
-          setLog((draft) => {
-            draft.push(`${new Date().toLocaleTimeString()}  ${line}`);
-            if (draft.length > KEPT_LOG_LINES) draft.splice(0, draft.length - KEPT_LOG_LINES);
-          }),
-        ),
-        running.console.onOutput((bytes) => terminal.write(bytes)),
         channel.onQuery(() => {
-          announce(running.state);
+          if (machine !== undefined) announce(machine.state);
           void sendPreview();
         }),
         channel.onCommand(config.id, (command) => {
-          if (command === "power-button") running.powerButton();
-          if (command === "power-off") running.powerOff();
-          if (command === "reset") running.reset();
-          if (command === "suspend") void running.suspend();
+          if (command === "power-button") void machine?.shutdown();
+          if (command === "power-off") machine?.stop();
+          if (command === "reset") machine?.reset();
+          if (command === "suspend") void suspend();
         }),
       );
-      cleanups.push(attachScreen(running, canvas!));
-      showDisplay(running);
-      running.console.resize(terminal.cols, terminal.rows);
-      setState(running.state);
+      // (a light machine is Linux on Tidemark's own kernel: the program product's)
+      await make(config);
       // (opened as a console, the machine stays stopped; opened to start it, it starts)
       if (startAsked()) await startMachine();
     })();
@@ -184,7 +169,7 @@ function MachineView(props: { vm: VmSummary }) {
         clearTimeout(timer);
         timer = setTimeout(() => {
           if (stage !== undefined && stage.clientWidth > 0 && stage.clientHeight > 0) {
-            machine?.display.requestSize(stage.clientWidth, stage.clientHeight);
+            machine?.requestScreenSize(stage.clientWidth, stage.clientHeight);
           }
         }, 300);
       });
@@ -214,8 +199,51 @@ function MachineView(props: { vm: VmSummary }) {
     window.addEventListener("beforeunload", onBeforeUnload);
     window.addEventListener("pagehide", onPageHide);
 
+    /** Make the machine of `settings` from what the storage holds, and show it (the one before goes). */
+    make = async (settings: VmConfig) => {
+      for (const d of detach.splice(0)) d();
+      machine?.dispose();
+      machine = undefined;
+      try {
+        machine = await openMachine(app.store, settings);
+      } catch (error) {
+        setLog((draft) => {
+          draft.push(`${new Date().toLocaleTimeString()}  The machine could not be made: ${String(error)}`);
+        });
+        setState("error");
+        return;
+      }
+      madeWith = settings;
+      const running = machine;
+      detach.push(
+        running.on("state", (next) => {
+          setState(next);
+          announce(next);
+        }),
+        running.on("relay", () => announce(running.state)),
+        running.on("log", (line) =>
+          setLog((draft) => {
+            draft.push(`${new Date().toLocaleTimeString()}  ${line}`);
+            if (draft.length > KEPT_LOG_LINES) draft.splice(0, draft.length - KEPT_LOG_LINES);
+          }),
+        ),
+        running.attachTerminal({
+          write: (data) => terminal.write(data),
+          onData: (listener) => {
+            typed.add(listener);
+            return { dispose: () => typed.delete(listener) };
+          },
+        }),
+      );
+      if (settings.display === "screen") detach.push(running.attachScreen(canvas!));
+      showDisplay(running, settings);
+      running.resizeTerminal(terminal.cols, terminal.rows);
+      setState(running.state);
+    };
+
     return () => {
       disposed = true;
+      for (const d of detach.splice(0)) d();
       window.removeEventListener("beforeunload", onBeforeUnload);
       window.removeEventListener("pagehide", onPageHide);
       for (const cleanup of cleanups) cleanup();
@@ -229,12 +257,16 @@ function MachineView(props: { vm: VmSummary }) {
 
   /** The screen as the machine has it: the guest is told the screen prefers the window's size (it takes it when it
    *  sets its mode); a machine without a screen shows only its terminal. */
-  const showDisplay = (target: Machine) => {
-    setScreenPresent(target.display.present);
-    if (!target.display.present) setView("terminal");
+  const showDisplay = (target: Machine, settings: VmConfig) => {
+    const present = settings.display === "screen";
+    setScreenPresent(present);
+    if (!present) setView("terminal");
     else if (stage !== undefined && stage.clientWidth > 0)
-      target.display.requestSize(stage.clientWidth, stage.clientHeight);
+      target.requestScreenSize(stage.clientWidth, stage.clientHeight);
   };
+
+  /** Made (again) from the settings: set when the tab opens. */
+  let make: (settings: VmConfig) => Promise<void> = async () => {};
 
   /** Whether the address asks to start the machine; the asking is taken away, so a reload does not start it. */
   const startAsked = (): boolean => {
@@ -244,14 +276,31 @@ function MachineView(props: { vm: VmSummary }) {
     return true;
   };
 
-  /** Start the stopped machine with the saved settings: they may have changed while this tab stood open. */
+  /** Start the stopped machine with the saved settings: they may have changed while this tab stood open (the machine
+   *  is made again from them), and it may have been suspended since it was made. */
   const startMachine = async () => {
-    const target = machine;
-    if (target === undefined || active()) return;
+    if (active()) return;
     const saved = await app.store.getVm(props.vm.config.id);
+    if (saved === undefined) return;
+    if (
+      machine === undefined ||
+      JSON.stringify(saved.config) !== JSON.stringify(madeWith) ||
+      saved.record.suspendedAt
+    ) {
+      await make(saved.config);
+    }
     await app.store.markStarted(props.vm.config.id);
-    await target.start(saved?.config);
-    showDisplay(target);
+    await machine?.start().catch(() => {});
+  };
+
+  /** Suspend the machine: its state is kept in the storage, and its next start goes on from it. */
+  const suspend = async () => {
+    if (machine === undefined || madeWith === undefined) return;
+    await suspendMachine(app.store, madeWith, machine).catch((error: unknown) =>
+      setLog((draft) => {
+        draft.push(`${new Date().toLocaleTimeString()}  ${String(error)}`);
+      }),
+    );
   };
 
   const power = (action: (target: Machine) => void) => {
@@ -261,12 +310,12 @@ function MachineView(props: { vm: VmSummary }) {
 
   const fitToWindow = () => {
     if (machine === undefined || stage === undefined) return;
-    machine.display.requestSize(stage.clientWidth, stage.clientHeight);
+    machine.requestScreenSize(stage.clientWidth, stage.clientHeight);
   };
 
   const screenshot = async () => {
     if (machine === undefined) return;
-    const blob = await machine.display.screenshot();
+    const blob = await machine.screenshot();
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = `${props.vm.config.name}-${new Date().toISOString().replaceAll(":", "-")}.png`;
@@ -276,7 +325,7 @@ function MachineView(props: { vm: VmSummary }) {
 
   const paste = async () => {
     const text = await navigator.clipboard.readText();
-    machine?.console.write(encoder.encode(text));
+    for (const listener of typed) listener(text);
   };
 
   return (
@@ -303,7 +352,7 @@ function MachineView(props: { vm: VmSummary }) {
             class="item"
             title={SHUT_DOWN_HINT}
             disabled={!active()}
-            onClick={() => power((target) => target.powerButton())}
+            onClick={() => power((target) => void target.shutdown())}
           >
             <ShutDownIcon />
             Shut down
@@ -317,7 +366,7 @@ function MachineView(props: { vm: VmSummary }) {
             class="item danger"
             title={POWER_OFF_HINT}
             disabled={!active()}
-            onClick={() => power((target) => target.powerOff())}
+            onClick={() => power((target) => target.stop())}
           >
             <PowerOffIcon />
             Power off
@@ -331,11 +380,11 @@ function MachineView(props: { vm: VmSummary }) {
           {state() === "paused" ? <ResumeIcon /> : <PauseIcon />}
           {state() === "paused" ? "Resume" : "Pause"}
         </button>
-        <button type="button" disabled={!active()} onClick={() => void machine?.suspend()}>
+        <button type="button" disabled={!active()} onClick={() => void suspend()}>
           <SuspendIcon />
           Suspend
         </button>
-        <button type="button" disabled={state() !== "running"} onClick={() => machine?.sendCtrlAltDel()}>
+        <button type="button" disabled={state() !== "running"} onClick={() => machine?.ctrlAltDel()}>
           <KeysIcon />
           Ctrl+Alt+Del
         </button>

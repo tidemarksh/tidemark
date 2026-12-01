@@ -1,5 +1,5 @@
 import { render } from "@solidjs/web";
-import { VmStore } from "@tidemarksh/sdk/vm";
+import { VmStore } from "./store/store.ts";
 
 import { AppProvider } from "./app.tsx";
 import { Router } from "./router.tsx";

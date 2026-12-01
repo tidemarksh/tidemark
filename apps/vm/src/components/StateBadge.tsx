@@ -1,4 +1,4 @@
-import { type MachineState } from "@tidemarksh/sdk/vm";
+import { type MachineState } from "@tidemarksh/sdk";
 
 import { STATE_LABELS } from "../format.ts";
 

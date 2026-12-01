@@ -4,19 +4,11 @@
 // The ISO images are small placeholder files with real-looking names; nothing boots from them. Disks are new and
 // empty, as a machine's disk is before it first starts. Running the samples again adds only what is missing.
 
-import {
-  type DisplayMode,
-  type Firmware,
-  type NetworkConfig,
-  type OsType,
-  type VmConfig,
-  type VmStore,
-  createDisk,
-  newMac,
-  newNetworkConfig,
-  newVmConfig,
-} from "@tidemarksh/sdk/vm";
-import { machineKinds, wasmUrl } from "../wasm.ts";
+import { type DisplayMode, type Firmware, newMac, newVmConfig, type OsType, type VmConfig } from "../store/config.ts";
+import { createDisk } from "../store/images.ts";
+import { type NetworkConfig, newNetworkConfig } from "../store/network.ts";
+import { type VmStore } from "../store/store.ts";
+import { machineKinds } from "../wasm.ts";
 
 const GIB = 2 ** 30;
 
@@ -177,9 +169,7 @@ export async function addSampleData(store: VmStore, progress: (line: string) => 
   for (const sample of VMS) {
     if (names.has(sample.name)) continue;
     const disks =
-      sample.diskGib === null
-        ? []
-        : [(await createDisk(store, wasmUrl(), `${sample.name} disk`, sample.diskGib * GIB)).id];
+      sample.diskGib === null ? [] : [(await createDisk(store, `${sample.name} disk`, sample.diskGib * GIB)).id];
     const nics = sample.networks.map((network) => {
       const mac = newMac(macs);
       macs.push(mac);

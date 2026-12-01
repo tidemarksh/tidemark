@@ -67,7 +67,7 @@ export interface Pieces {
   /** whether the relay answers (and takes its user name and password); throws why not */
   testRelay: (relay: Relay, assets?: string) => Promise<void>;
   /** whether the file at `url` can be fetched directly (its server allows it), and its size */
-  checkUrl: (url: string) => Promise<UrlCheck>;
+  checkUrl: (url: string, signal?: AbortSignal) => Promise<UrlCheck>;
   /** the same through the relay */
   checkUrlThroughRelay: (relay: Relay, url: string, assets?: string) => Promise<UrlCheck>;
   /** the file at `url` downloaded through the relay to `at`; returns its size */
@@ -110,7 +110,7 @@ export function piecesFor(platform: Platform): Pieces {
     async testRelay(relay, assets) {
       await testRelay((await assetsAt(assets)).downloadWasm, settings(relay));
     },
-    checkUrl: (url) => checkUrl(url),
+    checkUrl: (url, signal) => checkUrl(url, signal),
     async checkUrlThroughRelay(relay, url, assets) {
       return checkUrlThroughRelay((await assetsAt(assets)).downloadWasm, settings(relay), url);
     },

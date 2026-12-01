@@ -1,14 +1,9 @@
 // Virtual networks: the switches of this browser that machines plug their network cards into.
 
 import { For, Loading, Show, createMemo, createSignal, useContext } from "solid-js";
-import {
-  type MachineState,
-  type NetworkSummary,
-  type RelayLink,
-  type VmSummary,
-  parseSubnet,
-  subnetPlan,
-} from "@tidemarksh/sdk/vm";
+import { type MachineState, type RelayLink } from "@tidemarksh/sdk";
+import { parseSubnet, subnetPlan } from "../store/network.ts";
+import { type NetworkSummary, type VmSummary } from "../store/store.ts";
 
 import { AppContext } from "../app.tsx";
 import { NetworkDialog } from "../components/NetworkDialog.tsx";

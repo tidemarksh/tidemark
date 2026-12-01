@@ -3,12 +3,12 @@
 
 import { Show, createMemo, createStore, onSettled, useContext } from "solid-js";
 
-import { downloadThroughRelay, readRelaySettings } from "@tidemarksh/sdk/vm";
+import { downloadThroughRelay } from "../store/images.ts";
+import { readRelaySettings } from "../store/relay.ts";
 
 import { AppContext } from "../app.tsx";
 import { formatBytes } from "../format.ts";
 import { CancelIcon, ImportFileIcon } from "../icons.ts";
-import { DOWNLOAD_WASM_URL } from "../wasm.ts";
 import { SourcePicker, chosenSource, newSourceState, resolveSource, sourceProblem } from "./SourcePicker.tsx";
 
 const WHAT = { iso: "ISO", cloud: "cloud image" } as const;
@@ -40,7 +40,7 @@ export function ImportImageDialog(props: { kind: "iso" | "cloud"; onClose: () =>
     await app
       .runTask(`Import ${label}`, (progress) =>
         source.type === "url" && relay !== null
-          ? downloadThroughRelay(app.store, DOWNLOAD_WASM_URL, relay, props.kind, source.url, report(progress), urlName)
+          ? downloadThroughRelay(app.store, relay, props.kind, source.url, report(progress), urlName)
           : app.store.importImage(
               props.kind,
               source.type === "file" ? { file: source.file } : { url: source.url, name: urlName },

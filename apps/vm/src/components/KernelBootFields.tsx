@@ -3,7 +3,9 @@
 // its ISO is); the machine's settings choose among the boot files already imported (Storage).
 
 import { For, Show } from "solid-js";
-import { type ImageSummary, type KernelBoot, type MachineKind } from "@tidemarksh/sdk/vm";
+import { type KindInfo as MachineKind } from "@tidemarksh/sdk";
+import { type KernelBoot } from "../store/config.ts";
+import { type ImageSummary } from "../store/store.ts";
 
 /** A new setting for a machine of this kind: its serial port as the console. */
 export function newKernelBoot(kind: MachineKind): KernelBoot {

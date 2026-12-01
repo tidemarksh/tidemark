@@ -6,7 +6,7 @@
 // - Machine tabs announce state changes on the BroadcastChannel `tidemark-vms`, and the management tab sends
 //   commands (shut down, power off, ...) to a machine tab on the same channel.
 
-import type { MachineState, RelayLink } from "./machine.ts";
+import type { MachineState, RelayLink } from "@tidemarksh/sdk";
 
 const LOCK_PREFIX = "tidemark-vm-";
 const CHANNEL = "tidemark-vms";
