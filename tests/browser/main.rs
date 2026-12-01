@@ -744,12 +744,13 @@ async fn an_iso_boots() {
             .await;
         let m = web.open_machine(&id, &dir).await;
         m.start().await;
-        // (the firmware says what it boots on the serial port: the CD/DVD drive)
+        // (the firmware says what it boots on the serial port: the CD/DVD drive; RISC-V's, EDK2's RiscVVirtQemu, says
+        // nothing when a boot succeeds, and the installer's own menu, which only the CD has, says it)
         let line = m
             .wait_line(
                 "the firmware to boot the CD/DVD",
                 Duration::from_secs(600),
-                |l| l.contains("BdsDxe: starting") && l.contains("DVD"),
+                |l| (l.contains("BdsDxe: starting") && l.contains("DVD")) || l.contains("installer menu"),
             )
             .await;
         m.screenshot(&dir.join("boot.png")).await;
