@@ -1,5 +1,5 @@
 //! The program product (packages/user): the Linux kernel for wasm (third_party/linux) on one or several CPUs (a worker
-//! each), which runs the user programs on the engine (x86-64's, 32-bit x86's, AArch64's), booted in Node.js
+//! each), which runs the user programs on the engine (x86-64's, 32-bit x86's, AArch64's, RISC-V's), booted in Node.js
 //! (tests/user/boot.mjs) and in browsers (tests/user/browser). It needs the kernels (`cargo xtask linux`, into
 //! target/third_party/linux/<isa>/), the engine's and the devices' modules (`cargo xtask wasm user`, into
 //! target/modules/): as for a machine, a guest's memory of at most 4 GiB is a 32-bit memory with vmlinux.wasm
@@ -401,6 +401,71 @@ fn runs_an_aarch64_program() {
         has(
             &console,
             "tls 32343, signal 10 code 0 fpu kept, counter on, child 7\r\n",
+        );
+        has(&console, "Attempted to kill init! exitcode=0x00002a00");
+    }
+}
+
+/// An initramfs with /dev/console and tests/user/hello64r.c, a static RISC-V program, as /init.
+fn riscv64_initramfs() -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("user-riscv64");
+    std::fs::create_dir_all(&dir).unwrap();
+    let init = dir.join("init");
+    let cc = std::env::var("CC_wasm32_wasip1").unwrap_or_else(|_| "clang".into());
+    let out = Command::new(cc)
+        .args([
+            "--target=riscv64-linux-gnu",
+            "-march=rv64gc",
+            "-O2",
+            "-ffreestanding",
+            "-fno-stack-protector",
+        ])
+        .args([
+            "-nostdlib",
+            "-static",
+            "-fuse-ld=lld",
+            "-Wl,-e,_start",
+            "-o",
+        ])
+        .arg(&init)
+        .arg(root().join("tests/user/hello64r.c"))
+        .output()
+        .expect("run clang (`nix develop` has it)");
+    assert!(
+        out.status.success(),
+        "hello64r.c: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let elf = std::fs::read(&init).unwrap();
+    let image = dir.join("initramfs.cpio");
+    let files = [
+        Entry("dev", 0o040755, &[], (0, 0)),
+        Entry("dev/console", 0o020600, &[], (5, 1)),
+        Entry("init", 0o100755, &elf, (0, 0)),
+    ];
+    std::fs::write(&image, cpio(&files)).unwrap();
+    image
+}
+
+/// A RISC-V program as the first process, on 2 CPUs (the kernel and the engine for RISC-V): its system calls through
+/// ECALL, its TLS (tp), a signal on a handler with SA_SIGINFO (it returns through the kernel's [sigpage]) with a
+/// floating-point register kept across it, the time, riscv_hwprobe, fork and wait4; it exits with 42. The same on 16
+/// CPUs in a 64-bit memory (4608 MiB: vmlinux-64.wasm, engine-64.wasm).
+#[test]
+#[ignore = "needs the kernels and the engine built: cargo xtask linux riscv64, cargo xtask wasm user"]
+fn runs_a_riscv64_program() {
+    for (mib, cpus) in [(256, 2), (4608, 16)] {
+        let (console, _) = boot_machine(serde_json::json!({
+            "isa": "riscv64",
+            "mib": mib,
+            "cpus": cpus,
+            "initramfs": riscv64_initramfs().display().to_string(),
+            "commandLine": "console=hvc0 panic=-1",
+        }));
+        has(&console, &format!("SMP: {cpus} CPUs online"));
+        has(
+            &console,
+            "tls 32343, signal 10 code 0 fpu kept, time on, zbb, child 7\r\n",
         );
         has(&console, "Attempted to kill init! exitcode=0x00002a00");
     }
