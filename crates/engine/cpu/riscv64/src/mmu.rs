@@ -176,6 +176,22 @@ pub fn translate_satp(satp: u64, mem: &PhysMem, va: u64, a: Access) -> Result<Tr
     }
 }
 
+/// The address a U-mode data access (a load, a store, an AMO, a cache-block operation) of `va` uses, with
+/// `senvcfg.PMM`'s pointer masking (Ssnpm, which gives U-mode Supm): its top PMLEN bits (7 or 16) replaced by copies
+/// of the bit below them, as translated addresses are; else `va` itself. (No masking at S-mode: that would be the
+/// machine's menvcfg, Smnpm.)
+pub fn masked(st: &ArchState, va: u64) -> u64 {
+    if st.level != level::U {
+        return va;
+    }
+    let pmlen = match (st.csr.senvcfg >> 32) & 3 {
+        2 => 7,
+        3 => 16,
+        _ => return va,
+    };
+    (((va << pmlen) as i64) >> pmlen) as u64
+}
+
 /// Translate `va` for the access `a` in the processor's state now.
 pub fn translate(st: &ArchState, mem: &PhysMem, va: u64, a: Access) -> Result<Translation, Fault> {
     translate_satp(st.csr.satp, mem, va, a)
@@ -253,5 +269,48 @@ mod tests {
         assert!(translate_satp(satp, &m, 0x10, access(false, false, false)).is_ok());
         let e = translate_satp(satp, &m, 0x10, access(true, false, false)).unwrap_err();
         assert!(e.write && e.kind == FaultKind::Page);
+    }
+
+    #[test]
+    fn senvcfg_pmm_masks_u_mode_data_addresses() {
+        let m = mem();
+        let root = 0x8000_0000u64;
+        let (mid, leaf) = (root + 0x1000, root + 0x2000);
+        m.write_u64(root + 8, (mid >> 12) << 10 | pte::V).unwrap();
+        m.write_u64(mid, (leaf >> 12) << 10 | pte::V).unwrap();
+        m.write_u64(leaf + 8, (0x8005_0000u64 >> 12) << 10 | RWXAD | pte::U)
+            .unwrap();
+        let mut st = ArchState {
+            level: level::U,
+            ..Default::default()
+        };
+        st.csr.satp = 8 << 60 | root >> 12;
+        let mut tlb = crate::tlb::Tlb::default();
+        let tagged = 0xfe00_0000_4000_1234u64;
+        let data = Access::of(&st, false, false);
+        // without masking a tagged pointer is not canonical; with PMLEN 7 or 16, its tag is ignored for data
+        assert!(tlb.lookup(&st, &m, tagged, data).is_err());
+        for pmm in [2u64, 3] {
+            st.csr.senvcfg = pmm << 32;
+            tlb.flush();
+            assert_eq!(tlb.lookup(&st, &m, tagged, data).unwrap().pa, 0x8005_0234);
+            // (not for instruction fetches)
+            assert!(
+                tlb.lookup(&st, &m, tagged, Access::of(&st, false, true))
+                    .is_err()
+            );
+        }
+        // PMLEN 7 keeps bit 56: a tag that reaches it is not ignored
+        st.csr.senvcfg = 2 << 32;
+        tlb.flush();
+        assert!(tlb.lookup(&st, &m, 0x0100_0000_4000_1234, data).is_err());
+        // (S-mode: no masking)
+        st.level = level::S;
+        st.csr.senvcfg = 3 << 32;
+        tlb.flush();
+        assert!(
+            tlb.lookup(&st, &m, tagged, Access::of(&st, false, false))
+                .is_err()
+        );
     }
 }

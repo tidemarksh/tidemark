@@ -208,6 +208,6 @@ fn the_rva23_model_names_its_extensions() {
     ] {
         assert!(has(s), "{s}");
     }
-    assert!(!has("sscofpmf") && !has("supm"));
+    assert!(has("supm") && has("ssnpm") && !has("sscofpmf"));
     assert!(v.model.sstc() && !Model::Rva20.sstc());
 }

@@ -50,7 +50,8 @@ impl Tlb {
         Ok(self.lookup(st, mem, va, Access::of(st, false, true))?.pa)
     }
 
-    /// The translation of `va` for the access `a`, remembered or walked.
+    /// The translation of `va` for the access `a`, remembered or walked (a data access's address pointer-masked,
+    /// `mmu::masked`; a faulting one is reported masked, as the walk saw it).
     pub fn lookup(
         &mut self,
         st: &ArchState,
@@ -58,6 +59,11 @@ impl Tlb {
         va: u64,
         a: Access,
     ) -> Result<Hit, Fault> {
+        let va = if a.fetch {
+            va
+        } else {
+            crate::mmu::masked(st, va)
+        };
         self.table.lookup(kind(a), va, mem, || {
             translate(st, mem, va, a).map(|t| Walked {
                 pa: t.pa,

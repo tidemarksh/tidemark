@@ -12,9 +12,9 @@ pub const DEFAULT: &str = "RVA23";
 pub enum Model {
     /// RVA20U64 and RVA20S64: RV64GC, the counters, Sv39 (and Sv48, Sv57)
     Rva20,
-    /// RVA23U64 and RVA23S64 (V at VLEN 128, B, Zicond, Zfa, Zcb, Sstc, Svpbmt, ...), but the hypervisor (H, Sha), the
-    /// counters' overflow interrupt (Sscofpmf) and pointer masking (Supm, Ssnpm), which the processor does not have;
-    /// with Zbc, Zfh, Zacas and Zabha, which it does
+    /// RVA23U64 and RVA23S64 (V at VLEN 128, B, Zicond, Zfa, Zcb, Sstc, Svpbmt, Supm and Ssnpm, ...), but the
+    /// hypervisor (H, Sha) and the counters' overflow interrupt (Sscofpmf), which the processor does not have; with
+    /// Zbc, Zfh, Zacas and Zabha, which it does
     Rva23,
 }
 
@@ -93,10 +93,12 @@ impl Model {
                 "zvl64b",
                 "ssccptr",
                 "sscounterenw",
+                "ssnpm",
                 "sstc",
                 "sstvala",
                 "sstvecd",
                 "ssu64xl",
+                "supm",
                 "svade",
                 "svinval",
                 "svnapot",
