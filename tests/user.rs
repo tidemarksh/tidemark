@@ -6,7 +6,7 @@
 //! and engine.wasm, a larger one a 64-bit memory with vmlinux-64.wasm and engine-64.wasm.
 //!
 //! The small tests' first process is a static program (tests/user/*.c) in an initramfs the test writes with
-//! /dev/console; the others boot Debian's own cloud images (TM_WORKLOADS, TM_DEBIAN_ARM64) with a disk, the
+//! /dev/console; the others boot Debian's own cloud images (TM_WORKLOADS, TM_DEBIAN_ARM64, TM_DEBIAN_RISCV64) with a disk, the
 //! cloud-init seed and a network card, through the relay (TM_USER_RELAY).
 
 use std::path::{Path, PathBuf};
@@ -1007,6 +1007,58 @@ fn debian_arm64_on_four_cpus_with_the_network() {
     let _ = std::fs::remove_file(&image);
     has(&console, "SMP: 4 CPUs online");
     has(&console, "MACHINE aarch64 CPUS 4");
+    assert_eq!(console.matches("JOB 200010000").count(), 4, "{console}");
+    has(&console, "10.0.2.2/24");
+    has(&console, "HTTP 200");
+    has(&console, "PY 2432902008176640000");
+    has(&console, "STATE running");
+    has(&console, "systemd-shutdown[1]: Powering off.");
+    has(&console, "the machine stopped: the kernel powered off");
+}
+
+/// Debian's own riscv64 cloud image (TM_DEBIAN_RISCV64: debian-13-generic-riscv64 as a raw image, `qemu-img convert
+/// -O raw`; Debian makes no genericcloud image for riscv64), unchanged, on 4 CPUs of the RISC-V kernel with a network
+/// card, as [`debian_arm64_on_four_cpus_with_the_network`].
+#[test]
+#[ignore = "needs Debian's riscv64 image (TM_DEBIAN_RISCV64), the relay (TM_USER_RELAY), the kernels and the modules built"]
+fn debian_riscv64_on_four_cpus_with_the_network() {
+    let image = PathBuf::from(
+        std::env::var("TM_DEBIAN_RISCV64")
+            .expect("TM_DEBIAN_RISCV64: Debian's riscv64 cloud image, raw"),
+    );
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debian-riscv64");
+    let (image, bytes, seed) = cloud_machine(
+        image.parent().unwrap(),
+        image.file_name().unwrap().to_str().unwrap(),
+        &dir,
+        "riscv64",
+    );
+    let mut machine = serde_json::json!({
+        "isa": "riscv64",
+        "mib": 2000,
+        "cpus": 4,
+        "commandLine": "console=hvc0 root=/dev/vda1 ro",
+        "disks": [{ "file": image.display().to_string(), "bytes": bytes }],
+        "seed": seed,
+        "script": [
+            { "wait": "cloud-init.target", "type": "" },
+            { "wait": "login:", "type": "alice\n" },
+            { "wait": "Password:", "type": format!("{PASSWORD}\n") },
+            { "wait": "$ ", "type": "sudo -i\n" },
+            { "wait": "# ", "type": "echo MACHINE $(uname -m) CPUS $(nproc); for i in 1 2 3 4; do ( s=0; for j in \
+                $(seq 1 20000); do s=$((s+j)); done; echo JOB $s ) & done; wait; ip -c=never -4 -br addr show enp0s3; \
+                curl -s -o /dev/null -w 'HTTP %{http_code}\\n' http://deb.debian.org/debian/dists/trixie/Release; \
+                python3 -c 'import math; print(\"PY\", math.factorial(20))'; echo STATE $(systemctl is-system-running); \
+                echo NET''DONE\n" },
+            { "wait": "NETDONE", "button": "power" },
+        ],
+    });
+    with_network(&mut machine);
+    let (console, _) = boot_machine(machine);
+    std::fs::write(dir.join("debian.log"), &console).unwrap();
+    let _ = std::fs::remove_file(&image);
+    has(&console, "SMP: 4 CPUs online");
+    has(&console, "MACHINE riscv64 CPUS 4");
     assert_eq!(console.matches("JOB 200010000").count(), 4, "{console}");
     has(&console, "10.0.2.2/24");
     has(&console, "HTTP 200");
