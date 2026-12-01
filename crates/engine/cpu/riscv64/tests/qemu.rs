@@ -24,8 +24,8 @@ use tm_cpu_riscv64::step::{Step, step};
 const CODE: u64 = 0x7000_0000;
 const DATA: u64 = 0x7100_0000;
 const PAGE: usize = 4096;
-const IN_BYTES: usize = 568;
-const OUT_BYTES: usize = 544 + PAGE;
+const IN_BYTES: usize = 1104;
+const OUT_BYTES: usize = 1088 + PAGE;
 
 fn find_rust_lld() -> Option<PathBuf> {
     let sysroot = Command::new("rustc")
@@ -120,6 +120,11 @@ struct Case {
     x: [u64; 32],
     f: [u64; 32],
     fcsr: u64,
+    /// v0..v31 as 64-bit halves, `vl`, `vtype` (valid, `vl` within its VLMAX), `vcsr`
+    v: [u64; 64],
+    vl: u64,
+    vtype: u64,
+    vcsr: u64,
     seed: u64,
     code: Vec<u8>,
 }
@@ -134,6 +139,12 @@ impl Case {
             b.extend_from_slice(&f.to_le_bytes());
         }
         b.extend_from_slice(&self.fcsr.to_le_bytes());
+        for v in self.v {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        for w in [self.vl, self.vtype, self.vcsr] {
+            b.extend_from_slice(&w.to_le_bytes());
+        }
         b.extend_from_slice(&self.seed.to_le_bytes());
         b.extend_from_slice(&(self.code.len() as u32).to_le_bytes());
         b.extend_from_slice(&0u32.to_le_bytes());
@@ -151,6 +162,11 @@ struct Outcome {
     x: [u64; 32],
     f: [u64; 32],
     fcsr: u64,
+    v: Vec<u64>,
+    vl: u64,
+    vtype: u64,
+    vcsr: u64,
+    vstart: u64,
     /// the signal (0: none) and its address
     sig: u64,
     addr: u64,
@@ -171,7 +187,12 @@ fn parse(o: &[u8]) -> Outcome {
         fcsr: q(64),
         sig: q(65),
         addr: q(66),
-        data: o[544..544 + PAGE].to_vec(),
+        v: (0..64).map(|k| q(68 + k)).collect(),
+        vl: q(132),
+        vtype: q(133),
+        vcsr: q(134),
+        vstart: q(135),
+        data: o[1088..1088 + PAGE].to_vec(),
     }
 }
 
@@ -269,10 +290,16 @@ fn model(case: &Case, prologue: usize, code: &[u8]) -> Result<Outcome, String> {
     st.x[0] = 0;
     st.f = case.f;
     st.fcsr = case.fcsr as u32;
+    for k in 0..32 {
+        st.v[k] = case.v[2 * k] as u128 | (case.v[2 * k + 1] as u128) << 64;
+    }
+    st.vl = case.vl;
+    st.vtype = case.vtype;
+    st.vcsr = case.vcsr as u32;
     st.level = level::U;
     // the floating-point unit on, CBO.ZERO allowed and the other cache-block instructions not (as QEMU's user mode
     // has them)
-    st.csr.sstatus = sstatus::FS;
+    st.csr.sstatus = sstatus::FS | sstatus::VS;
     st.csr.senvcfg = 1 << 7;
     let mut data = vec![0u8; PAGE];
     let mut s = case.seed | 1;
@@ -306,6 +333,11 @@ fn model(case: &Case, prologue: usize, code: &[u8]) -> Result<Outcome, String> {
                 x: [0; 32],
                 f: [0; 32],
                 fcsr: 0,
+                v: Vec::new(),
+                vl: 0,
+                vtype: 0,
+                vcsr: 0,
+                vstart: 0,
                 sig,
                 addr: addr.unwrap_or(0),
                 data: Vec::new(),
@@ -319,6 +351,15 @@ fn model(case: &Case, prologue: usize, code: &[u8]) -> Result<Outcome, String> {
         x: st.x,
         f: st.f,
         fcsr: st.fcsr as u64,
+        v: st
+            .v
+            .iter()
+            .flat_map(|v| [*v as u64, (*v >> 64) as u64])
+            .collect(),
+        vl: st.vl,
+        vtype: st.vtype,
+        vcsr: st.vcsr as u64,
+        vstart: st.vstart,
         sig: 0,
         addr: 0,
         data: mem.data,
@@ -337,6 +378,10 @@ enum Class {
     Fp,
     FpLoadStore,
     FpCsr,
+    Vector,
+    VectorFp,
+    VectorMem,
+    VectorCfg,
 }
 
 impl Class {
@@ -345,6 +390,11 @@ impl Class {
         Some(match s {
             "int" => vec![Alu, LoadStore, Atomic, Branch, Compressed, Misc],
             "fp" => vec![Fp, FpLoadStore, FpCsr],
+            "v" => vec![Vector, VectorFp, VectorMem, VectorCfg],
+            "vint" => vec![Vector],
+            "vfp" => vec![VectorFp],
+            "vmem" => vec![VectorMem],
+            "vcfg" => vec![VectorCfg],
             "alu" => vec![Alu],
             "ls" => vec![LoadStore],
             "atomic" => vec![Atomic],
@@ -414,7 +464,58 @@ fn gen_case(rng: &mut Rng, class: Class) -> Case {
             _ => rng.next(),
         };
     }
-    let r = rng.next() as u32;
+    // the vector configuration: a SEW and LMUL VLEN 128 has, a vl within VLMAX, the tail and mask policies
+    let fp_class = class == Class::VectorFp;
+    let (sew_log, lmul) = loop {
+        // (floating point: single or double, at LMUL 1 or 2 mostly)
+        let s = if fp_class {
+            2 + rng.below(2) as i32
+        } else {
+            rng.below(4) as i32
+        };
+        let l = [0i32, 1, 2, 3, -1, -2, -3][rng.below(7) as usize];
+        if l >= 0 || s <= 3 + l {
+            break (s, l);
+        }
+    };
+    let vlmax = 1u64 << (7 + lmul - 3 - sew_log);
+    let vtype = (rng.below(4) << 6) | ((sew_log as u64) << 3) | (lmul as u64 & 7);
+    let vl = match rng.below(4) {
+        0 => vlmax,
+        _ => rng.below(vlmax + 1),
+    };
+    let mut v = [0u64; 64];
+    for (k, w) in v.iter_mut().enumerate() {
+        *w = match rng.below(6) {
+            0 => fp_value(rng, 64),
+            1 => fp_value(rng, 32) | fp_value(rng, 32) << 32,
+            2 => (rng.below(64) * 0x0101_0101_0101_0101) & 0x0f0f_0f0f_0f0f_0f0f,
+            // (index registers into the data page)
+            3 => {
+                let o = rng.below(PAGE as u64 / 2) & !7;
+                o | o << 16 | o << 32 | o << 48
+            }
+            _ => rng.next(),
+        };
+        let _ = k;
+    }
+    let vcsr = rng.below(8);
+    let mut r = rng.next() as u32;
+    // mostly: register groups at multiples of 8 apart (legal at any LMUL), unmasked, a destination other than v0
+    if matches!(class, Class::Vector | Class::VectorFp | Class::VectorMem) && rng.below(4) != 0 {
+        let g = |rng: &mut Rng| 8 * (1 + rng.below(3) as u32);
+        let (vd, vs2) = (g(rng), g(rng));
+        r = (r & !(31 << 7)) | vd << 7;
+        if class != Class::VectorMem {
+            r = (r & !(31 << 20)) | vs2 << 20;
+            if rng.below(2) == 0 {
+                r = (r & !(31 << 15)) | g(rng) << 15;
+            }
+        }
+        if rng.below(3) != 0 {
+            r |= 1 << 25;
+        }
+    }
     let word = |w: u32| w.to_le_bytes().to_vec();
     let code: Vec<u8> = match class {
         Class::Alu => {
@@ -508,8 +609,51 @@ fn gen_case(rng: &mut Rng, class: Class) -> Case {
             let f3 = [1, 2, 3, 5, 6, 7][rng.below(6) as usize];
             word((csr << 20) | (r & 0x000f_8f80) | (f3 << 12) | 0x73)
         }
+        Class::Vector => {
+            // OPIVV, OPIVX, OPIVI, OPMVV, OPMVX: register operands small numbers mostly (overlaps tested by chance)
+            let f3 = [0u32, 2, 3, 4, 6][rng.below(5) as usize];
+            word((r & 0xffff_8f80) | (f3 << 12) | 0x57)
+        }
+        Class::VectorFp => {
+            let f3 = [1u32, 5][rng.below(2) as usize];
+            word((r & 0xfff0_8f80) | (f3 << 12) | 0x57)
+        }
+        Class::VectorMem => {
+            // a base register in the data page, near its start; a small stride
+            let rs1 = 1 + rng.below(31) as u32;
+            x[rs1 as usize] = DATA + rng.below(64) * 8;
+            let rs2 = 1 + rng.below(31) as u32;
+            if rs2 != rs1 {
+                x[rs2 as usize] = rng.below(16);
+            }
+            let width = [0u32, 5, 6, 7][rng.below(4) as usize];
+            let op = [0x07, 0x27][rng.below(2) as usize];
+            let lumop = [0u32, 0b01000, 0b01011, 0b10000, rs2][rng.below(5) as usize];
+            word((r & 0xfe00_0f80) | (r & 0x0c00_0000) | lumop << 20 | rs1 << 15 | width << 12 | op)
+        }
+        Class::VectorCfg => {
+            let rs1 = 1 + rng.below(31) as u32;
+            x[rs1 as usize] = rng.below(200);
+            word(match rng.below(3) {
+                0 => {
+                    (r & 0x7ff0_0f80) & !(0x7f8 << 20)
+                        | ((r >> 20) & 0x3f) << 20
+                        | rs1 << 15
+                        | 0x7057
+                }
+                1 => 0xc000_7057 | (r & 0x3ff0_0f80) & !(0x3c0 << 20) | ((r >> 20) & 0x3f) << 20,
+                _ => {
+                    let rs2 = 1 + rng.below(31) as u32;
+                    x[rs2 as usize] = rng.below(0x100);
+                    0x8000_7057 | rs2 << 20 | rs1 << 15 | (r & 0xf80)
+                }
+            })
+        }
     };
-    let fp = matches!(class, Class::Fp | Class::FpLoadStore | Class::FpCsr);
+    let fp = matches!(
+        class,
+        Class::Fp | Class::FpLoadStore | Class::FpCsr | Class::VectorFp
+    );
     // fcsr: a rounding mode (sometimes a reserved one) and some flags
     let fcsr = if fp {
         (rng.below(8) << 5) | if rng.below(4) == 0 { rng.below(32) } else { 0 }
@@ -520,6 +664,10 @@ fn gen_case(rng: &mut Rng, class: Class) -> Case {
         x,
         f,
         fcsr,
+        v,
+        vl,
+        vtype,
+        vcsr,
         seed: rng.next(),
         code,
     }
@@ -554,11 +702,15 @@ fn step_matches_qemu() {
         x: [0; 32],
         f: [0; 32],
         fcsr: 0,
+        v: [0; 64],
+        vl: 0,
+        vtype: 0,
+        vcsr: 0,
         seed: 0,
         code: Vec::new(),
     }
     .bytes();
-    ask[528..532].copy_from_slice(&u32::MAX.to_le_bytes());
+    ask[1064..1068].copy_from_slice(&u32::MAX.to_le_bytes());
     stdin.write_all(&ask).unwrap();
     let mut len = [0u8; 8];
     stdout.read_exact(&mut len).unwrap();
@@ -573,6 +725,7 @@ fn step_matches_qemu() {
         .unwrap_or_else(|| {
             let mut c = Class::of_name("int").unwrap();
             c.extend(Class::of_name("fp").unwrap());
+            c.extend(Class::of_name("v").unwrap());
             c
         });
     let all: Vec<(Class, Case)> = (0..cases)
@@ -629,11 +782,18 @@ fn step_matches_qemu() {
                         && (q.sig == 4
                             || q.sig == 5
                             || q.addr == m.addr
-                            || (q.addr == 0 && m.addr >= 1 << 47))
+                            || (q.addr == 0 && m.addr >= 1 << 47)
+                            // (QEMU reports a vector element's fault at its address rounded down to its size)
+                            || (*class == Class::VectorMem && q.addr >> 12 == m.addr >> 12))
                 } else {
                     m == q
                 };
                 if !same {
+                    if mismatches.is_empty()
+                        && let Some(path) = std::env::var_os("TM_RV_DUMP")
+                    {
+                        let _ = std::fs::write(path, case.bytes());
+                    }
                     e.1 += 1;
                     if mismatches.len() < 40 {
                         mismatches.push(describe(case, &q, &m));
@@ -662,8 +822,8 @@ fn describe(case: &Case, q: &Outcome, m: &Outcome) -> String {
     let mut s = format!("code {:02x?}: ", case.code);
     if q.sig != 0 || m.sig != 0 {
         return s + &format!(
-            "qemu signal {} at {:#x}, model {} at {:#x}",
-            q.sig, q.addr, m.sig, m.addr
+            "qemu signal {} at {:#x}, model {} at {:#x} [vl {} vtype {:#x} fcsr {:#x}]",
+            q.sig, q.addr, m.sig, m.addr, case.vl, case.vtype, case.fcsr
         );
     }
     for k in 1..32 {
@@ -681,6 +841,31 @@ fn describe(case: &Case, q: &Outcome, m: &Outcome) -> String {
                 q.f[k], m.f[k], case.f[k]
             );
         }
+    }
+    for k in 0..32 {
+        let (qv, mv) = ((q.v[2 * k], q.v[2 * k + 1]), (m.v[2 * k], m.v[2 * k + 1]));
+        if qv != mv {
+            s += &format!(
+                "v{k}: qemu {:016x}{:016x} model {:016x}{:016x} (was {:016x}{:016x}); ",
+                qv.1,
+                qv.0,
+                mv.1,
+                mv.0,
+                case.v[2 * k + 1],
+                case.v[2 * k]
+            );
+        }
+    }
+    if (q.vl, q.vtype, q.vcsr, q.vstart) != (m.vl, m.vtype, m.vcsr, m.vstart) {
+        s += &format!(
+            "vl/vtype/vcsr/vstart: qemu {}/{:#x}/{}/{} model {}/{:#x}/{}/{}; ",
+            q.vl, q.vtype, q.vcsr, q.vstart, m.vl, m.vtype, m.vcsr, m.vstart
+        );
+    }
+    if case.code.len() == 4 && case.code[0] & 0x7f == 0x57
+        || matches!(case.code[0] & 0x7f, 0x07 | 0x27)
+    {
+        s += &format!("[vl {} vtype {:#x}] ", case.vl, case.vtype);
     }
     if q.fcsr != m.fcsr {
         s += &format!(

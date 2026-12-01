@@ -431,7 +431,8 @@ impl Fpu {
         }
     }
 
-    /// FCVT to an integer of `bits` bits (32: the result sign-extended), signed or not, in the rounding mode:
+    /// FCVT to an integer of `bits` bits (8, 16, 32, 64; 32: the result sign-extended), signed or not, in the rounding
+    /// mode:
     /// saturated when out of range (a NaN as the largest), with the invalid flag.
     pub fn to_int(&mut self, p: Prec, a: u64, bits: u32, signed: bool) -> u64 {
         let (lo, hi): (i128, i128) = if signed {
@@ -469,11 +470,12 @@ impl Fpu {
 
     /// FCVT from an integer (the low `bits` bits of `v`, signed or not).
     pub fn from_int(&mut self, p: Prec, v: u64, bits: u32, signed: bool) -> u64 {
-        let i: i128 = match (bits, signed) {
-            (32, true) => v as u32 as i32 as i128,
-            (32, false) => v as u32 as i128,
-            (_, true) => v as i64 as i128,
-            _ => v as i128,
+        let i: i128 = if signed {
+            crate::exec::sext(v, bits) as i64 as i128
+        } else if bits >= 64 {
+            v as i128
+        } else {
+            (v & ((1 << bits) - 1)) as i128
         };
         let rm = self.rm;
         let r = with!(p, F => F::from_i128_r(i, rm).map(|x| x.to_bits() as u64));

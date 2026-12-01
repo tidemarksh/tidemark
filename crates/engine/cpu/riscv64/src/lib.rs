@@ -29,6 +29,7 @@ pub mod step;
 pub mod sys;
 pub mod tlb;
 pub mod user;
+pub mod vec;
 
 #[cfg(test)]
 mod tests;

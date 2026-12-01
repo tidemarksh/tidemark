@@ -20,6 +20,10 @@ struct in {
 	u64 x[32];
 	u64 f[32];
 	u64 fcsr;
+	u64 v[64];
+	u64 vl;
+	u64 vtype;
+	u64 vcsr;
 	u64 seed;
 	u32 n;
 	u32 pad;
@@ -31,6 +35,10 @@ struct block {
 	u64 x[32];
 	u64 f[32];
 	u64 fcsr;
+	u64 v[64];
+	u64 vl;
+	u64 vtype;
+	u64 vcsr;
 };
 
 struct out {
@@ -40,6 +48,11 @@ struct out {
 	u64 sig;
 	u64 addr;
 	u64 pc;
+	u64 v[64];
+	u64 vl;
+	u64 vtype;
+	u64 vcsr;
+	u64 vstart;
 	u8 data[PAGE];
 };
 
@@ -121,6 +134,21 @@ static void handler(int sig, void *si, void *uc) {
 		for (int k = 0; k < 32; k++)
 			out.f[k] = f[k];
 		out.fcsr = *(u32 *)(f + 32);
+		// (the vector state is the case's still: nothing between the EBREAK and here uses it)
+		u64 *v = out.v;
+		__asm__ volatile(".option push\n.option arch, +v\n"
+				 "vs8r.v v0, (%0)\n"
+				 "addi t0, %0, 128\nvs8r.v v8, (t0)\n"
+				 "addi t0, %0, 256\nvs8r.v v16, (t0)\n"
+				 "addi t0, %0, 384\nvs8r.v v24, (t0)\n"
+				 "csrr t0, vl\nsd t0, 512(%0)\n"
+				 "csrr t0, vtype\nsd t0, 520(%0)\n"
+				 "csrr t0, vcsr\nsd t0, 528(%0)\n"
+				 "csrr t0, vstart\nsd t0, 536(%0)\n"
+				 ".option pop"
+				 :
+				 : "r"(v)
+				 : "t0", "memory");
 	} else {
 		out.sig = (u64)sig;
 		out.addr = *(u64 *)((u8 *)si + 16);
@@ -178,6 +206,11 @@ int main(void) {
 			block.f[k] = in.f[k];
 		}
 		block.fcsr = in.fcsr;
+		for (int k = 0; k < 64; k++)
+			block.v[k] = in.v[k];
+		block.vl = in.vl;
+		block.vtype = in.vtype;
+		block.vcsr = in.vcsr;
 		out.sig = 0;
 		out.addr = 0;
 		out.pc = 0;

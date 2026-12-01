@@ -61,6 +61,24 @@ recover:
 	.global prologue_start
 	.global prologue_end
 prologue_start:
+	.option push
+	.option arch, +v
+	// (a case that faulted in the middle of a vector access left vstart there)
+	csrwi vstart, 0
+	addi t0, a0, 520
+	vl8re8.v v0, (t0)
+	addi t0, a0, 648
+	vl8re8.v v8, (t0)
+	addi t0, a0, 776
+	vl8re8.v v16, (t0)
+	addi t0, a0, 904
+	vl8re8.v v24, (t0)
+	ld t0, 1032(a0)
+	ld t1, 1040(a0)
+	vsetvl x0, t0, t1
+	ld t0, 1048(a0)
+	csrw vcsr, t0
+	.option pop
 	ld t0, 512(a0)
 	fscsr t0
 	fld f0, 256(a0)

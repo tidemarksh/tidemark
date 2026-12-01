@@ -146,6 +146,8 @@ pub fn execute<M: Memory + ?Sized>(
         Flow::Other => {
             let r = if crate::fp::is_fp(i) {
                 crate::fp::exec(st, mem, i)
+            } else if crate::vec::is_vector(i) {
+                crate::vec::exec(st, mem, i)
             } else if matches!(i & 0x7f, 0x73 | 0x0f | 0x2f) {
                 sys::exec(st, mem, i, fx)
             } else {
