@@ -33,6 +33,10 @@ name = "browser"
 path = "browser/main.rs"
 
 [[test]]
+name = "sdk"
+path = "sdk.rs"
+
+[[test]]
 name = "simd"
 path = "simd.rs"
 
