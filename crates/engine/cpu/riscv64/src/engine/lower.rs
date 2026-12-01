@@ -122,12 +122,19 @@ fn fp_reads_x(i: u32) -> bool {
         && (bits(i, 31, 27) == 0b11010 || (bits(i, 31, 27) == 0b11110 && bits(i, 24, 20) == 0))
 }
 
+/// Zawrs's WRS.NTO and WRS.STO: a wait for the reservation set that may end at once (translated code goes on: a
+/// spin loop around it still sees the attention word, as any loop).
+fn is_wrs(i: u32) -> bool {
+    matches!(i, 0x00d0_0073 | 0x01d0_0073)
+}
+
 /// A system, floating-point or vector instruction (`crate::sem` says `Other` of it) that translated code does without
-/// leaving: the floating-point and vector ones, FENCE.I, the CSR instructions but those of `satp`.
+/// leaving: the floating-point and vector ones, FENCE.I, WRS, the CSR instructions but those of `satp`.
 pub fn translated_other(i: u32) -> bool {
     crate::fp::is_fp(i)
         || crate::vec::is_vector(i)
         || i & 0x707f == 0x100f
+        || is_wrs(i)
         || (is_csr(i) && bits(i, 31, 20) != SATP)
 }
 
@@ -1585,7 +1592,7 @@ impl Lowering for Emitter<'_> {
         } else if crate::vec::is_vector(i) {
             self.vector(i);
             Flow::Next
-        } else if i & 0x707f == 0x100f {
+        } else if i & 0x707f == 0x100f || is_wrs(i) {
             // FENCE.I: translated code finds written code by itself
             Flow::Next
         } else if i & 0x7f == 0x2f && bits(i, 14, 12) <= 3 {
