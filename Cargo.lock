@@ -2062,6 +2062,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tm-cpu-aarch64",
+ "tm-cpu-riscv64",
  "tm-cpu-x86_64",
  "tm-devices",
  "tm-engine",
@@ -2070,6 +2071,7 @@ dependencies = [
  "tm-memory",
  "tm-netstack",
  "tm-platform-aarch64-virt",
+ "tm-platform-riscv64-virt",
  "tm-platform-x86_64-q35",
  "tm-vmm",
  "tm-wasm-host",

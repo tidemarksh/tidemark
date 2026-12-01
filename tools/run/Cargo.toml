@@ -8,13 +8,15 @@ publish.workspace = true
 
 [features]
 # the machine kinds the tool runs (`--machine`): each brings its instruction set's engines
-default = ["x86_64-q35", "aarch64-virt"]
+default = ["x86_64-q35", "aarch64-virt", "riscv64-virt"]
 x86_64-q35 = ["dep:tm-platform-x86_64-q35", "dep:tm-cpu-x86_64"]
 aarch64-virt = ["dep:tm-platform-aarch64-virt", "dep:tm-cpu-aarch64"]
+riscv64-virt = ["dep:tm-platform-riscv64-virt", "dep:tm-cpu-riscv64"]
 
 [dependencies]
 serde_json = "1"
 tm-cpu-aarch64 = { path = "../../crates/engine/cpu/aarch64", optional = true }
+tm-cpu-riscv64 = { path = "../../crates/engine/cpu/riscv64", optional = true }
 tm-cpu-x86_64 = { path = "../../crates/engine/cpu/x86_64", optional = true }
 tm-devices = { path = "../../crates/io/devices" }
 tm-engine = { path = "../../crates/engine/core" }
@@ -22,6 +24,7 @@ tm-engine-api = { path = "../../crates/engine/api" }
 tm-memory = { path = "../../crates/engine/memory" }
 tm-netstack = { path = "../../crates/io/netstack" }
 tm-platform-aarch64-virt = { path = "../../crates/system/platform/aarch64-virt", optional = true }
+tm-platform-riscv64-virt = { path = "../../crates/system/platform/riscv64-virt", optional = true }
 tm-platform-x86_64-q35 = { path = "../../crates/system/platform/x86_64-q35", optional = true }
 tm-machine = { path = "../../crates/system/machine" }
 tm-vmm = { path = "../../crates/system/vmm" }

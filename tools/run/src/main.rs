@@ -1,9 +1,9 @@
-//! The VM on the terminal, for development and the native tests (`tests/native.rs`): one machine of either
+//! The VM on the terminal, for development and the native tests (`tests/native.rs`): one machine of any
 //! instruction set, its serial console on the terminal, run by the scheduler the browser uses (a thread per
 //! processor, one that looks at the devices every millisecond, one that serves the files).
 //!
 //! ```text
-//! tm-run --machine x86_64-q35|aarch64-virt [--engine interp|translate] [--hot N] [--idle-after MS]
+//! tm-run --machine x86_64-q35|aarch64-virt|riscv64-virt [--engine interp|translate] [--hot N] [--idle-after MS]
 //!        (--firmware CODE --vars VARS | --kernel KERNEL [--initrd INITRD] [--append ARGS])
 //!        [--disk FILE]... [--cd ISO]... [--seed DIR] [--nic] [--screen vga|virtio]
 //!        [--mem MiB] [--cpus N] [--cpu MODEL] [--seconds N] [--power-at N]
@@ -83,7 +83,7 @@ pub struct Args {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: tm-run --machine x86_64-q35|aarch64-virt [--engine interp|translate] [--hot N] [--idle-after MS] [--return-above SLOTS] \
+        "usage: tm-run --machine x86_64-q35|aarch64-virt|riscv64-virt [--engine interp|translate] [--hot N] [--idle-after MS] [--return-above SLOTS] \
          (--firmware CODE --vars VARS | --kernel KERNEL [--initrd INITRD] [--append ARGS]) [--disk FILE]... \
          [--cd ISO]... [--seed DIR] [--nic] [--screen vga|virtio] [--mem MiB] [--cpus N] [--cpu MODEL] [--seconds N] \
          [--power-at N]"
@@ -183,6 +183,12 @@ fn main() {
             tm_platform_aarch64_virt::Machine,
             tm_engine::dispatch::TranslatingEngine<tm_cpu_aarch64::engine::Arm>,
             tm_cpu_aarch64::engine::Interpreting,
+        >(a),
+        #[cfg(feature = "riscv64-virt")]
+        Some("riscv64-virt") => machine::run::<
+            tm_platform_riscv64_virt::Machine,
+            tm_engine::dispatch::TranslatingEngine<tm_cpu_riscv64::engine::Rv>,
+            tm_cpu_riscv64::engine::Interpreting,
         >(a),
         _ => usage(),
     }

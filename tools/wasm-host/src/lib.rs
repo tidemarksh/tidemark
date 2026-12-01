@@ -58,6 +58,7 @@ fn runtime_import(store: &mut Store<StoreLimits>, f: &tm_engine::host::RtFn) -> 
         ([I64, I32], []) => typed!(a: u64, b: u32 => ()),
         ([I64, I32], [I64]) => typed!(a: u64, b: u32 => u64),
         ([I64, I32, I64], []) => typed!(a: u64, b: u32, c: u64 => ()),
+        ([I32, I32, I64, I32], []) => typed!(a: u32, b: u32, c: u64, d: u32 => ()),
         ([I64, I64, I32], [I64]) => typed!(a: u64, b: u64, c: u32 => u64),
         ([I32, I64, I64], [I64]) => typed!(a: u32, b: u64, c: u64 => u64),
         ([I32, I64, I64, I64], [I64]) => typed!(a: u32, b: u64, c: u64, d: u64 => u64),

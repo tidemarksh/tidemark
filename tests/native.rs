@@ -14,11 +14,11 @@
 //! It needs the images and takes long (the interpreter is slow), so it runs only when asked:
 //!
 //! ```sh
-//! TM_IMAGES=<directory with debian-13-genericcloud-amd64.qcow2 and -arm64.qcow2> \
+//! TM_IMAGES=<directory with debian-13-genericcloud-amd64.qcow2, -arm64.qcow2 and debian-13-generic-riscv64.qcow2> \
 //!   cargo test -p tm-tests --test native -- --ignored --nocapture
 //! ```
 //!
-//! `TM_NATIVE_MACHINES` (default `x86_64-q35,aarch64-virt`: machine kinds) and `TM_NATIVE_ENGINES` (default `translate,interp`) choose the runs;
+//! `TM_NATIVE_MACHINES` (default `x86_64-q35,aarch64-virt,riscv64-virt`: machine kinds) and `TM_NATIVE_ENGINES` (default `translate,interp`) choose the runs;
 //! `TM_NATIVE_CPUS` (default 2) sets the processors, `TM_NATIVE_TIMEOUT` (seconds, default 7200) bounds each. Each run boots a copy of the image, made in
 //! `target/native/` (its console and the tool's stderr stay there).
 
@@ -53,6 +53,8 @@ fn machine(kind: &str) -> (&'static str, &'static str, PathBuf, PathBuf) {
     match kind {
         "x86_64-q35" => ("x86_64", "debian-13-genericcloud-amd64.qcow2", code, vars),
         "aarch64-virt" => ("aarch64", "debian-13-genericcloud-arm64.qcow2", code, vars),
+        // (Debian makes no genericcloud image for riscv64: the generic one, with cloud-init too)
+        "riscv64-virt" => ("riscv64", "debian-13-generic-riscv64.qcow2", code, vars),
         _ => panic!("no machine kind {kind}"),
     }
 }
@@ -293,7 +295,7 @@ fn every_engine_answers_alike() {
             .unwrap_or(7200),
     );
     let sha = "eebe38051480245b7da6d408af6748766362eedb5c0478ca15d8c477cc3f0b56";
-    for kind in list("TM_NATIVE_MACHINES", "x86_64-q35,aarch64-virt") {
+    for kind in list("TM_NATIVE_MACHINES", "x86_64-q35,aarch64-virt,riscv64-virt") {
         let (uname, ..) = machine(&kind);
         for engine in list("TM_NATIVE_ENGINES", "translate,interp") {
             let (answers, _) = run(&kind, &engine, &images, timeout);
@@ -311,6 +313,7 @@ fn debian(kind: &str) -> (&'static str, &'static str) {
     match kind {
         "x86_64-q35" => ("amd64", "ttyS0"),
         "aarch64-virt" => ("arm64", "ttyAMA0"),
+        "riscv64-virt" => ("riscv64", "ttyS0"),
         _ => panic!("no machine kind {kind}"),
     }
 }
@@ -406,7 +409,7 @@ fn interp_and_translation_agree() {
             .unwrap_or(7200),
     );
     let init = std::fs::read(root().join("tests/fixtures/initramfs/init")).unwrap();
-    for kind in list("TM_NATIVE_MACHINES", "x86_64-q35,aarch64-virt") {
+    for kind in list("TM_NATIVE_MACHINES", "x86_64-q35,aarch64-virt,riscv64-virt") {
         let (uname, ..) = machine(&kind);
         let (deb, _) = debian(&kind);
         let busybox = std::fs::read(images.join(format!("busybox-{deb}"))).expect("busybox");
