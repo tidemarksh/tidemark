@@ -9,6 +9,7 @@ import {
   type ImagePlace,
   type Machine as Running,
   type MachinePlaces,
+  type RelayLink,
   type RelaySettings,
   type VmConfig,
   attachScreen,
@@ -31,6 +32,7 @@ import type {
   MachineEvents,
   MachineOptions,
   MachineState,
+  NetworkOptions,
   Snapshot,
   TerminalLike,
 } from "./types.ts";
@@ -85,7 +87,11 @@ export async function makeMachine(platform: Platform, options: MachineOptions): 
     : assets.toolsWasm;
   const net = options.net === undefined ? platform.net : options.net;
   const relay: RelaySettings | null =
-    net === null ? null : { url: "relay" in net ? net.relay : "inprocess:", user: "", password: "" };
+    net === null
+      ? null
+      : "relay" in net
+        ? { url: net.relay, user: net.user ?? "", password: net.password ?? "" }
+        : { url: "inprocess:", user: "", password: "" };
 
   /** The image `source` is (`name`: what a disk over it calls it when `source` names nothing). */
   const imageOf = async (source: ImageSource, lazy: boolean, name: string): Promise<Image> => {
@@ -132,6 +138,15 @@ export async function makeMachine(platform: Platform, options: MachineOptions): 
       disks.push({ file: d, bytes: await sizeOf(d) });
       continue;
     }
+    if ("file" in d) {
+      // (a disk file over images, which it names)
+      for (const o of d.over ?? []) {
+        if (!below.some((b) => b.name === o.name))
+          below.push({ name: o.name, file: o.file, bytes: await sizeOf(o.file) });
+      }
+      disks.push({ file: d.file, bytes: await sizeOf(d.file) });
+      continue;
+    }
     const at = d.at ?? platform.scratch(id, `disk-${k}.qcow2`);
     const image = await imageOf(d.image, d.lazy ?? false, `image-${k}`);
     if (image.qcow2) {
@@ -156,37 +171,67 @@ export async function makeMachine(platform: Platform, options: MachineOptions): 
     }
     disks.push({ file: at, bytes });
   }
-  const cds: ImagePlace[] = [];
+  const cds: (ImagePlace | null)[] = [];
   for (const [k, c] of (options.cds ?? []).entries()) {
+    if (c === null) {
+      cds.push(null);
+      continue;
+    }
     const image = await imageOf(c, false, `cd-${k}`);
     cds.push({ file: image.file, bytes: await platform.size(image.file) });
   }
+  // (a kernel booted directly, and its initial RAM disk)
+  const boot = options.kernelBoot;
+  const bootImages =
+    boot === undefined
+      ? null
+      : {
+          kernel: await imageOf(boot.kernel, false, "kernel"),
+          initrd: boot.initrd ? await imageOf(boot.initrd, false, "initrd") : null,
+        };
 
-  const subnetText = options.nic?.subnet ?? SUBNET;
-  const subnet = parseSubnet(subnetText);
-  if (subnet === undefined) throw new Error(`${subnetText} is not a subnet`);
-  const network = `net-${id}`;
+  // the networks: the cards' (the program's), or one card on a network of the machine's own
+  const networks: NetworkOptions[] = [];
+  const ownCard = { mac: options.nic?.mac ?? MAC, network: { id: `net-${id}`, subnet: options.nic?.subnet ?? SUBNET } };
+  const nics = (options.nics ?? [ownCard]).map((nic) => {
+    if (!networks.some((n) => n.id === nic.network.id)) networks.push(nic.network);
+    return { network: nic.network.id, mac: nic.mac };
+  });
+  const leases = new Map(networks.map((n) => [n.id, n.leases ?? new Uint8Array(0)]));
+  const made = newVmConfig(id, `${options.kind} ${id.slice(0, 8)}`, kind);
   let config: VmConfig = {
-    ...newVmConfig(id, `${options.kind} ${id.slice(0, 8)}`, kind),
-    cpu: { model: kind.light ? "" : (options.cpuModel ?? kind.cpuModel), features: [], count: options.cpus ?? 2 },
+    ...made,
+    firmware: options.firmware ?? made.firmware,
+    cpu: {
+      model: kind.light ? "" : (options.cpuModel ?? kind.cpuModel),
+      features: options.cpuFeatures ?? [],
+      count: options.cpus ?? 2,
+    },
     memoryMib: options.memoryMib ?? 2048,
     disks: disks.map((_, k) => `disk-${k}`),
-    cdroms: kind.light ? [] : cds.map((_, k) => `cd-${k}`),
-    nics: [{ network, mac: options.nic?.mac ?? MAC }],
+    cdroms: kind.light ? [] : cds.map((c, k) => (c === null ? null : `cd-${k}`)),
+    nics,
     display: options.screen ? "screen" : "terminal",
     screenDevice: options.screen ?? "vga",
+    kernelBoot:
+      boot === undefined
+        ? null
+        : { kernel: "kernel", initrd: boot.initrd ? "initrd" : null, cmdline: boot.cmdline ?? "" },
+    fwCfg: options.fwCfg ?? [],
+    smbiosStrings: options.smbiosStrings ?? [],
+    bootOrder: options.bootOrder ?? made.bootOrder,
   };
   const ci = options.cloudInit;
   if (ci !== undefined) {
     const cloudInit = {
       user: ci.user ?? "",
-      passwordHash: ci.password ? await hashPassword(tools, ci.password) : null,
+      passwordHash: ci.passwordHash ?? (ci.password ? await hashPassword(tools, ci.password) : null),
       sshKeys: ci.sshKeys ?? [],
       custom: {
         userData: ci.userData ?? null,
         metaData: ci.metaData ?? null,
         networkConfig: ci.networkConfig ?? null,
-        vendorData: null,
+        vendorData: ci.vendorData ?? null,
       },
     };
     // (the guest agent is what runs commands and moves files: a seed made from the fields installs it)
@@ -196,13 +241,19 @@ export async function makeMachine(platform: Platform, options: MachineOptions): 
     config = { ...config, cloudInit };
   }
 
-  let leases: Uint8Array = new Uint8Array(0);
   let restore = options.restore;
+  const restored = new Set<() => void>();
   const saveAt = { memory: options.saveAt ?? platform.scratch(id, "memory"), state: platform.scratch(id, "state") };
   const varsAt = options.varsAt ?? platform.scratch(id, "vars");
   const places: MachinePlaces = {
     drives: async () => ({ disks, below, cds }),
-    bootFiles: () => Promise.reject(new Error("a machine of the SDK boots no kernel directly")),
+    async bootFiles() {
+      if (bootImages === null) throw new Error("the machine boots no kernel directly");
+      return {
+        kernel: await platform.read(bootImages.kernel.file),
+        initrd: bootImages.initrd === null ? null : await platform.read(bootImages.initrd.file),
+      };
+    },
     async variables(empty) {
       if (!(await platform.exists(varsAt))) await platform.write(varsAt, empty);
       const bytes = await platform.read(varsAt);
@@ -219,22 +270,30 @@ export async function makeMachine(platform: Platform, options: MachineOptions): 
     saved: async () => {},
     resumed: async () => {
       restore = undefined;
+      for (const l of restored) l();
     },
     networks: async (ids) =>
-      ids.map((n) => ({
-        id: n,
-        base: subnet.base,
-        prefix: subnet.prefix,
-        services: true,
-        internet: net !== null,
-        leases,
-      })),
-    keepLeases: (_, l) => {
-      leases = l;
+      ids.map((n) => {
+        const network = networks.find((o) => o.id === n);
+        if (network === undefined) throw new Error(`a card is plugged into a network not given (${n})`);
+        const subnet = parseSubnet(network.subnet);
+        if (subnet === undefined) throw new Error(`${network.subnet} is not a subnet`);
+        return {
+          id: n,
+          base: subnet.base,
+          prefix: subnet.prefix,
+          services: network.services ?? true,
+          internet: network.internet ?? net !== null,
+          leases: leases.get(n) ?? new Uint8Array(0),
+        };
+      }),
+    keepLeases: (n, l) => {
+      leases.set(n, l);
+      networks.find((o) => o.id === n)?.keepLeases?.(l);
     },
   };
   const running = assets.run(config, { places: () => places, relay: () => relay });
-  return new SdkMachine(options.kind, running, config, platform, id, saveAt);
+  return new SdkMachine(options.kind, running, config, platform, id, saveAt, restored);
 }
 
 class SdkMachine implements Machine {
@@ -247,6 +306,7 @@ class SdkMachine implements Machine {
     private readonly platform: Platform,
     private readonly id: string,
     private readonly saveAt: { memory: FileAt; state: FileAt },
+    private readonly restored: Set<() => void>,
   ) {}
 
   get state(): MachineState {
@@ -314,6 +374,30 @@ class SdkMachine implements Machine {
     return { state: await this.platform.read(this.saveAt.state), memory: this.saveAt.memory };
   }
 
+  reset(): void {
+    this.running.reset();
+  }
+
+  ctrlAltDel(): void {
+    this.running.sendCtrlAltDel();
+  }
+
+  get relay(): RelayLink | null {
+    return this.running.relayLink;
+  }
+
+  requestScreenSize(width: number, height: number): void {
+    this.running.display.requestSize(width, height);
+  }
+
+  screenshot(): Promise<Blob> {
+    return this.running.display.screenshot();
+  }
+
+  resizeTerminal(columns: number, rows: number): void {
+    this.running.console.resize(columns, rows);
+  }
+
   attachTerminal(terminal: TerminalLike): () => void {
     const off = this.running.console.onOutput((bytes) => terminal.write(bytes));
     const typed = terminal.onData((data) => this.running.console.write(encoder.encode(data)));
@@ -356,6 +440,12 @@ class SdkMachine implements Machine {
     const l = listener as (value: unknown) => void;
     if (event === "state") return this.running.onState(l);
     if (event === "console") return this.running.console.onOutput(l);
+    if (event === "relay") return this.running.onRelayLink(l);
+    if (event === "restored") {
+      const on = () => l(true);
+      this.restored.add(on);
+      return () => this.restored.delete(on);
+    }
     return this.running.onLog(l);
   }
 
