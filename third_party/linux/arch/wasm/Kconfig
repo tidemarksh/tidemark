@@ -50,8 +50,8 @@ config WASM
 	select ARCH_USE_QUEUED_RWLOCKS
 	# a task's wasm stack is its first CPU's worker's: it stays there, let go on its way to user mode
 	select ARCH_TASKS_STAY_ON_CPU
-	# (AArch64's clone takes the TLS before the child's TID, as arm64's)
-	select CLONE_BACKWARDS if WASM_USER_AARCH64
+	# (AArch64's and RISC-V's clone take the TLS before the child's TID, as arm64's and riscv's)
+	select CLONE_BACKWARDS if WASM_USER_AARCH64 || WASM_USER_RISCV64
 
 config 64BIT
 	def_bool y
@@ -105,6 +105,9 @@ config WASM_USER_X86_64
 config WASM_USER_AARCH64
 	bool "AArch64"
 
+config WASM_USER_RISCV64
+	bool "RISC-V (RV64)"
+
 endchoice
 
 # 32-bit x86 programs on x86-64's (abi/x86_64/kernel/ia32.c), as x86's IA32_EMULATION
@@ -137,6 +140,7 @@ config WASM_USER_ISA
 	string
 	default "x86_64" if WASM_USER_X86_64
 	default "aarch64" if WASM_USER_AARCH64
+	default "riscv64" if WASM_USER_RISCV64
 
 source "kernel/Kconfig.hz"
 

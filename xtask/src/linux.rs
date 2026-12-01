@@ -248,7 +248,7 @@ fn build(root: &Path, src: &Path, isa: &str, base: &Path, notice: &str) -> bool 
     std::fs::write(served.join("NOTICE.txt"), notice).expect("write the kernel's notice");
     // the machine kind these kernels make (a light one: `MachineKind` in packages/machine/src/machines.ts), and the
     // list of the light kinds served
-    let names = [("x86_64", "x86-64"), ("aarch64", "AArch64")];
+    let names = [("x86_64", "x86-64"), ("aarch64", "AArch64"), ("riscv64", "RISC-V")];
     let name = names
         .iter()
         .find(|(i, _)| *i == isa)

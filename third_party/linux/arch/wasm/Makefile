@@ -33,6 +33,7 @@ export WASM_USER_ISA := $(CONFIG_WASM_USER_ISA)
 wasm-abi := arch/wasm-abi/$(WASM_USER_ISA)
 wasm-uapi-arch-x86_64 := x86
 wasm-uapi-arch-aarch64 := arm64
+wasm-uapi-arch-riscv64 := riscv
 KBUILD_CPPFLAGS += -I$(srctree)/$(wasm-abi)/include \
 		   -I$(srctree)/$(wasm-abi)/include/uapi \
 		   -I$(srctree)/arch/$(wasm-uapi-arch-$(WASM_USER_ISA))/include/uapi

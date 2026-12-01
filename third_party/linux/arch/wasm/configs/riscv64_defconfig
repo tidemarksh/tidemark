@@ -1,0 +1,33 @@
+CONFIG_WASM_USER_RISCV64=y
+CONFIG_EXPERT=y
+# The kernel loads no modules: a module is a relocatable ELF object, which a kernel that is wasm cannot link while
+# it runs; what Debian builds as modules is built in.
+# CONFIG_MODULES is not set
+# The kernel's symbol table is made of the addresses of its functions, which
+# wasm code has not (a function is an index in a table).
+# CONFIG_KALLSYMS is not set
+# The release is Linux's own (uname -r: 7.3.6), not that of the checkout with our patches applied.
+# CONFIG_LOCALVERSION_AUTO is not set
+# The initramfs the page gives, the timer that does not tick when the CPU is idle, timers to the nanosecond.
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_NO_HZ_IDLE=y
+CONFIG_HIGH_RES_TIMERS=y
+# The devices: Linux's generic PCI host (ECAM), described by the device tree.
+CONFIG_PCI_HOST_GENERIC=y
+# No debugging information: the kernel is a wasm module, whose debugging information no tool of Linux's reads; and so
+# no BTF (made from it by pahole, from an ELF kernel).
+CONFIG_DEBUG_INFO_NONE=y
+# CONFIG_DEBUG_INFO_BTF is not set
+# (the symbols of the kernel's own symbol table, which it does not have: see KALLSYMS)
+# CONFIG_STRIP_ASM_SYMS is not set
+# Modules of Debian's that make devices when they load (and are loaded only when asked): built in, none at the start.
+CONFIG_CMDLINE="brd.rd_nr=0 zram.num_devices=0 null_blk.nr_devices=0 scsi_debug.add_host=0 scsi_debug.fake_rw=1 bonding.max_bonds=0 dummy.numdummies=0 ifb.numifbs=0 sch_teql.max_equalizers=0"
+CONFIG_CMDLINE_EXTEND=y
+# The screen, as the system product's machines have it: a virtio GPU (Linux's DRM driver, its framebuffer for the
+# console) with the tablet and keyboard (virtio input). Debian's cloud kernel has no DRM: its machines have no screen.
+CONFIG_DRM=y
+CONFIG_DRM_VIRTIO_GPU=y
+CONFIG_DRM_FBDEV_EMULATION=y
+CONFIG_FRAMEBUFFER_CONSOLE=y
+CONFIG_VIRTIO_INPUT=y
+CONFIG_INPUT_EVDEV=y
