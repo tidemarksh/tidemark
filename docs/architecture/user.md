@@ -1,6 +1,6 @@
 # Light machines
 
-The code calls them `user`. They run a distribution's Linux programs (x86-64, 32-bit x86, AArch64) on a Linux
+The code calls them `user`. They run a distribution's Linux programs (x86-64, 32-bit x86, AArch64, RISC-V) on a Linux
 kernel compiled to wasm. The processors run user mode only; no PC is emulated.
 
 ## The kernel

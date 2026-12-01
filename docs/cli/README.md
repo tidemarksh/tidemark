@@ -12,7 +12,7 @@ with Node.js (TypeScript through `tests/user/ts-loader.mjs`).
 ## A machine in the terminal
 
 ```sh
-tidemark [--arch x86_64|aarch64] [--cpus N] [--mem MIB] [--disk GIB] [--data FILE] [--image FILE|URL] [--user NAME]
+tidemark [--arch x86_64|aarch64|riscv64] [--cpus N] [--mem MIB] [--disk GIB] [--data FILE] [--image FILE|URL] [--user NAME]
 ```
 
 Boots Debian 13 (its cloud image, fetched once into `~/.cache/tidemark`) on a light machine, with its console in your

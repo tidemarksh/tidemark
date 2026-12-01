@@ -1,37 +1,37 @@
 # Adding an instruction set
 
-The steps for RISC-V (`riscv64`, machine kind `riscv64-virt`).
+The steps, as RISC-V (`riscv64`, machine kind `riscv64-virt`) took them ([riscv64.md](riscv64.md)).
 
 ## 1. The CPU
 
-Create `crates/engine/cpu/riscv64`, laid out like [AArch64](aarch64.md) but without `engine/`:
+Create `crates/engine/cpu/<isa>`, laid out like [AArch64](aarch64.md):
 
-- state: RV64GC registers, privilege levels, CSRs (serialisable)
+- state (serialisable, within `tm_engine_api::shared::STATE_MOST` bytes)
 - decoding and semantics against an `ops.rs` interface, with `exec.rs` and `probe.rs`
-- exceptions, interrupts, privileged instructions, Sv39 and Sv48
+- exceptions, interrupts, privileged instructions, the MMU
 - `impl tm_engine_api::Isa` and the processor's platform trait
 - tests against QEMU's user mode
 
-The reference engine can run it at this point.
+The reference engine can run it at this point (`engine::Interpreting`).
 
 ## 2. The machine
 
-Create `crates/system/platform/riscv64-virt` ([machines.md](machines.md)) with QEMU's `virt` layout: PLIC or
-APLIC, ACLINT, 16550, PCI Express, a device tree. Use the shared PCI, ECAM and device tree code in
-`crates/io/devices`. Add a feature to `crates/system/wasm` and `tools/run`.
+Create `crates/system/platform/<kind>` ([machines.md](machines.md)) with QEMU's layout. Use the shared PCI host,
+ECAM and device tree code in `crates/io/devices` (`ecam.rs`) and the boot order in `tm_machine`. Add a feature to
+`crates/system/wasm` and `tools/run`.
 
 ## 3. Firmware
 
-OpenSBI with EDK2 or U-Boot, built by `cargo xtask firmware`.
+EDK2, built by `cargo xtask firmware` (`third_party/edk2/<kind>.toml`). RISC-V needs no OpenSBI: the machine
+answers SBI.
 
-## 4. Boot
+## 4. Translation
 
-Goal: `tm-run --machine riscv64-virt --engine interp` boots Debian's riscv64 cloud image to a shell.
+Implement the engine's traits (`Arch`, `Stage`, `Insns`, `Lowering`) in `engine/`, with the runtime functions, the
+glue and the fast forms; add a feature to `crates/engine/wasm`. Add golden tests (`tests/fixtures/<isa>`) and the
+machine to `tests/native.rs` (the interpreter and translation must give the same output).
 
-## 5. Translation
+## 5. Light machines
 
-The translation code is being reworked so that what x86 and AArch64 share moves into the engine. Start this step
-after that. A new instruction set then only provides its instructions as wasm, its register layout, and its
-runtime functions.
-
-Add golden tests (`tests/fixtures/riscv64`) at this step.
+Add `third_party/linux/abi/<isa>`, the kind's defconfig, and the instruction set to `build.toml`; a first program in
+`tests/user`.

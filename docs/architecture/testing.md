@@ -7,6 +7,7 @@
 | `tests/simd.rs`                                | x86 SIMD in wasm matches the reference                             |
 | `crates/engine/cpu/x86_64/src/native_tests.rs` | x86-64-v2 instructions match the host processor                    |
 | `crates/engine/cpu/aarch64/tests/qemu.rs`      | AArch64 user instructions match QEMU                               |
+| `crates/engine/cpu/riscv64/tests/qemu.rs`      | RISC-V user instructions, vector ones included, match QEMU         |
 | `tests/native.rs`                              | the interpreter and translated code compute the same               |
 | `tests/browser/`                               | the app in Chromium: cloud images, ISOs, sizes, 3D, light machines |
 | `tests/user.rs`                                | light machines in Node.js and browsers                             |

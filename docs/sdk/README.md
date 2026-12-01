@@ -45,7 +45,7 @@ machine back, with its disks as they were. An image fetched before from the same
 
 | Option                          |                                                                                                               |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `kind`                          | `x86_64-q35`, `aarch64-virt`, `x86_64-light`, `aarch64-light`                                                 |
+| `kind`                          | `x86_64-q35`, `aarch64-virt`, `riscv64-virt`, `x86_64-light`, `aarch64-light`, `riscv64-light`                |
 | `cpus`, `memoryMib`, `cpuModel` | 2 CPUs and 2048 MiB by default                                                                                |
 | `disks`                         | each `{ image, sizeGib }`: the image from a URL, a `Blob` or bytes, or `{ saved: id }` for one already stored |
 | `cds`                           | ISO images (not on light machines)                                                                            |

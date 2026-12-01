@@ -24,6 +24,8 @@ Each kind matches the QEMU machine it is named after, so firmware and operating 
   keyboard and mouse, RTC, COM1, fw_cfg, PCI Express with AHCI, virtio and VGA. It can also boot a Linux kernel
   directly.
 - `aarch64-virt`: QEMU's `virt` board: GICv3, generic timer, PSCI, PL011, PL031, PCI Express, a device tree.
+- `riscv64-virt`: QEMU's `virt` board: PLIC, the time and `stimecmp`, SBI (answered by the machine), 16550,
+  goldfish RTC, PCI Express, a device tree.
 
 ## Firmware
 
