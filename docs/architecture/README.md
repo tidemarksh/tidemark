@@ -49,7 +49,7 @@ _light machines_.
 | `crates/io/download`, `download-wasm` | downloads through the relay                                                                           |
 | `crates/system/machine`               | what every machine kind provides                                                                      |
 | `crates/system/vmm`                   | processor threads and the files thread                                                                |
-| `crates/system/platform/<kind>`       | a machine kind (`x86_64-q35`, `aarch64-virt`, `riscv64-virt`)                                                       |
+| `crates/system/platform/<kind>`       | a machine kind (`x86_64-q35`, `aarch64-virt`, `riscv64-virt`)                                         |
 | `crates/system/wasm`                  | the machine as a wasm module, one per kind                                                            |
 | `crates/user/wasm`                    | the light machines' devices as a wasm module                                                          |
 | `packages/engine`                     | the engine's JavaScript                                                                               |
@@ -60,9 +60,9 @@ _light machines_.
 | `packages/user`                       | light machines                                                                                        |
 | `packages/sdk`                        | the SDK: machines in a page or in Node.js, and the `tidemark` command                                 |
 | `apps/vm`                             | the app                                                                                               |
-| `packages/portal`                     | the portal's site: a guest's web server in a tab of its own                                                  |
+| `packages/portal`                     | the portal's site: a guest's web server in a tab of its own                                           |
 | `third_party/<project>`               | EDK2, Mesa, virglrenderer, LLVM, Linux, and our patches                                               |
-| `tests`                               | golden, native, browser and light machine tests                                                       |
+| `tests`                               | golden, native, browser, light machine and SDK tests                                                  |
 | `tools`                               | `tm-run` and a wasmtime host for translated code                                                      |
 | `xtask`                               | `cargo xtask`                                                                                         |
 
