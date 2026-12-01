@@ -289,6 +289,8 @@ impl Runtime {
         let (res, code) = self.with_memory(unsafe { &mut *machine }, |m, st| {
             if crate::fp::is_fp(insn) {
                 crate::fp::exec(st, m, insn)
+            } else if crate::vec::is_vector(insn) {
+                crate::vec::exec(st, m, insn)
             } else {
                 crate::sys::exec(st, m, insn, &mut fx)
             }
@@ -397,8 +399,8 @@ pub extern "C" fn rtr_atomic(insn: u32, a: u64, b: u64, c: u64) -> u64 {
     out
 }
 
-/// A system or floating-point instruction `insn` (of `len` bytes, given expanded) at `pc`, by the reference, on the
-/// registers in the context block (`fp`: the floating-point registers too).
+/// A system, floating-point or vector instruction `insn` (of `len` bytes, given expanded) at `pc`, by the reference,
+/// on the registers in the context block (`fp`: the floating-point registers too).
 #[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_ref"))]
 pub extern "C" fn rtr_ref(insn: u32, len: u32, pc: u64, fp: u32) {
     rt().reference(insn, len, pc, fp != 0);

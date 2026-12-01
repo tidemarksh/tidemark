@@ -7,9 +7,9 @@
 //!
 //! The floating-point registers stay in the context block: loads, stores, moves and sign injections are done here,
 //! the arithmetic by the reference's meaning, called with its operands (`rt_fp`). The atomic instructions are the
-//! reference's too (`rt_atomic`), and the CSRs (`rt_ref`, on the registers in the context block). What changes the
-//! translation or the level (a write of `satp`, SFENCE.VMA, ECALL, SRET, WFI) and the vector instructions are left to
-//! the reference: the unit leaves before them.
+//! reference's too (`rt_atomic`), and the CSRs and the vector instructions (`rt_ref`, on the registers in the context
+//! block; the vector registers are the reference's state). What changes the translation or the level (a write of
+//! `satp`, SFENCE.VMA, ECALL, SRET, WFI) is left to the reference: the unit leaves before it.
 
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
@@ -111,10 +111,13 @@ fn fp_reads_x(i: u32) -> bool {
         && (bits(i, 31, 27) == 0b11010 || (bits(i, 31, 27) == 0b11110 && bits(i, 24, 20) == 0))
 }
 
-/// A system or floating-point instruction (`crate::sem` says `Other` of it) that translated code does without leaving:
-/// the floating-point ones, FENCE.I, the CSR instructions but those of `satp`.
+/// A system, floating-point or vector instruction (`crate::sem` says `Other` of it) that translated code does without
+/// leaving: the floating-point and vector ones, FENCE.I, the CSR instructions but those of `satp`.
 pub fn translated_other(i: u32) -> bool {
-    crate::fp::is_fp(i) || i & 0x707f == 0x100f || (is_csr(i) && bits(i, 31, 20) != SATP)
+    crate::fp::is_fp(i)
+        || crate::vec::is_vector(i)
+        || i & 0x707f == 0x100f
+        || (is_csr(i) && bits(i, 31, 20) != SATP)
 }
 
 /// What a floating-point instruction does with the integer registers (bits as `probe`'s).
@@ -549,6 +552,19 @@ impl Emitter<'_> {
         self.valid = 0;
         let next = self.cur_ip.wrapping_add(self.cur_len as u64);
         self.attention_check(next);
+    }
+    /// A vector instruction: the reference runs it, called from here, on the registers in the context block (it may
+    /// write an integer or a floating-point register: they are read from the context block again after it).
+    fn vector(&mut self, i: u32) {
+        self.sync();
+        self.e(W::I32Const(i as i32));
+        let at = self.cur_ip;
+        self.e(W::I32Const(4));
+        self.push(TV::A(at));
+        self.e(W::I32Const(1));
+        self.e(W::Call(F_REF));
+        self.after_rt();
+        self.valid = 0;
     }
     /// An atomic instruction (LR, SC, the AMOs, AMOCAS of up to 8 bytes) by the reference's meaning (`rt_atomic`):
     /// atomic with every other processor's.
@@ -985,7 +1001,7 @@ impl Lowering for Emitter<'_> {
                 resets: false,
             };
         }
-        if is_csr(i) {
+        if is_csr(i) || crate::vec::is_vector(i) {
             return Effect {
                 touched: ALL,
                 defs: ALL,
@@ -1022,6 +1038,9 @@ impl Lowering for Emitter<'_> {
             Flow::Next
         } else if is_csr(i) && bits(i, 31, 20) != SATP {
             self.csr(i);
+            Flow::Next
+        } else if crate::vec::is_vector(i) {
+            self.vector(i);
             Flow::Next
         } else if i & 0x707f == 0x100f {
             // FENCE.I: translated code finds written code by itself
@@ -1160,7 +1179,8 @@ pub fn stack_use(raw: u32, at: u64) -> tm_engine::stack::StackUse {
             StackUse::default()
         };
     }
-    if is_csr(i) {
+    // (a vector instruction's accesses are the reference's, outside the plan; one may write sp)
+    if is_csr(i) || crate::vec::is_vector(i) {
         return if rd == 2 { refuse } else { StackUse::default() };
     }
     let info = probe(i, len, at);
