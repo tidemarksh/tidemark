@@ -2059,6 +2059,20 @@ impl<'a> Ops for Emitter<'a> {
         self.close();
     }
     fn load_exclusive(&mut self, addr: TV, size: u32, pair: bool) -> (TV, TV) {
+        // One register (Linux's atomics and locks on Armv8.0: about 100,000 a second in a parallel build on two
+        // processors): an atomic load and the monitor in the context block where the page is in the table
+        // (`Base::load_reserved`); else, and a pair, the runtime
+        if !pair {
+            let table = self.tlb;
+            let v = self.load_reserved(addr, size, table, ctx::MON);
+            self.push(addr);
+            self.e(W::I32Const(size as i32));
+            self.e(W::Call(F_LDX));
+            self.e(W::LocalSet(v));
+            self.after_rt();
+            self.close();
+            return (TV::L(v), TV::C(0));
+        }
         self.push(addr);
         self.e(W::I32Const((size | if pair { 0x100 } else { 0 }) as i32));
         self.e(W::Call(F_LDX));
@@ -2074,6 +2088,21 @@ impl<'a> Ops for Emitter<'a> {
     }
     fn store_exclusive(&mut self, addr: TV, size: u32, pair: bool, lo: TV, hi: TV) -> TV {
         self.has_store = true;
+        // (one register: a compare-and-exchange where the monitor is of this address, `Base::store_conditional`)
+        if !pair {
+            let table = self.tlb;
+            let status = self.store_conditional(addr, size, lo, table, ctx::MON);
+            self.push(addr);
+            self.e(W::I32Const(size as i32));
+            self.push(lo);
+            self.push(hi);
+            self.e(W::Call(F_STX));
+            self.e(W::I64ExtendI32U);
+            self.e(W::LocalSet(status));
+            self.after_rt();
+            self.close();
+            return TV::L(status);
+        }
         self.push(addr);
         self.e(W::I32Const((size | if pair { 0x100 } else { 0 }) as i32));
         self.push(lo);

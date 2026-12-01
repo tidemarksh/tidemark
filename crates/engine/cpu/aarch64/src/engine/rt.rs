@@ -46,7 +46,19 @@ pub mod ctx {
     /// V12..V31 (16 bytes each); V0..V11 are at `V_LOW`, in the bytes before the shared words
     pub const V_HIGH: u64 = FPEN + 16;
     pub const V_LOW: u64 = 0;
-    pub const END: u64 = V_HIGH + 20 * 16;
+    /// The exclusive monitor while translated code runs (`tm_engine::emit::Monitor`): address, value (low and high
+    /// halves), size in bytes (u32, 0: none); the state's `exclusive` is copied in and out with the registers
+    pub const MON_ADDR: u64 = V_HIGH + 20 * 16;
+    pub const MON_VALUE: u64 = MON_ADDR + 8;
+    pub const MON_HIGH: u64 = MON_ADDR + 16;
+    pub const MON_SIZE: u64 = MON_ADDR + 24;
+    pub const MON: tm_engine::emit::Monitor = tm_engine::emit::Monitor {
+        addr: MON_ADDR,
+        value: MON_VALUE,
+        high: MON_HIGH,
+        size: MON_SIZE,
+    };
+    pub const END: u64 = MON_SIZE + 8;
     /// Where SIMD and floating-point register `r` is while translated code runs (the reference's are the state's,
     /// copied in and out around it)
     pub const fn v(r: u32) -> u64 {
@@ -280,6 +292,33 @@ impl Runtime {
         (r, any)
     }
 
+    /// The exclusive monitor into the context block (translated code is about to run, or a runtime function changed
+    /// it), and back.
+    pub fn monitor_to_ctx(&mut self) {
+        let m = self.st.exclusive;
+        // SAFETY: the context block's words, in the linear memory
+        unsafe {
+            *self.ctx32(ctx::MON_SIZE) = m.map_or(0, |m| m.size);
+            if let Some(m) = m {
+                *self.ctx64(ctx::MON_ADDR) = m.addr;
+                *self.ctx64(ctx::MON_VALUE) = m.value as u64;
+                *self.ctx64(ctx::MON_HIGH) = (m.value >> 64) as u64;
+            }
+        }
+    }
+    pub fn monitor_from_ctx(&mut self) {
+        // SAFETY: as in `monitor_to_ctx`
+        self.st.exclusive = unsafe {
+            let size = *self.ctx32(ctx::MON_SIZE);
+            (size != 0).then(|| crate::arch::Exclusive {
+                addr: *self.ctx64(ctx::MON_ADDR),
+                size,
+                value: *self.ctx64(ctx::MON_VALUE) as u128
+                    | (*self.ctx64(ctx::MON_HIGH) as u128) << 64,
+            })
+        };
+    }
+
     /// A load or store by translated code that did not find its page in the inline tables (`tm_engine::rt::access`).
     fn access(&mut self, va: u64, buf: &mut [u8], write: bool, p: Priv) -> bool {
         tm_engine::rt::access(self, va, buf, write, p)
@@ -398,6 +437,7 @@ pub extern "C" fn rta_ldx(addr: u64, flags: u32) -> u64 {
     }
     let value = u128::from_le_bytes(b);
     r.st.exclusive = Some(crate::arch::Exclusive { addr, size, value });
+    r.monitor_to_ctx();
     if pair {
         let half = size * 8 / 2;
         let m = (1u128 << half) - 1;
@@ -430,11 +470,11 @@ pub extern "C" fn rta_stx(addr: u64, flags: u32, lo: u64, hi: u64) -> u32 {
     } else {
         lo as u128
     };
-    let Some(mon) =
-        r.st.exclusive
-            .take()
-            .filter(|m| m.addr == addr && m.size == size)
-    else {
+    // (the monitor is the context block's while translated code runs; taken: closed, whatever comes of it)
+    r.monitor_from_ctx();
+    let mon = r.st.exclusive.take();
+    r.monitor_to_ctx();
+    let Some(mon) = mon.filter(|m| m.addr == addr && m.size == size) else {
         return 1;
     };
     let machine = r.machine;
@@ -459,7 +499,9 @@ pub extern "C" fn rta_stx(addr: u64, flags: u32, lo: u64, hi: u64) -> u32 {
 /// CLREX.
 #[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_clrex"))]
 pub extern "C" fn rta_clrex() {
-    rt().st.exclusive = None;
+    let r = rt();
+    r.st.exclusive = None;
+    r.monitor_to_ctx();
 }
 
 /// DC ZVA: the 64-byte block of `v` is zeroed (at EL1: translated code at EL0 leaves DC ZVA to the reference).
