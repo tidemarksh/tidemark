@@ -18,7 +18,7 @@
 //!   program draws the same pictures with it as with lavapipe (headless, on SwiftShader's WebGPU), its mapped memory as
 //!   fast as RAM and a 256 MiB upload whole; vkcube turns on the screen, vkmark gives a score.
 //!
-//! - `four_workloads`: the four workloads of the performance goal, each in an x86 machine of
+//! - `four_workloads`: four builds that measure the speed (Python's, Rust's, Node's, Go's), each in an x86 machine of
 //!   its own made from its disk image (`TM_WORKLOADS`: the directory of wl-py.raw, wl-rust.raw, wl-node.raw and
 //!   wl-go.raw; `TM_WORKLOADS_ONLY` chooses some, as `python,go`; `TM_WORKLOADS_TWICE` runs each build a second time,
 //!   on what the first translated): Python's on 1 processor, Rust's on 8, Node's on 4,
@@ -329,7 +329,7 @@ const LIGHT: [(&str, &str); 2] = [
 ];
 
 /// A light machine's 3D (a VirGL GPU: the guest's OpenGL, rendered by the page's GPU worker), as `virgl_draws` for the
-/// system product's machines: Mesa's renderer is virgl, kmscube draws on the screen, glmark2 gives a score, and the
+/// PC machines: Mesa's renderer is virgl, kmscube draws on the screen, glmark2 gives a score, and the
 /// renderer's recorded GL state agrees with WebGL's. A machine that has used 3D is not saved (what the renderer keeps
 /// is in the browser's GPU): Suspend says so, and the machine goes on.
 #[tokio::test(flavor = "multi_thread")]
@@ -420,7 +420,7 @@ async fn a_light_machine_draws_3d() {
 }
 
 /// A light machine's Vulkan (the virtio GPU's Venus, the machine tab's `vulkan` parameter), as `vulkan_draws` for the
-/// system product's machines: the kernel takes the device's blobs, context init and host visible region, Mesa's Venus
+/// PC machines: the kernel takes the device's blobs, context init and host visible region, Mesa's Venus
 /// driver finds the renderer's device, vkdraw (built in the guest) draws the same pictures as with lavapipe, writes
 /// them to files from mapped memory (the kernel's copy from a page of the host visible region), reads and writes
 /// mapped memory at the speed of the guest's RAM (its blob placed in the region, in the engine's map) and uploads
@@ -1214,8 +1214,7 @@ async fn vulkan_draws() {
     }
 }
 
-/// One of the four workloads of the performance goal, as the earlier proof of concept ran it in the same disk images
-/// (its workload script is in each, at /root/w): the image, the processors, what the run needs in its
+/// One of the four builds that measure the speed, in its disk image (its script is in each, at /root/w): the image, the processors, what the run needs in its
 /// environment (after `. /root/.tmenv`), the run, and the command whose output shows the run did what it does natively,
 /// with that output.
 struct Workload {

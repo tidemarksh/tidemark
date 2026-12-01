@@ -1,4 +1,4 @@
-//! The program product (packages/user): the Linux kernel for wasm (third_party/linux) on one or several CPUs (a worker
+//! The light machine (packages/user): the Linux kernel for wasm (third_party/linux) on one or several CPUs (a worker
 //! each), which runs the user programs on the engine (x86-64's, 32-bit x86's, AArch64's), booted in Node.js
 //! (tests/user/boot.mjs) and in browsers (tests/user/browser). It needs the kernels (`cargo xtask linux`, into
 //! target/third_party/linux/<isa>/), the engine's and the devices' modules (`cargo xtask wasm user`, into
@@ -569,8 +569,8 @@ fn runs_a_program_in_firefox() {
     runs_a_program_in("firefox");
 }
 
-/// A workload of the performance goal, as the system product's test runs it (tests/browser/main.rs, `WORKLOADS`):
-/// its image, how many processors the goal gives it, its environment, what it runs, how its output is checked, and
+/// A build that measures the speed, as the PC machines' test runs it (tests/browser/main.rs, `WORKLOADS`):
+/// its image, how many processors it runs on, its environment, what it runs, how its output is checked, and
 /// the output it gives natively.
 struct Workload {
     name: &'static str,
@@ -624,11 +624,11 @@ const WORKLOADS: [Workload; 4] = [
     },
 ];
 
-/// The system product's test's password for the image's user (tests/browser/main.rs).
+/// The PC machines' test's password for the image's user (tests/browser/main.rs).
 const PASSWORD: &str = "tidemark-test-1";
 
 /// A machine from a fresh copy of `image` in `images` (`cp --reflink=auto`: instant on btrfs) in `dir`, named `name`,
-/// with a cloud-init seed as the system product makes it (the image's user renamed alice, with the password):
+/// with a cloud-init seed as the VM app makes it (the image's user renamed alice, with the password):
 /// the copy, its size, and the seed's files as the boot runner takes them.
 fn cloud_machine(
     images: &Path,
@@ -663,7 +663,7 @@ fn cloud_machine(
         format!("instance-id: \"user-{name}-{id}\"\n"),
     )
     .unwrap();
-    // (as the system product's page makes it: packages/machine/src/config.ts, madeCloudInitFiles)
+    // (as the VM app makes it: packages/machine/src/config.ts, madeCloudInitFiles)
     std::fs::write(
         seed.join("user-data"),
         format!(
@@ -680,14 +680,14 @@ fn cloud_machine(
     (copy, bytes, files)
 }
 
-/// The relay the guests' internet goes through (`TM_USER_RELAY`, default ws://127.0.0.1:8765/: the system product's
+/// The relay the guests' internet goes through (`TM_USER_RELAY`, default ws://127.0.0.1:8765/: the PC machine's
 /// tests' default, `tm-relay`).
 fn relay() -> String {
     std::env::var("TM_USER_RELAY").unwrap_or("ws://127.0.0.1:8765/".into())
 }
 
 /// A network card on a network Tidemark serves (DHCP, DNS, the gateway at 10.0.2.1) that goes out to the internet
-/// through the relay, as the system product's default network.
+/// through the relay, as the VM app's default network.
 fn with_network(machine: &mut serde_json::Value) {
     machine["nics"] = serde_json::json!([{ "mac": "52:54:00:12:34:56", "network": "user-test" }]);
     machine["networks"] = serde_json::json!([{
@@ -1054,11 +1054,11 @@ fn suspends_and_resumes(isa: &str, image: &Path, name: &str) {
     );
 }
 
-/// The four workloads, each on a machine of its own from a fresh copy of its image (`TM_WORKLOADS`: the directory of
+/// The four builds that measure the speed, each on a machine of its own from a fresh copy of its image (`TM_WORKLOADS`: the directory of
 /// wl-py.raw, wl-rust.raw, wl-node.raw and wl-go.raw; `TM_WORKLOADS_ONLY` chooses some, as `python,go`), 2,000 MiB,
-/// with a cloud-init seed as the system product makes it (the image's user renamed alice, with the password): log in,
-/// become root, prepare, run, check, as the system product's test does. On one processor for now (the goal's numbers
-/// of processors come with SMP). The copies are made with `cp --reflink=auto` (instant on btrfs), beside the test's
+/// with a cloud-init seed as the VM app makes it (the image's user renamed alice, with the password): log in,
+/// become root, prepare, run, check, as the PC machines' test does. On one processor for now (each build's number
+/// of processors comes with SMP). The copies are made with `cp --reflink=auto` (instant on btrfs), beside the test's
 /// temporary files. Measurement as well as a check: the time each takes is printed.
 #[test]
 #[ignore = "needs the workloads' images (TM_WORKLOADS), the kernels and the modules built, and takes long"]

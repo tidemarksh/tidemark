@@ -1,5 +1,5 @@
 /*
- * The first process of the program product's tests (tests/user.rs): a static x86-64 program without a C library. It
+ * The first process of the light machine's tests (tests/user.rs): a static x86-64 program without a C library. It
  * writes a line and exits with 42, through x86-64's system calls (write 1, exit 60): the kernel then says how init
  * ended (exitcode=0x00002a00).
  */

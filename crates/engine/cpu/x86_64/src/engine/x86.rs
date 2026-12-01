@@ -111,7 +111,7 @@ impl crate::Platform for NoMachine {
 pub fn is_terminal(i: &Instruction) -> bool {
     // (cli and sti are translated; in user code, and where an interrupt waits, the unit still leaves them
     // to the reference)
-    // (2026-11-24: swapgs too, in kernel code. Counted, Go at 16 processors: of 81 M instructions the reference ran
+    // (And swapgs, in kernel code. Counted, Go at 16 processors: of 81 M instructions the reference ran
     // for translated code, 24.6 M were swapgs: one on the way into the kernel and one on the way out, each a turn of
     // the dispatcher with the instruction decoded and stepped.)
     is_sys_cached(i)

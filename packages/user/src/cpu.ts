@@ -92,7 +92,7 @@ async function start(s: CpuStart) {
   const devices = devicesInstance(s.devices, memory, engine.exports, null, [], log);
   const dx = devices.exports;
   // (a VirGL GPU's renderer lives in [64 MiB, 256 MiB) of the devices' memory, and the Vulkan renderer in
-  // [256 MiB, 512 MiB): their allocator's first chunk must end below them, as for the system product's module)
+  // [256 MiB, 512 MiB): their allocator's first chunk must end below them, as for the PC machine's module)
   if (s.screen?.threeD) {
     const heapEnd = ((devices.raw as Record<string, WebAssembly.Global>).__heap_end.value as number) >>> 0;
     if (heapEnd > VIRGL_BASE)
@@ -185,7 +185,7 @@ async function start(s: CpuStart) {
   };
   // A VirGL GPU's renderers: the page starts them, and the kernel starts once they say they run (or cannot). The kernel
   // asks the GPU for its capability sets as it boots (at a fifth of a second) and gives up after 5 seconds, which the
-  // renderers' start in the GPU worker may take: the system product's machines boot their firmware first.
+  // renderers' start in the GPU worker may take: the PC machines boot their firmware first.
   if (s.screen?.threeD && s.screen.renderers) {
     const links = [dx.tm_u_gpu_link() >>> 0, dx.tm_u_gpu_vulkan_link() >>> 0];
     post({ kind: "gpu", link: links[0], vulkan: links[1] });

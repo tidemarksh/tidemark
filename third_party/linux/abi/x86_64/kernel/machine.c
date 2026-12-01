@@ -4,7 +4,7 @@
  * (crates/engine/wasm/src/machine.rs: their names and types, in this order).
  * The machine is the kernel: in user mode a program reaches no device, port,
  * MSR or CR8 (the processor faults first); it reads the time-stamp counter,
- * random numbers, and CPUID, which shows the CPU the system product's
+ * random numbers, and CPUID, which shows the CPU the PC machine's
  * machine shows (crates/system/platform/x86_64-q35/src/cpuid.rs, whose
  * additions to the CPU's own leaves this repeats: a TSC of 2 GHz, one package
  * of the CPUs, the APIC IDs, the hypervisor's signature, the brand).

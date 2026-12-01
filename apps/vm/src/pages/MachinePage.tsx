@@ -155,7 +155,7 @@ function MachineView(props: { vm: VmSummary }) {
           if (command === "suspend") void suspend();
         }),
       );
-      // (a light machine is Linux on Tidemark's own kernel: the program product's)
+      // (a light machine is Linux on Tidemark's own kernel, with no PC emulated)
       await make(config);
       // (opened as a console, the machine stays stopped; opened to start it, it starts)
       if (startAsked()) await startMachine();

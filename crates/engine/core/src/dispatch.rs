@@ -19,8 +19,8 @@ use tm_engine_api::{
 /// By default a unit is translated when its entry has been reached this many times. (Measured on the first Python
 /// run, two runs each: 3 -> 40.2 / 40.4 s, 8 -> 41.4 / 40.6 s, 24 -> 42.7 / 42.4 s.)
 pub const HOT: u32 = 64;
-/// (2026-11-26) The heat (8 for an arrival by a call, 1 otherwise) from which another vCPU's recipe is taken
-/// at an address this vCPU has no unit for (1: at the first arrival, as since 2026-11-23).
+/// The heat (8 for an arrival by a call, 1 otherwise) from which another vCPU's recipe is taken
+/// at an address this vCPU has no unit for (1: at the first arrival).
 const TAKE_HEAT: u64 = 1;
 
 /// A unit is warm at this fraction of the arrivals that make it translated.
@@ -248,7 +248,7 @@ const FREE_SLOT: (Key, u64) = (
     0,
 );
 
-/// Giving slots back (`design/engine-warm-ja.md`, スロットを返す). A slot is a unit's number for good: other units'
+/// Giving slots back. A slot is a unit's number for good: other units'
 /// code calls it as a constant, and the vCPUs find it by address (their maps, the tables of call targets in linear
 /// memory, the table of recent arrivals). So a slot is given back in rounds. Above `RETURN_ABOVE` slots taken, a round
 /// takes as candidates the slots no recipe holds or calls, and no job or result names (`World::start_return`). The
@@ -466,7 +466,7 @@ pub struct World<A: Arch> {
     /// ordinary writes again. (Measured, Go at 16 processors, when marks were never taken back: 36 M writes per
     /// processor to marked pages, each told to all processors.)
     /// per page that holds code: how many marks each vCPU holds on it (its units with code there, its translations
-    /// under way). (2026-11-24: by vCPU, so that a write to the page is told to the holders only.)
+    /// under way). (By vCPU, so that a write to the page is told to the holders only.)
     holders: Mutex<HashMap<u64, Vec<u32>>>,
     /// counts the pages marked in `code`, and the pages in the order they were marked
     generation: AtomicU64,
@@ -487,7 +487,7 @@ pub struct World<A: Arch> {
     /// How each unit was last translated, by slot: a vCPU that needs the unit translates it the same way, and gets
     /// the same bytes, which the host then compiles only once.
     recipes: Mutex<HashMap<u32, Arc<Recipe<A>>>>,
-    /// (2026-11-23) Where the entries of the recipes are (physical address and privilege level): the slot of the
+    /// Where the entries of the recipes are (physical address and privilege level): the slot of the
     /// unit. A vCPU that arrives at such an address for the first time takes the recipe at once, instead of
     /// running the code in the block interpreter until it has itself arrived there as often as translating takes.
     /// (Measured, Rust at 8 processors: 10% of the processors' time was in the block interpreter.) An entry here may be
@@ -568,7 +568,7 @@ struct Stored<A: Arch> {
 /// A module none of whose units ran for this long is dropped (`Stored::idle`). Each module cost about four times its
 /// bytes (the store's copy, the host's copy and its machine code), and every module was kept for as long as the
 /// machine ran: Rust at 8 processors in Chromium kept 1.27 GB of modules, a tab of 10 GiB of which 1.55 was the
-/// guest's; Omarchy's desktop 11-12 GiB, most of it code its boot ran once. (2026-11-28: modules let go after 60 s
+/// guest's; Omarchy's desktop 11-12 GiB, most of it code its boot ran once. (Modules let go after 60 s
 /// unused, Rust's first build took 221.7 s, 217.6 before: within the runs' spread.)
 pub const IDLE_NS: u64 = 60_000_000_000;
 /// How often a vCPU looks at what of its units ran, and the world at which modules are idle; how often the world says
@@ -1108,7 +1108,7 @@ impl<A: Arch> World<A> {
         let Some(c) = self.code.get((page >> 12) as usize) else {
             return;
         };
-        // (2026-11-23) The mark and the entry in the log are made in one step, and a caller that finds the page
+        // The mark and the entry in the log are made in one step, and a caller that finds the page
         // marked waits as well: for the generation there is now, which is the page's or a later one. Before, such
         // a caller returned at once, also while the one that had marked the page was still waiting: it then read
         // the page's bytes while another vCPU could still write them without anyone hearing of it.
@@ -1119,7 +1119,7 @@ impl<A: Arch> World<A> {
                 by.resize(me + 1, 0);
             }
             by[me] += 1;
-            // (2026-11-24) The page's word holds the generation it was marked in, and a caller that finds the page
+            // The page's word holds the generation it was marked in, and a caller that finds the page
             // marked waits for that generation. It waited for the newest one, whatever page that was for: counted,
             // Go at 16 processors, the waiting loops asked for attention 172 M times in a run.
             let was = c.load(Ordering::SeqCst);
@@ -1150,14 +1150,14 @@ impl<A: Arch> World<A> {
             let mut turns = 0u64;
             while seen.load(Ordering::SeqCst) < g {
                 // (asked again now and then: the vCPU may have taken the request just before the generation moved.
-                // 2026-11-24: it was asked at every turn of this loop, 172 M times in a Go run at 16 processors:
+                // It was asked at every turn of this loop, 172 M times in a Go run at 16 processors:
                 // each time the line of the other vCPU's context block was taken from it.)
                 if turns & 0xffff == 0 {
                     unsafe { &*attn.0 }.fetch_or(ATTN_CHECK, Ordering::SeqCst);
                 }
                 std::hint::spin_loop();
                 turns += 1;
-                // (2026-11-23: 2^31 turns were 10 to 40 s. A thread can be held that long by the host: with V8 writing
+                // (2^31 turns were 10 to 40 s. A thread can be held that long by the host: with V8 writing
                 // its map of generated code for perf, eight processors, a processor in the block interpreter was held, or blocked:
                 // which is not known yet. 2^33, and where each processor is in the block interpreter.)
                 if turns == 1 << 33 {
@@ -1202,7 +1202,7 @@ impl<A: Arch> World<A> {
         if !code {
             return;
         }
-        // (2026-11-24) Only the vCPUs that hold a mark on a written page are told: the others have no unit with code
+        // Only the vCPUs that hold a mark on a written page are told: the others have no unit with code
         // there (a unit holds its pages from before its bytes are compared with memory, and what is written before
         // a mark is taken is what the holder then reads). Every vCPU was told, and asked for attention, at every
         // write: counted, Go at 16 processors, 40.6 M requests in a run (pages of code that the guest's kernel
@@ -1251,7 +1251,7 @@ pub struct TranslatingEngine<A: Arch> {
     hot: u32,
     /// how many processors the machine has (0: not told). What is kept for each processor is sized by it: with 16,
     /// the block interpreter's caches at their full size took 1.2 GiB of the VM's 1.4 GiB of heap, and the VM ran out
-    /// of memory while the guest booted (2026-11-23).
+    /// of memory while the guest booted.
     cpus: std::sync::atomic::AtomicUsize,
     /// how long a module may go unused before it is dropped (`World::idle_ns`)
     idle_ns: AtomicU64,
@@ -1503,7 +1503,7 @@ impl<A: Arch> Engine for TranslatingEngine<A> {
         }
         let mut rt = rt;
         rt.tlb_init();
-        // (2026-11-24, tried and taken back) Arrivals are counted by each vCPU for itself: with N vCPUs a place is
+        // (Tried and taken back.) Arrivals are counted by each vCPU for itself: with N vCPUs a place is
         // translated after up to N times the arrivals meant, and two thirds of the instructions the block interpreter runs
         // (Rust at 8 processors 2.5 G, Node at 4 1.4 G) are at places whose arrivals are still being counted. Asking
         // each vCPU for 64 / N arrivals (least 4) cut those instructions (Rust -41%, Go -70%) and doubled what is
@@ -1590,7 +1590,7 @@ pub struct TranslatingVcpu<A: Arch> {
     /// by slot
     /// (a pointer a slot: slots are the machine's, and a vCPU knows only the units it has met. As units in the
     /// list, 152 bytes a slot for every vCPU, the list was 11 MB a vCPU with 16 of them after four minutes of Go's
-    /// build, and the VM ran out of memory when one grew, 2026-11-23)
+    /// build, and the VM ran out of memory when one grew)
     units: Vec<Option<Box<UnitInfo>>>,
     /// the unit of a function, by the key of its entry
     by_key: HashMap<Key, u32>,
@@ -1625,7 +1625,7 @@ pub struct TranslatingVcpu<A: Arch> {
     code_at_2m: [Vec<u64>; 2],
     code_on_1g: [bool; 2],
     /// The kernel units valid now that have code on a page that is not global (by slot): a write of CR3 makes them
-    /// be verified again, one by one. (2026-11-23, first cut: one flag for all kernel units, set for good. It was
+    /// be verified again, one by one. (A first cut: one flag for all kernel units, set for good. It was
     /// set in every run: the page tables the kernel boots with are not global.)
     kernel_nonglobal: Vec<u32>,
     /// how often the entries of translated units have changed
@@ -1960,7 +1960,7 @@ impl<A: Arch> TranslatingVcpu<A> {
     }
 
     /// The processor is idle (its operating system waits for an interrupt): what `look_at_use` does on a dispatcher's
-    /// turn, done now, so that translations unused for `idle_ns` are let go while nothing runs. (2026-11-30: a light
+    /// turn, done now, so that translations unused for `idle_ns` are let go while nothing runs. (A light
     /// machine's vCPU runs only its programs' code, so an idle machine never looked: the machine code of everything
     /// it had run stayed, 110 MiB two minutes after the work in Node.js.) True: it looked (at most once a second),
     /// and the thread should be given back to the page, which lets go of the modules that are gone only then.
@@ -2115,9 +2115,9 @@ impl<A: Arch> TranslatingVcpu<A> {
 
     /// Is the page that was at `va` when a unit was made, physical page `pa`, mapped at `va + delta` now, for
     /// execution or (a page of a jump table is data) for reading?
-    /// (2026-11-23: taking another vCPU's recipe asked for execution only. A unit with a jump table on a data page
-    /// could then never be taken: every vCPU translated it for itself, each translation was a newer recipe, and
-    /// the others followed it by translating again, without end. `verify` has had this rule since form T.)
+    /// (Asking for execution only, a unit with a jump table on a data page could never be taken from another vCPU:
+    /// every vCPU translated it for itself, each translation was a newer recipe, and the others followed it by
+    /// translating again, without end. `verify` has the same rule.)
     fn page_is_at(&self, va: u64, pa: u64, delta: u64) -> bool {
         let (mode, user) = (
             A::mode(A::state(&self.rt)),
@@ -2304,7 +2304,7 @@ impl<A: Arch> TranslatingVcpu<A> {
     }
 
     /// Take what the thread that translates made for this vCPU: the modules wait for the threads that
-    /// compile ahead as S2's do.
+    /// compile ahead.
     fn take_done(&mut self) {
         let mine: Vec<DoneJob<A>> = {
             let mut d = self.world.done.lock().unwrap();
@@ -2426,7 +2426,7 @@ impl<A: Arch> TranslatingVcpu<A> {
             let recipe = {
                 let mut recipes = self.world.recipes.lock().unwrap();
                 let version = self.world.versions[slot as usize].fetch_add(1, Ordering::SeqCst) + 1;
-                // (2026-11-24) `code` is what the translation read (see `build`). It was read again from memory here:
+                // `code` is what the translation read (see `build`). It was read again from memory here:
                 // when another vCPU wrote the code between the translation's reading and this one (V8's GC writes the
                 // new address of a moved object into the instructions of its JIT code, from its helper threads), the
                 // recipe was a translation of the old bytes that said it was made from the new ones. Every comparison
@@ -2643,7 +2643,7 @@ impl<A: Arch> TranslatingVcpu<A> {
                 return Built::Done(true);
             }
         }
-        // (2026-11-23) A recipe that lacks nothing but a page mapped here (its other pages are where it says, or
+        // A recipe that lacks nothing but a page mapped here (its other pages are where it says, or
         // mapped elsewhere): the unit is not translated again. The block interpreter runs the code, which reads the page as
         // the guest does (and so has it mapped); the recipe is taken once the page is there.
         if let Some(r) = &recipe
@@ -2914,11 +2914,11 @@ impl<A: Arch> TranslatingVcpu<A> {
         // the reference instead of 23 M.)
         // A large unit waits longer before it is translated again: about as many arrivals as make up for
         // translating and compiling its bytes once more (measured: about 0.04 s per MB of wasm on the vCPU's thread;
-        // an arrival that leaves the unit for the block interpreter, about 1.5 microseconds). (The form of unkernel's
-        // regions: grown only along an edge taken often, a threshold per KiB of the module.)
+        // an arrival that leaves the unit for the block interpreter, about 1.5 microseconds), a threshold per KiB of
+        // the module.
         let need = u.retranslate_at.max(u.wasm / 32);
         // A unit above this size is closed: it is not translated again for places learned later (the
-        // block interpreter runs from them). (unkernel's regions: one that is full is not grown.)
+        // block interpreter runs from them).
         const CLOSED_ABOVE: u32 = 256 << 10;
         if u.wasm > CLOSED_ABOVE {
             return true;
@@ -2935,7 +2935,7 @@ impl<A: Arch> TranslatingVcpu<A> {
     /// is remembered, and the unit translated again with it once such arrivals make up for translating it again (its
     /// bytes / 32, as `learn`). Unlike `learn`'s, the wait does not grow each time and a large unit is not closed: a
     /// unit that leaves out code that has not run must take it in once it runs, or the place stays an exit.
-    /// (2026-11-29, reverted then: Python's tests 32.4 -> 55.3 s, its interpreter loop's cold places staying exits.)
+    /// (Tried and reverted: Python's tests 32.4 -> 55.3 s, its interpreter loop's cold places staying exits.)
     fn learn_cold(
         &mut self,
         slot: u32,
@@ -2950,8 +2950,8 @@ impl<A: Arch> TranslatingVcpu<A> {
         }
         // (the place is not made an entry: the stage, which runs it now, marks it as run, and the translation again
         // follows it as code of the function. As an entry it kept a function reached from here by a conditional tail
-        // call from getting a unit of its own: arrivals there ran this unit through the dispatcher. 2026-11-30, a bash
-        // loop on unkernel's image: 92% of the runtime's look-ups of call targets, 14% slower.)
+        // call from getting a unit of its own: arrivals there ran this unit through the dispatcher. A bash loop: 92%
+        // of the runtime's look-ups of call targets, 14% slower.)
         // (every arrival here says the unit's present translation lacks the place: after enough of them the unit is
         // asked for again, whether or not the place was learned before. Waiting for places not learned before kept
         // a place an exit when the translation asked for was one already under way, made without it.)
@@ -3138,11 +3138,11 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
             if self.stats.turns & 1023 == 0 {
                 self.look_at_use();
             }
-            // Form U1
+            // the units the thread that translates made
             if self.world.done_n.load(Ordering::Relaxed) != 0 {
                 self.take_done();
             }
-            // (2026-11-26) the host has modules for this thread (see `CodeHost::inbox`): asked when a module this
+            // the host has modules for this thread (see `CodeHost::inbox`): asked when a module this
             // vCPU waits for is compiled, and every 64 turns (recipes of other vCPUs are taken at any time)
             if (self.stats.turns & 63 == 0
                 || self.pending.iter().any(|p| {
@@ -3154,7 +3154,7 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
             {
                 return Exit::Stopped;
             }
-            // Form S2
+            // the modules compiled ahead
             if !self.pending.is_empty() {
                 self.install_compiled();
             }
@@ -3191,7 +3191,7 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                     })
                 };
                 // (another vCPU has made a newer recipe of the unit: this one follows it)
-                // (2026-11-23: only if that recipe can be taken as it is here, and has no fewer entries than
+                // (Only if that recipe can be taken as it is here, and has no fewer entries than
                 // the translation this vCPU runs. Following used to translate when it could not be taken, for
                 // instance because a page the recipe reads, a jump table, is not mapped yet in the process
                 // this vCPU runs: that made a newer recipe again, which the others followed in the same way.
@@ -3222,14 +3222,14 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                         if at_call && !by_jump && self.known_fn.insert((key.cpl, pc)) {
                             self.world.known.lock().unwrap().insert((key.cpl, pc));
                         }
-                        // (2026-11-23) the first arrival here: a recipe another vCPU made is taken at once
-                        // (2026-11-24) and again each time the count of arrivals passes a power of two: a recipe
+                        // the first arrival here: a recipe another vCPU made is taken at once
+                        // and again each time the count of arrivals passes a power of two: a recipe
                         // made after this vCPU first arrived was taken only when its own count became hot.
                         // Counted: 13% of the instructions the block interpreter ran in Rust at 8 processors were at
                         // the entries of units another vCPU had a recipe for that could be taken here.
                         let inc = (if at_call { 8 } else { 1 }) * weight;
                         let before0 = self.heat.get(&key).copied().unwrap_or(0);
-                        // (2026-11-26, `TAKE_HEAT`): only from that heat on. In Chromium an installation costs
+                        // (`TAKE_HEAT`): only from that heat on. In Chromium an installation costs
                         // about 3.8 ms (Node: 0.45 ms): `new WebAssembly.Module` validates every byte again.
                         if (before0 == 0 || (before0 + inc).ilog2() > before0.ilog2())
                             && (before0 + inc) as u64 >= TAKE_HEAT
@@ -3350,11 +3350,11 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                         layout::why::RETURNED
                     };
                     self.stats.back[reason as usize] += 1;
-                    // (2026-11-28) A system call and its return: the privilege changes here, without the reference.
+                    // A system call and its return: the privilege changes here, without the reference.
                     // Each went through a full turn of the dispatcher and the reference's decoding of the
                     // instruction: a getppid() took 2.4 us in Chromium, QEMU's TCG 0.68 us.
                     let step = unsafe { *self.rt.ctx32(ctx::STEP) };
-                    // (2026-11-28) An operating system outside the processor: the system call is its. It went
+                    // An operating system outside the processor: the system call is its. It went
                     // through the reference's decoding of the instruction and a walk to it: a getppid() took
                     // 0.84 us, a quarter of it there.
                     if step != 0
@@ -3397,7 +3397,7 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                     let next = unsafe { *self.rt.ctx64(A::PC) };
                     let mut r = self.recent[(next >> 1) as usize & (RECENT - 1)];
                     if r.0 != next || r.1 != cpl || unsafe { *self.cell(r.4 + 4) } != r.5 {
-                        // (2026-11-24) The table of recent entries has another address at this place (or the unit
+                        // The table of recent entries has another address at this place (or the unit
                         // there was translated again): the entry is looked up here, as a full turn does, and the
                         // short path goes on. Leaving for a full turn cost about 2.6 microseconds (the state is
                         // rebuilt and written back, the notes are looked at, the entry is looked up) each time.
@@ -3434,7 +3434,7 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                         );
                         self.recent[(next >> 1) as usize & (RECENT - 1)] = r;
                     }
-                    // (2026-11-23) The unit is the one found for this address (the same translation: its count is
+                    // The unit is the one found for this address (the same translation: its count is
                     // unchanged), but it was last verified in an earlier epoch, or with its code elsewhere: it is
                     // verified again here. That used to end the short path: the next turn of the dispatcher walked
                     // to the address, looked the entry up, verified, and rebuilt and wrote back the whole state.
@@ -3474,8 +3474,8 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                         // pointer): its target starts a function, and is taken as a call's (a known function, a unit
                         // of its own), not as a place inside the function below it. As such a place it became an
                         // entry of that function's unit, which translated code's look-ups of call targets do not
-                        // find: each jump there went through the dispatcher. (2026-11-30, a bash loop on unkernel's
-                        // image: 92% of those look-ups, the loop 14% slower, once units held only code that had run.)
+                        // find: each jump there went through the dispatcher. (A bash loop: 92% of those look-ups, the
+                        // loop 14% slower, once units held only code that had run.)
                         tail_called = true;
                     }
                 }
@@ -3493,7 +3493,7 @@ impl<A: Arch> Vcpu for TranslatingVcpu<A> {
                         // place; arrivals there from elsewhere make it a unit of its own, or an entry of its function's,
                         // as any address's. Handing those to this unit too kept a function reached by a PLT stub's
                         // jump, which this unit reached by a conditional tail call, from ever getting a unit:
-                        // 2026-11-30, a bash loop on unkernel's image, 14% slower)
+                        // a bash loop 14% slower)
                         let cpl = A::level(A::state(&self.rt));
                         if !self.known_fn.contains(&(cpl, pc)) {
                             self.learn_cold(jslot - 1, target, 1, d, machine);
@@ -3825,7 +3825,7 @@ fn run_job<A: Arch>(world: &Arc<World<A>>, host: &mut dyn CodeHost, job: Job<A>)
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let slots: Vec<u32> = job.items.iter().map(|i| i.slot).collect();
     for it in &job.items {
-        // (2026-11-23) Several vCPUs ask for the same unit, each in a job of its own, and the jobs wait in one
+        // Several vCPUs ask for the same unit, each in a job of its own, and the jobs wait in one
         // queue: by the time this one is taken, another may have made the unit's recipe. Counted, Rust at 8
         // processors: 4 to 5 thousand of 42 thousand recipes, a tenth to a sixth of the instructions translated,
         // were made for a unit that had a recipe with the same entries. The vCPU that asked takes that recipe when

@@ -19,7 +19,7 @@ pub mod ctx {
     pub const DEPTH: u64 = 244;
     /// the mapping epoch: a unit runs only if it was verified in this epoch
     pub const EPOCH: u64 = 248;
-    /// the same for the units of kernel code (2026-11-23): a write of CR3 does not move it while every kernel unit's
+    /// the same for the units of kernel code: a write of CR3 does not move it while every kernel unit's
     /// code is on global pages, whose translations a write of CR3 leaves in place
     pub const EPOCH_K: u64 = 268;
     /// which entry of the unit to run (0: the function's entry)

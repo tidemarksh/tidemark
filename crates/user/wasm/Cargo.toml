@@ -1,6 +1,6 @@
 [package]
 name = "tm-user-wasm"
-description = "The program product's devices as one wasm module for the browser: io's devices on a PCI bus with its ECAM window, the device tree the kernel finds them in, their messages (MSI-X) to the CPUs, and the thread that serves the disks."
+description = "The light machine's devices as one wasm module for the browser: io's devices on a PCI bus with its ECAM window, the device tree the kernel finds them in, their messages (MSI-X) to the CPUs, and the thread that serves the disks."
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -16,9 +16,9 @@ devices = []
 # (only the browser build has anything: natively the crate is empty)
 [target.'cfg(target_family = "wasm")'.dependencies]
 tm-devices = { path = "../../io/devices" }
-# the devices' state, saved with the machine (as the system product's machine saves its own)
+# the devices' state, saved with the machine (as the PC machine saves its own)
 ciborium = "0.2"
-# the network thread's functions, as the system product's machine exports them
+# the network thread's functions, as the PC machine exports them
 tm-net-host = { path = "../../io/net-host" }
 tm-engine-api = { path = "../../engine/api" }
 tm-memory = { path = "../../engine/memory" }

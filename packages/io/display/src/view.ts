@@ -1,6 +1,6 @@
 // A machine's screen on the page's canvas, drawn from the words its module publishes (crates/io/devices/src/screen.rs):
 // the mode and where the pixels are (in the module's memory, or in the guest's: a frame buffer in VRAM), the virtio
-// GPU's cursor, and whether the screen is the GPU worker's (a VirGL GPU: its last picture). For both products' pages.
+// GPU's cursor, and whether the screen is the GPU worker's (a VirGL GPU: its last picture). For the PC and light machines alike.
 
 /** What the screen is drawn from: the module's memory (its words are there, at `at`) and the guest's. */
 export interface ScreenSource {

@@ -1,5 +1,5 @@
 // The network's thread: the network cards' frames, the services of their networks this tab serves (DHCP, DNS, the
-// gateway) and the guests' internet through the relay, as the system product's network thread does (it is that
+// gateway) and the guests' internet through the relay, as the PC machine's network thread does (it is that
 // thread: @tidemarksh/net, on the devices' module, which exports the same functions: tm_net_host).
 import { EngineThread } from "@tidemarksh/engine";
 import { runNetwork } from "@tidemarksh/net";

@@ -155,7 +155,7 @@ pub fn memories_and_table(imports: &mut ImportSection, m: Memories) {
 /// (the status). They import the two memories, the table of units, the vCPU's block (a global) and the runtime
 /// functions `imports` (module "rt": name, parameters, results); the types of the glue functions they call follow
 /// (`glue_type` of each kind, up to the largest a function calls). (One module costs the host a fixed time to make,
-/// whatever is in it: measured 2026-11-17, about 124 microseconds a module besides 3.8 microseconds per KiB.)
+/// whatever is in it: measured, about 124 microseconds a module besides 3.8 microseconds per KiB.)
 pub fn units_module(
     fns: &[&crate::flow::Emitted],
     imports: &[(&str, &[ValType], &[ValType])],
@@ -169,7 +169,7 @@ pub fn units_module(
         types.ty().function(p.iter().copied(), r.iter().copied());
     }
     // the types of the glue functions the functions call, by kind (the bodies, which name each kind's type as the
-    // first glue type plus the kind, are renumbered below). (2026-12-01: every kind up to the largest one called was
+    // first glue type plus the kind, are renumbered below). (Every kind up to the largest one called was
     // declared, some 30 types in most modules.)
     let mut kinds: Vec<u32> = fns.iter().flat_map(|f| f.glue.iter().copied()).collect();
     kinds.sort_unstable();

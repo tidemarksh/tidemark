@@ -3,7 +3,7 @@
  * Saving the machine (Suspend). A task's kernel side is a wasm stack, which
  * cannot be saved: the machine is saved when every task waits where its state
  * is all in memory, and when it is restored, every task starts again on a
- * fresh stack from there, as unkernel does (its parking). Those places are
+ * fresh stack from there. Those places are
  * the restart points (asm/processor.h: a kernel thread's waits that hold
  * nothing, the reschedule on the way to user mode) and the park points (the
  * kernel threads' loops, patch 0011; a user task on its way to user mode,

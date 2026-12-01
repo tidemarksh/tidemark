@@ -1,5 +1,5 @@
 // The disks' thread: it serves the disks' requests and the CD/DVD drives' reads against their images (the devices' module's `tm_u_run_disk`, for
-// as long as the machine runs), as the system product's files thread does. An image is a file at its place
+// as long as the machine runs), as the PC machine's files thread does. An image is a file at its place
 // (`@tidemarksh/machine`'s `openFile`: OPFS in a browser, the file system in Node.js).
 import { EngineThread } from "@tidemarksh/engine";
 import { type SyncAccessHandle, openFile, remoteHandle } from "@tidemarksh/machine";

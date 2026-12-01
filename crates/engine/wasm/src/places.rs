@@ -79,7 +79,7 @@ impl Places {
         guest::tm_guest_copy_in(blocks[1] + self.span[1].0 as u64, b.as_ptr(), b.len());
     }
 
-    // (2026-11-29) A register is read and written with one load or store of its size: through the table with a
+    // A register is read and written with one load or store of its size: through the table with a
     // copy of a length known only at run time (memory.copy) and the slices' checks, a system call's crossing took
     // about 270 ns more than with the blocks' fixed layout. The slots are checked once, in `new`.
 

@@ -5,8 +5,8 @@
 //! address of the instruction and the reason, and throws (`tm_engine::wasm::enter_module` catches). A store that
 //! wrote translated code throws in the same way, for the reference to run the instruction again (a store of the
 //! same bytes to RAM: code pages are RAM). So the unit checks nothing after the call, and emits no exit for it.
-//! (2026-12-01: the check after the runtime's call was 21% of the bytes AArch64's units were translated into, about 54
-//! bytes a load or store, on unkernel's image's comparison.)
+//! (The check after the runtime's call was 21% of the bytes AArch64's units were translated into, about 54 bytes a
+//! load or store, booting Debian and running programs on it.)
 
 use wasm_encoder::{
     BlockType, CodeSection, ExportKind, ExportSection, Function, FunctionSection, ImportSection,

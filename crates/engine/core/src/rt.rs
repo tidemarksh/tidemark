@@ -33,21 +33,21 @@ pub struct Core<A: crate::dispatch::Arch> {
     pub calls: [u64; 2],
     pub tbase: u32,
     pub tlb_used: [Vec<u32>; 2],
-    /// The same for the entries of global pages, which a write of CR3 leaves alone. (2026-11-23: they were in the
+    /// The same for the entries of global pages, which a write of CR3 leaves alone. (They were in the
     /// one list, and every write of CR3 went through all of them: the kernel's table fills up with global pages.
     /// Measured, Go at 16 processors, second run: 24% of the processors' time was in `apply_effects`, about a
     /// millisecond a flush.) What holds: the index of every entry in use that is not of a global page is in
     /// `tlb_used`, that of every entry of a global page in `tlb_used_global`; either list may also name entries
     /// that are empty by now or of the other kind.
     pub tlb_used_global: [Vec<u32>; 2],
-    /// (2026-11-23) By table: a bit for each physical page (by its number) that some entry of the table may let be
+    /// By table: a bit for each physical page (by its number) that some entry of the table may let be
     /// written: set when an entry is given the right to write, cleared when the page's entries have been looked
     /// through, or the table emptied. When a page gets code, every vCPU drops what lets it write the page
     /// directly; that went through every entry in use, for every such page (the kernel's table fills up with the
     /// direct mapping). Measured, Go at 16 processors, second run: 3.8% of the processors' time. With the bit, a
     /// vCPU that never wrote the page looks at nothing.
     pub tlb_wrote: [Vec<u64>; 2],
-    /// (2026-11-23) By table: some entry in use was filled from a 2 MiB mapping; the 1 GiB regions (address >> 30)
+    /// By table: some entry in use was filled from a 2 MiB mapping; the 1 GiB regions (address >> 30)
     /// some entry was filled from a 1 GiB mapping of. An entry holds one 4 KiB piece of such a mapping (`_pad` bit
     /// 1: of 2 MiB, bit 2: of 1 GiB). INVLPG of any address of the mapping ends them all (Intel SDM 4.10.4.1: "if
     /// the paging structures map the linear address using a page larger than 4 KBytes and there are multiple TLB
@@ -184,7 +184,7 @@ impl<A: crate::dispatch::Arch> Core<A> {
     }
     /// The tables, when they are created (in memory never used, all zero): the two entries a tag of 0 could be
     /// compared at are made empty (`vacant`); the others stay as they are, untouched until they are filled.
-    /// (2026-11-30: filling both tables took 16 MiB of every vCPU's memory, most of it never used.)
+    /// (Filling both tables took 16 MiB of every vCPU's memory, most of it never used.)
     pub fn tlb_init(&mut self) {
         for t in self.tlb {
             let p = self.base.wrapping_add(t as usize) as *mut TlbEntry;

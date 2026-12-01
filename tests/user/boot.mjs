@@ -1,8 +1,8 @@
-// Boots the program product (packages/user) in Node.js and prints its console, then why it stopped.
+// Boots the light machine (packages/user) in Node.js and prints its console, then why it stopped.
 // `node --import ./tests/user/ts-loader.mjs tests/user/boot.mjs <machine.json>`, the machine described by the JSON:
 //   kernels, engines, devices: the directories of the kernels, the engine's modules and the devices' modules
 //   mib: the guest's memory; cpus (default 1); commandLine; nics ([{ mac, network }]), networks ([{ id, base, prefix,
-//   services, internet }]) and relay ({ url, user, password }), as the system product's machine takes them; initramfs (a file); disks: [{ file, bytes }]; seed: [{ name, file }]
+//   services, internet }]) and relay ({ url, user, password }), as the PC machine takes them; initramfs (a file); disks: [{ file, bytes }]; seed: [{ name, file }]
 //   script: what to type, each step { wait, type } (wait for the text on the console, then type), in order; or a
 //   button to press, { wait, button: "power" | "ctrl-alt-del" }; or { wait, suspend: true }: save the machine's state; or { wait, pause: ms }: pause the machine for that long; or { wait, keys: [[bytes, len], ...] }: keys
 //   on the keyboard (scan code set 1); screen: { threeD } gives the machine a screen, whose mode is printed

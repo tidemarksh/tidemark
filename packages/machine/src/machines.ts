@@ -28,8 +28,8 @@ export interface MachineKind {
   /** its instruction set: the engine's module it runs on */
   isa: string;
   /**
-   * A light machine: Linux programs on Tidemark's own Linux kernel, with no PC emulated (the program product,
-   * `@tidemarksh/user`): no firmware, no screen (a text terminal), no CPU model. Its kernels and description are in
+   * A light machine: Linux programs on Tidemark's own Linux kernel, with no PC emulated
+   * (`@tidemarksh/user`): no firmware, no screen (a text terminal), no CPU model. Its kernels and description are in
    * `user/<isa>/` (`cargo xtask linux <isa>`), the list of them in `user/machines.json`.
    */
   light?: boolean;

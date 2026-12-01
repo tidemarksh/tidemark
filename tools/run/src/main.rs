@@ -221,8 +221,8 @@ impl Disk for RawFile {
 
 /// A disk: a qcow2 image (with the image it is over, if any: its backing file, named relative to the image's
 /// directory as qemu-img names it, opened only to be read), or else a raw one; and its size in bytes.
-/// (2026-12-01: a qcow2 image over another was opened alone, and every read of what it does not hold failed: a
-/// machine's firmware found no system on the disk. The products open the chain.)
+/// (An image over another opened alone fails every read of what it does not hold: a machine's firmware finds
+/// no system on the disk. The machines open the chain too.)
 pub fn open_disk(p: &str) -> (Box<dyn Disk + Send>, u64) {
     let f = std::fs::OpenOptions::new()
         .read(true)

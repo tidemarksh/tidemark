@@ -1,5 +1,5 @@
 //! The disks' images, as the page opens them for the disk's thread: storage `k` is the `k`-th image (the browser's
-//! storage, or files in Node.js's tests: the page's `host_storage_*`, as the system product's machine has them).
+//! storage, or files in Node.js's tests: the page's `host_storage_*`, as the PC machine has them).
 
 use std::io;
 

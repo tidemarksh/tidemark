@@ -106,7 +106,7 @@ impl<I> Unit<I> {
 /// start, instead of being learned one execution at a time). `ran(va)`: code has run at the address (the stage marks
 /// where it starts its blocks): a conditional branch's target, the way on after it and the place a call returns to are
 /// followed only if it has (or they are entries, or among `more`); the others are the unit's `cold` places.
-/// (2026-11-28, x86-64, Rust's build at 8 processors: 49% of the instructions a whole function's unit holds had run
+/// (On x86-64, Rust's build at 8 processors: 49% of the instructions a whole function's unit holds had run
 /// by the build's end.)
 pub fn discover<S: Insns>(
     set: &S,
@@ -157,8 +157,8 @@ pub fn discover<S: Insns>(
                 }
                 // (an unconditional branch is followed whether its target has run or not: one to code that has not run
                 // is often a tail call to a function not known as one yet, which must become a unit of its own, not a
-                // cold place of this one. 2026-11-30, unkernel's image: taking such targets as cold places made the
-                // runtime's look-ups of indirect calls' targets ten times as many, a bash loop 14% slower)
+                // cold place of this one. Taking such targets as cold places made the runtime's look-ups of indirect
+                // calls' targets ten times as many, a bash loop 14% slower)
                 Flow::Branch(t) => {
                     if leaves(t) {
                         break;

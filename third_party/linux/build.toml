@@ -1,4 +1,4 @@
-# How `cargo xtask linux [isa]` builds the Linux kernel for wasm, the kernel of the program product: Linux fetched at a
+# How `cargo xtask linux [isa]` builds the Linux kernel for wasm, the kernel of the light machine: Linux fetched at a
 # fixed commit into target/, our changes to its common parts applied (patches/), our architecture linked into its
 # tree (arch/wasm, and arch/wasm-abi: abi/, one directory for each instruction set of the user programs), configured
 # with arch/wasm/configs/<isa>_defconfig and built with clang and the wasm-ld of third_party/llvm (on PATH: `nix
@@ -8,8 +8,8 @@
 # the instruction sets built when none is named
 isas = ["x86_64", "aarch64"]
 
-# Each instruction set's kernel has the features of the Debian kernel the system product's guests run (the four
-# workloads' images: its /boot/config-6.12.113+deb13-cloud-amd64, kept in arch/wasm/configs), its modules built in
+# Each instruction set's kernel has the features of the Debian kernel the PC machines' guests run (the speed
+# tests' images: its /boot/config-6.12.113+deb13-cloud-amd64, kept in arch/wasm/configs), its modules built in
 # (the kernel loads none), with arch/wasm/configs/<isa>_defconfig over it.
 [base]
 x86_64 = "arch/wasm/configs/debian-13-cloud-amd64.config"

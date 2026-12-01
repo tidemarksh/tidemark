@@ -3,9 +3,8 @@
 //! `exec::vop_eval` and `exec::fop_eval`. Each gives what those give, bit for bit (`tests/simd.rs` compares them on
 //! values that include NaNs, infinities, zeros of both signs, denormals and conversions out of range).
 //!
-//! (2026-11-28) Omarchy's desktop, drawn by the CPU: a quarter of the processors' time went into the runtime's
-//! vector and floating-point calls, a key press took 84 s to show on the screen. The compilers of the four workloads
-//! hardly use these operations.
+//! (A desktop drawn by the CPU: a quarter of the processors' time went into the runtime's vector and floating-point
+//! calls, a key press took 84 s to show on the screen. Compilers hardly use these operations.)
 //!
 //! Where both do floating-point arithmetic of their own (a NaN made from operands that are not NaNs, the square root
 //! of a NaN), both are the host's instructions: the runtime's Rust and the translated code's wasm come to the same

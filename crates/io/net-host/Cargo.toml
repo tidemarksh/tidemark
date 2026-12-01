@@ -1,6 +1,6 @@
 [package]
 name = "tm-net-host"
-description = "A machine's network in a browser tab, for its module's network thread: the frames out of and into its cards, the services of the networks the tab serves (DHCP, DNS, the gateway), and the guests' internet through the relay (Wisp). The system product's machine and the program product's devices both export it."
+description = "A machine's network in a browser tab, for its module's network thread: the frames out of and into its cards, the services of the networks the tab serves (DHCP, DNS, the gateway), and the guests' internet through the relay (Wisp). The PC machine's module and the light machine's devices both export it."
 edition.workspace = true
 license.workspace = true
 version.workspace = true

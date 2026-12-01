@@ -1,5 +1,5 @@
 /*
- * The first process of the program product's test of AArch64 programs (tests/user.rs): a static AArch64 program
+ * The first process of the light machine's test of AArch64 programs (tests/user.rs): a static AArch64 program
  * without a C library. Its system calls go through SVC. It sets its TLS (TPIDR_EL0) and reads it back; takes a signal
  * on a handler with SA_SIGINFO and no restorer (it returns through the kernel's [sigpage]), which changes a V register
  * that must come back after; reads the generic timer's counter; forks, and the child exits with a code the parent reads

@@ -21,7 +21,7 @@ export type Spawn = (script: Script) => Thread;
 /** The guest's memory: a 32-bit memory for a machine of at most 4 GiB, a 64-bit one beyond. */
 export const MAX_32 = 2 ** 32;
 
-/** Room for the modules the engine builds (3 GiB), in pieces: as the system product's machine has it. */
+/** Room for the modules the engine builds (3 GiB), in pieces: as the PC machine has it. */
 export const STORE_PIECES = 3;
 
 /**
@@ -206,7 +206,7 @@ export interface ScreenStart {
 /** What the screen's thread tells the page: where the screen's words are; what the guest agent wrote. */
 export type ScreenMessage = { kind: "screen"; at: number } | { kind: "agent"; bytes: Uint8Array };
 
-/** The guest's Vulkan's pool (the renderer's blobs), after the RAM in the guest's memory, as the system product's
+/** The guest's Vulkan's pool (the renderer's blobs), after the RAM in the guest's memory, as the PC machine's
  *  (tm_machine::VULKAN_POOL). */
 export const VULKAN_POOL = 512 * 2 ** 20;
 
@@ -219,7 +219,7 @@ export const EVENT_KEY = 1;
 export const EVENT_POINTER = 2;
 export const EVENT_WHEEL = 3;
 
-/** The network's thread: the cards' frames, their networks' services and the relay, as the system product's
+/** The network's thread: the cards' frames, their networks' services and the relay, as the PC machine's
  *  (@tidemarksh/net on the devices' module). */
 export interface NetStart {
   kind: "start";

@@ -1,4 +1,4 @@
-//! `cargo xtask linux [isa]`: the Linux kernel for wasm, the kernel of the program product, as
+//! `cargo xtask linux [isa]`: the Linux kernel for wasm, the kernel of the light machine, as
 //! `third_party/linux/build.toml` says. Linux is fetched at a fixed commit into target/, our changes to its common
 //! parts are applied (`third_party/linux/patches`), our architecture is linked into its tree (`arch/wasm`, and
 //! `arch/wasm-abi` for the user programs' instruction sets), and the kernel is configured

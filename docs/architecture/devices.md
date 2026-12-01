@@ -1,6 +1,6 @@
 # Devices
 
-`crates/io/devices`, used by both products. Devices access guest RAM only through `PhysMem`, so the engine sees
+`crates/io/devices`, used by both kinds of machine. Devices access guest RAM only through `PhysMem`, so the engine sees
 their writes.
 
 ## Bus

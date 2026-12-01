@@ -171,7 +171,7 @@ pub fn plan<S: Insns>(
             break;
         }
     }
-    // (Measured 2026-11-16 on x86-64: giving a plan to the units where two ways reach a block at different depths, with
+    // (Measured on x86-64: giving a plan to the units where two ways reach a block at different depths, with
     // the unchecked mode ended on the later way's edge, made the second run 0.4 to 3.3 s longer in three pairs of
     // three; the evaluation loop is one of them. Such a unit has no plan.)
     if !off.is_empty() {

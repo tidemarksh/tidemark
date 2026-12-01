@@ -10,7 +10,7 @@ export default defineConfig({
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
     rules: { "vite-plus/prefer-vite-plus-imports": "error" },
     options: { typeAware: true, typeCheck: true },
-    // An app is made from the SDK's public entries only (the layers: engine → SDK → apps; 2026-11-29): the packages
+    // An app is made from the SDK's public entries only (the layers: engine → SDK → apps): the packages
     // the SDK is made of are not an app's to use, so that what an app needs becomes the SDK's.
     overrides: [
       {

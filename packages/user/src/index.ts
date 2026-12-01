@@ -1,8 +1,8 @@
-// The program product: a Linux kernel for wasm (third_party/linux) on the guest's memory, which runs the user programs
+// The light machine: a Linux kernel for wasm (third_party/linux) on the guest's memory, which runs the user programs
 // on the engine (packages/engine and its module) and reaches io's devices through the devices' module
 // (crates/user/wasm); a thread for each CPU, the engine's own threads, the disks' thread, the network's (as the
-// system product's), and a watcher for the CPUs' timers. The page gives the kernels and the modules (each for a 32-bit memory and for a 64-bit memory: the guest's
-// memory is a 32-bit memory for a machine of at most 4 GiB, as the system product's), the disks, how to start a
+// PC machine's), and a watcher for the CPUs' timers. The page gives the kernels and the modules (each for a 32-bit memory and for a 64-bit memory: the guest's
+// memory is a 32-bit memory for a machine of at most 4 GiB, as the PC machine's), the disks, how to start a
 // thread, and where the console goes.
 import { COMPILERS, SHARED_BYTES, type ThreadRoom, engineShared } from "@tidemarksh/engine";
 import type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/net";
@@ -72,7 +72,7 @@ export interface BootOptions {
   /** the cloud-init seed's files (NoCloud: meta-data, user-data, ...), a read-only disk after the others */
   seed?: { name: string; data: Uint8Array }[];
   /** the network cards (their MAC addresses and networks), the networks they are on, and the relay to the internet,
-   *  as the system product's machine takes them; the leases of a network this tab served (to keep), and the relay's
+   *  as the PC machine takes them; the leases of a network this tab served (to keep), and the relay's
    *  state */
   nics?: NicStart[];
   networks?: NetworkStart[];
@@ -180,7 +180,7 @@ export function boot(o: BootOptions): Machine {
     module: o.devices,
     // (as large as the module was linked to start with: 64 MiB; with a VirGL GPU, up to the end of its renderer's room
     // [64 MiB, 256 MiB), and with the guest's Vulkan up to the end of the Vulkan renderer's [256 MiB, 512 MiB), which
-    // the module's allocator then never uses, as the system product's)
+    // the module's allocator then never uses, as the PC machine's)
     memory: new WebAssembly.Memory({
       initial: pool > 0 ? 8192 : o.screen?.threeD ? 4096 : 1024,
       maximum: 65536,

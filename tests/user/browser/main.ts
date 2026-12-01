@@ -1,4 +1,4 @@
-// The page of the browser's check (run.mjs): boots the program product's kernel (packages/user) with Web Workers, and
+// The page of the browser's check (run.mjs): boots the light machine's kernel (packages/user) with Web Workers, and
 // sends the console and why the machine stopped to the server.
 import { boot, memoryWidth } from "../../../packages/user/src/index.ts";
 

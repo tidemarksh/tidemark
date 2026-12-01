@@ -3,7 +3,7 @@
 //! and the guests' internet through the relay. Its functions are the module's exports (`tm_net_*`, `tm_services_*`,
 //! `tm_gw_*`, `tm_relay_*`); it imports the page's `host_log` and `host_notify`.
 //!
-//! (Moved from the system product's machine module, 2026-11-28, for the program product's devices module too.)
+//! (The PC machine's module and the light machine's devices module both link it.)
 #![cfg(target_family = "wasm")]
 
 mod internet;

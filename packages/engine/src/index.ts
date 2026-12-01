@@ -46,7 +46,7 @@ const STORE_GROWTH = 16 << 20;
 
 /** The shared part of a machine's engine, with a store of `pieces` pieces. A piece starts empty and grows as modules
  *  are put in it (`host_store_put`): the browser commits memory as a buffer grows, not for its largest size. (Measured
- *  2026-11-29 on Windows, Omarchy on 2 processors after an hour: the tab had 10.9 GB committed and 3.1 GB in its working
+ *  On Windows, Omarchy on 2 processors after an hour: the tab had 10.9 GB committed and 3.1 GB in its working
  *  set; the store's 3 GiB were committed while modules took 32 MiB of it.) */
 export function engineShared(pieces: number): EngineShared {
   return {
@@ -84,8 +84,7 @@ function needed(memory: WebAssembly.Memory, word: number, generation: number, cp
 }
 
 /** Makes this thread's collector run while modules it let go have not been collected. V8 starts a collection only for
- *  an allocation about as large as the memory outside its heap the thread already holds (unkernel found it: its
- *  `js/core/jit.ts`), and a thread of a machine holds the guest's memory, the store of built modules and the engine's
+ *  an allocation about as large as the memory outside its heap the thread already holds, and a thread of a machine holds the guest's memory, the store of built modules and the engine's
  *  memory, gigabytes: what it lets go stays, the bytes and the machine code. So it counts the modules collected (a
  *  finalizer on each) and, while too many it let go are not, allocates a buffer on every compile and every letting go,
  *  twice as large whenever a while passes without a collection, and detaches it at once (never touched: it costs

@@ -38,7 +38,7 @@ pub struct Base {
     /// that the locals can be numbered again once the function is done
     pub local_at: Vec<u32>,
     /// The code has grown past `OVER`: nothing more is written, and the translation is given up (the unit stays
-    /// with the block interpreter). (2026-11-23: there was no bound while a unit was translated. In the Node workload
+    /// with the block interpreter). (There was no bound while a unit was translated. In a Node build
     /// the code of one unit grew until the VM's heap was used up, 22 s into the first run.)
     pub over: bool,
     pub frames: Vec<Frame>,

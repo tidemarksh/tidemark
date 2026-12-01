@@ -2,10 +2,10 @@
 /*
  * x86-64's programs on the engine: it runs a task's program on the task's own
  * registers, in place (its pt_regs, and its FS and GS bases with the FPU's
- * state: struct wasm_isa_thread), until the program stops, as unkernel's
- * kw_run() does on its kw_regs. The engine keeps no task's state between
- * runs; this CPU's processor keeps what it knows of the address space it ran
- * last, which changes with tm_vcpu_set_pgd().
+ * state: struct wasm_isa_thread), until the program stops.
+ * The engine keeps no task's state between runs; this CPU's processor keeps
+ * what it knows of the address space it ran last, which changes with
+ * tm_vcpu_set_pgd().
  */
 #include <linux/mm.h>
 #include <linux/printk.h>

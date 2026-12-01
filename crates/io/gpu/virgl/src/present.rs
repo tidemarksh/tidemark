@@ -23,7 +23,7 @@ const PRESENT_MS: f64 = 8.0;
 /// and one it renders into top row first: the latter is drawn flipped (seen on Debian's console, a Y_0_TOP dumb
 /// buffer). Of a B8G8R8 format, the bytes the guest writes into a Y_0_TOP resource are kept as they are (blue in the
 /// red channel: virglrenderer's upload of such a resource does not reorder them), so they are read back in that
-/// order; what it renders into one of its own is kept in order (2026-11-28, Hyprland on Omarchy: red and blue swapped
+/// order; what it renders into one of its own is kept in order (Hyprland on Omarchy: red and blue swapped
 /// when both were read back reordered).
 const VERTEX: &core::ffi::CStr = c"#version 300 es
 uniform bool flip;

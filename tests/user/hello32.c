@@ -1,5 +1,5 @@
 /*
- * The first process of the program product's test of 32-bit x86 programs (tests/user.rs): a static i386 program
+ * The first process of the light machine's test of 32-bit x86 programs (tests/user.rs): a static i386 program
  * without a C library. Its system calls go through int 0x80. It sets a TLS segment (set_thread_area), loads GS with
  * it and reads through it; takes a signal on a handler with SA_SIGINFO (its frame, its siginfo, the FPU's state kept:
  * an x87 value survives the handler, which changes it), returns from it (rt_sigreturn); forks, and the child execs

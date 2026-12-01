@@ -1,5 +1,5 @@
-//! What a machine's module tells its page about the screen, in words the page reads (its draw loop: the system
-//! product's and the program product's pages alike), and the screen size the page would like.
+//! What a machine's module tells its page about the screen, in words the page reads (its draw loop: the PC
+//! machine's and the light machine's pages alike), and the screen size the page would like.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};

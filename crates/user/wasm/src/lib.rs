@@ -1,4 +1,4 @@
-//! The program product's devices as one wasm module for the browser (`cargo xtask wasm user` writes
+//! The light machine's devices as one wasm module for the browser (`cargo xtask wasm user` writes
 //! `target/modules/user/devices.wasm`, and `devices-64.wasm` for a 64-bit guest memory): io's devices
 //! (`tm_devices`) on a PCI bus behind an ECAM window, as Linux's generic PCI host finds them (`pci-host-ecam-generic`), in
 //! the device tree this module writes for the kernel; their messages (MSI-X) go to the CPUs (the kernel's
@@ -100,7 +100,7 @@ static SCREEN: Mutex<Option<(bool, u64)>> = Mutex::new(None);
 
 /// Where the GPU's host visible region is (the guest's Vulkan maps the renderer's blobs there, and programs reach them
 /// through their page tables): within the processors' 40-bit physical addresses, which the PCI window above the ECAM
-/// is not, at 512 GiB as the system product's AArch64 machine has it, in a PCI window of its own.
+/// is not, at 512 GiB as the AArch64 PC machine has it, in a PCI window of its own.
 const WINDOW: u64 = 1 << 39;
 const WINDOW_SIZE: u64 = tm_devices::virtio::gpu::WINDOW_SIZE;
 
@@ -188,7 +188,7 @@ fn or32(at: u64, bits: u64) {
 
 /// A network card with the MAC address of the 6 bytes at `mac` in this module's memory (before `tm_u_make`; in their
 /// order: card 0, 1, ...). Its frames go through the network thread (`packages/io/net` on this
-/// module's `tm_net_*`, `tm_services_*`, `tm_gw_*` and `tm_relay_*`: `tm_net_host`), as the system product's.
+/// module's `tm_net_*`, `tm_services_*`, `tm_gw_*` and `tm_relay_*`: `tm_net_host`), as the PC machine's.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_u_nic(mac: *const u8) {
     let mac: [u8; 6] = unsafe { std::slice::from_raw_parts(mac, 6) }
@@ -248,7 +248,7 @@ fn open_qcow2(storage: u32) -> Result<Qcow2<HostStorage>, tm_devices::qcow2::Err
 }
 
 /// The cloud-init seed (NoCloud): its files, `len` bytes at `packed` in this module's memory, each its name's length
-/// and name, its length and bytes (lengths 32-bit little-endian), as the system product's machine takes them; a FAT
+/// and name, its length and bytes (lengths 32-bit little-endian), as the PC machine takes them; a FAT
 /// volume labelled CIDATA of them is a read-only disk after the others (before `tm_u_make`). 0: they do not fit a
 /// volume.
 #[unsafe(no_mangle)]
@@ -279,7 +279,7 @@ pub extern "C" fn tm_u_seed(packed: *const u8, len: usize) -> u32 {
 }
 
 /// A CD/DVD drive, before `tm_u_make`, holding an image of `bytes` (0: empty): a virtio SCSI host with its drive, as
-/// the system product's AArch64 machine has them. The images are the storage after the disks' (their order).
+/// the AArch64 PC machine has them. The images are the storage after the disks' (their order).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_u_cd(bytes: u64) {
     CDS.lock().unwrap().push((bytes > 0).then_some(bytes));
@@ -288,7 +288,7 @@ pub extern "C" fn tm_u_cd(bytes: u64) {
 /// The machine has a screen, before `tm_u_make`: a virtio GPU (with 3D, VirGL, if `three_d` is 1: the page's GPU
 /// worker renders it; and with a pool of `pool` bytes, the guest's Vulkan, Venus: the pool is after the RAM in the
 /// guest's memory, its blobs mapped in the GPU's host visible region), the tablet and the keyboard (virtio input), as
-/// the system product's AArch64 machine has them.
+/// the AArch64 PC machine has them.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_u_screen(three_d: u32, pool: u64) {
     *SCREEN.lock().unwrap() = Some((three_d == 1, if three_d == 1 { pool } else { 0 }));
@@ -867,7 +867,7 @@ pub extern "C" fn tm_u_run_disk() -> i32 {
 
 /// The devices' state, saved with the machine (Suspend: every CPU stopped), at `tm_u_saved`: its length; 0: not now
 /// (a disk request is in flight); `u32::MAX`: not at all while the GPU's renderer holds the guest's 3D (what it keeps
-/// in the browser's GPU is not part of the state, as for the system product's machine). From then the devices change
+/// in the browser's GPU is not part of the state, as for the PC machine). From then the devices change
 /// nothing in the guest's memory (`FROZEN`).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_u_save() -> u32 {

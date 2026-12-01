@@ -2,8 +2,8 @@
 /*
  * ptrace: Linux's own requests (peek, poke, options, signals). x86's that read
  * and write the registers (PTRACE_GETREGS, GETFPREGS, regsets:
- * arch/x86/kernel/ptrace.c) come with the FPU state's way (design/user-ja.md
- * 11).
+ * arch/x86/kernel/ptrace.c) come with the FPU state's way: they read and
+ * write what it keeps.
  */
 #include <linux/ptrace.h>
 #include <linux/sched.h>

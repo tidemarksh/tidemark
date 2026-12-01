@@ -1,7 +1,7 @@
 // A light machine as a machine is driven (packages/machine's `Machine`): made from the same settings (`VmConfig`) and
-// places (`MachinePlaces`: its images, firmware-less, its saved state, the networks and their leases) as the system
-// product's, started with the program product's kernel for wasm (third_party/linux) instead of firmware. The disks are
-// files at their places (raw or qcow2), the cloud-init seed is made from the settings as the system product's, the
+// places (`MachinePlaces`: its images, firmware-less, its saved state, the networks and their leases) as the PC
+// machine's, started with the light machine's kernel for wasm (third_party/linux) instead of firmware. The disks are
+// files at their places (raw or qcow2), the cloud-init seed is made from the settings as the PC machine's, the
 // network cards are on the same networks and the same relay; the console is the kernel's (hvc0).
 import {
   type Machine,
@@ -300,7 +300,7 @@ export class UserMachine implements Machine {
     resize: () => {},
   };
 
-  /** The screen: a virtio GPU's, drawn as the system product's (the devices' module publishes what it shows). */
+  /** The screen: a virtio GPU's, drawn as the PC machine's (the devices' module publishes what it shows). */
   readonly display: MachineDisplay = {
     present: false,
     absolutePointer: true,

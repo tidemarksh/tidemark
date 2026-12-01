@@ -333,6 +333,9 @@ fn inline_forms_are_unchanged() {
     }
     let h = fnv_bytes(&all);
     eprintln!("x86-64 inline forms: {} bytes, {h:#018x}", all.len());
-    assert_eq!(h, PINNED, "x86-64's inline SIMD and floating-point code changed");
+    assert_eq!(
+        h, PINNED,
+        "x86-64's inline SIMD and floating-point code changed"
+    );
 }
 const PINNED: u64 = 0x7ba9_59b5_3fb9_6ea8;

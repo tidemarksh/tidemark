@@ -1,5 +1,5 @@
 /*
- * The first process of the program product's test of several CPUs (tests/user.rs): a static x86-64 program without a
+ * The first process of the light machine's test of several CPUs (tests/user.rs): a static x86-64 program without a
  * C library. It forks one child for each CPU it is given (argument 1, as a decimal digit string in its name's place:
  * CPUS below), each child pinned to its CPU (sched_setaffinity) adds to a counter in memory they share
  * (mmap MAP_SHARED) with an atomic add, many times, and spins until every child has started (so they run at once);

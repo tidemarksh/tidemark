@@ -1,4 +1,4 @@
-// Starting a 3D GPU's renderers (a VirGL GPU, with the guest's Vulkan if it is offered), for both products' machines.
+// Starting a 3D GPU's renderers (a VirGL GPU, with the guest's Vulkan if it is offered), for the PC and light machines.
 
 import type { GpuMessage, GpuStart } from "./gpu.ts";
 

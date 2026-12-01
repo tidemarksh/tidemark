@@ -65,7 +65,7 @@ const L_DELTA: u32 = L_ENTRY + 3;
 const L_SOK: u32 = L_ENTRY + 4;
 const L_SDELTA: u32 = L_ENTRY + 5;
 
-/// (2026-11-24) A read of a segment selector into a general register (any privilege level), or of CR2 (privilege
+/// A read of a segment selector into a general register (any privilege level), or of CR2 (privilege
 /// level 0: in user code it faults, and the reference runs it): translated code reads them from the context block.
 /// Counted, Go at 16 processors: 9.3 M `mov ax,fs` and 3.3 M `mov rax,cr2` in kernel code were run by the reference.
 pub fn reads_sel_or_cr2(i: &Instruction) -> bool {
@@ -1732,7 +1732,7 @@ impl Lowering for Emitter<'_> {
             }
             return Lowered::Plain;
         }
-        // (2026-11-24) a read of a segment selector or of CR2 (see `reads_sel_or_cr2`)
+        // a read of a segment selector or of CR2 (see `reads_sel_or_cr2`)
         if reads_sel_or_cr2(i) {
             use iced_x86::Register;
             let src = i.op1_register();
@@ -1762,7 +1762,7 @@ impl Lowering for Emitter<'_> {
             crate::sem::put_reg(self, r, size, high, v);
             return Lowered::Plain;
         }
-        // (2026-11-24) swapgs in kernel code: the GS base and the base kept for it change places in the context
+        // swapgs in kernel code: the GS base and the base kept for it change places in the context
         // block. (In user code the instruction faults: the reference runs it.)
         if i.mnemonic() == iced_x86::Mnemonic::Swapgs {
             if self.tlb != TLB_OFF {
@@ -1984,7 +1984,8 @@ impl Lowering for Emitter<'_> {
 /// How many general registers stay in locals from block to block in user code (`Lowering::keep`).
 const KEEP: usize = 6;
 /// The same for units of the form for several vCPUs (the block's place is a variable, which takes a register of its
-/// own). (2026-11-24: 4 was tried; alternated with 6, the differences in all four workloads were within their spread.)
+/// own). (4 was tried: alternated with 6, the differences in builds of Python, Rust, Node and Go were within their
+/// spread.)
 const KEEP_MULTI: usize = 6;
 
 /// What an x86-64 instruction does with rsp, for the stack plan (`tm_engine::stack`): the bytes it reaches through

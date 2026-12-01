@@ -134,8 +134,7 @@ export const LIMITS = {
 const INSTALLER_MEMORY_MIB = 2048;
 
 /**
- * A new machine with the product's current defaults. The default CPU model is provisional: the requirements leave it
- * to be decided by measurement.
+ * A new machine with the product's current defaults. The default CPU model is the kind's (`cpuModel`).
  */
 export function newVmConfig(id: string, name: string, kind: MachineKind): VmConfig {
   return {

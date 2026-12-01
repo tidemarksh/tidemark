@@ -1,6 +1,6 @@
 // The screen's thread: the user's keys, pointer and wheel from the page's ring go to the devices' module (the virtio
 // keyboard and tablet), and as often as the page draws, the module looks at the screen (the size the page would like,
-// what the GPU worker did) and publishes its words for the page's draw loop, as the system product's device thread
+// what the GPU worker did) and publishes its words for the page's draw loop, as the PC machine's device thread
 // does for its machine. It also carries the guest agent's bytes (the port `org.qemu.guest_agent.0`) both ways, so it
 // runs whether the machine has a screen or not.
 import { EngineThread } from "@tidemarksh/engine";

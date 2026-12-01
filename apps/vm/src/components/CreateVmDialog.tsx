@@ -1,6 +1,6 @@
 // "Create VM": the one way in to making a machine. The first step asks
 // how to start: install from an ISO, from a cloud image, from an existing disk, empty, or a light Linux machine (a cloud
-// image on Tidemark's own Linux kernel, with no PC emulated: the program product). The second asks only for what
+// image on Tidemark's own Linux kernel, with no PC emulated: the light machine). The second asks only for what
 // has no good default (where the ISO or image comes from, how large), with every other setting under Advanced, already
 // filled in. ISOs and images are chosen here, from this device, a URL or the ones used before; they are imported when
 // the machine is created and kept, so the next machine can pick them. Creating runs as a task.

@@ -1,4 +1,4 @@
-// The browser's check of the program product's kernel: serves tests/user/browser (Vite, cross-origin isolated) with
+// The browser's check of the light machine's kernel: serves tests/user/browser (Vite, cross-origin isolated) with
 // the kernels and an initramfs, opens it in headless Chromium, and prints what the page sends back (its console and
 // why the machine stopped). `node tests/user/browser/run.mjs <directory of the kernels> <directory of the engine's
 // modules> <directory of the devices' modules> <initramfs> <MiB> [command line]`; TM_BROWSER=firefox opens it in Firefox (TM_FIREFOX names another),

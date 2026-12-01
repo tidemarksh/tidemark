@@ -385,10 +385,10 @@ pub trait Lowering: Sink + std::ops::DerefMut<Target = Base> {
 }
 
 struct Body<'u, E: Lowering> {
-    /// (2026-11-24) the block `tree` is asked for next is entered only from where the emission is now: what is
+    /// the block `tree` is asked for next is entered only from where the emission is now: what is
     /// known of the flags carries over
     carry_in: bool,
-    /// (2026-11-24) per merge block: the blocks whose branches to it have been emitted, and what is known of the
+    /// per merge block: the blocks whose branches to it have been emitted, and what is known of the
     /// flags on all of them (nothing once two disagree or one knows nothing)
     edge_known: HashMap<usize, (Vec<usize>, E::Known)>,
     em: E,
@@ -436,7 +436,7 @@ impl<'u, E: Lowering> Body<'u, E> {
             // (the exits emitted here store what is dirty on entry to this block)
             self.em.set_valid(self.ins[x].0);
             self.em.set_dirty(self.ins[x].1);
-            // what is known of the flags holds only if the block before is the only way here, or (2026-11-24) if
+            // what is known of the flags holds only if the block before is the only way here, or if
             // this is a merge block, no loop header and no entry, every forward way into it has been emitted (all
             // are inside the block that it follows), and all of them know the same
             if !std::mem::take(&mut carry_known) {
@@ -746,7 +746,7 @@ impl<'u, E: Lowering> Body<'u, E> {
     /// `goto` where the result cannot be handed back: emit the block here.
     fn goto_now(&mut self, x: usize, target: u64) {
         if let Some(t) = self.goto(x, target) {
-            // (2026-11-24) `t` is reached only from here (it is no merge, and no loop header: `goto` says so), so what
+            // `t` is reached only from here (it is no merge, and no loop header: `goto` says so), so what
             // is known of the flags here holds there. It was forgotten: the conditions there then called the runtime
             // for the flags. Counted, Go at 16 processors on x86-64: 15.8 G such calls in a run, 85% of them of a
             // record of a kind translated code computes itself (sub, add, logic).

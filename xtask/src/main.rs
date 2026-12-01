@@ -38,7 +38,7 @@ fn print_usage() {
          into target/modules/<kind>/tidemark.wasm, with what the kind offers (machine.json) and the\n             \
          list of kinds (machines.json); the engine's for each instruction set (each feature of\n             \
          crates/engine/wasm) into target/modules/engine/<isa>/engine.wasm (`wasm engine`: only these;\n             \
-         `wasm user`: these and the program product's devices, target/modules/user/devices.wasm);\n             \
+         `wasm user`: these and the light machine's devices, target/modules/user/devices.wasm);\n             \
          and the GPU renderers'\n             \
          modules (crates/io/gpu/*/module.toml, linking the third_party libraries)\n  \
          firmware   build the UEFI firmware of each machine kind (third_party/edk2/<kind>.toml) into\n             \
@@ -48,7 +48,7 @@ fn print_usage() {
          `third-party <project>` builds one\n  \
          code-oss     build Code OSS's workbench and its server (third_party/code-oss/build.toml) into apps/play/public/,\n             \
          for the demo's editor (in `nix develop .#code-oss`)\n  \
-         linux        build the Linux kernel for wasm of the program product for each instruction set\n             \
+         linux        build the Linux kernel for wasm of the light machine for each instruction set\n             \
          (third_party/linux/build.toml) into target/third_party/linux/<isa>/vmlinux.wasm; `linux <isa>` builds one\n  \
          bindings     make the Rust bindings of C headers (crates/io/gpu/*/bindings.toml) with bindgen; committed"
     );
@@ -66,7 +66,7 @@ pub(crate) fn root() -> PathBuf {
 }
 
 /// The VM as one wasm module on a shared memory, for the web UI to serve. `only`: "engine", the engine's modules
-/// alone (what the program product needs of this task).
+/// alone (what the light machine needs of this task).
 fn wasm(only: Option<&str>) -> ExitCode {
     let (engine_only, user) = match only {
         None => (false, false),
@@ -176,7 +176,7 @@ fn wasm(only: Option<&str>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    // the program product's devices (one module: they do not depend on the instruction set)
+    // the light machine's devices (one module: they do not depend on the instruction set)
     // (and the download module: the page fetches a machine's image through the relay with it)
     if user {
         return if build_module(

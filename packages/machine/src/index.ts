@@ -1,4 +1,4 @@
-// What both products' machines share: a machine as it is driven, its configuration, the machine kinds, the places of
+// What the PC and light machines share: a machine as it is driven, its configuration, the machine kinds, the places of
 // its files and how a thread opens them, downloads through the relay, the guest agent's bytes.
 
 export * from "./agent.ts";

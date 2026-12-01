@@ -1,4 +1,4 @@
-// A machine's network thread, for both products' pages (the system product's VM module and the program product's
+// A machine's network thread, for the PC and light machines (the PC machine's VM module and the light machine's
 // devices' module export the same functions: crates/io/net-host): a thread of the module that never blocks, so that it
 // hears the networks. Each network is a BroadcastChannel (`tidemark-net-<id>`) that every tab with a machine on it
 // listens to: a frame put on it reaches every other tab, and each card takes the frames for its address (and the

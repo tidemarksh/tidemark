@@ -5,8 +5,7 @@
 //! trusted while its bytes are what they were. The frequent forms of instructions are run by the handlers here
 //! (the flags as a lazy record, memory through the vCPU's table of remembered translations); every other
 //! instruction, and whatever a handler cannot do directly (an access the table does not cover), is run by the
-//! reference meaning. (The form of the interpreter of pithings/unkernel's kwemu: decoded ops, one dispatch, a
-//! table of blocks.)
+//! reference meaning: decoded ops, one dispatch, a table of blocks.
 
 use crate::arch::{ArchState, rflags, seg};
 use crate::flags::{FlagKind, mask, materialize};
@@ -948,7 +947,7 @@ pub struct Block {
 }
 
 pub const BLOCKS: usize = 1 << 17;
-/// (2026-11-23: was 2^20, 76 MB a vCPU with the decoded instructions kept beside the records, the largest thing on
+/// (Was 2^20, 76 MB a vCPU with the decoded instructions kept beside the records, the largest thing on
 /// the VM's heap: 680 MB of its 1.4 GiB with 8 vCPUs. The table of blocks, 2^17 direct-mapped, is what blocks are
 /// lost to: of 1.4 to 1.8 M blocks decoded by a vCPU in the Rust workload, 0.6 to 0.7 M took another's place, and
 /// the whole cache was emptied 20 to 25 times.)
@@ -1192,7 +1191,7 @@ impl<'a> LinearMem for TableMem<'a> {
         old: u64,
         new: u64,
     ) -> Result<bool, Exception> {
-        // (2026-11-23) Through the entry the load of the instruction used (`read_for_write`), as a processor uses
+        // Through the entry the load of the instruction used (`read_for_write`), as a processor uses
         // one translation for both: the load took the table's, this took the paging structures', and when the two
         // differed the instruction was executed again without end.
         let e = self.entry(st, va);

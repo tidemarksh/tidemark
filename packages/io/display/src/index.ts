@@ -1,4 +1,4 @@
-// A machine's screen and input on the page, for both products: the screen drawn from its module's words (view.ts),
+// A machine's screen and input on the page, for both kinds of machine: the screen drawn from its module's words (view.ts),
 // the keys as scan codes (keymap.ts), and the GPU worker that renders a VirGL GPU's 3D (gpu-worker.ts).
 
 export type { GpuMessage, GpuStart } from "./gpu.ts";

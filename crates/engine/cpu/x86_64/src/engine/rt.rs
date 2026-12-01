@@ -86,7 +86,7 @@ pub mod ctx {
     /// the base `swapgs` exchanges with the GS base (the MSR KERNEL_GS_BASE)
     pub const KGS_BASE: u64 = 296;
     /// the six segment selectors (u16 each, in the order of `seg`) and CR2, as the dispatcher last set them: translated
-    /// code reads them (2026-11-24)
+    /// code reads them
     pub const SEL: u64 = 576;
     pub const CR2: u64 = 592;
     pub const XMM: u64 = 320;
@@ -118,12 +118,12 @@ pub struct Runtime {
     pub pending: Option<Exception>,
     /// the paging mode the remembered translations were made in
     pub tlb_mode: Option<PagingMode>,
-    /// (2026-11-24) the walk of the last access that went the slow way (its page, privilege, paging mode, whether it
+    /// the walk of the last access that went the slow way (its page, privilege, paging mode, whether it
     /// was for a write, the result): `tlb_fill` after that access uses it instead of walking again; and how often
     pub last_leaf: Option<(u64, bool, PagingMode, bool, paging::Leaf)>,
     /// This vCPU's copy of the operations translated code refers to by index (`World::ops`, which only grows): read
-    /// at every vector and floating-point operation that is not inlined, without the table's lock (2026-11-28,
-    /// Omarchy's desktop drawn by the CPU: 5% of the processors' time was spent waiting for the lock's word).
+    /// at every vector and floating-point operation that is not inlined, without the table's lock (a
+    /// desktop drawn by the CPU spent 5% of the processors' time waiting for the lock's word).
     pub ops: Vec<Op>,
 }
 
@@ -198,7 +198,7 @@ impl Runtime {
 
     /// A device was reached from translated code: the interrupts may have changed. If one is pending for this
     /// processor now, the unit is asked to leave (the dispatcher delivers it, or tells the code that one waits).
-    /// (2026-11-24: attention was asked for after every access to a device. Counted, Go at 16 processors: the
+    /// (Attention was asked for after every access to a device. Counted, Go at 16 processors: the
     /// short path ended 52 M times for attention, and 4.3 M interrupts were taken: most accesses to the local APIC
     /// (the timer, the end of an interrupt, an interrupt sent to another processor) leave nothing pending here.
     /// Whoever raises an interrupt for another processor asks for that processor's attention itself.)
@@ -257,7 +257,7 @@ impl Runtime {
             self.tlb_mode = Some(mode);
         }
         let user = self.st.cpl() == 3;
-        // the walk just made has set the accessed (and dirty) bits: this one only reads the result (2026-11-24: the
+        // the walk just made has set the accessed (and dirty) bits: this one only reads the result (the
         // result is taken from that walk when it was of this page; it walked again on every access that missed)
         let l = match self.last_leaf.take() {
             Some((p, u, m, w, l))

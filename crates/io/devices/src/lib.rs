@@ -102,7 +102,7 @@ impl<S: qcow2::Storage + Send> Disk for RawImage<S> {
     }
 }
 
-/// A raw image a disk reads and writes: its bytes are the disk's, one for one (the program product's disks, when the
+/// A raw image a disk reads and writes: its bytes are the disk's, one for one (the light machine's disks, when the
 /// page gives a raw image as it is).
 pub struct RawDisk<S: qcow2::Storage + Send>(pub S);
 

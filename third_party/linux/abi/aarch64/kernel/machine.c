@@ -5,7 +5,7 @@
  * The machine is the kernel: at EL0 a program reaches no device and no
  * firmware call (the processor faults first); it reads the generic timer's
  * frequency and virtual count (CNTKCTL_EL1 lets it: tm_cpu_aarch64::user),
- * which show the system product's machine's (crates/system/platform/
+ * which show the PC machine's (crates/system/platform/
  * aarch64-virt/src/timer.rs: 62.5 MHz). Its interrupts are the kernel's (the
  * run stops for them): the processor's own lines are low.
  */
