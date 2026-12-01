@@ -793,9 +793,10 @@ async fn sizes_boot() {
             m.click("Terminal").await;
             let t = Instant::now();
             m.start().await;
-            // the firmware draws on the screen while it boots
+            // the firmware draws on the screen while it boots (its boot manager says so on the serial port: x86's
+            // and AArch64's which option it starts, RISC-V's, EDK2's RiscVVirtQemu, its banner and the countdown)
             m.wait_line("the firmware to boot", Duration::from_secs(600), |l| {
-                l.contains("BdsDxe: starting")
+                l.contains("BdsDxe: starting") || l.contains("EDK2 firmware version")
             })
             .await;
             let mut lit = false;
