@@ -192,3 +192,22 @@ fn pmu_offers_the_three_counters() {
         [0, 0]
     );
 }
+
+#[test]
+fn the_rva23_model_names_its_extensions() {
+    let mut v = machine(Arc::new(AtomicU64::new(0)));
+    v.model = Model::Rva23;
+    let dt = v.device_tree("", None, &[]);
+    let has = |s: &str| dt.windows(s.len()).any(|w| w == s.as_bytes());
+    for s in [
+        "zvbb",
+        "zicond",
+        "sstc",
+        "riscv,cbom-block-size",
+        "rv64imafdcbv_",
+    ] {
+        assert!(has(s), "{s}");
+    }
+    assert!(!has("sscofpmf") && !has("supm"));
+    assert!(v.model.sstc() && !Model::Rva20.sstc());
+}

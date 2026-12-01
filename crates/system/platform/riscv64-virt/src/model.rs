@@ -3,19 +3,26 @@
 //! machine says its level through CPUID).
 
 /// The models' names (`machine.json`).
-pub const NAMES: &[&str] = &["RVA20"];
+pub const NAMES: &[&str] = &["RVA20", "RVA23"];
+/// (RVA20 while the engine leaves vector instructions to the reference: with V, a distribution's C library takes its
+/// vector string functions)
 pub const DEFAULT: &str = "RVA20";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Model {
     /// RVA20U64 and RVA20S64: RV64GC, the counters, Sv39 (and Sv48, Sv57)
     Rva20,
+    /// RVA23U64 and RVA23S64 (V at VLEN 128, B, Zicond, Zfa, Zcb, Sstc, Svpbmt, ...), but the hypervisor (H, Sha), the
+    /// counters' overflow interrupt (Sscofpmf) and pointer masking (Supm, Ssnpm), which the processor does not have;
+    /// with Zbc, Zfh, Zacas and Zabha, which it does
+    Rva23,
 }
 
 impl Model {
     pub fn of_name(name: &str) -> Option<Model> {
         match name {
             "RVA20" => Some(Model::Rva20),
+            "RVA23" => Some(Model::Rva23),
             _ => None,
         }
     }
@@ -27,6 +34,73 @@ impl Model {
                 "i", "m", "a", "f", "d", "c", "zicntr", "zicsr", "zifencei", "zihpm", "ziccif",
                 "ziccrse", "ziccamoa", "zicclsm", "zaamo", "zalrsc", "zca", "zcd", "zmmul",
                 "svade", "ssccptr", "sstvecd", "sstvala",
+            ],
+            Model::Rva23 => &[
+                "i",
+                "m",
+                "a",
+                "f",
+                "d",
+                "c",
+                "b",
+                "v",
+                "zic64b",
+                "zicbom",
+                "zicbop",
+                "zicboz",
+                "ziccamoa",
+                "ziccif",
+                "zicclsm",
+                "ziccrse",
+                "zicntr",
+                "zicond",
+                "zicsr",
+                "zifencei",
+                "zihintntl",
+                "zihintpause",
+                "zihpm",
+                "zimop",
+                "za64rs",
+                "zaamo",
+                "zabha",
+                "zacas",
+                "zalrsc",
+                "zawrs",
+                "zfa",
+                "zfh",
+                "zfhmin",
+                "zca",
+                "zcb",
+                "zcd",
+                "zcmop",
+                "zba",
+                "zbb",
+                "zbc",
+                "zbs",
+                "zkt",
+                "zmmul",
+                "zvbb",
+                "zve32f",
+                "zve32x",
+                "zve64d",
+                "zve64f",
+                "zve64x",
+                "zvfhmin",
+                "zvkb",
+                "zvkt",
+                "zvl128b",
+                "zvl32b",
+                "zvl64b",
+                "ssccptr",
+                "sscounterenw",
+                "sstc",
+                "sstvala",
+                "sstvecd",
+                "ssu64xl",
+                "svade",
+                "svinval",
+                "svnapot",
+                "svpbmt",
             ],
         }
     }
@@ -43,6 +117,7 @@ impl Model {
     pub fn sstc(self) -> bool {
         match self {
             Model::Rva20 => false,
+            Model::Rva23 => true,
         }
     }
 }
