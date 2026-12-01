@@ -1,6 +1,6 @@
 //! The supervisor's execution environment: SBI (the RISC-V Supervisor Binary Interface, version 2.0) answered by the
 //! machine, as KVM answers it for QEMU's virt (and as AArch64's machine answers PSCI). BASE, TIME, IPI, RFENCE, HSM,
-//! SRST and DBCN, and the legacy console and shutdown calls.
+//! SRST, PMU and DBCN, and the legacy console and shutdown calls.
 
 use tm_cpu_riscv64::ArchState;
 use tm_cpu_riscv64::arch::level;
@@ -20,6 +20,7 @@ mod ext {
     pub const RFENCE: u64 = 0x5246_4e43;
     pub const HSM: u64 = 0x48_534d;
     pub const SRST: u64 = 0x5352_5354;
+    pub const PMU: u64 = 0x50_4d55;
     pub const DBCN: u64 = 0x4442_434e;
 }
 
@@ -46,6 +47,7 @@ fn supported(eid: u64) -> bool {
             | RFENCE
             | HSM
             | SRST
+            | PMU
             | DBCN
     )
 }
@@ -172,6 +174,33 @@ impl Virt {
                     }
                     _ => (INVALID_PARAM, 0),
                 },
+                _ => (NOT_SUPPORTED, 0),
+            },
+            // The counters: cycle, time and instret (hardware counters 0..2, their CSRs 0xc00..0xc02, 64 bits), which
+            // count the time; no firmware counters. (Linux gives U-mode the time, `scounteren.TM`, only once it found
+            // this extension: without it Debian's systemd-udevd took an illegal instruction at its first `rdtime`.)
+            ext::PMU => match fid {
+                // NUM_COUNTERS
+                0 => (SUCCESS, 3),
+                // COUNTER_GET_INFO: the CSR, the width less one, a hardware counter
+                1 if a[0] < 3 => (SUCCESS, (0xc00 + a[0]) | (63 << 12)),
+                1 => (INVALID_PARAM, 0),
+                // COUNTER_CONFIG_MATCHING: the general hardware events CPU_CYCLES and INSTRUCTIONS
+                2 => {
+                    let (base, mask, event) = (a[0], a[1], a[3] as u32);
+                    let want = match (event >> 16, event & 0xffff) {
+                        (0, 1) => Some(0),
+                        (0, 2) => Some(2),
+                        _ => None,
+                    };
+                    match want {
+                        Some(c) if c >= base && (mask >> (c - base)) & 1 != 0 => (SUCCESS, c),
+                        Some(_) => (INVALID_PARAM, 0),
+                        None => (NOT_SUPPORTED, 0),
+                    }
+                }
+                // COUNTER_START, COUNTER_STOP (the counters always count)
+                3 | 4 => (SUCCESS, 0),
                 _ => (NOT_SUPPORTED, 0),
             },
             ext::DBCN => match fid {

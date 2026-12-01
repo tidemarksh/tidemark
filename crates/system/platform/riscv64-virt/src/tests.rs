@@ -178,3 +178,17 @@ fn a_state_reads_back_onto_a_new_machine() {
     fewer.pci.bus.devices.pop();
     assert!(fewer.restore_state(state::decode(&saved).unwrap()).is_err());
 }
+
+#[test]
+fn pmu_offers_the_three_counters() {
+    let mut v = machine(Arc::new(AtomicU64::new(0)));
+    // probe_extension(PMU)
+    assert_eq!(call(&mut v, 0, 0x10, 3, &[0x504d55]).0[1], 1);
+    assert_eq!(call(&mut v, 0, 0x504d55, 0, &[]).0[..2], [0, 3]);
+    assert_eq!(call(&mut v, 0, 0x504d55, 1, &[2]).0[1], 0xc02 | 63 << 12);
+    // config_matching(base 0, mask 0b101, flags 0, CPU_CYCLES): counter 0
+    assert_eq!(
+        call(&mut v, 0, 0x504d55, 2, &[0, 0b101, 0, 1, 0]).0[..2],
+        [0, 0]
+    );
+}
