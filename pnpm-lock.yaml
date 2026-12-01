@@ -64,6 +64,8 @@ importers:
         specifier: workspace:*
         version: link:../io/net
 
+  packages/portal: {}
+
   packages/sdk:
     dependencies:
       '@tidemarksh/machine':

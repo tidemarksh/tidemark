@@ -1,0 +1,12 @@
+{
+  "name": "@tidemarksh/portal",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The portal's site: a guest's web server opened in a tab of its own, on an origin of its own (<name>.portal.tidemark.sh), through the machine's tab.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build"
+  }
+}

@@ -14,9 +14,12 @@ const PING = 9;
 const PONG = 10;
 
 export interface GuestWebSocket {
-  /** a binary message (text messages come as their UTF-8 bytes) */
+  /** a message: a string as a text message, bytes as a binary one */
   send(data: Uint8Array | string): void;
-  onMessage(listener: (data: Uint8Array) => void): () => void;
+  /** a message's bytes (a text message's as UTF-8, `text` true) */
+  onMessage(listener: (data: Uint8Array, text: boolean) => void): () => void;
+  /** the subprotocol the server chose ("" if none) */
+  readonly protocol: string;
   /** the server closed it, or the connection ended */
   onClose(listener: (code: number, reason: string) => void): () => void;
   close(code?: number): void;
@@ -42,18 +45,25 @@ function frame(opcode: number, payload: Uint8Array): Uint8Array {
   return out;
 }
 
-/** Upgrade the connection to a WebSocket at `path` (the request's Host: `host`). */
-export function connectWebSocket(conn: GuestConnection, path: string, host: string): Promise<GuestWebSocket> {
+/** Upgrade the connection to a WebSocket at `path` (the request's Host: `host`), offering `protocols`. */
+export function connectWebSocket(
+  conn: GuestConnection,
+  path: string,
+  host: string,
+  protocols: string[] = [],
+): Promise<GuestWebSocket> {
   const key = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
-  const messages = new Set<(data: Uint8Array) => void>();
+  const messages = new Set<(data: Uint8Array, text: boolean) => void>();
   // (what came before anyone listened: the first message may come with the upgrade's answer)
-  const early: Uint8Array[] = [];
+  const early: [Uint8Array, boolean][] = [];
   const closes = new Set<(code: number, reason: string) => void>();
   let buffered: Uint8Array = new Uint8Array(0);
   let upgraded = false;
   let closed = false;
-  // a message's fragments, until its last
+  // a message's fragments, until its last, and whether it is text
   let parts: Uint8Array[] = [];
+  let partsText = false;
+  let protocol = "";
   const end = (code: number, reason: string) => {
     if (closed) return;
     closed = true;
@@ -62,12 +72,15 @@ export function connectWebSocket(conn: GuestConnection, path: string, host: stri
   };
   const socket: GuestWebSocket = {
     send: (data) => {
-      if (!closed) conn.send(frame(BINARY, typeof data === "string" ? encoder.encode(data) : data));
+      if (!closed) conn.send(typeof data === "string" ? frame(TEXT, encoder.encode(data)) : frame(BINARY, data));
     },
     onMessage: (l) => {
       messages.add(l);
-      for (const m of early.splice(0)) l(m);
+      for (const [m, text] of early.splice(0)) l(m, text);
       return () => messages.delete(l);
+    },
+    get protocol() {
+      return protocol;
     },
     onClose: (l) => {
       closes.add(l);
@@ -110,12 +123,13 @@ export function connectWebSocket(conn: GuestConnection, path: string, host: stri
         end(code, decoder.decode(payload.subarray(2)));
         return;
       } else if (opcode === TEXT || opcode === BINARY || opcode === 0) {
+        if (opcode !== 0) partsText = opcode === TEXT;
         parts.push(payload);
         if (fin) {
           const whole = parts.length === 1 ? parts[0] : concat(parts);
           parts = [];
-          if (messages.size === 0) early.push(whole);
-          for (const l of messages) l(whole);
+          if (messages.size === 0) early.push([whole, partsText]);
+          for (const l of messages) l(whole, partsText);
         }
       }
     }
@@ -139,6 +153,7 @@ export function connectWebSocket(conn: GuestConnection, path: string, host: stri
           return;
         }
         upgraded = true;
+        protocol = /\r\nsec-websocket-protocol:\s*([^\r]*)/i.exec(answer)?.[1].trim() ?? "";
         resolve(socket);
       }
       frames();
@@ -146,7 +161,9 @@ export function connectWebSocket(conn: GuestConnection, path: string, host: stri
     conn.send(
       encoder.encode(
         `GET ${path} HTTP/1.1\r\nHost: ${host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
-          `Sec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+          `Sec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n` +
+          (protocols.length > 0 ? `Sec-WebSocket-Protocol: ${protocols.join(", ")}\r\n` : "") +
+          "\r\n",
       ),
     );
   });

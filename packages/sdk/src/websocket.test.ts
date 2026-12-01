@@ -35,8 +35,12 @@ function echoServer(): Promise<{ port: number; close: () => void }> {
       const accept = createHash("sha1")
         .update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
         .digest("base64");
+      // (the first subprotocol offered, if any)
+      const offered = req.headers["sec-websocket-protocol"]?.split(",")[0].trim();
       socket.write(
-        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n` +
+          (offered ? `Sec-WebSocket-Protocol: ${offered}\r\n` : "") +
+          "\r\n",
       );
       // a ping first, and the path asked for as a text message in two fragments
       socket.write(Buffer.from([0x89, 0]));
@@ -68,13 +72,14 @@ function echoServer(): Promise<{ port: number; close: () => void }> {
             socket.end(Buffer.from([0x88, 2, payload[0], payload[1]]));
             return;
           }
-          // echo, unmasked, with the length's form the payload needs
+          // echo, unmasked, a text message as text, with the length's form the payload needs
+          const first = 0x80 | opcode;
           const head =
             n < 126
-              ? Buffer.from([0x82, n])
+              ? Buffer.from([first, n])
               : n < 65536
-                ? Buffer.from([0x82, 126, n >> 8, n & 255])
-                : Buffer.concat([Buffer.from([0x82, 127]), Buffer.alloc(8)]);
+                ? Buffer.from([first, 126, n >> 8, n & 255])
+                : Buffer.concat([Buffer.from([first, 127]), Buffer.alloc(8)]);
           if (n >= 65536) head.writeBigUInt64BE(BigInt(n), 2);
           socket.write(Buffer.concat([head, payload]));
         }
@@ -108,6 +113,31 @@ describe("connectWebSocket", () => {
     const closed = new Promise<number>((r) => ws.onClose((code) => r(code)));
     ws.close(1000);
     expect(await closed).toBe(1000);
+    server.close();
+  });
+
+  it("tells text messages from binary ones, sends a string as text, and offers subprotocols", async () => {
+    const server = await echoServer();
+    const ws = await connectWebSocket(await tcp(server.port), "/text", "localhost", ["chat", "superchat"]);
+    expect(ws.protocol).toBe("chat");
+    const got: [string, boolean][] = [];
+    let wake = () => {};
+    ws.onMessage((m, text) => {
+      got.push([new TextDecoder().decode(m), text]);
+      wake();
+    });
+    const until = async (n: number) => {
+      while (got.length < n) await new Promise<void>((r) => (wake = r));
+    };
+    ws.send("héllo");
+    ws.send(new TextEncoder().encode("bytes"));
+    await until(3);
+    expect(got).toEqual([
+      ["/text", true],
+      ["héllo", true],
+      ["bytes", false],
+    ]);
+    ws.close();
     server.close();
   });
 

@@ -7,7 +7,8 @@ const isolation = {
 };
 
 export default defineConfig({
-  server: { headers: isolation },
+  // (in development the page is also play.tm.localhost: of the same site as the portals, <name>.portal.tm.localhost)
+  server: { headers: isolation, allowedHosts: ["play.tm.localhost"] },
   preview: { headers: isolation },
   // (public/: the editor's Code OSS, built by `cargo xtask code-oss`, and its extension; the machines' modules,
   // firmware and kernels in vm/, a link to the VM app's)
@@ -15,7 +16,7 @@ export default defineConfig({
     target: "es2023",
     outDir: "../../target/play",
     emptyOutDir: true,
-    rollupOptions: { input: { main: "index.html", code: "code.html" } },
+    rollupOptions: { input: { main: "index.html", code: "code.html", bridge: "portal-bridge.html" } },
   },
   worker: { format: "es" },
 });
