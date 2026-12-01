@@ -272,14 +272,20 @@ impl Runtime {
     }
 
     /// After an access of `size` bytes at `va` that succeeded: remember its page for translated code, if it is RAM
-    /// and the access stays inside it (a write: if the page holds no translated code). A device was reached
+    /// and the access stays inside it, for writing too if the access wrote or the page is writable and dirty (a write
+    /// through it would not fault: x86's X, 2026-11-17), and it holds no translated code. A device was reached
     /// otherwise: the interrupts may have changed.
     fn remember(&mut self, va: u64, size: u32, write: bool) {
         if (va & 0xfff) + size as u64 > 4096 {
             return;
         }
         let machine = self.machine;
-        let (hit, _) = self.with_memory(unsafe { &mut *machine }, |m, st| m.page(st, va, write));
+        let ((hit, writable), _) = self.with_memory(unsafe { &mut *machine }, |m, st| {
+            let h = m.page(st, va, write);
+            // (with Svade a write's translation of a page that is not dirty faults, and sets nothing)
+            let writable = write || (h.is_ok() && m.page(st, va, true).is_ok());
+            (h, writable)
+        });
         match hit {
             Ok(h) if h.ram.is_some() => {
                 // (where the page starts in the store: a page need not start at a multiple of 4 KiB there, as a
@@ -298,7 +304,7 @@ impl Runtime {
                     }
                 }
                 self.core
-                    .tlb_put_at(user, va, in_memory, h.pa, h.size, h.global, write);
+                    .tlb_put_at(user, va, in_memory, h.pa, h.size, h.global, writable);
             }
             _ => unsafe { *self.ctx32(ctx::ATTN) |= ATTN_CHECK },
         }
