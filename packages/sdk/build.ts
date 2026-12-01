@@ -1,5 +1,5 @@
 // The npm packages (`pnpm build` here, into packages/sdk/dist), of one version, after the modules are built into
-// target/modules (cargo xtask wasm, wasm user, linux x86_64, linux aarch64, firmware, gpu):
+// target/modules (cargo xtask wasm, wasm user, linux <isa> for each instruction set, firmware, gpu):
 //
 // - dist/sdk, @tidemarksh/sdk: every package the SDK is made of, each TypeScript file turned into JavaScript (Oxc, as
 //   Vite does) with its declarations (tsc), in the layout of the repository, so that the relative paths the sources
@@ -35,7 +35,7 @@ for (const file of [
 ]) {
   if (!existsSync(join(MODULES, file))) {
     throw new Error(
-      `target/modules/${file} is missing: build the modules first (cargo xtask wasm, wasm user, linux x86_64, linux aarch64, firmware, gpu)`,
+      `target/modules/${file} is missing: build the modules first (cargo xtask wasm, wasm user, linux <isa> for each instruction set, firmware, gpu)`,
     );
   }
 }

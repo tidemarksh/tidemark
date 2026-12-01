@@ -1,15 +1,17 @@
 # `tidemark prepare`
 
 ```sh
-tidemark prepare --image FILE|URL --http-port PORT --out DIR [--arch A] [--cpus N] [--mem MIB] [--disk GIB]
+tidemark prepare --image FILE|URL (--http-port PORT | --ready COMMAND) --out DIR [--arch x86_64|aarch64|riscv64]
+                 [--cpus N] [--mem MIB] [--disk GIB]
 ```
 
-Boots the image on a light machine until an HTTP server answers on `PORT`, suspends it there, and writes it to `DIR`.
-A page then resumes it instead of booting ([SDK](../sdk/README.md)):
+Boots the image on a light machine until an HTTP server answers on `PORT`, or until `COMMAND` succeeds in the guest
+(through its guest agent, which the image must then have), suspends it there, and writes it to `DIR`. A page then
+resumes it instead of booting ([SDK](../sdk/README.md)):
 
 ```ts
-const vm = await createMachine({ name: "editor", prepared: "https://example.org/prepared/editor/", relay });
-await vm.start(); // resumes where it was prepared
+const vm = await createMachine(await prepared("https://example.org/prepared/editor/"));
+await vm.start(); // goes on where it was prepared
 ```
 
 `DIR` holds `machine.json`, the disk (`disk.qcow2`, compressed with `qemu-img`, which must be on `PATH`), the memory
@@ -19,7 +21,8 @@ await vm.start(); // resumes where it was prepared
   the page refuses a prepared machine made with other ones. Prepare it again whenever you update Tidemark.
 - The guest keeps the network card's address and its IP address. The page puts each prepared machine on a network of
   its own with the same subnet.
-- The image must start its server itself (a systemd service, for example): nothing is run in the guest.
+- The image must start its server itself (a systemd service, for example): nothing is run in the guest but `COMMAND`.
 
-The editor demo (`apps/play`) prepares Debian with Code OSS's server this way: `cargo xtask code-oss`, then
-`pnpm image` and `pnpm prepare-code` in `apps/play`.
+The demos (`apps/play`) are prepared this way: the editor (Debian with Code OSS's server: `cargo xtask code-oss`, then
+`pnpm image` and `pnpm prepare-code`) and Docker (Debian with Docker and nginx's image: `pnpm image-docker` and
+`pnpm prepare-docker`).

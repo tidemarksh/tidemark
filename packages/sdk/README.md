@@ -1,7 +1,7 @@
 # @tidemarksh/sdk
 
-Run Tidemark machines from your own code: unmodified x86-64 and Arm64 operating systems in a web page, and light
-Linux machines in a web page or in Node.js.
+Run Tidemark machines from your own code, in a web page or in Node.js: unmodified x86-64, Arm64 and RISC-V operating
+systems, and light Linux machines.
 
 ```ts
 import { createMachine } from "@tidemarksh/sdk";
