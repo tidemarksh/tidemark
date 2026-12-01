@@ -3,6 +3,7 @@
 //! Suspend), a processor ([`Cpu`]: its view of the machine, through the scheduler), and the thread that holds the
 //! machine's files ([`Files`]).
 
+pub mod bootorder;
 pub mod config;
 // (the PCI bus, its ECAM window, the INTx lines and the device tree are the devices' common parts: tm-devices)
 pub use tm_devices::{ecam, fdt, intx, pci};

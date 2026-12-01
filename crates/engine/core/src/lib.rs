@@ -5,6 +5,7 @@
 pub mod dispatch;
 pub mod emit;
 pub mod flow;
+pub mod fpa;
 pub mod hash;
 pub mod host;
 pub mod interp;

@@ -107,8 +107,9 @@ pub(super) fn apply(v: &mut V, effects: &[SysEffect]) {
 }
 
 /// The state an exception entry and ERET read and write, from the context block (where translated code keeps it):
-/// the PC, the stack pointer in use, the condition flags, DAIF.
+/// the PC, the stack pointer in use, the condition flags, DAIF, the exclusive monitor.
 fn state_from_ctx(rt: &mut Runtime) {
+    rt.monitor_from_ctx();
     // SAFETY: the context block is the vCPU's, in the linear memory
     unsafe {
         rt.st.pc = *rt.ctx64(ctx::PC);
@@ -126,6 +127,7 @@ fn state_from_ctx(rt: &mut Runtime) {
 
 /// And back.
 fn state_to_ctx(rt: &mut Runtime) {
+    rt.monitor_to_ctx();
     // SAFETY: as in `state_from_ctx`
     unsafe {
         *rt.ctx64(ctx::PC) = rt.st.pc;
@@ -161,6 +163,8 @@ fn stop_for_system(v: &mut V, step: u32) -> Option<Exit> {
     // SAFETY: as above
     unsafe { *rt.ctx64(ctx::PC) = pc.wrapping_add(4) };
     rt.st.exclusive = None;
+    // (the context block's monitor too: it is copied back to the state when the run leaves translated code)
+    rt.monitor_to_ctx();
     Some(crate::user::stop(&e))
 }
 
@@ -316,11 +320,13 @@ impl Arch for Arm {
         }
         rt.v_to_ctx();
         rt.fpen_to_ctx();
+        rt.monitor_to_ctx();
     }
     fn from_ctx(v: &mut V) {
         let rt = &mut *v.rt;
         rt.v_from_ctx();
         rt.fpsr_from_ctx();
+        rt.monitor_from_ctx();
         unsafe {
             for r in 0..31 {
                 rt.st.x[r] = *rt.ctx64(ctx::X + 8 * r as u64);

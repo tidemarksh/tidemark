@@ -14,11 +14,11 @@
 //! It needs the images and takes long (the interpreter is slow), so it runs only when asked:
 //!
 //! ```sh
-//! TM_IMAGES=<directory with debian-13-genericcloud-amd64.qcow2 and -arm64.qcow2> \
+//! TM_IMAGES=<directory with debian-13-genericcloud-amd64.qcow2, -arm64.qcow2 and debian-13-generic-riscv64.qcow2> \
 //!   cargo test -p tm-tests --test native -- --ignored --nocapture
 //! ```
 //!
-//! `TM_NATIVE_MACHINES` (default `x86_64-q35,aarch64-virt`: machine kinds) and `TM_NATIVE_ENGINES` (default `translate,interp`) choose the runs;
+//! `TM_NATIVE_MACHINES` (default `x86_64-q35,aarch64-virt,riscv64-virt`: machine kinds) and `TM_NATIVE_ENGINES` (default `translate,interp`) choose the runs;
 //! `TM_NATIVE_CPUS` (default 2) sets the processors, `TM_NATIVE_TIMEOUT` (seconds, default 7200) bounds each. Each run boots a copy of the image, made in
 //! `target/native/` (its console and the tool's stderr stay there).
 
@@ -53,6 +53,8 @@ fn machine(kind: &str) -> (&'static str, &'static str, PathBuf, PathBuf) {
     match kind {
         "x86_64-q35" => ("x86_64", "debian-13-genericcloud-amd64.qcow2", code, vars),
         "aarch64-virt" => ("aarch64", "debian-13-genericcloud-arm64.qcow2", code, vars),
+        // (Debian makes no genericcloud image for riscv64: the generic one, with cloud-init too)
+        "riscv64-virt" => ("riscv64", "debian-13-generic-riscv64.qcow2", code, vars),
         _ => panic!("no machine kind {kind}"),
     }
 }
@@ -122,17 +124,26 @@ impl Console {
     }
 }
 
-/// Text without terminal escape sequences (ESC [ ... final byte) and carriage returns.
+/// Text without terminal escape sequences and carriage returns: CSI (ESC [ ... final byte), and the strings of OSC,
+/// DCS, SOS, PM and APC (ESC ], P, X, ^, _ ... up to ESC \ or BEL), which Ubuntu's systemd writes around commands (its
+/// terminal context, OSC 3008) and its terminal queries.
 fn plain(bytes: &[u8]) -> String {
     let mut s = String::new();
+    // 0 text, 1 after ESC, 2 in CSI, 3 in a string, 4 ESC in a string
     let mut esc = 0;
     for &b in bytes {
         match (esc, b) {
             (0, 0x1b) => esc = 1,
             (1, b'[') => esc = 2,
+            (1, b']' | b'P' | b'X' | b'^' | b'_') => esc = 3,
             (1, _) => esc = 0,
             (2, 0x40..=0x7e) => esc = 0,
             (2, _) => {}
+            (3, 0x07) => esc = 0,
+            (3, 0x1b) => esc = 4,
+            (3, _) => {}
+            (4, b'\\') => esc = 0,
+            (4, _) => esc = 3,
             (_, b'\r') => {}
             _ => s.push(b as char),
         }
@@ -140,9 +151,22 @@ fn plain(bytes: &[u8]) -> String {
     s
 }
 
-/// One run: boot, log in, ask, power off. The answers, and how long the login prompt took.
+/// One run of the kind's Debian image: boot, log in, ask, power off. The answers, and how long the login prompt took.
 fn run(kind: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<String>, Duration) {
-    let (_, image, code, vars) = machine(kind);
+    let (_, image, ..) = machine(kind);
+    run_image(kind, engine, &images.join(image), "debian", None, timeout)
+}
+
+/// One run of the cloud image `image`, whose user is `user`, on the CPU model `cpu` (none: the kind's default).
+fn run_image(
+    kind: &str,
+    engine: &str,
+    image: &Path,
+    user: &str,
+    cpu: Option<&str>,
+    timeout: Duration,
+) -> (Vec<String>, Duration) {
+    let (_, _, code, vars) = machine(kind);
     // (under target/, not the system's temporary directory: each run copies a disk image)
     let dir = root().join(format!(
         "target/native/{kind}-{engine}-{}",
@@ -151,7 +175,7 @@ fn run(kind: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<Strin
     std::fs::create_dir_all(&dir).unwrap();
     let disk = dir.join("disk.qcow2");
     let store = dir.join("vars.fd");
-    import(&images.join(image), &disk, DISK_BYTES);
+    import(image, &disk, DISK_BYTES);
     std::fs::copy(&vars, &store).expect("the variable store");
     let tool = root().join("target/release/tm-run");
     assert!(
@@ -160,6 +184,7 @@ fn run(kind: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<Strin
     );
     let mut child = Command::new(tool)
         .args(["--machine", kind, "--engine", engine])
+        .args(cpu.iter().flat_map(|c| ["--cpu", c]))
         .arg("--firmware")
         .arg(&code)
         .arg("--vars")
@@ -223,7 +248,7 @@ fn run(kind: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<Strin
         let Some(p) = c.wait("tmnative login:", from, Duration::from_secs(60)) else {
             continue;
         };
-        c.send("debian");
+        c.send(user);
         let Some(p) = c.wait("Password:", p, Duration::from_secs(60)) else {
             from = c.len();
             continue;
@@ -293,7 +318,7 @@ fn every_engine_answers_alike() {
             .unwrap_or(7200),
     );
     let sha = "eebe38051480245b7da6d408af6748766362eedb5c0478ca15d8c477cc3f0b56";
-    for kind in list("TM_NATIVE_MACHINES", "x86_64-q35,aarch64-virt") {
+    for kind in list("TM_NATIVE_MACHINES", "x86_64-q35,aarch64-virt,riscv64-virt") {
         let (uname, ..) = machine(&kind);
         for engine in list("TM_NATIVE_ENGINES", "translate,interp") {
             let (answers, _) = run(&kind, &engine, &images, timeout);
@@ -306,11 +331,97 @@ fn every_engine_answers_alike() {
     }
 }
 
+/// Ubuntu 26.04's riscv64 cloud image (ubuntu-26.04-server-cloudimg-riscv64.img in `TM_IMAGES`), unchanged, on
+/// riscv64-virt with the RVA23 CPU model (Ubuntu's riscv64 programs are built for RVA23: the vector unit is needed):
+/// through UEFI, its login prompt, the same answers as Debian's.
+#[test]
+#[ignore = "needs Ubuntu's riscv64 cloud image (TM_IMAGES) and takes long"]
+fn ubuntu_runs_on_rva23() {
+    let images =
+        PathBuf::from(std::env::var("TM_IMAGES").expect("TM_IMAGES: the images' directory"));
+    let timeout = Duration::from_secs(
+        std::env::var("TM_NATIVE_TIMEOUT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(7200),
+    );
+    let image = images.join("ubuntu-26.04-server-cloudimg-riscv64.img");
+    let (answers, _) = run_image(
+        "riscv64-virt",
+        "translate",
+        &image,
+        "ubuntu",
+        Some("RVA23"),
+        timeout,
+    );
+    assert_eq!(
+        answers,
+        [
+            "riscv64",
+            "status: done",
+            &cpus().to_string(),
+            "eebe38051480245b7da6d408af6748766362eedb5c0478ca15d8c477cc3f0b56"
+        ],
+        "Ubuntu on RVA23: the guest's answers"
+    );
+}
+
+/// Vector code on riscv64-virt with the RVA23 CPU model: tests/fixtures/initramfs/vector-riscv64.c (compiled here with
+/// clang for RV64GCV, its loops vectorized) as /init under Debian's kernel, with each engine: the same output as under
+/// QEMU's user mode (`qemu-riscv64 -cpu rva23s64`).
+#[test]
+#[ignore = "needs Debian's riscv64 kernel (TM_IMAGES) and clang with lld (`nix develop`)"]
+fn vector_code_agrees() {
+    let images =
+        PathBuf::from(std::env::var("TM_IMAGES").expect("TM_IMAGES: the images' directory"));
+    let dir = root().join("target/native/vector-riscv64");
+    std::fs::create_dir_all(&dir).unwrap();
+    let init = dir.join("init");
+    let cc = std::env::var("CC_wasm32_wasip1").unwrap_or_else(|_| "clang".into());
+    let out = Command::new(cc)
+        .args(["--target=riscv64-linux-gnu", "-march=rv64gcv", "-O3"])
+        .args(["-ffreestanding", "-fno-stack-protector", "-fno-builtin"])
+        .args(["-nostdlib", "-static", "-fuse-ld=lld"])
+        .args(["-Wl,-e,_start", "-o"])
+        .arg(&init)
+        .arg(root().join("tests/fixtures/initramfs/vector-riscv64.c"))
+        .output()
+        .expect("run clang (`nix develop` has it)");
+    assert!(
+        out.status.success(),
+        "vector-riscv64.c: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let initrd = dir.join("initramfs.cpio");
+    let program = std::fs::read(&init).unwrap();
+    std::fs::write(
+        &initrd,
+        tm_tests::cpio(&[("dev", 0o040755, &[]), ("init", 0o100755, &program)]),
+    )
+    .unwrap();
+    for engine in ["translate", "interp"] {
+        let lines = initramfs_run(
+            "riscv64-virt",
+            engine,
+            &images,
+            &initrd,
+            Some("RVA23"),
+            Duration::from_secs(600),
+        );
+        assert_eq!(
+            lines,
+            ["VECTOR 000001f6b47992a8 4160dcc3160398a3 5f88dbe2ca47d9f3 00000000000000c9"],
+            "{engine}: the vector program's output"
+        );
+    }
+}
+
 /// The Debian name of a machine kind's instruction set (busybox-static's, the kernel's), and its serial console.
 fn debian(kind: &str) -> (&'static str, &'static str) {
     match kind {
         "x86_64-q35" => ("amd64", "ttyS0"),
         "aarch64-virt" => ("arm64", "ttyAMA0"),
+        "riscv64-virt" => ("riscv64", "ttyS0"),
         _ => panic!("no machine kind {kind}"),
     }
 }
@@ -321,6 +432,7 @@ fn initramfs_run(
     engine: &str,
     images: &Path,
     initrd: &Path,
+    cpu: Option<&str>,
     timeout: Duration,
 ) -> Vec<String> {
     let (deb, console) = debian(kind);
@@ -343,6 +455,7 @@ fn initramfs_run(
     }
     let out = run
         .args(["--machine", kind, "--engine", engine])
+        .args(cpu.iter().flat_map(|c| ["--cpu", c]))
         .arg("--kernel")
         .arg(images.join(format!("linux-{deb}")))
         .arg("--initrd")
@@ -406,7 +519,7 @@ fn interp_and_translation_agree() {
             .unwrap_or(7200),
     );
     let init = std::fs::read(root().join("tests/fixtures/initramfs/init")).unwrap();
-    for kind in list("TM_NATIVE_MACHINES", "x86_64-q35,aarch64-virt") {
+    for kind in list("TM_NATIVE_MACHINES", "x86_64-q35,aarch64-virt,riscv64-virt") {
         let (uname, ..) = machine(&kind);
         let (deb, _) = debian(&kind);
         let busybox = std::fs::read(images.join(format!("busybox-{deb}"))).expect("busybox");
@@ -426,7 +539,7 @@ fn interp_and_translation_agree() {
         let mut seen: Vec<(String, Vec<String>)> = Vec::new();
         for engine in list("TM_NATIVE_ENGINES", "translate,interp") {
             let t = Instant::now();
-            let lines = initramfs_run(&kind, &engine, &images, &initrd, timeout);
+            let lines = initramfs_run(&kind, &engine, &images, &initrd, None, timeout);
             eprintln!(
                 "{kind} {engine}: {:.0} s; {lines:?}",
                 t.elapsed().as_secs_f64()

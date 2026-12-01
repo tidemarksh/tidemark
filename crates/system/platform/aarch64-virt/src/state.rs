@@ -145,14 +145,14 @@ mod tests {
             Arc::new(move || clock.load(Ordering::SeqCst)),
             0,
         );
-        let bar = v.pci.next_bar();
+        let bar = v.pci.next_bar(&crate::pci::WINDOWS);
         v.pci.add(Function::Blk(VirtioBlk::new(
             1 << 30,
             Arc::new(Signal::default()),
             bar,
             false,
         )));
-        let bar = v.pci.next_bar();
+        let bar = v.pci.next_bar(&crate::pci::WINDOWS);
         v.pci.add(Function::Input(VirtioInput::keyboard(bar)));
         v
     }

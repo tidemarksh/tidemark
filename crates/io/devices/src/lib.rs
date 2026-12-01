@@ -12,6 +12,7 @@ pub mod fat;
 pub mod fdt;
 pub mod flash;
 pub mod fw_cfg;
+pub mod goldfish_rtc;
 pub mod intx;
 pub mod mc146818;
 pub mod mmc;

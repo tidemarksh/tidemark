@@ -46,7 +46,19 @@ pub mod ctx {
     /// V12..V31 (16 bytes each); V0..V11 are at `V_LOW`, in the bytes before the shared words
     pub const V_HIGH: u64 = FPEN + 16;
     pub const V_LOW: u64 = 0;
-    pub const END: u64 = V_HIGH + 20 * 16;
+    /// The exclusive monitor while translated code runs (`tm_engine::emit::Monitor`): address, value (low and high
+    /// halves), size in bytes (u32, 0: none); the state's `exclusive` is copied in and out with the registers
+    pub const MON_ADDR: u64 = V_HIGH + 20 * 16;
+    pub const MON_VALUE: u64 = MON_ADDR + 8;
+    pub const MON_HIGH: u64 = MON_ADDR + 16;
+    pub const MON_SIZE: u64 = MON_ADDR + 24;
+    pub const MON: tm_engine::emit::Monitor = tm_engine::emit::Monitor {
+        addr: MON_ADDR,
+        value: MON_VALUE,
+        high: MON_HIGH,
+        size: MON_SIZE,
+    };
+    pub const END: u64 = MON_SIZE + 8;
     /// Where SIMD and floating-point register `r` is while translated code runs (the reference's are the state's,
     /// copied in and out around it)
     pub const fn v(r: u32) -> u64 {
@@ -280,56 +292,36 @@ impl Runtime {
         (r, any)
     }
 
-    /// After an access of `size` bytes at `va` that succeeded: remember its page for translated code, if it is RAM
-    /// of normal memory and the access stays inside it (a write: if the page holds no translated code). A device
-    /// was reached otherwise: the interrupts may have changed.
-    fn remember(&mut self, va: u64, size: u32, write: bool, p: Priv) {
-        if (va & 0xfff) + size as u64 > 4096 {
-            return;
-        }
-        let machine = self.machine;
-        let (hit, _) = self.with_memory(unsafe { &mut *machine }, |m, st| {
-            m.page(st, crate::mmu::untag(st, va), write, p)
-        });
-        match hit {
-            Ok(h) if !h.device && h.ram.is_some() => {
-                // (where the page starts in the store: a page need not start at a multiple of 4 KiB there, as a
-                // device's memory shared with the guest does not)
-                let ram = h.ram.unwrap() - (va & 0xfff);
-                // (where translated code finds the page: in the guest's memory)
-                let in_memory = self.mem.store_at() + ram;
-                let user = self.st.pstate.el == 0 || p == Priv::Unprivileged;
-                self.core
-                    .tlb_put_at(user, va, in_memory, h.pa, h.size, h.global, write);
+    /// The exclusive monitor into the context block (translated code is about to run, or a runtime function changed
+    /// it), and back.
+    pub fn monitor_to_ctx(&mut self) {
+        let m = self.st.exclusive;
+        // SAFETY: the context block's words, in the linear memory
+        unsafe {
+            *self.ctx32(ctx::MON_SIZE) = m.map_or(0, |m| m.size);
+            if let Some(m) = m {
+                *self.ctx64(ctx::MON_ADDR) = m.addr;
+                *self.ctx64(ctx::MON_VALUE) = m.value as u64;
+                *self.ctx64(ctx::MON_HIGH) = (m.value >> 64) as u64;
             }
-            _ => unsafe { *self.ctx32(ctx::ATTN) |= ATTN_CHECK },
         }
     }
+    pub fn monitor_from_ctx(&mut self) {
+        // SAFETY: as in `monitor_to_ctx`
+        self.st.exclusive = unsafe {
+            let size = *self.ctx32(ctx::MON_SIZE);
+            (size != 0).then(|| crate::arch::Exclusive {
+                addr: *self.ctx64(ctx::MON_ADDR),
+                size,
+                value: *self.ctx64(ctx::MON_VALUE) as u128
+                    | (*self.ctx64(ctx::MON_HIGH) as u128) << 64,
+            })
+        };
+    }
 
-    /// A load or store by translated code that did not find its page in the inline tables.
+    /// A load or store by translated code that did not find its page in the inline tables (`tm_engine::rt::access`).
     fn access(&mut self, va: u64, buf: &mut [u8], write: bool, p: Priv) -> bool {
-        let machine = self.machine;
-        let (r, code) = self.with_memory(unsafe { &mut *machine }, |m, st| {
-            if write {
-                m.write(st, va, buf, p)
-            } else {
-                m.read(st, va, buf, p)
-            }
-        });
-        match r {
-            Ok(()) => {
-                if code && unsafe { *self.ctx32(ctx::EXC) } == 0 {
-                    // code this vCPU runs was written: leave after this instruction
-                    unsafe { *self.ctx32(ctx::EXC) = 2 };
-                }
-                self.remember(va, buf.len() as u32, write, p);
-                true
-            }
-            Err(f) => {
-                self.fault(f);
-                false
-            }
-        }
+        tm_engine::rt::access(self, va, buf, write, p)
     }
 }
 
@@ -445,6 +437,7 @@ pub extern "C" fn rta_ldx(addr: u64, flags: u32) -> u64 {
     }
     let value = u128::from_le_bytes(b);
     r.st.exclusive = Some(crate::arch::Exclusive { addr, size, value });
+    r.monitor_to_ctx();
     if pair {
         let half = size * 8 / 2;
         let m = (1u128 << half) - 1;
@@ -477,11 +470,11 @@ pub extern "C" fn rta_stx(addr: u64, flags: u32, lo: u64, hi: u64) -> u32 {
     } else {
         lo as u128
     };
-    let Some(mon) =
-        r.st.exclusive
-            .take()
-            .filter(|m| m.addr == addr && m.size == size)
-    else {
+    // (the monitor is the context block's while translated code runs; taken: closed, whatever comes of it)
+    r.monitor_from_ctx();
+    let mon = r.st.exclusive.take();
+    r.monitor_to_ctx();
+    let Some(mon) = mon.filter(|m| m.addr == addr && m.size == size) else {
         return 1;
     };
     let machine = r.machine;
@@ -506,7 +499,9 @@ pub extern "C" fn rta_stx(addr: u64, flags: u32, lo: u64, hi: u64) -> u32 {
 /// CLREX.
 #[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_clrex"))]
 pub extern "C" fn rta_clrex() {
-    rt().st.exclusive = None;
+    let r = rt();
+    r.st.exclusive = None;
+    r.monitor_to_ctx();
 }
 
 /// DC ZVA: the 64-byte block of `v` is zeroed (at EL1: translated code at EL0 leaves DC ZVA to the reference).
@@ -665,19 +660,9 @@ pub extern "C" fn rta_fp(insn: u32, pc: u64) {
     unsafe { *r.ctx32(ctx::FPSR) = r.st.fpsr };
 }
 
-/// The high 64 bits of the 128-bit product (`signed`: of the operands as signed numbers).
-#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_mulh"))]
-pub extern "C" fn rta_mulh(a: u64, b: u64, signed: u32) -> u64 {
-    if signed != 0 {
-        ((a as i64 as i128 * b as i64 as i128) >> 64) as u64
-    } else {
-        ((a as u128 * b as u128) >> 64) as u64
-    }
-}
-
 /// The runtime functions translated code imports.
 pub fn runtime() -> Vec<tm_engine::host::RtFn> {
-    let addrs: [*const (); 15] = [
+    let addrs: [*const (); 14] = [
         rta_load as *const (),
         rta_store as *const (),
         rta_flags as *const (),
@@ -685,7 +670,6 @@ pub fn runtime() -> Vec<tm_engine::host::RtFn> {
         rta_ldx as *const (),
         rta_stx as *const (),
         rta_clrex as *const (),
-        rta_mulh as *const (),
         rta_dczva as *const (),
         rta_mrs as *const (),
         rta_daif as *const (),
@@ -704,4 +688,50 @@ pub fn runtime() -> Vec<tm_engine::host::RtFn> {
             addr,
         })
         .collect()
+}
+
+impl tm_engine::rt::Misses for Runtime {
+    type Arch = super::Arm;
+    type How = Priv;
+    type Fault = Fault;
+    fn core(&mut self) -> &mut tm_engine::rt::Core<super::Arm> {
+        &mut self.core
+    }
+    fn reference_access(
+        &mut self,
+        va: u64,
+        buf: &mut [u8],
+        write: bool,
+        p: Priv,
+    ) -> (Result<(), Fault>, bool) {
+        let machine = self.machine;
+        self.with_memory(unsafe { &mut *machine }, |m, st| {
+            if write {
+                m.write(st, va, buf, p)
+            } else {
+                m.read(st, va, buf, p)
+            }
+        })
+    }
+    fn fault(&mut self, f: Fault) {
+        Runtime::fault(self, f);
+    }
+    fn page_of(&mut self, va: u64, write: bool, p: Priv) -> Option<tm_engine::rt::Page> {
+        let machine = self.machine;
+        // (Armv8.0 without the hardware update of the access and dirty flags: a write's translation of a page it may
+        // not write faults, and sets nothing)
+        let (h, _) = self.with_memory(unsafe { &mut *machine }, |m, st| {
+            m.page(st, crate::mmu::untag(st, va), write, p)
+        });
+        h.ok().map(|h| tm_engine::rt::Page {
+            pa: h.pa,
+            // (a device's memory is not remembered)
+            ram: if h.device { None } else { h.ram },
+            size: h.size,
+            global: h.global,
+        })
+    }
+    fn user(&self, p: Priv) -> bool {
+        self.st.pstate.el == 0 || p == Priv::Unprivileged
+    }
 }

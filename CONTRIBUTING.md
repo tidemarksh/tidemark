@@ -10,7 +10,7 @@ tools. Without Nix, install the same versions:
 - Rust (`rust-toolchain.toml`), Node.js 26, pnpm (`packageManager` in `package.json`), Python 3 with PyYAML
 - Emscripten (`third_party/virglrenderer/build.toml`) for the GPU renderers
 - LLVM 21 wasm-ld with `third_party/llvm`'s patch, Binaryen and bc for the light machines' kernel
-- Chromium, qemu-img, qemu-aarch64 and clang for the tests
+- Chromium, qemu-img, qemu-aarch64, qemu-riscv64 and clang for the tests
 
 ## Building
 
@@ -62,8 +62,8 @@ file's header lists what it needs. Run the ones for the area you changed.
 One change per commit. Message: `type(scope): summary`.
 
 - type: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `style`, `build`, `chore`
-- scope: the area (`engine`, `isa-x86_64`, `isa-aarch64`, `platform`, `devices`, `gpu`, `user`, `linux`, `runtime`,
-  `vm`, `sdk`, `browser`, ...)
+- scope: the area (`engine`, `isa-x86_64`, `isa-aarch64`, `isa-riscv64`, `platform`, `devices`, `gpu`, `user`,
+  `linux`, `runtime`, `vm`, `sdk`, `browser`, ...)
 
 The body explains why. For performance or memory changes, include what you measured and how.
 

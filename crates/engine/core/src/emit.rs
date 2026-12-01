@@ -6,7 +6,7 @@
 use wasm_encoder::{BlockType, Encode, Instruction as W};
 
 use crate::flow::{Frame, TB, TV};
-use crate::wasm::{Sink, ma};
+use crate::wasm::{Sink, ga, ma};
 
 /// The most bytes of code a unit's translation may come to (V8 compiles no function of more than 7,654,321 bytes;
 /// a body of more than 7,000,000 is refused by the engine).
@@ -28,6 +28,17 @@ pub struct Places {
     pub ctx: u32,
     /// where the unit's code is now, less where it was translated
     pub delta: u32,
+}
+
+/// Where an instruction set keeps the monitor of its load-exclusive or load-reserved in the context block, while
+/// translated code runs: the address (u64), the value read (u64, zero-extended; `high`: the upper half of a pair's),
+/// and its size in bytes (u32; 0: no monitor open).
+#[derive(Clone, Copy, Debug)]
+pub struct Monitor {
+    pub addr: u64,
+    pub value: u64,
+    pub high: u64,
+    pub size: u64,
 }
 
 pub struct Base {
@@ -276,5 +287,98 @@ impl Base {
         self.push(addr);
         let guest64 = self.guest64;
         crate::wasm::tlb_address(self, e, table, guest64);
+    }
+
+    /// A load-exclusive or load-reserved (AArch64's LDXR, RISC-V's LR) of `size` bytes (1, 2, 4 or 8) at `addr`
+    /// through the table at `table`: where `addr` is aligned and the table has its page, an atomic load (sequentially
+    /// consistent: at least what an acquire asks), its value zero-extended in the returned i64 local, and the monitor
+    /// at `mon` set to it. The caller writes, after this, what the processor does otherwise (its runtime: it sets the
+    /// local and the monitor), then closes the frame. (The monitor is in the context block while translated code
+    /// runs: the instruction set copies it from and to its state with the registers.)
+    pub fn load_reserved(&mut self, addr: TV, size: u32, table: u64, mon: Monitor) -> u32 {
+        let v = self.t64();
+        let e = self.tlb_hit(addr, size, table, false);
+        self.aligned(addr, size);
+        self.e(W::I32And);
+        self.open_if(true);
+        self.tlb_address(addr, e, table);
+        let m = ga(0, size.trailing_zeros());
+        self.e(match size {
+            1 => W::I64AtomicLoad8U(m),
+            2 => W::I64AtomicLoad16U(m),
+            4 => W::I64AtomicLoad32U(m),
+            _ => W::I64AtomicLoad(m),
+        });
+        self.e(W::LocalSet(v));
+        for (off, val) in [
+            (mon.addr, addr),
+            (mon.value, TV::L(v)),
+            (mon.high, TV::C(0)),
+        ] {
+            self.ctx_addr();
+            self.push(val);
+            self.e(W::I64Store(ma(off, 3)));
+        }
+        self.ctx_addr();
+        self.e(W::I32Const(size as i32));
+        self.e(W::I32Store(ma(mon.size, 2)));
+        self.e(W::Else);
+        v
+    }
+
+    /// A store-exclusive or store-conditional (STXR, SC) of the low `size` bytes of `new` at `addr`: where the
+    /// monitor at `mon` is of this address and size, `addr` is aligned and the table lets its page be written, an
+    /// atomic compare-and-exchange of the value the monitor read for `new` (the store is made if the bytes are still
+    /// that value, as the reference's monitor does), the monitor cleared; the returned i64 local 0 if it was made,
+    /// 1 if not. The caller writes the rest as for [`Self::load_reserved`] (its runtime: a monitor of another address
+    /// fails there without an access).
+    pub fn store_conditional(
+        &mut self,
+        addr: TV,
+        size: u32,
+        new: TV,
+        table: u64,
+        mon: Monitor,
+    ) -> u32 {
+        let status = self.t64();
+        let e = self.tlb_hit(addr, size, table, true);
+        self.aligned(addr, size);
+        self.e(W::I32And);
+        self.ctx_load32(mon.size);
+        self.e(W::I32Const(size as i32));
+        self.e(W::I32Eq);
+        self.e(W::I32And);
+        self.ctx_load64(mon.addr);
+        self.push(addr);
+        self.e(W::I64Eq);
+        self.e(W::I32And);
+        self.open_if(true);
+        self.tlb_address(addr, e, table);
+        self.ctx_load64(mon.value);
+        self.push(new);
+        let m = ga(0, size.trailing_zeros());
+        self.e(match size {
+            1 => W::I64AtomicRmw8CmpxchgU(m),
+            2 => W::I64AtomicRmw16CmpxchgU(m),
+            4 => W::I64AtomicRmw32CmpxchgU(m),
+            _ => W::I64AtomicRmwCmpxchg(m),
+        });
+        self.ctx_load64(mon.value);
+        self.e(W::I64Ne);
+        self.e(W::I64ExtendI32U);
+        self.e(W::LocalSet(status));
+        self.ctx_addr();
+        self.e(W::I32Const(0));
+        self.e(W::I32Store(ma(mon.size, 2)));
+        self.e(W::Else);
+        status
+    }
+
+    /// Whether `addr` is a multiple of `size` (a power of two): an i32 pushed.
+    fn aligned(&mut self, addr: TV, size: u32) {
+        self.push(addr);
+        self.e(W::I64Const(size as i64 - 1));
+        self.e(W::I64And);
+        self.e(W::I64Eqz);
     }
 }

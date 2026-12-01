@@ -94,7 +94,8 @@ const m = boot({
     seen += text;
     steps();
   },
-  log: (text) => process.stdout.write(`[host] ${text}\n`),
+  // (on stderr: stdout is the console, whose lines a log line written in the middle would break)
+  log: (text) => process.stderr.write(`[host] ${text}\n`),
 });
 typeOn = m.type;
 buttons = { power: m.powerButton, "ctrl-alt-del": m.ctrlAltDel };

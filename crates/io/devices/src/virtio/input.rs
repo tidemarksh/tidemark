@@ -257,6 +257,16 @@ impl VirtioInput {
         self.flush(mem, lapic);
     }
 
+    /// The power key (KEY_POWER), pressed and released: how a machine without a power button of its own tells the
+    /// guest that its user pressed one.
+    pub fn power_key(&mut self, mem: &PhysMem, lapic: &mut dyn Msi) {
+        for down in [1, 0] {
+            self.push(EV_KEY, KEY_POWER, down);
+            self.push(EV_SYN, 0, 0);
+        }
+        self.flush(mem, lapic);
+    }
+
     /// The wheel turned `steps` (positive: away from the user).
     pub fn wheel(&mut self, steps: i32, mem: &PhysMem, lapic: &mut dyn Msi) {
         self.push(EV_REL, REL_WHEEL, steps as u32);
@@ -301,6 +311,7 @@ impl VirtioInput {
 }
 
 const KEY_PAUSE: u16 = 119;
+const KEY_POWER: u16 = 116;
 
 /// Linux's key code for a scan code of set 1 without a prefix: the same number for the keys of the PC keyboard (1 to
 /// 88), the Japanese and Brazilian keys apart.

@@ -8,7 +8,20 @@
 mod arm;
 mod blocks;
 pub mod fast;
-pub mod fpa;
+/// Scalar floating-point arithmetic in wasm (`tm_engine::fpa`), with FPSR's flags: Arm decides tininess before
+/// rounding.
+pub mod fpa {
+    pub use tm_engine::fpa::*;
+
+    /// FPSR's cumulative flags (the forms raise these two).
+    pub const UFC: i32 = 8;
+    pub const IXC: i32 = 16;
+    pub const RULES: Rules = Rules {
+        inexact: IXC,
+        underflow: UFC,
+        tiny_after_rounding: false,
+    };
+}
 pub mod glue;
 pub mod lower;
 pub mod rt;

@@ -76,18 +76,17 @@ const F_SLOT: u32 = 3;
 const F_LDX: u32 = 4;
 const F_STX: u32 = 5;
 const F_CLREX: u32 = 6;
-const F_MULH: u32 = 7;
-const F_DCZVA: u32 = 8;
-const F_MRS: u32 = 9;
-const F_DAIF: u32 = 10;
-const F_FP: u32 = 11;
-const F_MSR: u32 = 12;
-const F_LOAD128: u32 = 13;
-const F_STORE128: u32 = 14;
+const F_DCZVA: u32 = 7;
+const F_MRS: u32 = 8;
+const F_DAIF: u32 = 9;
+const F_FP: u32 = 10;
+const F_MSR: u32 = 11;
+const F_LOAD128: u32 = 12;
+const F_STORE128: u32 = 13;
 
 /// Names, parameters and results of the runtime functions a unit imports (module "rt"), in order (`rt.rs`'s
 /// `rta_*`, exported by the engine's module as `rt_*`).
-pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 15] = {
+pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 14] = {
     use ValType::{I32, I64};
     [
         ("load", &[I64, I32], &[I64]),
@@ -97,7 +96,6 @@ pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 15] = {
         ("ldx", &[I64, I32], &[I64]),
         ("stx", &[I64, I32, I64, I64], &[I32]),
         ("clrex", &[], &[]),
-        ("mulh", &[I64, I64, I32], &[I64]),
         ("dczva", &[I64], &[]),
         ("mrs", &[I32], &[I64]),
         ("daif", &[I32, I64], &[]),
@@ -617,9 +615,29 @@ impl<'a> Emitter<'a> {
             SysOp::DcZva { rt } => {
                 self.has_store = true;
                 let v = if rt == 31 { TV::C(0) } else { self.x(rt) };
+                // At EL1 (Linux's clear_page: 64 of these a page; about 480,000 runtime calls a second in a parallel
+                // build on two processors), the block's 64 bytes as four 16-byte stores where the inline table lets
+                // its page be written; else, and at EL0 (where SCTLR_EL1.DZE decides), the runtime
+                let kernel = self.tlb == TLB_OFF;
+                if kernel {
+                    let block =
+                        self.bin(Bin::And, Width::W64, v, TV::C(!(crate::sys::ZVA_BYTES - 1)));
+                    let table = self.tlb;
+                    let e = self.tlb_hit(block, crate::sys::ZVA_BYTES as u32, table, true);
+                    self.open_if(true);
+                    for k in 0..crate::sys::ZVA_BYTES / 16 {
+                        self.tlb_address(block, e, table);
+                        self.e(W::V128Const(0));
+                        self.e(W::V128Store(ga(16 * k, 0)));
+                    }
+                    self.e(W::Else);
+                }
                 self.push(v);
                 self.e(W::Call(F_DCZVA));
                 self.after_rt();
+                if kernel {
+                    self.close();
+                }
             }
         }
     }
@@ -1119,6 +1137,7 @@ impl<'a> Emitter<'a> {
             r,
             flags,
             ok,
+            rules: fpa::RULES,
         };
         let a = self.t64();
         let b = self.t64();
@@ -1511,10 +1530,19 @@ impl<'a> Ops for Emitter<'a> {
         let w32 = w == Width::W32;
         let r = match op {
             Bin::UMulH | Bin::SMulH => {
+                // (the high half of the product, as x86's and RISC-V's: SMULH less each operand where the other is
+                // negative)
+                let (la, lb, t, u) = (self.t64(), self.t64(), self.t64(), self.t64());
                 self.push(a);
+                self.e(W::LocalSet(la));
                 self.push(b);
-                self.e(W::I32Const((op == Bin::SMulH) as i32));
-                self.e(W::Call(F_MULH));
+                self.e(W::LocalSet(lb));
+                let signed: &[(u32, u32)] = if op == Bin::SMulH {
+                    &[(la, lb), (lb, la)]
+                } else {
+                    &[]
+                };
+                tm_engine::wasm::mul_high(self, la, lb, [t, u], signed);
                 self.set64()
             }
             Bin::UDiv => {
@@ -2031,6 +2059,20 @@ impl<'a> Ops for Emitter<'a> {
         self.close();
     }
     fn load_exclusive(&mut self, addr: TV, size: u32, pair: bool) -> (TV, TV) {
+        // One register (Linux's atomics and locks on Armv8.0: about 100,000 a second in a parallel build on two
+        // processors): an atomic load and the monitor in the context block where the page is in the table
+        // (`Base::load_reserved`); else, and a pair, the runtime
+        if !pair {
+            let table = self.tlb;
+            let v = self.load_reserved(addr, size, table, ctx::MON);
+            self.push(addr);
+            self.e(W::I32Const(size as i32));
+            self.e(W::Call(F_LDX));
+            self.e(W::LocalSet(v));
+            self.after_rt();
+            self.close();
+            return (TV::L(v), TV::C(0));
+        }
         self.push(addr);
         self.e(W::I32Const((size | if pair { 0x100 } else { 0 }) as i32));
         self.e(W::Call(F_LDX));
@@ -2046,6 +2088,21 @@ impl<'a> Ops for Emitter<'a> {
     }
     fn store_exclusive(&mut self, addr: TV, size: u32, pair: bool, lo: TV, hi: TV) -> TV {
         self.has_store = true;
+        // (one register: a compare-and-exchange where the monitor is of this address, `Base::store_conditional`)
+        if !pair {
+            let table = self.tlb;
+            let status = self.store_conditional(addr, size, lo, table, ctx::MON);
+            self.push(addr);
+            self.e(W::I32Const(size as i32));
+            self.push(lo);
+            self.push(hi);
+            self.e(W::Call(F_STX));
+            self.e(W::I64ExtendI32U);
+            self.e(W::LocalSet(status));
+            self.after_rt();
+            self.close();
+            return TV::L(status);
+        }
         self.push(addr);
         self.e(W::I32Const((size | if pair { 0x100 } else { 0 }) as i32));
         self.push(lo);

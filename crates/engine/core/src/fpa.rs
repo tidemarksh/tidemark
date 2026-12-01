@@ -1,24 +1,29 @@
 //! Scalar floating-point arithmetic that translated code computes itself, in wasm's floating-point instructions,
-//! with the flags FPSR gathers (`fpu::flag`) as the reference gives them (`crate::fpu`, Arm's rules, tininess before
-//! rounding): each form says whether its result holds, and where it does not (a NaN, an infinity, a result near the
-//! limits of the format, where the error-free checks below do not hold) the reference runs the instruction. Only with
-//! FPCR's rounding to nearest, no flush to zero and no default NaN (the emitter looks).
+//! with the flags the instruction set gathers as its reference gives them: each form says whether its result holds,
+//! and where it does not (a NaN, an infinity, a result near the limits of the format, where the error-free checks
+//! below do not hold) the reference runs the instruction. Only for rounding to nearest, ties to even, without
+//! flushing to zero (the emitters look). The instruction set gives its flags' bits and when it decides tininess
+//! ([`Rules`]).
 //!
 //! Inexactness is decided exactly: a sum's error by Knuth's TwoSum, a product's by Dekker's split (each error-free
 //! while nothing overflows or underflows: the forms ask for operands well inside the format), a quotient q of a by b is
 //! exact if q * b is a, a square root r of a if r * r is a. Single precision is computed in double precision, where the
 //! products of two singles are exact and rounding twice gives what rounding once does (53 >= 2 * 24 + 2).
-//! The checks are the shared ones (`tm_engine::simd::exact`). `tests/a64_fp.rs` compares every form with the
-//! reference on special and random values.
+//! The checks are the shared ones (`crate::simd::exact`). `tests/a64_fp.rs` and the RISC-V crate's tests compare
+//! every form with the references on special and random values.
 
-use tm_engine::simd::exact::{self, c, finite, product, within};
+use crate::simd::exact::{self, c, finite, product, within};
 use wasm_encoder::Instruction as W;
 
-/// FPSR's cumulative flags.
-pub const IOC: i32 = 1;
-pub const DZC: i32 = 2;
-pub const UFC: i32 = 8;
-pub const IXC: i32 = 16;
+/// What an instruction set's floating-point flags are: the bits of inexact and underflow (the forms raise no other:
+/// where another would be raised the reference runs the instruction), and whether a result is tiny by its value before
+/// rounding (Arm) or after rounding to the format's precision with an unbounded exponent (RISC-V).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules {
+    pub inexact: i32,
+    pub underflow: i32,
+    pub tiny_after_rounding: bool,
+}
 
 /// A two-operand operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,13 +40,15 @@ pub enum Bin {
 }
 
 /// The locals the code works in: f64 temporaries; the result's bits (i64: a single's in the low half, the rest zero),
-/// the flags to add to FPSR (i32) and whether the result holds (i32).
+/// the flags to add to the instruction set's (i32) and whether the result holds (i32); and the instruction set's
+/// rules.
 #[derive(Clone, Copy, Debug)]
 pub struct Locals {
     pub f: [u32; 8],
     pub r: u32,
     pub flags: u32,
     pub ok: u32,
+    pub rules: Rules,
 }
 
 /// The operand in i64 local `x` (its bits), as an f64 (a single, exactly).
@@ -78,7 +85,8 @@ fn flag_if(out: &mut Vec<W<'static>>, l: Locals, flag: i32) {
     exact::flag_if(out, l.flags, flag)
 }
 
-/// The code of FADD, FSUB, FMUL, FNMUL, FDIV, FMAX, FMIN, FMAXNM, FMINNM of the operands in i64 locals `a` and `b`
+/// The code of a sum, a difference, a product (FNMUL: negated), a quotient, a maximum or a minimum (Arm's FMAXNM and
+/// FMINNM, RISC-V's FMAX and FMIN: alike without NaNs) of the operands in i64 locals `a` and `b`
 /// (their bits), double or single precision: it sets `l.r`, `l.flags` and `l.ok`.
 pub fn binary(op: Bin, double: bool, a: u32, b: u32, l: Locals) -> Vec<W<'static>> {
     let mut out = Vec::new();
@@ -143,7 +151,7 @@ pub fn binary(op: Bin, double: bool, a: u32, b: u32, l: Locals) -> Vec<W<'static
             if !double {
                 out.extend([W::LocalGet(r), W::LocalGet(s), W::F64Ne, W::I32Or]);
             }
-            flag_if(&mut out, l, IXC);
+            flag_if(&mut out, l, l.rules.inexact);
             // (a tiny sum is exact; an infinity or a NaN goes to the reference)
             finite(&mut out, r);
             out.push(W::LocalSet(l.ok));
@@ -165,7 +173,7 @@ pub fn binary(op: Bin, double: bool, a: u32, b: u32, l: Locals) -> Vec<W<'static
                     W::I32And,
                     W::I32And,
                 ]);
-                flag_if(&mut out, l, IXC);
+                flag_if(&mut out, l, l.rules.inexact);
                 // holds: finite, and either operand 0, or both well inside the format
                 finite(&mut out, r);
                 out.extend([
@@ -184,7 +192,7 @@ pub fn binary(op: Bin, double: bool, a: u32, b: u32, l: Locals) -> Vec<W<'static
                 // the double product of two singles is exact: inexact if rounding it to single moved it, tiny if it is
                 // below the smallest normal (and not 0)
                 out.extend([W::LocalGet(r), W::LocalGet(s), W::F64Ne, W::LocalTee(l.ok)]);
-                flag_if(&mut out, l, IXC);
+                flag_if(&mut out, l, l.rules.inexact);
                 out.extend([
                     W::LocalGet(l.ok),
                     W::LocalGet(s),
@@ -193,8 +201,23 @@ pub fn binary(op: Bin, double: bool, a: u32, b: u32, l: Locals) -> Vec<W<'static
                     W::F64Lt,
                     W::I32And,
                 ]);
-                flag_if(&mut out, l, UFC);
+                if l.rules.tiny_after_rounding {
+                    // (tiny after rounding: the result below the smallest normal; rounded up to it from below, the
+                    // unbounded rounding may or may not reach it, which the reference decides)
+                    out.extend([
+                        W::LocalGet(r),
+                        W::F64Abs,
+                        c(2f64.powi(-126)),
+                        W::F64Lt,
+                        W::I32And,
+                    ]);
+                }
+                flag_if(&mut out, l, l.rules.underflow);
                 finite(&mut out, r);
+                if l.rules.tiny_after_rounding {
+                    near_smallest_normal(&mut out, s, r);
+                    out.push(W::I32And);
+                }
                 out.push(W::LocalSet(l.ok));
             }
             if op == Bin::Nmul {
@@ -222,7 +245,7 @@ pub fn binary(op: Bin, double: bool, a: u32, b: u32, l: Locals) -> Vec<W<'static
                     W::F64Ne,
                     W::I32And,
                 ]);
-                flag_if(&mut out, l, IXC);
+                flag_if(&mut out, l, l.rules.inexact);
                 // holds: finite, and x 0 (y not), or both well inside the format
                 finite(&mut out, r);
                 out.extend([
@@ -250,7 +273,7 @@ pub fn binary(op: Bin, double: bool, a: u32, b: u32, l: Locals) -> Vec<W<'static
                     W::F64Ne,
                     W::I32And,
                 ]);
-                flag_if(&mut out, l, IXC);
+                flag_if(&mut out, l, l.rules.inexact);
                 // holds: the quotient and the divisor finite, and x 0, or the quotient not near the smallest normal
                 // (tininess before rounding is decided by the reference there)
                 finite(&mut out, r);
@@ -300,7 +323,7 @@ pub fn sqrt(double: bool, a: u32, l: Locals) -> Vec<W<'static>> {
             W::F64Ne,
             W::I32And,
         ]);
-        flag_if(&mut out, l, IXC);
+        flag_if(&mut out, l, l.rules.inexact);
         out.extend([W::LocalGet(x), c(0.0), W::F64Eq]);
         out.extend([
             W::LocalGet(x),
@@ -321,7 +344,7 @@ pub fn sqrt(double: bool, a: u32, l: Locals) -> Vec<W<'static>> {
             W::LocalGet(x),
             W::F64Ne,
         ]);
-        flag_if(&mut out, l, IXC);
+        flag_if(&mut out, l, l.rules.inexact);
         // (a negative operand gives a NaN: the reference; -0 and +0 give themselves)
         finite(&mut out, r);
         out.push(W::LocalSet(l.ok));
@@ -384,7 +407,7 @@ pub fn convert(to_double: bool, a: u32, l: Locals) -> Vec<W<'static>> {
     } else {
         result(&mut out, false, l, r);
         out.extend([W::LocalGet(r), W::LocalGet(x), W::F64Ne]);
-        flag_if(&mut out, l, IXC);
+        flag_if(&mut out, l, l.rules.inexact);
         // holds: finite, and 0 or at least the smallest normal single (no tininess)
         finite(&mut out, r);
         out.extend([
@@ -448,7 +471,7 @@ pub fn from_int(double: bool, wide: bool, signed: bool, a: u32, l: Locals) -> Ve
         W::LocalSet(v),
     ]);
     out.extend([W::I32Const(0), W::LocalSet(l.flags), W::LocalGet(v)]);
-    flag_if(&mut out, l, IXC);
+    flag_if(&mut out, l, l.rules.inexact);
     out.push(W::LocalGet(x));
     if double {
         out.push(W::I64ReinterpretF64);
@@ -503,7 +526,7 @@ pub fn to_int(double: bool, wide: bool, signed: bool, a: u32, l: Locals) -> Vec<
         W::LocalGet(x),
         W::F64Ne,
     ]);
-    flag_if(&mut out, l, IXC);
+    flag_if(&mut out, l, l.rules.inexact);
     out
 }
 
@@ -557,7 +580,7 @@ pub fn round(double: bool, mode: Round, exact: bool, a: u32, l: Locals) -> Vec<W
     out.extend([W::I32Const(0), W::LocalSet(l.flags)]);
     if exact {
         out.extend([W::LocalGet(r), W::LocalGet(x), W::F64Ne]);
-        flag_if(&mut out, l, IXC);
+        flag_if(&mut out, l, l.rules.inexact);
     }
     out.extend([W::LocalGet(x), W::LocalGet(x), W::F64Eq, W::LocalSet(l.ok)]);
     out
@@ -638,7 +661,7 @@ pub fn mul_add(
     // (`l.r` holds the error's being non-zero for a moment; then the result)
     if double {
         out.extend([W::LocalGet(l.r), W::I32WrapI64]);
-        flag_if(&mut out, l, IXC);
+        flag_if(&mut out, l, l.rules.inexact);
         out.push(W::LocalGet(x));
         result(&mut out, true, l, r);
     } else {
@@ -681,7 +704,7 @@ pub fn mul_add(
         ]);
         out.extend([
             W::LocalGet(l.flags),
-            W::I32Const(IXC),
+            W::I32Const(l.rules.inexact),
             W::I32Mul,
             W::LocalSet(l.flags),
         ]);
@@ -696,9 +719,41 @@ pub fn mul_add(
             W::F64Lt,
             W::I32And,
         ]);
-        flag_if(&mut out, l, UFC);
+        if l.rules.tiny_after_rounding {
+            out.extend([
+                W::LocalGet(r),
+                W::F64Abs,
+                c(2f64.powi(-126)),
+                W::F64Lt,
+                W::I32And,
+            ]);
+        }
+        flag_if(&mut out, l, l.rules.underflow);
     }
     finite(&mut out, r);
-    out.extend([W::LocalGet(l.ok), W::I32And, W::LocalSet(l.ok)]);
+    out.extend([W::LocalGet(l.ok), W::I32And]);
+    if !double && l.rules.tiny_after_rounding {
+        near_smallest_normal(&mut out, x, r);
+        out.push(W::I32And);
+    }
+    out.push(W::LocalSet(l.ok));
     out
+}
+
+/// Whether tininess after rounding is plain (on the stack, an i32): not the exact single-precision value `exact` (an
+/// f64 local) below the smallest normal with its rounding `rounded` at it, where rounding with an unbounded exponent
+/// decides.
+fn near_smallest_normal(out: &mut Vec<W<'static>>, exact: u32, rounded: u32) {
+    out.extend([
+        W::LocalGet(exact),
+        W::F64Abs,
+        c(2f64.powi(-126)),
+        W::F64Lt,
+        W::LocalGet(rounded),
+        W::F64Abs,
+        c(2f64.powi(-126)),
+        W::F64Eq,
+        W::I32And,
+        W::I32Eqz,
+    ]);
 }

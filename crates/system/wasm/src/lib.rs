@@ -1,5 +1,5 @@
 //! The machine as one wasm module per machine kind: the crate built with that kind's feature (`x86_64-q35`,
-//! `aarch64-virt`; `cargo xtask wasm` puts each in `target/modules/<kind>/tidemark.wasm`). Every module exports
+//! `aarch64-virt`, `riscv64-virt`; `cargo xtask wasm` puts each in `target/modules/<kind>/tidemark.wasm`). Every module exports
 //! the same `tm_*` functions ([`entry`]), so the host drives each the same way. It runs on its instruction set's
 //! engine, a module of its own on the same guest memory ([`engine`]).
 //!
@@ -23,13 +23,23 @@ mod storage;
 mod entry;
 
 // The machine kind this module is built for: one feature, one machine crate (with its instruction set's engine).
-#[cfg(all(feature = "aarch64-virt", not(feature = "x86_64-q35")))]
+#[cfg(feature = "aarch64-virt")]
 use tm_platform_aarch64_virt as platform;
-#[cfg(all(feature = "x86_64-q35", not(feature = "aarch64-virt")))]
+#[cfg(feature = "riscv64-virt")]
+use tm_platform_riscv64_virt as platform;
+#[cfg(feature = "x86_64-q35")]
 use tm_platform_x86_64_q35 as platform;
-#[cfg(not(any(feature = "x86_64-q35", feature = "aarch64-virt")))]
+#[cfg(not(any(
+    feature = "x86_64-q35",
+    feature = "aarch64-virt",
+    feature = "riscv64-virt"
+)))]
 compile_error!("build with one machine kind's feature");
-#[cfg(all(feature = "x86_64-q35", feature = "aarch64-virt"))]
+#[cfg(any(
+    all(feature = "x86_64-q35", feature = "aarch64-virt"),
+    all(feature = "x86_64-q35", feature = "riscv64-virt"),
+    all(feature = "aarch64-virt", feature = "riscv64-virt")
+))]
 compile_error!("build with one machine kind's feature, not two");
 
 #[link(wasm_import_module = "host")]

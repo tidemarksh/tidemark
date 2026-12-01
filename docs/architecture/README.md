@@ -9,7 +9,7 @@ crates/io, packages/io                 devices, GPU, networks, relay (shared)
 crates/engine, packages/engine         the engine
 ```
 
-The engine supports x86-64 and AArch64; RISC-V is planned ([adding-an-instruction-set.md](adding-an-instruction-set.md)).
+The engine supports x86-64, AArch64 and RISC-V ([adding-an-instruction-set.md](adding-an-instruction-set.md)).
 
 The code calls the two products `system` and `user`, as QEMU names its two modes. The app calls `user` machines
 _light machines_.
@@ -21,6 +21,7 @@ _light machines_.
 | [engine.md](engine.md)                                       | the engine's boundary, guest memory, the dispatcher, translation, compiling ahead |
 | [x86_64.md](x86_64.md)                                       | the x86-64 CPU and its translation                                                |
 | [aarch64.md](aarch64.md)                                     | the AArch64 CPU and its translation                                               |
+| [riscv64.md](riscv64.md)                                     | the RISC-V CPU and its translation                                                |
 | [machines.md](machines.md)                                   | machine kinds, firmware, scheduling, Suspend                                      |
 | [devices.md](devices.md)                                     | PCI, virtio and other devices, disk images                                        |
 | [gpu.md](gpu.md)                                             | the screen, OpenGL and Vulkan                                                     |
@@ -48,7 +49,7 @@ _light machines_.
 | `crates/io/download`, `download-wasm` | downloads through the relay                                                                           |
 | `crates/system/machine`               | what every machine kind provides                                                                      |
 | `crates/system/vmm`                   | processor threads and the files thread                                                                |
-| `crates/system/platform/<kind>`       | a machine kind (`x86_64-q35`, `aarch64-virt`)                                                         |
+| `crates/system/platform/<kind>`       | a machine kind (`x86_64-q35`, `aarch64-virt`, `riscv64-virt`)                                                       |
 | `crates/system/wasm`                  | the machine as a wasm module, one per kind                                                            |
 | `crates/user/wasm`                    | the light machines' devices as a wasm module                                                          |
 | `packages/engine`                     | the engine's JavaScript                                                                               |
@@ -59,7 +60,7 @@ _light machines_.
 | `packages/user`                       | light machines                                                                                        |
 | `packages/sdk`                        | the SDK: machines in a page or in Node.js, and the `tidemark` command                                 |
 | `apps/vm`                             | the app                                                                                               |
-| `packages/portal`                     | opening guest servers in the browser (not built yet)                                                  |
+| `packages/portal`                     | the portal's site: a guest's web server in a tab of its own                                                  |
 | `third_party/<project>`               | EDK2, Mesa, virglrenderer, LLVM, Linux, and our patches                                               |
 | `tests`                               | golden, native, browser and light machine tests                                                       |
 | `tools`                               | `tm-run` and a wasmtime host for translated code                                                      |

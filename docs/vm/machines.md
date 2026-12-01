@@ -2,11 +2,12 @@
 
 ## Kinds
 
-| Kind           | Runs                                                                   |
-| -------------- | ---------------------------------------------------------------------- |
-| x86-64 (Q35)   | x86-64 operating systems on a PC with UEFI                             |
-| AArch64 (virt) | AArch64 operating systems on QEMU's Arm board with UEFI                |
-| Linux, light   | Linux programs (x86-64, 32-bit x86, AArch64) on the app's Linux kernel |
+| Kind           | Runs                                                                           |
+| -------------- | ------------------------------------------------------------------------------ |
+| x86-64 (Q35)   | x86-64 operating systems on a PC with UEFI                                     |
+| AArch64 (virt) | AArch64 operating systems on QEMU's Arm board with UEFI                        |
+| RISC-V (virt)  | RISC-V operating systems on QEMU's RISC-V board with UEFI                      |
+| Linux, light   | Linux programs (x86-64, 32-bit x86, AArch64, RISC-V) on the app's Linux kernel |
 
 A light machine has no firmware and boots faster, but runs only Linux with the app's kernel.
 
@@ -26,7 +27,8 @@ Under **Advanced** you can set up to 64 processors and 64 GiB of memory.
 
 ## CPU model
 
-x86-64 machines: x86-64-v2 (default) or x86-64-v1. AArch64 machines: Armv8.0-A.
+x86-64 machines: x86-64-v2 (default) or x86-64-v1. AArch64 machines: Armv8.0-A. RISC-V machines: RVA23 (default;
+Ubuntu 26.04 needs it) or RVA20.
 
 ## Boot
 

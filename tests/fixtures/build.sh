@@ -1,15 +1,18 @@
 #!/bin/sh
-# build.sh <x86_64|aarch64>: rebuild <arch>/fns.bin and <arch>/fns.syms from fns.c. Only to change the fixture: the
+# build.sh <x86_64|aarch64|riscv64>: rebuild <arch>/fns.bin and <arch>/fns.syms from fns.c. Only to change the fixture: the
 # golden hashes in golden.rs are pinned to these bytes (another compiler makes other bytes; record the hashes anew).
 set -e
 cd "$(dirname "$0")"
 case "$1" in
 x86_64) target=x86_64-linux-gnu ;;
 aarch64) target=aarch64-linux-gnu ;;
-*) echo "build.sh x86_64|aarch64" >&2; exit 2 ;;
+riscv64) target=riscv64-linux-gnu ;;
+*) echo "build.sh x86_64|aarch64|riscv64" >&2; exit 2 ;;
 esac
-LLD=$(find "$(rustc --print sysroot)" -name rust-lld -type f | head -1)
+LLD=$(find -L "$(rustc --print sysroot)" -name rust-lld -type f | head -1)
 tmp=$(mktemp -d)
+# (Nix's compiler wrapper adds hardening flags for the host, some of which other targets do not have)
+export NIX_HARDENING_ENABLE=""
 clang --target=$target -O2 -fPIC -fno-stack-protector -ffreestanding -c -o $tmp/fns.o fns.c
 $LLD -flavor gnu -static -e 0 -z max-page-size=4096 --image-base=0x400000 -o $tmp/fns.elf $tmp/fns.o
 mkdir -p $1

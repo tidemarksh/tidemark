@@ -1,12 +1,12 @@
 //! The light machine (packages/user): the Linux kernel for wasm (third_party/linux) on one or several CPUs (a worker
-//! each), which runs the user programs on the engine (x86-64's, 32-bit x86's, AArch64's), booted in Node.js
+//! each), which runs the user programs on the engine (x86-64's, 32-bit x86's, AArch64's, RISC-V's), booted in Node.js
 //! (tests/user/boot.mjs) and in browsers (tests/user/browser). It needs the kernels (`cargo xtask linux`, into
 //! target/third_party/linux/<isa>/), the engine's and the devices' modules (`cargo xtask wasm user`, into
 //! target/modules/): as for a machine, a guest's memory of at most 4 GiB is a 32-bit memory with vmlinux.wasm
 //! and engine.wasm, a larger one a 64-bit memory with vmlinux-64.wasm and engine-64.wasm.
 //!
 //! The small tests' first process is a static program (tests/user/*.c) in an initramfs the test writes with
-//! /dev/console; the others boot Debian's own cloud images (TM_WORKLOADS, TM_DEBIAN_ARM64) with a disk, the
+//! /dev/console; the others boot Debian's own cloud images (TM_WORKLOADS, TM_DEBIAN_ARM64, TM_DEBIAN_RISCV64) with a disk, the
 //! cloud-init seed and a network card, through the relay (TM_USER_RELAY).
 
 use std::path::{Path, PathBuf};
@@ -157,6 +157,8 @@ fn boot_machine(mut machine: serde_json::Value) -> (String, Duration) {
         .arg(root().join("tests/user/ts-loader.mjs"))
         .arg(root().join("tests/user/boot.mjs"))
         .arg(&file)
+        // (the page's log: the test's own, beside the console it returns)
+        .stderr(std::process::Stdio::inherit())
         .output()
         .expect("run node (`nix develop` has it)");
     (
@@ -399,6 +401,71 @@ fn runs_an_aarch64_program() {
         has(
             &console,
             "tls 32343, signal 10 code 0 fpu kept, counter on, child 7\r\n",
+        );
+        has(&console, "Attempted to kill init! exitcode=0x00002a00");
+    }
+}
+
+/// An initramfs with /dev/console and tests/user/hello64r.c, a static RISC-V program, as /init.
+fn riscv64_initramfs() -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("user-riscv64");
+    std::fs::create_dir_all(&dir).unwrap();
+    let init = dir.join("init");
+    let cc = std::env::var("CC_wasm32_wasip1").unwrap_or_else(|_| "clang".into());
+    let out = Command::new(cc)
+        .args([
+            "--target=riscv64-linux-gnu",
+            "-march=rv64gc",
+            "-O2",
+            "-ffreestanding",
+            "-fno-stack-protector",
+        ])
+        .args([
+            "-nostdlib",
+            "-static",
+            "-fuse-ld=lld",
+            "-Wl,-e,_start",
+            "-o",
+        ])
+        .arg(&init)
+        .arg(root().join("tests/user/hello64r.c"))
+        .output()
+        .expect("run clang (`nix develop` has it)");
+    assert!(
+        out.status.success(),
+        "hello64r.c: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let elf = std::fs::read(&init).unwrap();
+    let image = dir.join("initramfs.cpio");
+    let files = [
+        Entry("dev", 0o040755, &[], (0, 0)),
+        Entry("dev/console", 0o020600, &[], (5, 1)),
+        Entry("init", 0o100755, &elf, (0, 0)),
+    ];
+    std::fs::write(&image, cpio(&files)).unwrap();
+    image
+}
+
+/// A RISC-V program as the first process, on 2 CPUs (the kernel and the engine for RISC-V): its system calls through
+/// ECALL, its TLS (tp), a signal on a handler with SA_SIGINFO (it returns through the kernel's [sigpage]) with a
+/// floating-point register kept across it, the time, riscv_hwprobe, fork and wait4; it exits with 42. The same on 16
+/// CPUs in a 64-bit memory (4608 MiB: vmlinux-64.wasm, engine-64.wasm).
+#[test]
+#[ignore = "needs the kernels and the engine built: cargo xtask linux riscv64, cargo xtask wasm user"]
+fn runs_a_riscv64_program() {
+    for (mib, cpus) in [(256, 2), (4608, 16)] {
+        let (console, _) = boot_machine(serde_json::json!({
+            "isa": "riscv64",
+            "mib": mib,
+            "cpus": cpus,
+            "initramfs": riscv64_initramfs().display().to_string(),
+            "commandLine": "console=hvc0 panic=-1",
+        }));
+        has(&console, &format!("SMP: {cpus} CPUs online"));
+        has(
+            &console,
+            "tls 32343, signal 10 code 0 fpu kept, time on, zbb, child 7\r\n",
         );
         has(&console, "Attempted to kill init! exitcode=0x00002a00");
     }
@@ -949,6 +1016,58 @@ fn debian_arm64_on_four_cpus_with_the_network() {
     has(&console, "the machine stopped: the kernel powered off");
 }
 
+/// Debian's own riscv64 cloud image (TM_DEBIAN_RISCV64: debian-13-generic-riscv64 as a raw image, `qemu-img convert
+/// -O raw`; Debian makes no genericcloud image for riscv64), unchanged, on 4 CPUs of the RISC-V kernel with a network
+/// card, as [`debian_arm64_on_four_cpus_with_the_network`].
+#[test]
+#[ignore = "needs Debian's riscv64 image (TM_DEBIAN_RISCV64), the relay (TM_USER_RELAY), the kernels and the modules built"]
+fn debian_riscv64_on_four_cpus_with_the_network() {
+    let image = PathBuf::from(
+        std::env::var("TM_DEBIAN_RISCV64")
+            .expect("TM_DEBIAN_RISCV64: Debian's riscv64 cloud image, raw"),
+    );
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debian-riscv64");
+    let (image, bytes, seed) = cloud_machine(
+        image.parent().unwrap(),
+        image.file_name().unwrap().to_str().unwrap(),
+        &dir,
+        "riscv64",
+    );
+    let mut machine = serde_json::json!({
+        "isa": "riscv64",
+        "mib": 2000,
+        "cpus": 4,
+        "commandLine": "console=hvc0 root=/dev/vda1 ro",
+        "disks": [{ "file": image.display().to_string(), "bytes": bytes }],
+        "seed": seed,
+        "script": [
+            { "wait": "cloud-init.target", "type": "" },
+            { "wait": "login:", "type": "alice\n" },
+            { "wait": "Password:", "type": format!("{PASSWORD}\n") },
+            { "wait": "$ ", "type": "sudo -i\n" },
+            { "wait": "# ", "type": "echo MACHINE $(uname -m) CPUS $(nproc); for i in 1 2 3 4; do ( s=0; for j in \
+                $(seq 1 20000); do s=$((s+j)); done; echo JOB $s ) & done; wait; ip -c=never -4 -br addr show enp0s3; \
+                curl -s -o /dev/null -w 'HTTP %{http_code}\\n' http://deb.debian.org/debian/dists/trixie/Release; \
+                python3 -c 'import math; print(\"PY\", math.factorial(20))'; echo STATE $(systemctl is-system-running); \
+                echo NET''DONE\n" },
+            { "wait": "NETDONE", "button": "power" },
+        ],
+    });
+    with_network(&mut machine);
+    let (console, _) = boot_machine(machine);
+    std::fs::write(dir.join("debian.log"), &console).unwrap();
+    let _ = std::fs::remove_file(&image);
+    has(&console, "SMP: 4 CPUs online");
+    has(&console, "MACHINE riscv64 CPUS 4");
+    assert_eq!(console.matches("JOB 200010000").count(), 4, "{console}");
+    has(&console, "10.0.2.2/24");
+    has(&console, "HTTP 200");
+    has(&console, "PY 2432902008176640000");
+    has(&console, "STATE running");
+    has(&console, "systemd-shutdown[1]: Powering off.");
+    has(&console, "the machine stopped: the kernel powered off");
+}
+
 /// Suspend: Debian on 2 CPUs with a network card, logged in, a counter running in the background, is saved (its memory
 /// and its devices' state, in two files) and stops; another machine goes on from the files: the shell answers, the
 /// counter goes on counting, the wall clock is right, both CPUs run programs, timers fire, the card keeps its address,
@@ -970,6 +1089,18 @@ fn debian_arm64_suspends_and_resumes() {
         std::env::var("TM_DEBIAN_ARM64").expect("TM_DEBIAN_ARM64: Debian's arm64 cloud image, raw"),
     );
     suspends_and_resumes("aarch64", &image, "suspend-arm64");
+}
+
+/// Suspend as [`debian_suspends_and_resumes`], with Debian's own riscv64 cloud image (TM_DEBIAN_RISCV64, raw) on the
+/// RISC-V kernel.
+#[test]
+#[ignore = "needs Debian's riscv64 image (TM_DEBIAN_RISCV64), the relay (TM_USER_RELAY), the kernels and the modules built"]
+fn debian_riscv64_suspends_and_resumes() {
+    let image = PathBuf::from(
+        std::env::var("TM_DEBIAN_RISCV64")
+            .expect("TM_DEBIAN_RISCV64: Debian's riscv64 cloud image, raw"),
+    );
+    suspends_and_resumes("riscv64", &image, "suspend-riscv64");
 }
 
 /// Debian (the image at `image`, for instruction set `isa`) on 2 CPUs saved and restored: the test of

@@ -45,6 +45,115 @@ pub trait Sink {
     fn hint(&mut self, likely: u32);
 }
 
+/// The high 64 bits of the 128-bit product of the i64 locals `a` and `b`, pushed: from four 32 x 32 products (in the
+/// i64 temporaries `t` and `u`), less `y` where `x` is negative for each pair of `signed` (a signed by signed product:
+/// both pairs; signed by unsigned: one). (Here rather than by a runtime call: a division by a constant compiles to a
+/// high half, about 490,000 of them a second in a bash loop.)
+pub fn mul_high(s: &mut impl Sink, a: u32, b: u32, [t, u]: [u32; 2], signed: &[(u32, u32)]) {
+    let lo = |s: &mut dyn FnMut(W<'static>), l: u32| {
+        s(W::LocalGet(l));
+        s(W::I64Const(0xffff_ffff));
+        s(W::I64And);
+    };
+    let hi = |s: &mut dyn FnMut(W<'static>), l: u32| {
+        s(W::LocalGet(l));
+        s(W::I64Const(32));
+        s(W::I64ShrU);
+    };
+    let e = &mut |w: W<'static>| s.e(w);
+    lo(e, a);
+    lo(e, b);
+    e(W::I64Mul);
+    e(W::LocalSet(t));
+    hi(e, a);
+    lo(e, b);
+    e(W::I64Mul);
+    hi(e, t);
+    e(W::I64Add);
+    e(W::LocalSet(u));
+    lo(e, a);
+    hi(e, b);
+    e(W::I64Mul);
+    lo(e, u);
+    e(W::I64Add);
+    e(W::LocalSet(t));
+    hi(e, a);
+    hi(e, b);
+    e(W::I64Mul);
+    hi(e, u);
+    e(W::I64Add);
+    hi(e, t);
+    e(W::I64Add);
+    for &(x, y) in signed {
+        e(W::LocalGet(x));
+        e(W::I64Const(63));
+        e(W::I64ShrS);
+        e(W::LocalGet(y));
+        e(W::I64And);
+        e(W::I64Sub);
+    }
+}
+
+/// Which part of a 128-bit carry-less product [`carryless`] gives: its low 64 bits, its high 64 bits, or bits 126..63
+/// (RISC-V's CLMUL, CLMULH, CLMULR).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carryless {
+    Low,
+    High,
+    Reversed,
+}
+
+/// The carry-less product of the i64 locals `a` and `b` (the part `part`), pushed: a loop over `b`'s 64 bits, `a`
+/// shifted by each that is set, gathered by exclusive or (in the i64 temporaries `r` and `k`).
+pub fn carryless(s: &mut impl Sink, a: u32, b: u32, [r, k]: [u32; 2], part: Carryless) {
+    use wasm_encoder::BlockType;
+    s.e(W::I64Const(0));
+    s.e(W::LocalSet(r));
+    s.e(W::I64Const(0));
+    s.e(W::LocalSet(k));
+    s.e(W::Loop(BlockType::Empty));
+    s.e(W::LocalGet(r));
+    // a's part shifted by k: a << k; for the high half a >> (64 - k), as (a >> 1) >> (63 - k) (0 for k = 0); for
+    // bits 126..63, a >> (63 - k)
+    s.e(W::LocalGet(a));
+    match part {
+        Carryless::Low => {
+            s.e(W::LocalGet(k));
+            s.e(W::I64Shl);
+        }
+        Carryless::High | Carryless::Reversed => {
+            if part == Carryless::High {
+                s.e(W::I64Const(1));
+                s.e(W::I64ShrU);
+            }
+            s.e(W::I64Const(63));
+            s.e(W::LocalGet(k));
+            s.e(W::I64Sub);
+            s.e(W::I64ShrU);
+        }
+    }
+    // where bit k of b is set: 0 - ((b >> k) & 1), all ones or none
+    s.e(W::I64Const(0));
+    s.e(W::LocalGet(b));
+    s.e(W::LocalGet(k));
+    s.e(W::I64ShrU);
+    s.e(W::I64Const(1));
+    s.e(W::I64And);
+    s.e(W::I64Sub);
+    s.e(W::I64And);
+    s.e(W::I64Xor);
+    s.e(W::LocalSet(r));
+    s.e(W::LocalGet(k));
+    s.e(W::I64Const(1));
+    s.e(W::I64Add);
+    s.e(W::LocalTee(k));
+    s.e(W::I64Const(64));
+    s.e(W::I64LtU);
+    s.e(W::BrIf(0));
+    s.e(W::End);
+    s.e(W::LocalGet(r));
+}
+
 /// The inline lookup of the table of remembered translations, in two steps around the caller's pushes of the
 /// address: after the address is pushed, [`tlb_last_page`] leaves the page of the access's last byte; after the
 /// address is pushed again, [`tlb_slot`] finds the entry (its offset to local `e`) and compares, leaving whether the

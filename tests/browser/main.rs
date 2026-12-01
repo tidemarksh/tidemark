@@ -35,14 +35,14 @@
 //!   `tests/browser/tmbench.c`) that the user-data writes. Measurement, to compare with the same image under another
 //!   emulator.
 //!
-//! They need the images (`TM_IMAGES`: debian-13-genericcloud-amd64.qcow2, -arm64.qcow2,
-//! debian-13.8.0-amd64-netinst.iso, -arm64-netinst.iso) and take long, so they run only when asked:
+//! They need the images (`TM_IMAGES`: debian-13-genericcloud-amd64.qcow2, -arm64.qcow2, debian-13-generic-riscv64.qcow2,
+//! debian-13.8.0-amd64-netinst.iso, -arm64-netinst.iso, -riscv64-netinst.iso) and take long, so they run only when asked:
 //!
 //! ```sh
 //! TM_IMAGES=<directory> cargo test -p tm-tests --test browser -- --ignored --nocapture --test-threads 1
 //! ```
 //!
-//! `TM_BROWSER_MACHINES` (default `x86_64-q35,aarch64-virt`) chooses the machine kinds. With `TM_BROWSER_KEEP`, a failed
+//! `TM_BROWSER_MACHINES` (default `x86_64-q35,aarch64-virt,riscv64-virt`) chooses the machine kinds. With `TM_BROWSER_KEEP`, a failed
 //! check or a wait that timed out leaves the machine running for an hour; with `TM_BROWSER_DESCRIBE=<seconds>`, the
 //! machine's state goes to its log when the guest's console stays silent that long (both for diagnosis). Profiles and
 //! screenshots are kept in `target/browser/`.
@@ -66,10 +66,13 @@ fn env_or(name: &str, default: &str) -> String {
 }
 
 fn kinds() -> Vec<String> {
-    env_or("TM_BROWSER_MACHINES", "x86_64-q35,aarch64-virt")
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .collect()
+    env_or(
+        "TM_BROWSER_MACHINES",
+        "x86_64-q35,aarch64-virt,riscv64-virt",
+    )
+    .split(',')
+    .map(|s| s.trim().to_string())
+    .collect()
 }
 
 /// The instruction set's name for itself (uname -m), and its images' names.
@@ -84,6 +87,12 @@ fn machine(kind: &str) -> (&'static str, &'static str, &'static str) {
             "aarch64",
             "debian-13-genericcloud-arm64.qcow2",
             "debian-13.8.0-arm64-netinst.iso",
+        ),
+        // (Debian makes no genericcloud image for riscv64: the generic one, with cloud-init too)
+        "riscv64-virt" => (
+            "riscv64",
+            "debian-13-generic-riscv64.qcow2",
+            "debian-13.8.0-riscv64-netinst.iso",
         ),
         _ => panic!("no machine kind {kind}"),
     }
@@ -121,6 +130,7 @@ async fn a_light_machine_works() {
     for (kind, system) in [
         ("x86_64-light", "x86_64-q35"),
         ("aarch64-light", "aarch64-virt"),
+        ("riscv64-light", "riscv64-virt"),
     ] {
         let (uname, image, _) = machine(system);
         let (web, dir) = browser("light", kind).await;
@@ -323,9 +333,10 @@ async fn on_a_light_machine(
 }
 
 /// The light machines' kinds, and the system kinds whose images they boot.
-const LIGHT: [(&str, &str); 2] = [
+const LIGHT: [(&str, &str); 3] = [
     ("x86_64-light", "x86_64-q35"),
     ("aarch64-light", "aarch64-virt"),
+    ("riscv64-light", "riscv64-virt"),
 ];
 
 /// A light machine's 3D (a VirGL GPU: the guest's OpenGL, rendered by the page's GPU worker), as `virgl_draws` for the
@@ -790,12 +801,16 @@ async fn an_iso_boots() {
             .await;
         let m = web.open_machine(&id, &dir).await;
         m.start().await;
-        // (the firmware says what it boots on the serial port: the CD/DVD drive)
+        // (the firmware says what it boots on the serial port: the CD/DVD drive; RISC-V's, EDK2's RiscVVirtQemu, says
+        // nothing when a boot succeeds, and the installer's own menu, which only the CD has, says it)
         let line = m
             .wait_line(
                 "the firmware to boot the CD/DVD",
                 Duration::from_secs(600),
-                |l| l.contains("BdsDxe: starting") && l.contains("DVD"),
+                |l| {
+                    (l.contains("BdsDxe: starting") && l.contains("DVD"))
+                        || l.contains("installer menu")
+                },
             )
             .await;
         m.screenshot(&dir.join("boot.png")).await;
@@ -838,9 +853,10 @@ async fn sizes_boot() {
             m.click("Terminal").await;
             let t = Instant::now();
             m.start().await;
-            // the firmware draws on the screen while it boots
+            // the firmware draws on the screen while it boots (its boot manager says so on the serial port: x86's
+            // and AArch64's which option it starts, RISC-V's, EDK2's RiscVVirtQemu, its banner and the countdown)
             m.wait_line("the firmware to boot", Duration::from_secs(600), |l| {
-                l.contains("BdsDxe: starting")
+                l.contains("BdsDxe: starting") || l.contains("EDK2 firmware version")
             })
             .await;
             let mut lit = false;
@@ -906,7 +922,8 @@ async fn keep_on_failure(ok: bool, dir: &std::path::Path) {
 }
 
 /// A machine of `kind` from the cloud image with a VirGL GPU, its tab opened with `parameters`, made to boot Debian's
-/// generic kernel (the cloud kernel has no DRM) with `packages` installed, logged in again after the restart.
+/// generic kernel (the cloud kernel has no DRM; RISC-V's image is the generic one) with `packages` installed, logged in
+/// again after the restart.
 async fn on_the_generic_kernel(
     kind: &str,
     test: &str,
@@ -914,10 +931,10 @@ async fn on_the_generic_kernel(
     parameters: &[&str],
 ) -> (Web, PathBuf, Machine) {
     let (_, image, _) = machine(kind);
-    let kernel = if kind == "aarch64-virt" {
-        "linux-image-arm64"
-    } else {
-        "linux-image-amd64"
+    let kernel = match kind {
+        "aarch64-virt" => "linux-image-arm64",
+        "riscv64-virt" => "linux-image-riscv64",
+        _ => "linux-image-amd64",
     };
     let (web, dir) = browser(test, kind).await;
     let name = format!("{test}-{kind}");
@@ -958,11 +975,12 @@ async fn on_the_generic_kernel(
         installed.iter().any(|l| l == "installed 0"),
         "{kind}: installing: {installed:?}"
     );
-    // the generic kernel as GRUB's default
+    // the generic kernel as GRUB's default (RISC-V's is /boot/vmlinux-*, not compressed; its image has no cloud
+    // kernel, and the generic one is the default already)
     let grub = m
         .run(
             2,
-            "K=$(ls /boot/vmlinuz-* | grep -v cloud | head -1); V=${K#/boot/vmlinuz-}; \
+            "K=$(ls /boot/vmlinu[xz]-* | grep -v cloud | head -1); V=${K#/boot/vmlinu?-}; \
              sudo sed -i 's/^GRUB_DEFAULT=.*/GRUB_DEFAULT=saved/' /etc/default/grub; \
              sudo update-grub > /dev/null 2>&1; \
              sudo grub-set-default \"$(grep -o 'gnulinux-advanced-[0-9a-f-]*' /boot/grub/grub.cfg | head -1)>$(grep -o \"gnulinux-$V-advanced-[0-9a-f-]*\" /boot/grub/grub.cfg | head -1)\"; \

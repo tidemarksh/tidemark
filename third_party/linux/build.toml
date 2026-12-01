@@ -6,7 +6,7 @@
 # is here.
 
 # the instruction sets built when none is named
-isas = ["x86_64", "aarch64"]
+isas = ["x86_64", "aarch64", "riscv64"]
 
 # Each instruction set's kernel has the features of the Debian kernel the PC machines' guests run (the speed
 # tests' images: its /boot/config-6.12.113+deb13-cloud-amd64, kept in arch/wasm/configs), its modules built in
@@ -15,6 +15,9 @@ isas = ["x86_64", "aarch64"]
 x86_64 = "arch/wasm/configs/debian-13-cloud-amd64.config"
 # (the arm64 one: the Debian 13 genericcloud arm64 image's /boot/config-6.12.118+deb13-cloud-arm64)
 aarch64 = "arch/wasm/configs/debian-13-cloud-arm64.config"
+# (Debian makes no cloud kernel for riscv64, whose generic one has every board's drivers: the arm64 cloud kernel's
+# features, which are Debian's choices for a virtual machine; its options of arm64's own do not exist for wasm)
+riscv64 = "arch/wasm/configs/debian-13-cloud-arm64.config"
 
 [source]
 name = "linux"

@@ -65,19 +65,19 @@ WASM_SET_LEVEL(p4d)
 
 static inline unsigned long pmd_page_vaddr(pmd_t pmd)
 {
-	return (unsigned long)__va(pmd_val(pmd) & PTE_PFN_MASK);
+	return (unsigned long)__va(PFN_PHYS(pmd_pfn(pmd)));
 }
 #define pmd_page(pmd)		pfn_to_page(pmd_pfn(pmd))
 
 static inline pmd_t *pud_pgtable(pud_t pud)
 {
-	return (pmd_t *)__va(pud_val(pud) & PTE_PFN_MASK);
+	return (pmd_t *)__va(PFN_PHYS(pud_pfn(pud)));
 }
 #define pud_page(pud)		pfn_to_page(pud_pfn(pud))
 
 static inline pud_t *p4d_pgtable(p4d_t p4d)
 {
-	return (pud_t *)__va(p4d_val(p4d) & PTE_PFN_MASK);
+	return (pud_t *)__va(PFN_PHYS(p4d_pfn(p4d)));
 }
 #define p4d_page(p4d)		pfn_to_page(p4d_pfn(p4d))
 
