@@ -2014,6 +2014,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tm-platform-riscv64-virt"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "serde",
+ "tm-cpu-riscv64",
+ "tm-devices",
+ "tm-engine-api",
+ "tm-machine",
+ "tm-memory",
+]
+
+[[package]]
 name = "tm-platform-x86_64-q35"
 version = "0.1.0"
 dependencies = [

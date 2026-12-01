@@ -30,6 +30,7 @@ members = [
   "crates/io/relay-proto",
   "crates/system/machine",
   "crates/system/platform/aarch64-virt",
+  "crates/system/platform/riscv64-virt",
   "crates/system/platform/x86_64-q35",
   "crates/system/vmm",
   "crates/system/wasm",
