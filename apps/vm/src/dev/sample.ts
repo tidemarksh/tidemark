@@ -11,11 +11,11 @@ import {
   type OsType,
   type VmConfig,
   type VmStore,
+  createDisk,
   newMac,
   newNetworkConfig,
   newVmConfig,
-} from "@tidemarksh/machine";
-import { createDisk } from "@tidemarksh/system";
+} from "@tidemarksh/sdk/vm";
 import { machineKinds, wasmUrl } from "../wasm.ts";
 
 const GIB = 2 ** 30;

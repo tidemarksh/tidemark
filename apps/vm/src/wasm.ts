@@ -1,14 +1,11 @@
 import {
-  type LightFiles,
-  type MachineFiles,
+  type Assets,
+  type Machine,
   type MachineKind,
-  kindFiles,
-  kindOf,
-  lightFiles as lightFilesAt,
-  loadLightKinds,
-  loadMachineKinds,
-  machineFiles as machineFilesAt,
-} from "@tidemarksh/machine";
+  type VmConfig,
+  type VmStore,
+  openAssets,
+} from "@tidemarksh/sdk/vm";
 
 // Where the VM's modules and the UEFI firmware are served (built by `cargo xtask wasm` and `cargo xtask firmware`
 // into target/modules, the page's static files: each machine kind's in `<kind>/`).
@@ -17,46 +14,36 @@ const BASE = import.meta.env.BASE_URL;
 /** The download module (TLS and the relay's protocol), for downloads through the relay. */
 export const DOWNLOAD_WASM_URL = `${BASE}tidemark-download.wasm`;
 
-/** The machine kinds this page runs, the usual one first (loaded before the page renders). */
-let kinds: MachineKind[] = [];
-
-/** The light kinds this page runs (Linux on Tidemark's own kernel: `user/`), if it serves any. */
-let lightKinds: MachineKind[] = [];
+/** The machine kinds this page serves (loaded before the page renders). */
+let assets: Assets;
 
 /** Read the machine kinds this page serves (`machines.json` and each kind's `machine.json`, and the light ones'). */
 export async function loadKinds(): Promise<void> {
-  [kinds, lightKinds] = await Promise.all([loadMachineKinds(BASE), loadLightKinds(BASE)]);
-  lightKinds.sort((a, b) => Number(b.isa === "x86_64") - Number(a.isa === "x86_64"));
-  if (kinds.length === 0) throw new Error("no machine kind is served (build them with `cargo xtask wasm`)");
+  assets = await openAssets(BASE);
 }
 
 /** The light kinds (x86-64's first), none if the page serves none (`cargo xtask linux <isa>`). */
 export function machineLightKinds(): MachineKind[] {
-  return lightKinds;
+  return assets.lightKinds;
 }
 
-/** Where a light kind's modules are served: its kernels, its instruction set's engine, the devices'. */
-export function lightFiles(kind: MachineKind): LightFiles {
-  return lightFilesAt(BASE, kind);
-}
-
+/** The PC kinds, the usual one first. */
 export function machineKinds(): MachineKind[] {
-  return kinds;
+  return assets.kinds;
 }
 
 /** The kind of a machine's configuration: a light one it names, else the first kind for one that names none or one not
  *  served. */
 export function machineKind(name: string): MachineKind {
-  const light = lightKinds.find((k) => k.kind === name);
-  return light ?? kindOf(kinds, name);
+  return assets.kind(name);
 }
 
 /** A VM module, for the disk tools every module has (images, hashes): the first kind's. */
 export function wasmUrl(): string {
-  return kindFiles(BASE, kinds[0]).wasm;
+  return assets.toolsWasm;
 }
 
-/** Where the files machines run on are served. */
-export function machineFiles(): MachineFiles {
-  return machineFilesAt(BASE, kinds);
+/** The machine of a configuration, on the kind it names (not started). */
+export function runMachine(config: VmConfig, store: VmStore): Machine {
+  return assets.run(config, store);
 }

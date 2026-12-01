@@ -9,7 +9,8 @@
     ".": {
       "node": "./src/node/index.ts",
       "default": "./src/index.ts"
-    }
+    },
+    "./vm": "./src/vm.ts"
   },
   "scripts": {
     "build": "node --import ../../tests/user/ts-loader.mjs build.ts"

@@ -8,7 +8,7 @@ import {
   type VmSummary,
   parseSubnet,
   subnetPlan,
-} from "@tidemarksh/machine";
+} from "@tidemarksh/sdk/vm";
 
 import { AppContext } from "../app.tsx";
 import { NetworkDialog } from "../components/NetworkDialog.tsx";

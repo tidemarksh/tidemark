@@ -2,7 +2,7 @@
 // open its console (its tab, without starting it), send its running tab a shut down, power off or suspend, delete it.
 
 import { useContext } from "solid-js";
-import type { MachineState, VmSummary } from "@tidemarksh/machine";
+import { type MachineState, type VmSummary } from "@tidemarksh/sdk/vm";
 
 import { AppContext } from "../app.tsx";
 import { POWER_OFF_HINT, SHUT_DOWN_HINT, openMachineTab } from "../format.ts";

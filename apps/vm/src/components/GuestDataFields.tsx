@@ -4,7 +4,7 @@
 // `io.systemd.credential:<name>=<value>`). They are passed as written.
 
 import { For } from "solid-js";
-import type { FwCfgItem } from "@tidemarksh/machine";
+import { type FwCfgItem } from "@tidemarksh/sdk/vm";
 
 import { AddIcon, RemoveIcon } from "../icons.ts";
 

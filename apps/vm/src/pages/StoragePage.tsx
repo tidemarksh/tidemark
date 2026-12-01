@@ -1,6 +1,12 @@
 import { For, Loading, Show, createMemo, createSignal, useContext } from "solid-js";
-import { type ImageKind, type ImageSummary } from "@tidemarksh/machine";
-import { type RawTarget, exportDiskRaw, growDisk, importDisk } from "@tidemarksh/system";
+import {
+  type ImageKind,
+  type ImageSummary,
+  type RawTarget,
+  exportDiskRaw,
+  growDisk,
+  importDisk,
+} from "@tidemarksh/sdk/vm";
 
 import { AppContext } from "../app.tsx";
 import { ImportImageDialog } from "../components/ImportImageDialog.tsx";

@@ -193,6 +193,7 @@ writeFileSync(
           types: entry("src/index.d.ts"),
           default: entry("src/index.js"),
         },
+        "./vm": { types: entry("src/vm.d.ts"), default: entry("src/vm.js") },
       },
       bin: { tidemark: entry("src/node/cli.js") },
       dependencies: Object.fromEntries(isas.map((i) => [kernelPackage(i), sdk.version])),

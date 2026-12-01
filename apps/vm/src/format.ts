@@ -1,4 +1,4 @@
-import type { MachineState, NetworkSummary, Nic } from "@tidemarksh/machine";
+import { type MachineState, type NetworkSummary, type Nic } from "@tidemarksh/sdk/vm";
 
 const UNITS = ["B", "KiB", "MiB", "GiB", "TiB"];
 

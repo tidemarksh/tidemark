@@ -2,7 +2,7 @@
 // up or down, or left out.
 
 import { For } from "solid-js";
-import { BOOT_DEVICES, type BootDevice } from "@tidemarksh/machine";
+import { BOOT_DEVICES, type BootDevice } from "@tidemarksh/sdk/vm";
 
 import { EarlierIcon, LaterIcon } from "../icons.ts";
 

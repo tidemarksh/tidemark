@@ -13,15 +13,15 @@ import {
 import {
   type HostInfo,
   type ImageSummary,
-  type NetworkSummary,
   type MachineState,
+  type NetworkSummary,
   type RelayLink,
   type VmCommandName,
+  VmStatusChannel,
   type VmStore,
   type VmSummary,
-  VmStatusChannel,
   hostInfo,
-} from "@tidemarksh/machine";
+} from "@tidemarksh/sdk/vm";
 
 import { type Theme, createTheme } from "./theme.ts";
 

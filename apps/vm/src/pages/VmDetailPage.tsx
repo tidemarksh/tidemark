@@ -15,13 +15,13 @@ import {
 } from "solid-js";
 import {
   type Firmware,
-  LIMITS,
   type ImageSummary,
+  LIMITS,
   type VmConfig,
   type VmSummary,
-  validateVmConfig,
   madeCloudInitFiles,
-} from "@tidemarksh/machine";
+  validateVmConfig,
+} from "@tidemarksh/sdk/vm";
 
 import { AppContext } from "../app.tsx";
 import { DisplayField } from "../components/DisplayField.tsx";

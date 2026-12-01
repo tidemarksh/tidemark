@@ -2,14 +2,14 @@
 
 import { For, Show, createMemo, createSignal, createStore, onSettled, snapshot, untrack, useContext } from "solid-js";
 import {
-  readRelaySettings,
   NETWORK_LIMITS,
   type NetworkConfig,
   newNetworkConfig,
   parseSubnet,
+  readRelaySettings,
   subnetPlan,
   validateNetworkConfig,
-} from "@tidemarksh/machine";
+} from "@tidemarksh/sdk/vm";
 
 import { AppContext } from "../app.tsx";
 import { CancelIcon, CreateIcon, SaveIcon } from "../icons.ts";

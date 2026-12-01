@@ -1,5 +1,5 @@
 import { For, Loading, Show, createMemo, createSignal, useContext } from "solid-js";
-import type { MachineState, VmSummary } from "@tidemarksh/machine";
+import { type MachineState, type VmSummary } from "@tidemarksh/sdk/vm";
 
 import { AppContext } from "../app.tsx";
 import { CreateVmDialog, type Start, startForFile } from "../components/CreateVmDialog.tsx";

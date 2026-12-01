@@ -10,7 +10,7 @@ import {
   checkUrl,
   checkUrlThroughRelay,
   readRelaySettings,
-} from "@tidemarksh/machine";
+} from "@tidemarksh/sdk/vm";
 
 import { formatBytes, formatDate } from "../format.ts";
 import { ImportFileIcon } from "../icons.ts";

@@ -3,7 +3,7 @@
 
 import { Show, createMemo, createStore, onSettled, useContext } from "solid-js";
 
-import { downloadThroughRelay, readRelaySettings } from "@tidemarksh/machine";
+import { downloadThroughRelay, readRelaySettings } from "@tidemarksh/sdk/vm";
 
 import { AppContext } from "../app.tsx";
 import { formatBytes } from "../format.ts";

@@ -9,7 +9,7 @@ import {
   readRelaySettings,
   testRelay,
   writeRelaySettings,
-} from "@tidemarksh/machine";
+} from "@tidemarksh/sdk/vm";
 
 import { NetworkIcon, SaveIcon } from "../icons.ts";
 import { DOWNLOAD_WASM_URL } from "../wasm.ts";

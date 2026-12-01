@@ -13,9 +13,7 @@
     "@lucide/solid": "1.77.0",
     "@solidjs/router": "2.0.1",
     "@solidjs/web": "2.0.3",
-    "@tidemarksh/machine": "workspace:*",
-    "@tidemarksh/system": "workspace:*",
-    "@tidemarksh/user": "workspace:*",
+    "@tidemarksh/sdk": "workspace:*",
     "@wterm/dom": "0.6.0",
     "solid-js": "2.0.3"
   },

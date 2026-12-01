@@ -2,7 +2,7 @@
 // summary page), then the device's and the browser's facts.
 
 import { Loading, Show, createMemo, createSignal, onSettled, refresh, useContext } from "solid-js";
-import { type MachineState, requestPersistentStorage, storageInfo } from "@tidemarksh/machine";
+import { type MachineState, requestPersistentStorage, storageInfo } from "@tidemarksh/sdk/vm";
 
 import { ALLOCATION_SPAN_MS, AppContext } from "../app.tsx";
 import { Bars, Donut, LineChart, Meter, type Slice } from "../components/charts.tsx";

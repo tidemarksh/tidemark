@@ -8,25 +8,28 @@
 import { useNavigate } from "@solidjs/router";
 import { For, Loading, Show, createMemo, createSignal, createStore, onSettled, snapshot, useContext } from "solid-js";
 import {
+  type CloudInitCustom,
   type DisplayMode,
-  type ScreenDevice,
   type Firmware,
+  type FwCfgItem,
   type KernelBoot,
   LIMITS,
+  NO_CUSTOM_FILES,
   type Nic,
   type OsType,
+  type ScreenDevice,
   type VmConfig,
-  type CloudInitCustom,
-  type FwCfgItem,
-  NO_CUSTOM_FILES,
+  createDisk,
+  diskFromImage,
   downloadThroughRelay,
-  readRelaySettings,
+  hashPassword,
+  importDisk,
   madeCloudInitFiles,
   newMac,
   newVmConfig,
+  readRelaySettings,
   validateVmConfig,
-} from "@tidemarksh/machine";
-import { createDisk, diskFromImage, hashPassword, importDisk } from "@tidemarksh/system";
+} from "@tidemarksh/sdk/vm";
 
 import { AppContext } from "../app.tsx";
 import { GIB, formatBytes, nameFromIso, openMachineTab, uniqueName } from "../format.ts";

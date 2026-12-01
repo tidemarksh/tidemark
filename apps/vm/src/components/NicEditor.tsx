@@ -2,7 +2,7 @@
 // The same editor serves the creation dialog and the machine's hardware settings.
 
 import { For, Show } from "solid-js";
-import { LIMITS, type NetworkSummary, type Nic, newMac } from "@tidemarksh/machine";
+import { LIMITS, type NetworkSummary, type Nic, newMac } from "@tidemarksh/sdk/vm";
 
 import { AddIcon, RemoveIcon } from "../icons.ts";
 

@@ -4,8 +4,13 @@
 // uses them at the machine's first boot.
 
 import { For, Show, createSignal } from "solid-js";
-import { CLOUD_INIT_FILES, type CloudInit, type CloudInitCustom, NO_CUSTOM_FILES } from "@tidemarksh/machine";
-import { hashPassword } from "@tidemarksh/system";
+import {
+  CLOUD_INIT_FILES,
+  type CloudInit,
+  type CloudInitCustom,
+  NO_CUSTOM_FILES,
+  hashPassword,
+} from "@tidemarksh/sdk/vm";
 
 import { CollapsedIcon, ExpandedIcon } from "../icons.ts";
 import { wasmUrl } from "../wasm.ts";

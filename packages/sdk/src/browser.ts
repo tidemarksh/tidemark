@@ -7,11 +7,6 @@ import {
   VmStore,
   attachScreen,
   downloadThroughRelay,
-  kindFiles,
-  lightFiles,
-  loadLightKinds,
-  loadMachineKinds,
-  machineFiles,
   madeCloudInitFiles,
   newMac,
   newVmConfig,
@@ -23,14 +18,14 @@ import {
   type VmLock,
   waitVmLock,
 } from "@tidemarksh/machine";
-import { createMachine as createSystemMachine, diskFromImage, diskOver, hashPassword } from "@tidemarksh/system";
+import { diskFromImage, diskOver, hashPassword } from "@tidemarksh/system";
 import { memoryWidth } from "@tidemarksh/user";
-import { UserMachine } from "@tidemarksh/user/machine";
 
 import { AGENT_CONFIG } from "./agent-config.ts";
 import { Agent, type ExecOptions, type ExecResult } from "./agent.ts";
 import { fetchOver } from "./http.ts";
 import { PACKAGED, jsdelivr, kernelPackage } from "./assets.ts";
+import { type Assets, openAssets } from "./vm.ts";
 import type {
   DiskSource,
   GuestPort,
@@ -53,13 +48,15 @@ function modulesBase(assets: string | undefined): string {
   return new URL("./", location.href).href;
 }
 
-/** The files a light kind runs on: below `base`, but (`assets` not given, in the npm package) its kernels in the
+/** The kinds served at `options.assets`, or (none given) the npm package's: a light kind's kernels then in the
  *  package of their own. */
-function lightFilesOf(base: string, kind: MachineKind, own: boolean): LightFiles {
-  const f = lightFiles(base, kind);
-  if (!own || PACKAGED === undefined) return f;
-  const k = jsdelivr(kernelPackage(kind.isa), PACKAGED);
-  return { ...f, kernel32: `${k}vmlinux.wasm`, kernel64: `${k}vmlinux-64.wasm` };
+function assetsOf(options: { assets?: string }): Promise<Assets> {
+  const own = options.assets === undefined && PACKAGED !== undefined;
+  return openAssets(modulesBase(options.assets), (kind: MachineKind, f: LightFiles) => {
+    if (!own) return f;
+    const k = jsdelivr(kernelPackage(kind.isa), PACKAGED!);
+    return { ...f, kernel32: `${k}vmlinux.wasm`, kernel64: `${k}vmlinux-64.wasm` };
+  });
 }
 
 /** Make a machine, kept in this browser's storage; a machine of `options.name` kept before is that machine again (its
@@ -67,23 +64,17 @@ function lightFilesOf(base: string, kind: MachineKind, own: boolean): LightFiles
  *  firmware and kernels are served, in the layout of the build's target/modules (by default, in the npm package,
  *  jsDelivr's copy of its version). */
 export async function createMachine(options: (MachineOptions & { name?: string }) | PreparedOptions): Promise<Machine> {
-  const base = modulesBase(options.assets);
-  const own = options.assets === undefined;
-  const [kinds, lightKinds] = await Promise.all([loadMachineKinds(base), loadLightKinds(base)]);
-  if ("prepared" in options) return prepared(options, base, own, kinds, lightKinds);
-  const kind = [...lightKinds, ...kinds].find((k) => k.kind === options.kind);
-  if (kind === undefined) throw new Error(`no machine kind ${options.kind} is served at ${base}`);
-  // (the disk tools are in every machine's module: the first kind's)
-  const tools = kindFiles(base, kinds[0]).wasm;
+  const assets = await assetsOf(options);
+  if ("prepared" in options) return prepared(options, assets);
+  const kind = [...assets.lightKinds, ...assets.kinds].find((k) => k.kind === options.kind);
+  if (kind === undefined) throw new Error(`no machine kind ${options.kind} is served at ${assets.base}`);
+  const tools = assets.toolsWasm;
   const relay = options.relay ? { url: options.relay, user: "", password: "" } : null;
   if (relay !== null) writeRelaySettings(relay);
   const store = await VmStore.open();
   const make = async (config: VmConfig) => {
     const lock = await lockOf(config.id);
-    const running = kind.light
-      ? new UserMachine(config, lightFilesOf(base, kind, own), store)
-      : createSystemMachine(config, { files: machineFiles(base, kinds), store });
-    return new PageMachine(options.kind, running, config, lock);
+    return new PageMachine(options.kind, assets.run(config, store), config, lock);
   };
   if (options.name !== undefined) {
     const kept = (await store.listVms()).find((vm) => vm.config.name === options.name);
@@ -104,7 +95,7 @@ export async function createMachine(options: (MachineOptions & { name?: string }
       const url = new URL(source, location.href);
       const image =
         relay !== null && url.origin !== location.origin
-          ? await downloadThroughRelay(store, `${base}tidemark-download.wasm`, relay, as, source, () => {})
+          ? await downloadThroughRelay(store, assets.downloadWasm, relay, as, source, () => {})
           : await store.importImage(as, { url: url.href });
       return image.id;
     }
@@ -229,27 +220,21 @@ const PREPARED = {
  * one over the disk as it was prepared (which stays as it is), and its saved state copied from what was prepared
  * (nothing is fetched or converted again). A machine.json that changed since (prepared again) makes it anew.
  */
-async function prepared(
-  options: PreparedOptions,
-  base: string,
-  own: boolean,
-  kinds: MachineKind[],
-  lightKinds: MachineKind[],
-): Promise<Machine> {
+async function prepared(options: PreparedOptions, assets: Assets): Promise<Machine> {
   const at = new URL(options.prepared.endsWith("/") ? options.prepared : `${options.prepared}/`, location.href);
   const said = await (await fetch(new URL("machine.json", at))).text();
   const m = JSON.parse(said) as PreparedMachine;
   if (m.version !== 1) throw new Error(`a prepared machine of version ${String(m.version)}`);
-  const kind = lightKinds.find((k) => k.kind === m.kind);
-  if (kind === undefined) throw new Error(`no machine kind ${m.kind} is served at ${base}`);
-  const files = lightFilesOf(base, kind, own);
+  const kind = assets.lightKinds.find((k) => k.kind === m.kind);
+  if (kind === undefined) throw new Error(`no machine kind ${m.kind} is served at ${assets.base}`);
+  const files = assets.lightFiles(kind);
   if ((await modulesDigest(files, m.memoryMib)) !== m.modules) {
     throw new Error(
       "the prepared machine was made with other modules than those served here: it resumes only on the kernel and devices it was saved on (tidemark prepare makes it again)",
     );
   }
   const store = await VmStore.open();
-  const tools = kindFiles(base, kinds[0]).wasm;
+  const tools = assets.toolsWasm;
   const name = options.name ?? `prepared ${m.kind}`;
   const diskUrl = new URL(m.disk.file, at).href;
   const relay = options.relay ? { url: options.relay, user: "", password: "" } : null;
@@ -265,7 +250,7 @@ async function prepared(
       await store.writeVmFile(config.id, to, (await store.readVmFile(config.id, from))!.stream());
     }
     await store.markSuspended(config.id);
-    return new PageMachine(m.kind, new UserMachine(again, files, store), again, lock);
+    return new PageMachine(m.kind, assets.run(again, store), again, lock);
   };
 
   const kept = (await store.listVms()).find((vm) => vm.config.name === name);

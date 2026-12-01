@@ -38,15 +38,9 @@ importers:
       '@solidjs/web':
         specifier: 2.0.3
         version: 2.0.3(solid-js@2.0.3)
-      '@tidemarksh/machine':
+      '@tidemarksh/sdk':
         specifier: workspace:*
-        version: link:../../packages/machine
-      '@tidemarksh/system':
-        specifier: workspace:*
-        version: link:../../packages/system
-      '@tidemarksh/user':
-        specifier: workspace:*
-        version: link:../../packages/user
+        version: link:../../packages/sdk
       '@wterm/dom':
         specifier: 0.6.0
         version: 0.6.0
