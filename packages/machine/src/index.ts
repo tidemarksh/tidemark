@@ -12,6 +12,7 @@ export * from "./portal.ts";
 export * from "./remote.ts";
 export * from "./relay.ts";
 export * from "./screen.ts";
+export { type FileAt, FileInUseError, type OpenOptions, file, openFile, opfs, releaseLocks } from "./file.ts";
 export * from "./storage.ts";
 export * from "./store.ts";
 export * from "./tabs.ts";

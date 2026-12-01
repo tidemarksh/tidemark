@@ -6,7 +6,14 @@
 // thread, and where the console goes.
 import { COMPILERS, SHARED_BYTES, type ThreadRoom, engineShared } from "@tidemarksh/engine";
 import type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/net";
-import { AGENT_RING_BYTES, AgentQueue, type GuestConnection, Portal } from "@tidemarksh/machine";
+import {
+  AGENT_RING_BYTES,
+  AgentQueue,
+  type FileAt,
+  type GuestConnection,
+  Portal,
+  releaseLocks,
+} from "@tidemarksh/machine";
 import { unpackState } from "./files.ts";
 import {
   type CpuMessage,
@@ -75,8 +82,8 @@ export interface BootOptions {
   /** where the machine's state goes when it is saved (Suspend: two files, its memory and the rest), and a saved
    *  state to go on from instead of booting (its memory's file and the other file's bytes; the same disks, cards,
    *  CPUs and memory) */
-  saveTo?: { memory: string; state: string };
-  restore?: { memory: string; state: Uint8Array };
+  saveTo?: { memory: FileAt; state: FileAt };
+  restore?: { memory: FileAt; state: Uint8Array };
   /** the saved state was taken (its files are not needed any more) */
   restored?: () => void;
   /** the size of the guest's memory, in MiB, and the number of CPUs (default 1) */
@@ -254,7 +261,14 @@ export function boot(o: BootOptions): Machine {
     end = (why) => {
       for (const t of threads) t.terminate();
       end = () => {};
-      resolve(why);
+      // (a terminated thread closes none of its files: in Node.js, their locks are let go here)
+      const files = [...(o.disks ?? []), ...(o.below ?? [])].flatMap((d) => [
+        d.file,
+        ...(d.remote ? [d.remote.fetched] : []),
+      ]);
+      if (o.saveTo !== undefined) files.push(o.saveTo.memory, o.saveTo.state);
+      if (o.restore !== undefined) files.push(o.restore.memory);
+      void releaseLocks(files).finally(() => resolve(why));
     };
     cpu.onmessage = ({ data }) => {
       const m = data as CpuMessage;

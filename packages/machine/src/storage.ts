@@ -2,6 +2,8 @@
 // thread opened. A file is opened with a synchronous access handle, which only a worker can have, and which a
 // browser may let only one thread hold for a file (Firefox does): the thread that opens it is the one that uses it.
 
+import { openFile, opfs } from "./file.ts";
+
 /** The part of a synchronous access handle that is used (not in the DOM types, which describe the page). */
 export interface SyncAccessHandle {
   read(buffer: ArrayBufferView, options?: { at?: number }): number;
@@ -12,12 +14,10 @@ export interface SyncAccessHandle {
   close(): void;
 }
 
-/** Open the file at `path` (directory names, then the file's) under the storage's root, creating it if asked. */
-export async function openSyncHandle(path: string[], options?: { create?: boolean }): Promise<SyncAccessHandle> {
-  let directory = await navigator.storage.getDirectory();
-  for (const name of path.slice(0, -1)) directory = await directory.getDirectoryHandle(name);
-  const file = await directory.getFileHandle(path.at(-1)!, { create: options?.create ?? false });
-  return (file as unknown as { createSyncAccessHandle(): Promise<SyncAccessHandle> }).createSyncAccessHandle();
+/** Open the file at `path` (directory names, then the file's) under the OPFS root, creating it if asked
+ *  (`openFile`). */
+export function openSyncHandle(path: string[], options?: { create?: boolean }): Promise<SyncAccessHandle> {
+  return openFile(opfs(path.join("/")), options);
 }
 
 /**

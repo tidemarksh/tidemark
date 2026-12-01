@@ -1,6 +1,10 @@
 // A file of the storage that is a copy of one at a URL, filled as it is read: what a read needs and the copy lacks is
 // fetched (HTTP ranges, synchronously: only a worker may) into the local file, and a file of one byte per piece says
 // which pieces are there, so nothing is fetched twice. Read only: an image a disk is over.
+//
+// After the piece marks, that file holds what the server said of the file when the copy was begun (its ETag,
+// Last-Modified and size): a file at the URL that is not that one any more (made again, a new version) is refused,
+// for its pieces and the copy's would make a disk over it read a file system that is neither.
 
 import type { SyncAccessHandle } from "./storage.ts";
 
@@ -17,6 +21,7 @@ export function remoteHandle(
   const pieces = Math.ceil(size / REMOTE_PIECE);
   const have = new Uint8Array(pieces);
   fetched.read(have, { at: 0 });
+  checkSame(fetched, pieces, url, size);
   /** Fetch pieces `first` to `last` (in one request) into the copy. */
   const fetchPieces = (first: number, last: number) => {
     const from = first * REMOTE_PIECE;
@@ -66,4 +71,47 @@ export function remoteHandle(
       fetched.close();
     },
   };
+}
+
+/** What the server says of the file at `url` (ETag, Last-Modified, size), as one line. */
+function identity(url: string, size: number): string {
+  const xhr = new XMLHttpRequest();
+  xhr.open("HEAD", url, false);
+  xhr.send();
+  if (xhr.status < 200 || xhr.status >= 300) throw new Error(`${url}: HEAD came as ${xhr.status}`);
+  // (a server of another origin shows its ETag only if it exposes it; Last-Modified it always may)
+  return JSON.stringify([xhr.getResponseHeader("ETag") ?? "", xhr.getResponseHeader("Last-Modified") ?? "", size]);
+}
+
+/**
+ * The file at `url` is the one the copy was begun from (the marks file's tail says which), else an error: the copy
+ * and the disks over it belong to another file. A copy that says nothing yet (a new one, or one made before this was
+ * kept) is marked now.
+ */
+function checkSame(fetched: SyncAccessHandle, pieces: number, url: string, size: number) {
+  const now = identity(url, size);
+  const tail = fetched.getSize() - pieces;
+  if (tail > 0) {
+    const kept = new Uint8Array(tail);
+    fetched.read(kept, { at: pieces });
+    const then = new TextDecoder().decode(kept);
+    const [etag, modified, bytes] = JSON.parse(then) as [string, string, number];
+    const [etagNow, modifiedNow] = JSON.parse(now) as [string, string, number];
+    // (the ETags say when both are known, else the times; the size always)
+    const same =
+      bytes === size &&
+      (etag !== "" && etagNow !== ""
+        ? etag === etagNow
+        : modified === "" || modifiedNow === "" || modified === modifiedNow);
+    if (!same) {
+      throw new Error(
+        `${url} is not the file its copy here was made from (then ${then}, now ${now}): the disks over it cannot be used`,
+      );
+    }
+    return;
+  }
+  const line = new TextEncoder().encode(now);
+  fetched.truncate(pieces);
+  fetched.write(line, { at: pieces });
+  fetched.flush();
 }

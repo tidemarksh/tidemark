@@ -1,5 +1,6 @@
 // What the page's threads share about the kernel for wasm (third_party/linux): the messages between them, the clock,
 // and the places in the guest's memory the kernel shows them (arch/wasm/include/asm/irq.h).
+import type { FileAt } from "@tidemarksh/machine";
 import type { NetworkStart, NicStart, RelayLink } from "@tidemarksh/net";
 import type { EngineShared, ThreadRoom } from "@tidemarksh/engine";
 
@@ -83,10 +84,11 @@ export interface EngineParts {
 /** A disk: its image (a file's path in Node.js; in a browser, a path in the origin's private file system) and its
  *  size in bytes as the guest sees it (a raw image's length, a qcow2 image's virtual size). */
 export interface DiskImage {
-  file: string;
+  /** its file */
+  file: FileAt;
   bytes: number;
   /** a copy of the file at `url`, filled as it is read (an image below: remoteHandle), its pieces marked in `fetched` */
-  remote?: { url: string; size: number; fetched: string };
+  remote?: { url: string; size: number; fetched: FileAt };
 }
 
 /** The first CPU's thread is told how to start the kernel. */
@@ -125,8 +127,8 @@ export interface CpuStart {
   input: SharedArrayBuffer;
   /** where the machine's state goes when it is saved (Suspend: its memory, and the rest), and the state it starts
    *  from instead of booting (the memory's file and the state's bytes) */
-  save: { memory: string; state: string } | null;
-  restore: { memory: string; state: Uint8Array } | null;
+  save: { memory: FileAt; state: FileAt } | null;
+  restore: { memory: FileAt; state: Uint8Array } | null;
 }
 
 /** Another CPU's thread is told to enter the kernel on the CPU's idle task (arch/wasm/kernel/smp.c). */

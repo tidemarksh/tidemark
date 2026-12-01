@@ -20,9 +20,11 @@ import {
   readRelaySettings,
   type LightFiles,
   type GuestConnection,
+  type FileAt,
+  opfs,
 } from "@tidemarksh/machine";
 import { type ScreenSource, ScreenView, scanCodes, startGpu, vulkanOffered } from "@tidemarksh/display";
-import { type Machine as Running, boot, memoryWidth } from "./index.ts";
+import { type DiskImage, type Machine as Running, boot, memoryWidth } from "./index.ts";
 import type { NetworkStart } from "@tidemarksh/net";
 
 /** The kernel's arguments when the settings give none: its console, and the first disk's first partition as the root
@@ -136,26 +138,26 @@ export class UserMachine implements Machine {
       const disks = this.config.disks.map((id) => {
         const disk = images.find((image) => image.id === id);
         if (disk === undefined) throw new Error(`the disk (${id}) is no longer in the storage`);
-        return { file: this.store.imageDataPath(disk.id).join("/"), bytes: disk.sizeBytes };
+        return { file: opfs(this.store.imageDataPath(disk.id).join("/")), bytes: disk.sizeBytes };
       });
       // the CD/DVD drives, as the system product's
       const cds = this.config.cdroms.map((id) => {
         if (id === null) return null;
         const iso = images.find((image) => image.id === id);
         if (iso === undefined) throw new Error(`the ISO image (${id}) is no longer in the storage`);
-        return { file: this.store.imageDataPath(iso.id).join("/"), bytes: iso.sizeBytes };
+        return { file: opfs(this.store.imageDataPath(iso.id).join("/")), bytes: iso.sizeBytes };
       });
       // the images the disks are over, and theirs (by their ids, which the disks name them by)
-      const below: { name: string; file: string; bytes: number }[] = [];
+      const below: (DiskImage & { name: string })[] = [];
       const under = (id: string | undefined) => {
         const image = images.find((i) => i.id === id);
         if (image === undefined || below.some((b) => b.name === image.id)) return;
         below.push({
           name: image.id,
-          file: this.store.imageDataPath(image.id).join("/"),
+          file: opfs(this.store.imageDataPath(image.id).join("/")),
           bytes: image.sizeBytes,
           ...(image.remote
-            ? { remote: { ...image.remote, fetched: this.store.imageFetchedPath(image.id).join("/") } }
+            ? { remote: { ...image.remote, fetched: opfs(this.store.imageFetchedPath(image.id).join("/")) } }
             : {}),
         });
         under(image.below);
@@ -164,8 +166,8 @@ export class UserMachine implements Machine {
       const networks = await this.networks();
       // a suspended machine goes on from its saved state (as the system product's: SUSPEND_FILES)
       const id = this.config.id;
-      const path = (name: string) => this.store.vmFilePath(id, name).join("/");
-      let restore: { memory: string; state: Uint8Array } | undefined;
+      const path = (name: string) => opfs(this.store.vmFilePath(id, name).join("/"));
+      let restore: { memory: FileAt; state: Uint8Array } | undefined;
       if ((await this.store.getVm(id))?.record.suspendedAt) {
         const state = await this.store.readVmFile(id, SUSPEND_FILES.state);
         if (state === undefined) throw new Error("the machine's saved state is no longer in the storage");

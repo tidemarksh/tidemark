@@ -19,7 +19,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
-import { madeCloudInitFiles } from "@tidemarksh/machine";
+import { file as fileAt, madeCloudInitFiles } from "@tidemarksh/machine";
 import { type Machine as Running, boot, memoryWidth } from "@tidemarksh/user";
 
 import { AGENT_CONFIG } from "../agent-config.ts";
@@ -200,19 +200,19 @@ class NodeMachine implements Machine {
     const saved = this.saved;
     const restore =
       saved !== null && existsSync(saved.state)
-        ? { memory: saved.memory, state: new Uint8Array(readFileSync(saved.state)) }
+        ? { memory: fileAt(saved.memory), state: new Uint8Array(readFileSync(saved.state)) }
         : undefined;
     const running = boot({
       ...this.parts,
       mib: this.options.memoryMib ?? 2048,
       cpus: this.options.cpus ?? 2,
       commandLine: "console=hvc0 root=/dev/vda1 ro",
-      disks: this.disks,
+      disks: this.disks.map((d) => ({ file: fileAt(d.file), bytes: d.bytes })),
       seed: this.seed,
       nics: [{ mac: MAC, network: "tidemark" }],
       networks: [{ id: "tidemark", ...SUBNET, services: true, internet: true, leases: new Uint8Array(0) }],
       relay: { url: relay, user: "", password: "" },
-      saveTo: saved ?? undefined,
+      saveTo: saved === null ? undefined : { memory: fileAt(saved.memory), state: fileAt(saved.state) },
       restore,
       // (the disks go on from the saved moment: the state is not used again)
       restored: () => {
