@@ -13,19 +13,14 @@ import {
   type MachineState,
   type RelayLink,
   type VmConfig,
-  type VmStore,
-  SUSPEND_FILES,
   cloudInitFiles,
-  parseSubnet,
-  readRelaySettings,
   type LightFiles,
   type GuestConnection,
-  type FileAt,
-  opfs,
+  type MachinePlaces,
+  type RelaySettings,
 } from "@tidemarksh/machine";
 import { type ScreenSource, ScreenView, scanCodes, startGpu, vulkanOffered } from "@tidemarksh/display";
-import { type DiskImage, type Machine as Running, boot, memoryWidth } from "./index.ts";
-import type { NetworkStart } from "@tidemarksh/net";
+import { type Machine as Running, type Spawn, boot, memoryWidth } from "./index.ts";
 
 /** The kernel's arguments when the settings give none: its console, and the first disk's first partition as the root
  *  (a cloud image's). */
@@ -62,6 +57,16 @@ function module(url: string): Promise<WebAssembly.Module> {
   return m;
 }
 
+/** What a light machine runs on besides its configuration and its modules. */
+export interface UserOptions {
+  /** the places of a configuration (each start asks: the configuration may have changed) */
+  places: (config: VmConfig) => MachinePlaces;
+  /** the relay, as it is set when the machine starts (none: the guest has no internet) */
+  relay: () => RelaySettings | null;
+  /** the machine's threads (by default Web Workers of this package's scripts) */
+  spawn?: Spawn;
+}
+
 export class UserMachine implements Machine {
   private currentState: MachineState = "stopped";
   private readonly states = new Emitter<MachineState>();
@@ -81,7 +86,7 @@ export class UserMachine implements Machine {
   constructor(
     private config: VmConfig,
     private readonly files: LightFiles,
-    private readonly store: VmStore,
+    private readonly options: UserOptions,
   ) {
     (this.display as { present: boolean }).present = config.display === "screen";
     Object.defineProperty(this.display, "absolutePointer", { get: () => this.view.absolutePointer });
@@ -134,47 +139,15 @@ export class UserMachine implements Machine {
       const [kernel, engine, devices] = await Promise.all(
         (wide ? [f.kernel64, f.engine64, f.devices64] : [f.kernel32, f.engine32, f.devices32]).map(module),
       );
-      const images = await this.store.listImages();
-      const disks = this.config.disks.map((id) => {
-        const disk = images.find((image) => image.id === id);
-        if (disk === undefined) throw new Error(`the disk (${id}) is no longer in the storage`);
-        return { file: opfs(this.store.imageDataPath(disk.id).join("/")), bytes: disk.sizeBytes };
-      });
-      // the CD/DVD drives, as the system product's
-      const cds = this.config.cdroms.map((id) => {
-        if (id === null) return null;
-        const iso = images.find((image) => image.id === id);
-        if (iso === undefined) throw new Error(`the ISO image (${id}) is no longer in the storage`);
-        return { file: opfs(this.store.imageDataPath(iso.id).join("/")), bytes: iso.sizeBytes };
-      });
-      // the images the disks are over, and theirs (by their ids, which the disks name them by)
-      const below: (DiskImage & { name: string })[] = [];
-      const under = (id: string | undefined) => {
-        const image = images.find((i) => i.id === id);
-        if (image === undefined || below.some((b) => b.name === image.id)) return;
-        below.push({
-          name: image.id,
-          file: opfs(this.store.imageDataPath(image.id).join("/")),
-          bytes: image.sizeBytes,
-          ...(image.remote
-            ? { remote: { ...image.remote, fetched: opfs(this.store.imageFetchedPath(image.id).join("/")) } }
-            : {}),
-        });
-        under(image.below);
-      };
-      for (const id of this.config.disks) under(images.find((i) => i.id === id)?.below);
-      const networks = await this.networks();
-      // a suspended machine goes on from its saved state (as the system product's: SUSPEND_FILES)
-      const id = this.config.id;
-      const path = (name: string) => opfs(this.store.vmFilePath(id, name).join("/"));
-      let restore: { memory: FileAt; state: Uint8Array } | undefined;
-      if ((await this.store.getVm(id))?.record.suspendedAt) {
-        const state = await this.store.readVmFile(id, SUSPEND_FILES.state);
-        if (state === undefined) throw new Error("the machine's saved state is no longer in the storage");
-        restore = { memory: path(SUSPEND_FILES.memory), state: new Uint8Array(await state.arrayBuffer()) };
-        this.logs.emit("Resuming from the saved state.");
-      }
-      const relay = readRelaySettings();
+      const places = this.options.places(this.config);
+      const { disks, below, cds } = await places.drives();
+      const networks = await places.networks([...new Set(this.config.nics.map((nic) => nic.network))]);
+      // a suspended machine goes on from its saved state
+      const saved = places.saveAt === null ? null : await places.savedState();
+      const restore =
+        saved !== null && places.saveAt !== null ? { memory: places.saveAt.memory, state: saved } : undefined;
+      if (restore !== undefined) this.logs.emit("Resuming from the saved state.");
+      const relay = this.options.relay();
       this.setLink(
         this.config.nics.length > 0 && networks.some((n) => n.internet) && relay === null ? { state: "unset" } : null,
       );
@@ -205,11 +178,12 @@ export class UserMachine implements Machine {
         nics: this.config.nics.map((nic) => ({ mac: nic.mac, network: nic.network })),
         networks,
         relay,
-        keep: (network, leases) => void this.store.writeNetworkLeases(network, leases),
-        saveTo: { memory: path(SUSPEND_FILES.memory), state: path(SUSPEND_FILES.state) },
+        keep: (network, leases) => places.keepLeases(network, leases),
+        saveTo: places.saveAt ?? undefined,
         restore,
         // (the saved state is used: a later start begins afresh unless the machine is suspended again)
-        restored: () => void this.store.discardSuspended(id),
+        restored: () => void places.resumed(),
+        ...(this.options.spawn ? { spawn: this.options.spawn } : {}),
         linked: (link) => this.setLink(link),
         console: (text) => this.output.emit(this.encoder.encode(text)),
         log: (text) => this.logs.emit(text),
@@ -226,7 +200,7 @@ export class UserMachine implements Machine {
       this.setLink(null);
       this.logs.emit(`The machine stopped: ${why}.`);
       if (why === "saved") {
-        await this.store.markSuspended(id);
+        await places.saved();
         this.logs.emit("The machine is suspended: its next start resumes it.");
         this.setState("suspended");
       } else if (why === "the kernel restarted") {
@@ -243,28 +217,6 @@ export class UserMachine implements Machine {
       this.running = undefined;
       this.setState("error");
     }
-  }
-
-  /** The networks the machine's cards are plugged into (as the system product's machine finds them). */
-  private async networks(): Promise<NetworkStart[]> {
-    const configs = (await this.store.listNetworks()).map((summary) => summary.config);
-    const ids = [...new Set(this.config.nics.map((nic) => nic.network))];
-    return Promise.all(
-      ids.map(async (id) => {
-        const config = configs.find((network) => network.id === id);
-        if (config === undefined) throw new Error(`a network card is plugged into a network that no longer exists`);
-        const subnet = parseSubnet(config.subnet);
-        if (subnet === undefined) throw new Error(`the network "${config.name}" has no valid subnet`);
-        return {
-          id,
-          base: subnet.base,
-          prefix: subnet.prefix,
-          services: config.services,
-          internet: config.internet,
-          leases: await this.store.readNetworkLeases(id),
-        };
-      }),
-    );
   }
 
   powerButton(): void {

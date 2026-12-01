@@ -16,6 +16,8 @@ import {
   loadLightKinds,
   loadMachineKinds,
   machineFiles,
+  readRelaySettings,
+  storePlaces,
 } from "@tidemarksh/machine";
 import { createMachine as createSystemMachine } from "@tidemarksh/system";
 import { UserMachine } from "@tidemarksh/user/machine";
@@ -63,9 +65,11 @@ export async function openAssets(
     downloadWasm: `${base}tidemark-download.wasm`,
     run(config, store) {
       const kind = assets.kind(config.machine);
+      // (the machine's places in the storage, and the relay as this browser sets it)
+      const options = { places: (c: VmConfig) => storePlaces(store, c), relay: readRelaySettings };
       return kind.light
-        ? new UserMachine(config, assets.lightFiles(kind), store)
-        : createSystemMachine(config, { files: assets.machineFiles(), store });
+        ? new UserMachine(config, assets.lightFiles(kind), options)
+        : createSystemMachine(config, { files: assets.machineFiles(), ...options });
     },
   };
   return assets;

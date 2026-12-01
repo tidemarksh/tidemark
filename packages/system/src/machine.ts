@@ -9,10 +9,8 @@ import {
   type VmConfig,
   cloudInitFiles,
   type KindFiles,
-  parseSubnet,
-  readRelaySettings,
-  SUSPEND_FILES,
-  type VmStore,
+  type MachinePlaces,
+  type RelaySettings,
   FakeMachine,
   type Machine,
   type AgentPort,
@@ -40,7 +38,6 @@ import {
   type CompilerStart,
   type FirstStart,
   INPUT_BYTES,
-  type NetworkStart,
   type ThreadStart,
   type VmMessage,
 } from "./shared.ts";
@@ -125,12 +122,14 @@ export class VmMachine implements Machine {
   private link: RelayLink | null = null;
   private readonly links = new Emitter<RelayLink | null>();
   private endWaiting: number | undefined;
+  /** the places of the run (its configuration's) */
+  private places: MachinePlaces | undefined;
 
   /** `files`: where the VM's module and the firmware are served (`cargo xtask wasm`, `cargo xtask firmware`). */
   constructor(
     private config: VmConfig,
     private readonly files: MachineFiles,
-    private readonly store: VmStore,
+    private readonly options: SystemOptions,
   ) {
     // (a machine set to the text terminal has no screen device: the serial console is its only terminal)
     (this.display as { present: boolean }).present = config.display === "screen";
@@ -187,44 +186,24 @@ export class VmMachine implements Machine {
     }
     this.setState("starting");
     try {
-      const images = await this.store.listImages();
-      const bootFile = async (id: string, what: string) => {
-        const blob = await this.store.readImage(id);
-        if (blob === undefined) throw new Error(`the ${what} (${id}) is no longer in the storage`);
-        return new Uint8Array(await blob.arrayBuffer());
-      };
+      const places = (this.places = this.options.places(this.config));
       const none = Promise.resolve(new Uint8Array());
       // (each machine kind has its own module and firmware, and runs on its instruction set's engine)
       const files = this.kindFiles();
       const guest32 = this.config.memoryMib <= GUEST32_MIB;
-      const [wasm, engineWasm, kernel, initrd, firmware, firmwareVars] = await Promise.all([
-        fetchBytes(guest32 ? files.wasm : files.wasm64, "machine's module (build it with `cargo xtask wasm`)"),
-        fetchBytes(guest32 ? files.engine : files.engine64, "engine's module (build it with `cargo xtask wasm`)"),
-        boot === null ? none : bootFile(boot.kernel, "kernel"),
-        boot?.initrd ? bootFile(boot.initrd, "initial RAM disk") : none,
-        boot === null ? fetchBytes(files.firmwareCode, "UEFI firmware (build it with `cargo xtask firmware`)") : none,
-        boot === null ? this.variableStore() : none,
+      const bytes = this.options.bytes ?? fetchBytes;
+      const [wasm, engineWasm, booted, firmware, variables] = await Promise.all([
+        bytes(guest32 ? files.wasm : files.wasm64, "machine's module (build it with `cargo xtask wasm`)"),
+        bytes(guest32 ? files.engine : files.engine64, "engine's module (build it with `cargo xtask wasm`)"),
+        boot === null ? null : places.bootFiles(),
+        boot === null ? bytes(files.firmwareCode, "UEFI firmware (build it with `cargo xtask firmware`)") : none,
+        boot === null
+          ? bytes(files.firmwareVars, "UEFI firmware's variable store").then((empty) => places.variables(empty))
+          : null,
       ]);
-      const disks = this.config.disks.map((id) => {
-        const disk = images.find((image) => image.id === id);
-        if (disk === undefined) throw new Error(`the disk (${id}) is no longer in the storage`);
-        return { path: this.store.imageDataPath(disk.id), bytes: disk.sizeBytes };
-      });
-      // the images the disks are over, and theirs (by their ids, which the disks name them by)
-      const below: { path: string[]; name: string; remote?: { url: string; size: number; fetched: string[] } }[] = [];
-      const under = (id: string | undefined) => {
-        const image = images.find((i) => i.id === id);
-        if (image === undefined || below.some((b) => b.name === image.id)) return;
-        below.push({
-          path: this.store.imageDataPath(image.id),
-          name: image.id,
-          ...(image.remote ? { remote: { ...image.remote, fetched: this.store.imageFetchedPath(image.id) } } : {}),
-        });
-        under(image.below);
-      };
-      for (const id of this.config.disks) under(images.find((i) => i.id === id)?.below);
+      const { disks, below, cds } = await places.drives();
       // a suspended machine resumes from its saved state
-      const restore = Boolean((await this.store.getVm(this.config.id))?.record.suspendedAt);
+      const restore = (await places.savedState()) !== null;
       if (restore) this.log("Resuming from the saved state.");
       this.run({
         role: "first",
@@ -234,9 +213,9 @@ export class VmMachine implements Machine {
         wasm,
         engineWasm,
         firmware,
-        firmwareVars,
-        kernel,
-        initrd,
+        firmwareVars: variables?.bytes ?? new Uint8Array(),
+        kernel: booted?.kernel ?? new Uint8Array(),
+        initrd: booted?.initrd ?? new Uint8Array(),
         cmdline: boot?.cmdline ?? "",
         ramMib: this.config.memoryMib,
         fwCfg: this.config.fwCfg,
@@ -244,18 +223,13 @@ export class VmMachine implements Machine {
         engine: engineShared(STORE_PIECES),
         disks,
         below,
-        cds: this.config.cdroms.map((id) => {
-          if (id === null) return null;
-          const iso = images.find((image) => image.id === id);
-          if (iso === undefined) throw new Error(`the ISO image (${id}) is no longer in the storage`);
-          return { path: this.store.imageDataPath(iso.id), bytes: iso.sizeBytes };
-        }),
+        cds,
         bootOrder: this.config.bootOrder,
         seed: cloudInitFiles(this.config),
         nics: this.config.nics.map((nic) => ({ mac: nic.mac, network: nic.network })),
-        networks: await this.networks(),
-        relay: readRelaySettings(),
-        vars: boot === null ? { path: this.store.vmFilePath(this.config.id, UEFI_VARS) } : null,
+        networks: await places.networks([...new Set(this.config.nics.map((nic) => nic.network))]),
+        relay: this.options.relay(),
+        vars: variables?.at ?? null,
         screen: this.config.display === "screen" ? this.config.screenDevice : null,
         ctl: new SharedArrayBuffer(CTL.WORDS * 4),
         input: new SharedArrayBuffer(INPUT_BYTES),
@@ -263,15 +237,13 @@ export class VmMachine implements Machine {
         agent: new SharedArrayBuffer(AGENT_RING_BYTES),
         // (the ports from the threads that compile ahead: made for each run)
         mods: [],
-        suspend: {
-          memory: this.store.vmFilePath(this.config.id, SUSPEND_FILES.memory),
-          state: this.store.vmFilePath(this.config.id, SUSPEND_FILES.state),
-        },
+        suspend: places.saveAt,
         restore,
         vulkan: await vulkanOffered(this.config.display === "screen" && this.config.screenDevice === "virgl", (text) =>
           this.log(text),
         ),
-        describe: Number(new URLSearchParams(location.search).get("describe") ?? 0) || 0,
+        describe:
+          typeof location === "undefined" ? 0 : Number(new URLSearchParams(location.search).get("describe") ?? 0) || 0,
       });
     } catch (error) {
       this.log(`The machine could not start: ${error instanceof Error ? error.message : String(error)}`);
@@ -279,53 +251,13 @@ export class VmMachine implements Machine {
     }
   }
 
-  /** The networks the machine's cards are plugged into. */
-  private async networks(): Promise<NetworkStart[]> {
-    const configs = (await this.store.listNetworks()).map((summary) => summary.config);
-    const ids = [...new Set(this.config.nics.map((nic) => nic.network))];
-    return Promise.all(
-      ids.map(async (id) => {
-        const config = configs.find((network) => network.id === id);
-        if (config === undefined) throw new Error(`a network card is plugged into a network that no longer exists`);
-        const subnet = parseSubnet(config.subnet);
-        if (subnet === undefined) throw new Error(`the network "${config.name}" has no valid subnet`);
-        const leases = await this.store.readNetworkLeases(id);
-        return {
-          id,
-          base: subnet.base,
-          prefix: subnet.prefix,
-          services: config.services,
-          internet: config.internet,
-          leases,
-        };
-      }),
-    );
-  }
-
   /** The module and the firmware of the machine's kind (the first kind's for a machine saved before kinds were). */
   private kindFiles(): KindFiles {
     return this.files.kinds[this.config.machine] ?? Object.values(this.files.kinds)[0];
   }
 
-  /** The machine's UEFI variable store, made from the firmware's empty one the first time. */
-  private async variableStore(): Promise<Uint8Array> {
-    const empty = await fetchBytes(this.kindFiles().firmwareVars, "UEFI firmware's variable store");
-    const saved = await this.store.readVmFile(this.config.id, UEFI_VARS);
-    if (saved === undefined) {
-      await this.store.writeVmFile(this.config.id, UEFI_VARS, empty);
-      return empty;
-    }
-    // (the firmware finds its store at a place that follows from its size: a store of another size is not used)
-    if (saved.size !== empty.length) {
-      throw new Error(
-        `the machine's UEFI variables (${saved.size} bytes) do not fit this firmware's store (${empty.length} bytes)`,
-      );
-    }
-    return new Uint8Array(await saved.arrayBuffer());
-  }
-
   private spawn(): Worker {
-    const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+    const worker = this.options.thread?.() ?? new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
     worker.onerror = (event) => {
       this.log(`A thread of the machine failed: ${event.message}`);
       this.end(-1);
@@ -456,11 +388,11 @@ export class VmMachine implements Machine {
         this.saving?.({ ok: false, why: message.why });
       } else if (message.type === "restored") {
         // (the saved state is used: a later start begins afresh unless it is suspended again)
-        void this.store.discardSuspended(this.config.id);
+        void this.places?.resumed();
       } else if (message.type === "relay") {
         this.setLink(message.link);
       } else if (message.type === "leases") {
-        void this.store.writeNetworkLeases(message.network, message.leases);
+        this.places?.keepLeases(message.network, message.leases);
       } else if (message.type === "disk-closed") {
         this.diskOpen = false;
         if (this.endWaiting !== undefined) this.end(this.endWaiting);
@@ -507,10 +439,10 @@ export class VmMachine implements Machine {
       if (code === -1 || code >= 3) {
         // (the disks may not hold what the saved state expects)
         this.log("The machine failed while it stopped: its saved state is dropped.");
-        void this.store.discardSuspended(this.config.id);
+        void this.places?.resumed();
         this.setState("error");
       } else {
-        void this.store.markSuspended(this.config.id).then(() => {
+        void (this.places?.saved() ?? Promise.resolve()).then(() => {
           this.log("The machine is suspended: its next start resumes it.");
           this.setState("suspended");
         });
@@ -761,12 +693,21 @@ export class VmMachine implements Machine {
   }
 }
 
-/** A machine's file that holds its UEFI variables. */
-const UEFI_VARS = "uefi-vars";
+/** What a PC machine runs on besides its configuration and its modules. */
+export interface SystemOptions {
+  /** the places of a configuration (each start asks: the configuration may have changed) */
+  places: (config: VmConfig) => MachinePlaces;
+  /** the relay, as it is set when the machine starts (none: the guest has no internet) */
+  relay: () => RelaySettings | null;
+  /** a thread of the machine (by default a Web Worker of this module's `worker.ts`) */
+  thread?: () => Worker;
+  /** the bytes of a served module (by default fetched) */
+  bytes?: (url: string, what: string) => Promise<Uint8Array>;
+}
 
 /** The machine for a configuration: the real one for UEFI and for a kernel started directly, else the stand-in. */
-export function createMachine(config: VmConfig, options: { files: MachineFiles; store: VmStore }): Machine {
+export function createMachine(config: VmConfig, options: { files: MachineFiles } & SystemOptions): Machine {
   return config.kernelBoot === null && config.firmware !== "uefi"
     ? new FakeMachine(config)
-    : new VmMachine(config, options.files, options.store);
+    : new VmMachine(config, options.files, options);
 }

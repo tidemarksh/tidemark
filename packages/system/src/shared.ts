@@ -46,12 +46,10 @@ export const INPUT_BYTES = 4096;
  *  the VM's 32-bit module; a larger one the 64-bit ones. */
 export const GUEST32_MIB = 4096;
 
-/** A disk: its image's file in the browser's storage (a path under the storage's root), and its size. */
-export interface DiskStart {
-  path: string[];
-  bytes: number;
-}
+/** A disk: its image's file (its place: `@tidemarksh/machine`'s `openFile`) and its size. */
+export type DiskStart = ImagePlace;
 
+import type { FileAt, ImageBelow, ImagePlace } from "@tidemarksh/machine";
 import type { NetworkStart, NicStart } from "@tidemarksh/net";
 
 export type { NetworkStart, NicStart };
@@ -67,10 +65,10 @@ export interface Common {
   /** the files of the cloud-init seed disk (none: no seed) */
   seed: { name: string; data: string }[];
   /** the firmware's variable store: a file of the machine, kept by the files thread */
-  vars: { path: string[] } | null;
+  vars: FileAt | null;
   /** the images the disks are over (their qcow2 backing files), by the names the disks give them: the storages
    *  after the variable store's */
-  below: { path: string[]; name: string; remote?: { url: string; size: number; fetched: string[] } }[];
+  below: ImageBelow[];
   /** the network cards, in the order the guest sees them, and their networks */
   nics: NicStart[];
   networks: NetworkStart[];
@@ -83,7 +81,7 @@ export interface Common {
   agent: SharedArrayBuffer;
 
   /** where a suspended machine's saved state is kept: its guest memory and the machine's state */
-  suspend: { memory: string[]; state: string[] };
+  suspend: { memory: FileAt; state: FileAt } | null;
   /** the guest's Vulkan is offered (a 3D screen, when the browser has WebGPU and the machine tab asked for it): the
    *  Vulkan renderer runs in the GPU worker on the VM's memory, in a room of its own */
   vulkan: boolean;

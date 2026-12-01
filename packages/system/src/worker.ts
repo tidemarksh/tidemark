@@ -4,7 +4,14 @@
 // millisecond, serve the disk (the one thread that opens the disk image's file), carry the network, or translate for
 // the processors. Console output, logs and the end are posted to the page.
 
-import { agentTake, type SyncAccessHandle, openSyncHandle, remoteHandle, storageImports } from "@tidemarksh/machine";
+import {
+  type FileAt,
+  agentTake,
+  type SyncAccessHandle,
+  openFile,
+  remoteHandle,
+  storageImports,
+} from "@tidemarksh/machine";
 import {
   EngineThread,
   compileAhead,
@@ -73,21 +80,24 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
       }
     };
     // (the CD/DVD images after the disks, for the drives that hold one; then the variable store)
-    const cdFiles = start.cds.filter((cd) => cd !== null);
-    const own = [...start.disks, ...cdFiles, start.vars];
-    for (const [k, file] of own.entries()) if (file !== null) await opened(k, () => openSyncHandle(file.path));
+    const cdFiles = start.cds.filter((cd) => cd !== null).map((cd) => cd.file);
+    // (the CD/DVD images are only read, as others may read them too)
+    const own: { at: FileAt | null; readOnly: boolean }[] = [
+      ...start.disks.map((d) => ({ at: d.file, readOnly: false })),
+      ...cdFiles.map((at) => ({ at, readOnly: true })),
+      { at: start.vars, readOnly: false },
+    ];
+    for (const [k, f] of own.entries()) {
+      const at = f.at;
+      if (at !== null) await opened(k, () => openFile(at, { readOnly: f.readOnly }));
+    }
     for (const [k, b] of start.below.entries()) {
-      // (a copy of a file at a URL, filled as it is read)
+      // (a copy of a file at a URL, filled as it is read; an image below is only read, as other machines may too)
       const r = b.remote;
       await opened(own.length + k, async () =>
         r === undefined
-          ? openSyncHandle(b.path)
-          : remoteHandle(
-              await openSyncHandle(b.path),
-              await openSyncHandle(r.fetched, { create: true }),
-              r.url,
-              r.size,
-            ),
+          ? openFile(b.file, { readOnly: true })
+          : remoteHandle(await openFile(b.file), await openFile(r.fetched, { create: true }), r.url, r.size),
       );
     }
   }
@@ -354,16 +364,16 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
     return;
   }
   // a suspended machine: its guest memory and its state back before any processor runs
-  if (first.restore) {
+  if (first.restore && first.suspend !== null) {
     try {
       const [at, len] = backing(x, memory);
-      const file = await openSyncHandle(first.suspend.memory);
+      const file = await openFile(first.suspend.memory);
       try {
         readMemory(file, new Uint8Array(guest.buffer, at, len));
       } finally {
         file.close();
       }
-      const stateFile = await openSyncHandle(first.suspend.state);
+      const stateFile = await openFile(first.suspend.state);
       const state = readWhole(stateFile);
       stateFile.close();
       const ptr = x.tm_alloc(state.length) >>> 0;
@@ -453,8 +463,9 @@ async function writeSaved(
 ): Promise<void> {
   post({ type: "saving" });
   try {
+    if (start.suspend === null) throw new Error("the machine has nowhere to save its state");
     const [at, len] = backing(x, memory);
-    const file = await openSyncHandle(start.suspend.memory, { create: true });
+    const file = await openFile(start.suspend.memory, { create: true });
     let written: number;
     try {
       written = writeMemory(file, new Uint8Array(guest.buffer, at, len));
@@ -465,7 +476,7 @@ async function writeSaved(
     x.tm_saved(place);
     const view = new DataView(memory.buffer, place, 16);
     const [ptr, n] = [Number(view.getBigUint64(0, true)), Number(view.getBigUint64(8, true))];
-    const stateFile = await openSyncHandle(start.suspend.state, { create: true });
+    const stateFile = await openFile(start.suspend.state, { create: true });
     try {
       writeWhole(stateFile, new Uint8Array(memory.buffer, ptr, n).slice());
     } finally {
