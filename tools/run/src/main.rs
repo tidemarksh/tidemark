@@ -219,7 +219,10 @@ impl Disk for RawFile {
     }
 }
 
-/// A disk: a qcow2 image, or else a raw one; and its size in bytes.
+/// A disk: a qcow2 image (with the image it is over, if any: its backing file, named relative to the image's
+/// directory as qemu-img names it, opened only to be read), or else a raw one; and its size in bytes.
+/// (2026-12-01: a qcow2 image over another was opened alone, and every read of what it does not hold failed: a
+/// machine's firmware found no system on the disk. The products open the chain.)
 pub fn open_disk(p: &str) -> (Box<dyn Disk + Send>, u64) {
     let f = std::fs::OpenOptions::new()
         .read(true)
@@ -230,7 +233,16 @@ pub fn open_disk(p: &str) -> (Box<dyn Disk + Send>, u64) {
     use std::os::unix::fs::FileExt;
     let qcow2 = f.read_exact_at(&mut magic, 0).is_ok() && magic == *b"QFI\xfb";
     if qcow2 {
-        let q = Qcow2::open(f).unwrap_or_else(|e| panic!("{p}: {e}"));
+        let dir = std::path::Path::new(p)
+            .parent()
+            .map(|d| d.to_path_buf())
+            .unwrap_or_default();
+        let q = Qcow2::open_chain(f, &mut |name| {
+            std::fs::File::open(dir.join(name))
+                .map_err(|e| eprintln!("{p}: the image it is over, {name}: {e}"))
+                .ok()
+        })
+        .unwrap_or_else(|e| panic!("{p}: {e}"));
         let n = q.size();
         (Box::new(q), n)
     } else {
