@@ -615,9 +615,29 @@ impl<'a> Emitter<'a> {
             SysOp::DcZva { rt } => {
                 self.has_store = true;
                 let v = if rt == 31 { TV::C(0) } else { self.x(rt) };
+                // At EL1 (Linux's clear_page: 64 of these a page; about 480,000 runtime calls a second in a parallel
+                // build on two processors), the block's 64 bytes as four 16-byte stores where the inline table lets
+                // its page be written; else, and at EL0 (where SCTLR_EL1.DZE decides), the runtime
+                let kernel = self.tlb == TLB_OFF;
+                if kernel {
+                    let block =
+                        self.bin(Bin::And, Width::W64, v, TV::C(!(crate::sys::ZVA_BYTES - 1)));
+                    let table = self.tlb;
+                    let e = self.tlb_hit(block, crate::sys::ZVA_BYTES as u32, table, true);
+                    self.open_if(true);
+                    for k in 0..crate::sys::ZVA_BYTES / 16 {
+                        self.tlb_address(block, e, table);
+                        self.e(W::V128Const(0));
+                        self.e(W::V128Store(ga(16 * k, 0)));
+                    }
+                    self.e(W::Else);
+                }
                 self.push(v);
                 self.e(W::Call(F_DCZVA));
                 self.after_rt();
+                if kernel {
+                    self.close();
+                }
             }
         }
     }
