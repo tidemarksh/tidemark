@@ -138,7 +138,7 @@ export interface TerminalLike {
 
 /** A TCP port of the guest, reached from the page. */
 export interface GuestPort {
-  /** HTTP to the port's server (one request a connection) */
+  /** HTTP to the port's server (one request a connection; `init.signal` gives up on it) */
   fetch(path: string, init?: RequestInit): Promise<Response>;
   /** a TCP connection to it */
   connect(): Promise<GuestConnection>;

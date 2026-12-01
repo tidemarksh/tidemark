@@ -40,7 +40,8 @@ say("starting the editor's server in the machine");
 // (its port answers once the machine is up and the server listens)
 for (;;) {
   try {
-    if ((await vm.port(PORT).fetch("/version")).status < 500) break;
+    // (a try that is not answered in 3 s is given up: the guest may not be reachable yet)
+    if ((await vm.port(PORT).fetch("/version", { signal: AbortSignal.timeout(3000) })).status < 500) break;
   } catch {
     // not yet
   }

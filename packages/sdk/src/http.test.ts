@@ -63,4 +63,11 @@ describe("fetchOver", () => {
     const s = server("SSH-2.0-OpenSSH_9.6\r\n\r\n");
     await expect(fetchOver(s.conn, 22, "/")).rejects.toThrow(/not HTTP/);
   });
+
+  it("gives up on a server that does not answer when its signal says, and closes the connection", async () => {
+    let closed = false;
+    const silent: GuestConnection = { send: () => {}, onData: () => () => {}, close: () => (closed = true) };
+    await expect(fetchOver(silent, 8000, "/", { signal: AbortSignal.timeout(20) })).rejects.toThrow();
+    expect(closed).toBe(true);
+  });
 });

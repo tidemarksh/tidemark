@@ -59,7 +59,8 @@ function readAll(conn: GuestConnection): Promise<Uint8Array> {
   });
 }
 
-/** Send the request for `path` on `conn` (to the guest's `port`) and read its answer. */
+/** Send the request for `path` on `conn` (to the guest's `port`) and read its answer. `init.signal` gives up on it
+ *  (the connection is closed): a server that does not answer, or a guest not reachable yet, is not waited for. */
 export async function fetchOver(
   conn: GuestConnection,
   port: number,
@@ -79,8 +80,21 @@ export async function fetchOver(
   let head = `${init.method ?? "GET"} ${path} HTTP/1.1\r\n`;
   headers.forEach((value, name) => (head += `${name}: ${value}\r\n`));
   conn.send(concat([encoder.encode(head + "\r\n"), body]));
-  const bytes = await answer;
-  conn.close();
+  const signal = init.signal;
+  let bytes: Uint8Array;
+  try {
+    bytes =
+      signal == null
+        ? await answer
+        : await new Promise<Uint8Array>((resolve, reject) => {
+            const abort = () => reject(signal.reason ?? new DOMException("the request was aborted", "AbortError"));
+            if (signal.aborted) abort();
+            signal.addEventListener("abort", abort, { once: true });
+            answer.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+          });
+  } finally {
+    conn.close();
+  }
   const end = indexOf(bytes, END_OF_HEAD);
   if (end < 0) throw new Error("the guest's server ended without an answer");
   const lines = decoder.decode(bytes.subarray(0, end)).split("\r\n");
