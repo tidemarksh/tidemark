@@ -107,8 +107,8 @@ pub const TLB_SIZE: usize = 262144;
 /// The block of one vCPU in linear memory, by offsets from its start (which translated code reads once, at the head
 /// of a unit: the code itself is the same for every vCPU): the context block, the tables of remembered
 /// translations (kernel, user), the tables of call targets (kernel, user), the verification words of the units by
-/// slot.
-pub const TLB_OFF: u64 = 1024;
+/// slot. (2048: RISC-V's own words, its vector registers among them, need more than 1024 bytes.)
+pub const TLB_OFF: u64 = 2048;
 pub const CALLS_OFF: u64 = TLB_OFF + 2 * TLB_BYTES;
 pub const CELLS_OFF: u64 = CALLS_OFF + 2 * CALLS_BYTES;
 /// (epoch of the last verification: u32; translation count: u32; delta verified with: u64; offset of the unit's

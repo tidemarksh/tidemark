@@ -31,7 +31,15 @@ pub mod ctx {
     /// before a floating-point instruction it computes itself
     pub const FCSR: u64 = F + 32 * 8;
     pub const FS: u64 = FCSR + 4;
-    pub const END: u64 = FS + 4;
+    /// `sstatus.VS` (u32: 0 off), which translated code looks at before a vector instruction it computes itself;
+    /// then `vl`, `vtype`, `vstart` (u64 each) and v0..v31 (16 bytes each, 16-byte aligned), copied in and out while
+    /// the vector unit is on (else they are the state's alone)
+    pub const VS: u64 = FS + 4;
+    pub const VL: u64 = VS + 4;
+    pub const VTYPE: u64 = VL + 8;
+    pub const VSTART: u64 = VTYPE + 8;
+    pub const V: u64 = (VSTART + 8 + 15) & !15;
+    pub const END: u64 = V + 32 * 16;
 }
 const _: () = assert!(ctx::END <= TLB_OFF);
 
@@ -151,6 +159,49 @@ impl Runtime {
         }
         if changed {
             self.st.fs_dirty();
+        }
+    }
+    /// The vector unit's state into the context block (translated code is about to run, or the reference ran a vector
+    /// instruction for it), and back: while the unit is on (off, translated code leaves its instructions to the
+    /// reference, which raises).
+    pub fn v_to_ctx(&mut self) {
+        let on = self.st.vs() != sstatus::OFF;
+        // SAFETY: as in `f_to_ctx` (the registers' words are 16-byte aligned in the block, which itself is only known to
+        // be 8-byte aligned: unaligned accesses)
+        unsafe {
+            *self.ctx32(ctx::VS) = on as u32;
+            if on {
+                *self.ctx64(ctx::VL) = self.st.vl;
+                *self.ctx64(ctx::VTYPE) = self.st.vtype;
+                *self.ctx64(ctx::VSTART) = self.st.vstart;
+                for r in 0..32 {
+                    (self.ctx64(ctx::V + 16 * r as u64) as *mut u128).write_unaligned(self.st.v[r]);
+                }
+            }
+        }
+    }
+    pub fn v_from_ctx(&mut self) {
+        // SAFETY: as in `v_to_ctx`
+        unsafe {
+            if *self.ctx32(ctx::VS) == 0 {
+                return;
+            }
+            let mut changed = false;
+            for r in 0..32 {
+                let v = (self.ctx64(ctx::V + 16 * r as u64) as *const u128).read_unaligned();
+                changed |= v != self.st.v[r];
+                self.st.v[r] = v;
+            }
+            let (vl, vtype, vstart) = (
+                *self.ctx64(ctx::VL),
+                *self.ctx64(ctx::VTYPE),
+                *self.ctx64(ctx::VSTART),
+            );
+            changed |= (vl, vtype, vstart) != (self.st.vl, self.st.vtype, self.st.vstart);
+            (self.st.vl, self.st.vtype, self.st.vstart) = (vl, vtype, vstart);
+            if changed {
+                self.st.vs_dirty();
+            }
         }
     }
     /// The integer registers from the context block (an instruction the reference runs for translated code), and
@@ -283,6 +334,8 @@ impl Runtime {
         if fp {
             self.f_from_ctx();
         }
+        // (a vector instruction, or a CSR instruction that may read or write the vector unit's CSRs)
+        self.v_from_ctx();
         self.st.pc = pc;
         let machine = self.machine;
         let mut fx = std::mem::take(&mut self.fx);
@@ -316,6 +369,7 @@ impl Runtime {
         if fp {
             self.f_to_ctx();
         }
+        self.v_to_ctx();
         for e in fx.drain(..) {
             match e {
                 SysEffect::AccessChanged => self.access_changed(),

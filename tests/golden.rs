@@ -26,31 +26,31 @@ mod x86_64 {
 
     /// With a 32-bit guest memory: (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED32: &[(&str, usize, u64)] = &[
-        ("addv", 6684, 0xb3ab7a106267e2e5),
-        ("bits", 2976, 0xb5e34d3038f86aa8),
-        ("calls", 1483, 0xe1e7ab255623a8b4),
-        ("classify", 1117, 0x9a6df6bde4df65f4),
-        ("copy", 7873, 0xd219c4214d3c5903),
-        ("dispatch", 6355, 0xd2688ebdf809f157),
-        ("divide", 2909, 0x90e1ed46f98faf6d),
-        ("helper", 1031, 0xf07ae1d469d484e4),
-        ("poly", 3877, 0x6fa7052ecddba884),
-        ("strlen_", 1094, 0x9160a11ad94cf058),
-        ("sum", 3104, 0x191efe31905ad26b),
+        ("addv", 6684, 0xf968a64f55d09c0d),
+        ("bits", 2976, 0x73c8c33fca1c2e40),
+        ("calls", 1483, 0x47baa3d7d8bf51bc),
+        ("classify", 1117, 0xdbc15d280780f93c),
+        ("copy", 7873, 0x2c22a1e65f539c6b),
+        ("dispatch", 6355, 0xd8f189a36b64a34f),
+        ("divide", 2909, 0xf78f9157deebb0c5),
+        ("helper", 1031, 0xfbf8531d5d94206c),
+        ("poly", 3877, 0x6c0daa8c9b94292c),
+        ("strlen_", 1094, 0x3d69ce82654ede60),
+        ("sum", 3104, 0xa271d1af528db663),
     ];
     /// With a 64-bit guest memory
     const EXPECTED64: &[(&str, usize, u64)] = &[
-        ("addv", 6668, 0xef76d434aa6765dd),
-        ("bits", 2975, 0x021562b20fc83093),
-        ("calls", 1482, 0xd56debf7c2571417),
-        ("classify", 1115, 0xb5bef19e3c937585),
-        ("copy", 7848, 0x64e874d990e05b37),
-        ("dispatch", 6343, 0x9a042c3e5c9c8217),
-        ("divide", 2908, 0x3a4da86864372550),
-        ("helper", 1030, 0xcfec7ee9c394bd75),
-        ("poly", 3870, 0x8e17d8f0f997cd8f),
-        ("strlen_", 1092, 0x6397c31a774eb3f3),
-        ("sum", 3099, 0xca39eeecaf98cff2),
+        ("addv", 6668, 0x79a4e95aafc63f75),
+        ("bits", 2975, 0x0dd58f0e6943ba6b),
+        ("calls", 1482, 0x34da4bcac363af0f),
+        ("classify", 1115, 0x0fc1897305cca82d),
+        ("copy", 7848, 0x499b94dd238711ff),
+        ("dispatch", 6343, 0x893f6cd0b530675f),
+        ("divide", 2908, 0x3c8442eebf1edb98),
+        ("helper", 1030, 0xdc2cb32fabf10cfd),
+        ("poly", 3870, 0x5d97f2e9c9069507),
+        ("strlen_", 1092, 0x6b9881355fc7897b),
+        ("sum", 3099, 0x1a64d003c5feaeca),
     ];
 
     fn translate(image: &Image, entry: u64, size: u64, guest64: bool) -> Vec<u8> {
@@ -135,17 +135,17 @@ mod x86_64 {
 
     /// As user code, with a 32-bit guest memory: the stack plan's code too
     const EXPECTED_USER: &[(&str, usize, u64)] = &[
-        ("addv", 6847, 0x2aea4be314da55a8),
-        ("bits", 3079, 0xf6483cdf9ff5c8eb),
-        ("calls", 1586, 0xda9f635d17b4b2ea),
-        ("classify", 1224, 0x157b751ff15e77c0),
-        ("copy", 8004, 0x880dffc724fb7225),
-        ("dispatch", 6786, 0xe8015d3e83fbfa24),
-        ("divide", 3012, 0x97ad576d57055cb2),
-        ("helper", 1134, 0x8442accec5775b0c),
-        ("poly", 4030, 0x3997bc62fdc8f442),
-        ("strlen_", 1201, 0xc73d2cfbff89de50),
-        ("sum", 3249, 0xcb39538362b22110),
+        ("addv", 6847, 0xb8bd8444d9ea1520),
+        ("bits", 3079, 0x5756f60fb2a99683),
+        ("calls", 1586, 0x1906dfc4899a87b2),
+        ("classify", 1224, 0x92537f49ced15fe8),
+        ("copy", 8004, 0x01cd4be76fc3159d),
+        ("dispatch", 6786, 0x22301b300f2e2f8c),
+        ("divide", 3012, 0xba1800678954db2a),
+        ("helper", 1134, 0xc6793537e7a1f454),
+        ("poly", 4030, 0x7dd49b6f505e891a),
+        ("strlen_", 1201, 0x15045b16e4d20f38),
+        ("sum", 3249, 0xe453e4d684957368),
     ];
 
     #[test]
@@ -173,31 +173,31 @@ mod aarch64 {
 
     /// With a 32-bit guest memory: (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED32: &[(&str, usize, u64)] = &[
-        ("addv", 4478, 0xc2ca5bf75a9e38f1),
-        ("bits", 1751, 0x1899819fced5276f),
-        ("calls", 903, 0x16e2f6e566c5fecf),
-        ("classify", 941, 0x970c9e488adbacfd),
-        ("copy", 4179, 0xaf4af4b79588fda1),
-        ("dispatch", 1277, 0x70809a753730ace3),
-        ("divide", 807, 0x5383bdd0edbd9b87),
-        ("helper", 798, 0xa381f8e7083694ba),
-        ("poly", 1908, 0x1616698c0c2cade3),
-        ("strlen_", 871, 0xfab181187ef84df6),
-        ("sum", 3767, 0x4ca6569beb1f6221),
+        ("addv", 4478, 0xb17f09b69a6699f9),
+        ("bits", 1751, 0x592de8fa4191ebd7),
+        ("calls", 903, 0x2d65eca14638eac7),
+        ("classify", 941, 0x0c0abd140c47fe65),
+        ("copy", 4179, 0xe990621c4f233329),
+        ("dispatch", 1277, 0xf11731585f711ceb),
+        ("divide", 807, 0x8d46cf8cfe0199af),
+        ("helper", 798, 0xfc508ab5f08b4322),
+        ("poly", 1908, 0x0cb915a3f3a671bb),
+        ("strlen_", 871, 0x04d02c343180784e),
+        ("sum", 3767, 0xeaccf7c020c89879),
     ];
     /// With a 64-bit guest memory
     const EXPECTED64: &[(&str, usize, u64)] = &[
-        ("addv", 4469, 0xb6b5769a770fcfe7),
-        ("bits", 1751, 0x460c20071e27d75f),
-        ("calls", 903, 0x7e3ae057ab19609f),
-        ("classify", 940, 0x9093730d923d634a),
-        ("copy", 4171, 0x3fda93e665d275cc),
-        ("dispatch", 1276, 0xf5f22f8fb8658d4c),
-        ("divide", 807, 0x86950a1e99dac697),
-        ("helper", 798, 0x15acd5c9a800ac4a),
-        ("poly", 1907, 0x1070e1eb96c98b30),
-        ("strlen_", 870, 0x646cfa3bcb055df5),
-        ("sum", 3762, 0xd73c7fbc34636922),
+        ("addv", 4469, 0x88206db48d1b33ff),
+        ("bits", 1751, 0x5e2a3f3cf46c7467),
+        ("calls", 903, 0x1441c3a742b7c4b7),
+        ("classify", 940, 0x2da22c9c057a9072),
+        ("copy", 4171, 0xe4a8a4ff81faed14),
+        ("dispatch", 1276, 0xeecfb8d2de495dd4),
+        ("divide", 807, 0x9c8a1853bcab479f),
+        ("helper", 798, 0x07294888696b3b52),
+        ("poly", 1907, 0xa58c9d45461f6c28),
+        ("strlen_", 870, 0xba4f884ce3e8c60d),
+        ("sum", 3762, 0x875008589a90af1a),
     ];
 
     fn translate(image: &Image, entry: u64, size: u64, guest64: bool) -> Vec<u8> {
@@ -272,17 +272,17 @@ mod aarch64 {
 
     /// As a program's code, with a 32-bit guest memory: the stack plan's code too
     const EXPECTED_USER: &[(&str, usize, u64)] = &[
-        ("addv", 4505, 0x5ed7e5d6c67a9c3c),
-        ("bits", 1747, 0x96810361b0a3dc3e),
-        ("calls", 903, 0xe06af0583721e1fc),
-        ("classify", 945, 0x8bb571213260d196),
-        ("copy", 4207, 0x7f5878bea64fa019),
-        ("dispatch", 1281, 0xeeb6be83525e1d20),
-        ("divide", 807, 0xda73319e0427994c),
-        ("helper", 798, 0xe5bb389824c051cb),
-        ("poly", 1908, 0x7c455e61ecf54d53),
-        ("strlen_", 875, 0x430aed90b832cd21),
-        ("sum", 3772, 0xa6f2c535ad1646e9),
+        ("addv", 4505, 0x3be27bf6182c7984),
+        ("bits", 1747, 0xa278dda9a2fb97d6),
+        ("calls", 903, 0x9b716d6452c9f534),
+        ("classify", 945, 0xe4377d4e46cd23be),
+        ("copy", 4207, 0xea66f4a2d2bcb091),
+        ("dispatch", 1281, 0xbf8c9205663eebc8),
+        ("divide", 807, 0x60b3788ecff16b24),
+        ("helper", 798, 0xca9583c10755b043),
+        ("poly", 1908, 0x09b8c3a81c0f1dcb),
+        ("strlen_", 875, 0x1c7acd5cdf5ccc79),
+        ("sum", 3772, 0x7259235f4f637f31),
     ];
 
     #[test]
@@ -348,7 +348,7 @@ mod aarch64 {
         check("aarch64 stack frame", &[("frame".to_string(), w.len(), fnv(&w))], EXPECTED_FRAME);
     }
     const EXPECTED_FRAME: &[(&str, usize, u64)] = &[
-        ("frame", 2136, 0xce22ec431d0ac820),
+        ("frame", 2136, 0xc51beab6ab8a5f78),
     ];
 }
 
@@ -358,31 +358,31 @@ mod riscv64 {
 
     /// With a 32-bit guest memory: (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED32: &[(&str, usize, u64)] = &[
-        ("addv", 2503, 0x27e59cc9e4790898),
-        ("bits", 1726, 0xccfe0b4bf9de012e),
-        ("calls", 1302, 0x6d57060ddfe0b9df),
-        ("classify", 1308, 0x950f419d4c94a035),
-        ("copy", 1706, 0xc2e408e766367e0b),
-        ("dispatch", 2414, 0x9be71538c57a1e7a),
-        ("divide", 1226, 0x5ea1faaca724f931),
-        ("helper", 1197, 0xcad0aa94858a5878),
-        ("poly", 2198, 0xd661147453d63cb1),
-        ("strlen_", 1360, 0x8df2bc3ff956b3e9),
-        ("sum", 1535, 0xd01663e7fa664209),
+        ("addv", 2503, 0x754fe9bf7af51b00),
+        ("bits", 1726, 0x81d2327857017486),
+        ("calls", 1302, 0x01b6fea0efd29787),
+        ("classify", 1308, 0x793e2966bb4bae4d),
+        ("copy", 1706, 0xd5d72a279d58b393),
+        ("dispatch", 2414, 0xfd5f486ce1416cf2),
+        ("divide", 1226, 0x62c061d20c9c9b59),
+        ("helper", 1197, 0x5259409afa9ee2f0),
+        ("poly", 2198, 0x8cf3810dee4b8a19),
+        ("strlen_", 1360, 0xcb15571f73fcc781),
+        ("sum", 1535, 0xd55454be7112b541),
     ];
     /// With a 64-bit guest memory
     const EXPECTED64: &[(&str, usize, u64)] = &[
-        ("addv", 2496, 0x81ce2f0631a29210),
-        ("bits", 1722, 0xb08e7a06eadf01d0),
-        ("calls", 1297, 0x995e385518fd4174),
-        ("classify", 1303, 0x48c997a6d9b90c20),
-        ("copy", 1700, 0x3f3e6a780ab7b554),
-        ("dispatch", 2407, 0x4ba5665ad0e1894e),
-        ("divide", 1222, 0xde65a6537702628b),
-        ("helper", 1192, 0xad09407e7b1e9e48),
-        ("poly", 2193, 0xf01eb01ffed652ca),
-        ("strlen_", 1355, 0x1e3acb8aaca5acc8),
-        ("sum", 1530, 0x85155a5fbfd25dd2),
+        ("addv", 2496, 0x9b637a89c07deef8),
+        ("bits", 1722, 0x5381bbc75c947608),
+        ("calls", 1297, 0xb6c53dab2379bdec),
+        ("classify", 1303, 0xddadb9a8b03d81f8),
+        ("copy", 1700, 0x0d96e92c022bc6cc),
+        ("dispatch", 2407, 0x93cf1ee801b3ffa6),
+        ("divide", 1222, 0x2bac8bad9104f253),
+        ("helper", 1192, 0x693f5e1d3b19f340),
+        ("poly", 2193, 0x72302f38da836f42),
+        ("strlen_", 1355, 0xe54ea2ebc54b0360),
+        ("sum", 1530, 0x8794e626d43bf44a),
     ];
 
     /// `user`: as a program's code (the units with a stack plan).
@@ -468,17 +468,17 @@ mod riscv64 {
 
     /// As a program's code, with a 32-bit guest memory: the stack plan's code too
     const EXPECTED_USER: &[(&str, usize, u64)] = &[
-        ("addv", 2701, 0xd9aaa2b27e64dac7),
-        ("bits", 1912, 0xa4e6b89952a0a47b),
-        ("calls", 1492, 0xeb4b5cfd65721936),
-        ("classify", 1498, 0xd5052e1d97f7ff85),
-        ("copy", 1900, 0xaa6d43ad33b7ab47),
-        ("dispatch", 2442, 0x7489b9dc59a88725),
-        ("divide", 1412, 0xb05c0b211efd9b2a),
-        ("helper", 1387, 0x9eabc986d658a32d),
-        ("poly", 2388, 0xcaf4e17f1fa01a6d),
-        ("strlen_", 1550, 0x005493241a99aa4a),
-        ("sum", 1725, 0x0ca6d7e6b13ce3a9),
+        ("addv", 2701, 0x35396f54653cb07f),
+        ("bits", 1912, 0xb5602d93594d4dd3),
+        ("calls", 1492, 0x87e2433e25412e7e),
+        ("classify", 1498, 0x40bd687862ab5bcd),
+        ("copy", 1900, 0xdae4b015a1ee999f),
+        ("dispatch", 2442, 0x59f379eb7caa821d),
+        ("divide", 1412, 0xa60bf086e7b4efc2),
+        ("helper", 1387, 0x2505c287c476b935),
+        ("poly", 2388, 0xf57cb68fda03ab75),
+        ("strlen_", 1550, 0x9e7e928766ffc5c2),
+        ("sum", 1725, 0x34d9c1a532995771),
     ];
 
     #[test]
@@ -587,5 +587,5 @@ mod riscv64 {
             EXPECTED_FRAME,
         );
     }
-    const EXPECTED_FRAME: &[(&str, usize, u64)] = &[("frame", 1208, 0x56b12d2bf1847768)];
+    const EXPECTED_FRAME: &[(&str, usize, u64)] = &[("frame", 1208, 0x892effa34aa3d620)];
 }

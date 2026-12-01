@@ -296,10 +296,12 @@ impl Arch for Rv {
             *rt.ctx32(ctx::WHY) = 0;
         }
         rt.f_to_ctx();
+        rt.v_to_ctx();
     }
     fn from_ctx(v: &mut V) {
         let rt = &mut *v.rt;
         rt.f_from_ctx();
+        rt.v_from_ctx();
         unsafe {
             for r in 1..32 {
                 rt.st.x[r] = *rt.ctx64(ctx::X + 8 * r as u64);
