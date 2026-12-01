@@ -16,7 +16,9 @@ export default defineConfig({
     target: "es2023",
     outDir: "../../target/play",
     emptyOutDir: true,
-    rollupOptions: { input: { main: "index.html", code: "code.html", bridge: "portal-bridge.html" } },
+    rollupOptions: {
+      input: { main: "index.html", code: "code.html", docker: "docker.html", bridge: "portal-bridge.html" },
+    },
   },
   worker: { format: "es" },
 });

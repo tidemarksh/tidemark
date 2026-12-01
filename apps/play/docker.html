@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tidemark docker</title>
+    <style>
+      body {
+        font:
+          15px/1.5 system-ui,
+          sans-serif;
+        margin: 3rem auto;
+        max-width: 48rem;
+        padding: 0 1rem;
+        background: #1f1f1f;
+        color: #ddd;
+      }
+      button,
+      a.open {
+        font: inherit;
+        padding: 0.4rem 1rem;
+        border-radius: 6px;
+        border: 1px solid #555;
+        background: #2d2d2d;
+        color: #eee;
+        text-decoration: none;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      pre {
+        background: #111;
+        padding: 0.8rem 1rem;
+        border-radius: 6px;
+        min-height: 6em;
+        white-space: pre-wrap;
+        font-size: 13px;
+      }
+      #status {
+        color: #999;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Docker in this tab</h1>
+    <p>
+      A Linux machine runs in this tab, with Docker. Run nginx in a container, then open it in a tab of its own, as any
+      site.
+    </p>
+    <p id="status">starting the machine</p>
+    <p>
+      <button id="run" disabled>Run nginx</button>
+      <a id="open" class="open" target="_blank" rel="noopener" hidden>Open nginx</a>
+    </p>
+    <pre id="output"></pre>
+    <script type="module" src="/src/docker/main.ts"></script>
+  </body>
+</html>
