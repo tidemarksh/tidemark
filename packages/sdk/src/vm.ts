@@ -3,76 +3,28 @@
 // disks and networks, configurations and their checks, the disk tools, the relay's settings, the screen. The SDK's
 // `createMachine` is made from these too.
 
-import {
-  type LightFiles,
-  type Machine,
-  type MachineFiles,
-  type MachineKind,
-  type VmConfig,
-  type VmStore,
-  kindFiles,
-  kindOf,
-  lightFiles,
-  loadLightKinds,
-  loadMachineKinds,
-  machineFiles,
-  readRelaySettings,
-  storePlaces,
-} from "@tidemarksh/machine";
-import { createMachine as createSystemMachine } from "@tidemarksh/system";
-import { UserMachine } from "@tidemarksh/user/machine";
+import { type Machine, type VmConfig, type VmStore, readRelaySettings, storePlaces } from "@tidemarksh/machine";
 
-/** The machine kinds a site serves (below `base`, in the layout of the build's target/modules: `machines.json`, each
- *  kind's `machine.json`, modules, firmware and kernels), and the machines they run. */
-export interface Assets {
-  readonly base: string;
-  /** the PC kinds, the usual one first */
-  readonly kinds: MachineKind[];
-  /** the light kinds (Linux on Tidemark's own kernel), none if the site serves none */
-  readonly lightKinds: MachineKind[];
-  /** the kind a configuration names: a light one, else a PC one (the first for a name not served) */
-  kind(name: string): MachineKind;
-  /** the files a PC machine runs on */
-  machineFiles(): MachineFiles;
-  /** the files a light kind runs on */
-  lightFiles(kind: MachineKind): LightFiles;
-  /** a VM module, for the disk tools every module has (images, hashes, disks): the first kind's */
-  readonly toolsWasm: string;
-  /** the download module (TLS and the relay's protocol), for downloads through the relay */
-  readonly downloadWasm: string;
+import { type Assets as Kinds, openAssets as openKinds } from "./kinds.ts";
+import { webPlatform } from "./web-platform.ts";
+
+/** The machine kinds a site serves, and the machines a configuration kept in the browser's storage runs. */
+export interface Assets extends Omit<Kinds, "run"> {
   /** the machine of a configuration, on the kind it names, its disks in `store` (not started) */
   run(config: VmConfig, store: VmStore): Machine;
 }
 
-/** The machine kinds served below `base`. `light`: where a light kind's files are, when not below `base` (the npm
- *  package's kernels are in packages of their own). */
-export async function openAssets(
-  base: string,
-  light: (kind: MachineKind, files: LightFiles) => LightFiles = (_, f) => f,
-): Promise<Assets> {
-  const [kinds, lightKinds] = await Promise.all([loadMachineKinds(base), loadLightKinds(base)]);
-  if (kinds.length === 0) throw new Error(`no machine kind is served at ${base} (cargo xtask wasm builds them)`);
-  // (x86-64's light kind first)
-  lightKinds.sort((a, b) => Number(b.isa === "x86_64") - Number(a.isa === "x86_64"));
-  const assets: Assets = {
-    base,
-    kinds,
-    lightKinds,
-    kind: (name) => lightKinds.find((k) => k.kind === name) ?? kindOf(kinds, name),
-    machineFiles: () => machineFiles(base, kinds),
-    lightFiles: (kind) => light(kind, lightFiles(base, kind)),
-    toolsWasm: kindFiles(base, kinds[0]).wasm,
-    downloadWasm: `${base}tidemark-download.wasm`,
-    run(config, store) {
-      const kind = assets.kind(config.machine);
-      // (the machine's places in the storage, and the relay as this browser sets it)
-      const options = { places: (c: VmConfig) => storePlaces(store, c), relay: readRelaySettings };
-      return kind.light
-        ? new UserMachine(config, assets.lightFiles(kind), options)
-        : createSystemMachine(config, { files: assets.machineFiles(), ...options });
-    },
+/** The machine kinds served below `base`. */
+export async function openAssets(base: string): Promise<Assets> {
+  const kinds = await openKinds(base, webPlatform);
+  return {
+    ...kinds,
+    kind: (name) => kinds.kind(name),
+    machineFiles: () => kinds.machineFiles(),
+    lightFiles: (kind) => kinds.lightFiles(kind),
+    // (the machine's places in the storage, and the relay as this browser sets it)
+    run: (config, store) => kinds.run(config, { places: (c) => storePlaces(store, c), relay: readRelaySettings }),
   };
-  return assets;
 }
 
 // The machine as it runs, its configuration, kinds and files

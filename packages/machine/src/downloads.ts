@@ -1,6 +1,7 @@
 // Downloads through the relay, for URLs whose servers do not let this page read them (CORS): the download thread
 // (`download-worker.ts`) speaks Wisp to the relay and TLS and HTTP over it, so the relay sees where, not what.
 
+import { type FileAt, opfs } from "./file.ts";
 import { type UrlCheck, fileNameOf } from "./download.ts";
 import type { RelaySettings } from "./relay.ts";
 import type { ImageMeta, PlainImageKind, VmStore } from "./store.ts";
@@ -59,7 +60,18 @@ export function downloadThroughRelay(
   onProgress?: (bytes: number, total: number | undefined) => void,
   name?: string,
 ): Promise<ImageMeta> {
-  return store.addImage(kind, name ?? fileNameOf(url), { type: "url", url }, async ({ path }) => {
-    return (await runDownload(wasmUrl, relay, { op: "download", url, path }, onProgress)) as number;
-  });
+  return store.addImage(kind, name ?? fileNameOf(url), { type: "url", url }, ({ path }) =>
+    fetchThroughRelay(wasmUrl, relay, url, opfs(path.join("/")), onProgress),
+  );
+}
+
+/** The file at `url`, downloaded through the relay to `at` (the relay needs no CORS of the server). Returns its size. */
+export async function fetchThroughRelay(
+  wasmUrl: string,
+  relay: RelaySettings,
+  url: string,
+  at: FileAt,
+  onProgress?: (bytes: number, total: number | undefined) => void,
+): Promise<number> {
+  return (await runDownload(wasmUrl, relay, { op: "download", url, at }, onProgress)) as number;
 }

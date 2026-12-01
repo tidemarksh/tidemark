@@ -17,7 +17,7 @@
 
 import { parseArgs } from "node:util";
 
-import { createMachine } from "./machine.ts";
+import { createMachine, file } from "./index.ts";
 import { prepare } from "./prepare.ts";
 
 const say = (text: string) => process.stderr.write(`[tidemark] ${text}\n`);
@@ -74,7 +74,7 @@ const vm = await createMachine({
   kind: `${arch}-light`,
   cpus: Number(o.cpus),
   memoryMib: Number(o.mem),
-  disks: [{ image, sizeGib: Number(o.disk), keepAt: o.data }],
+  disks: [{ image, sizeGib: Number(o.disk), ...(o.data !== undefined ? { at: file(o.data) } : {}) }],
   cloudInit: { user: o.user, password: o.user },
 });
 const quit = (code: number) => {

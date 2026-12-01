@@ -3,7 +3,7 @@
 // TCP connection to the guest's port, with no server in between. The machine is prepared: its image (image/Dockerfile,
 // `pnpm image`) booted until the server answered and suspended there (`tidemark prepare`, `pnpm prepare-code`); the page
 // resumes it.
-import { createMachine, connectWebSocket } from "@tidemarksh/sdk";
+import { connectWebSocket, createMachine, prepared } from "@tidemarksh/sdk";
 
 const PREPARED = `${location.origin}/prepared/code/`;
 const PORT = 8000;
@@ -19,12 +19,12 @@ const say = (text: string) => {
 };
 
 say("making the machine ready");
-const vm = await createMachine({
-  name: "code",
-  prepared: params.get("prepared") ?? PREPARED,
-  relay: params.get("relay") ?? "ws://127.0.0.1:8765/",
-  assets: `${location.origin}/vm/`,
-});
+const vm = await createMachine(
+  await prepared(params.get("prepared") ?? PREPARED, {
+    net: { relay: params.get("relay") ?? "ws://127.0.0.1:8765/" },
+    assets: `${location.origin}/vm/`,
+  }),
+);
 // (the machine's console while it starts: its last lines, without the terminal's control sequences)
 let lines = "";
 const decoder = new TextDecoder();

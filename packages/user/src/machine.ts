@@ -65,6 +65,8 @@ export interface UserOptions {
   relay: () => RelaySettings | null;
   /** the machine's threads (by default Web Workers of this package's scripts) */
   spawn?: Spawn;
+  /** the bytes of a served module (by default fetched) */
+  bytes?: (url: string) => Promise<Uint8Array>;
 }
 
 export class UserMachine implements Machine {
@@ -137,15 +139,16 @@ export class UserMachine implements Machine {
       const f = this.files;
       const wide = memoryWidth(this.config.memoryMib, screen) === 64;
       const [kernel, engine, devices] = await Promise.all(
-        (wide ? [f.kernel64, f.engine64, f.devices64] : [f.kernel32, f.engine32, f.devices32]).map(module),
+        (wide ? [f.kernel64, f.engine64, f.devices64] : [f.kernel32, f.engine32, f.devices32]).map((url) => {
+          const bytes = this.options.bytes;
+          return bytes === undefined ? module(url) : bytes(url).then((b) => WebAssembly.compile(b as BufferSource));
+        }),
       );
       const places = this.options.places(this.config);
       const { disks, below, cds } = await places.drives();
       const networks = await places.networks([...new Set(this.config.nics.map((nic) => nic.network))]);
       // a suspended machine goes on from its saved state
-      const saved = places.saveAt === null ? null : await places.savedState();
-      const restore =
-        saved !== null && places.saveAt !== null ? { memory: places.saveAt.memory, state: saved } : undefined;
+      const restore = (await places.savedState()) ?? undefined;
       if (restore !== undefined) this.logs.emit("Resuming from the saved state.");
       const relay = this.options.relay();
       this.setLink(

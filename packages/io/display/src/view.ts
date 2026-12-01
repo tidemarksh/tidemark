@@ -29,7 +29,8 @@ export class ScreenView {
   }
 
   detach(): void {
-    cancelAnimationFrame(this.frame);
+    // (never attached: nothing is drawn, and a program has no frames)
+    if (this.canvas !== undefined) cancelAnimationFrame(this.frame);
     this.canvas = undefined;
   }
 

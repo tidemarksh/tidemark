@@ -39,8 +39,8 @@ export interface MachinePlaces {
   variables(empty: Uint8Array): Promise<{ at: FileAt; bytes: Uint8Array }>;
   /** where Suspend writes the machine's memory and its devices' state (none: the machine cannot be saved) */
   readonly saveAt: { memory: FileAt; state: FileAt } | null;
-  /** the state the machine was saved with (its memory at `saveAt.memory`), if it is to go on from it */
-  savedState(): Promise<Uint8Array | null>;
+  /** the machine's saved state and where its memory is, if it is to go on from them */
+  savedState(): Promise<{ state: Uint8Array; memory: FileAt } | null>;
   /** the machine was saved and stopped */
   saved(): Promise<void>;
   /** the machine went on from its saved state: it is not to be used again */
@@ -120,7 +120,10 @@ export function storePlaces(store: VmStore, config: VmConfig): MachinePlaces {
       if (!(await store.getVm(id))?.record.suspendedAt) return null;
       const state = await store.readVmFile(id, SUSPEND_FILES.state);
       if (state === undefined) throw new Error("the machine's saved state is no longer in the storage");
-      return new Uint8Array(await state.arrayBuffer());
+      return {
+        state: new Uint8Array(await state.arrayBuffer()),
+        memory: at(store.vmFilePath(id, SUSPEND_FILES.memory)),
+      };
     },
     saved: () => store.markSuspended(id),
     resumed: () => store.discardSuspended(id),

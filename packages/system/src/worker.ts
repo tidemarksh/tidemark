@@ -35,7 +35,7 @@ import {
   type VmMessage,
 } from "./shared.ts";
 import { runNetwork } from "@tidemarksh/net";
-import { readMemory, readWhole, writeMemory, writeWhole } from "./saved-state.ts";
+import { readMemory, writeMemory, writeWhole } from "./saved-state.ts";
 
 // (the worker's global scope, typed as much as is used: the DOM types describe the page, not a worker)
 const scope = globalThis as unknown as {
@@ -364,18 +364,16 @@ scope.onmessage = async (event: MessageEvent<FirstStart | ThreadStart | Compiler
     return;
   }
   // a suspended machine: its guest memory and its state back before any processor runs
-  if (first.restore && first.suspend !== null) {
+  if (first.restore !== null) {
     try {
       const [at, len] = backing(x, memory);
-      const file = await openFile(first.suspend.memory);
+      const file = await openFile(first.restore.memory, { readOnly: true });
       try {
         readMemory(file, new Uint8Array(guest.buffer, at, len));
       } finally {
         file.close();
       }
-      const stateFile = await openFile(first.suspend.state);
-      const state = readWhole(stateFile);
-      stateFile.close();
+      const state = first.restore.state;
       const ptr = x.tm_alloc(state.length) >>> 0;
       bytes(ptr, state.length).set(state);
       if (x.tm_restore(ptr, state.length) !== 0) {

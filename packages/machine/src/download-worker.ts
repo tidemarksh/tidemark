@@ -3,13 +3,14 @@
 // storage. The module speaks Wisp to the relay and TLS and HTTP over its streams; this thread carries the messages,
 // writes the file, and gives the module what WASI asks for (randomness, the clock, a place for its error output).
 
-import { type SyncAccessHandle, openSyncHandle } from "./storage.ts";
+import type { SyncAccessHandle } from "./storage.ts";
+import { type FileAt, openFile } from "./file.ts";
 import type { RelaySettings } from "./relay.ts";
 
 export type DownloadRequest = { wasmUrl: string; relay: RelaySettings } & (
   | { op: "test" }
   | { op: "check"; url: string }
-  | { op: "download"; url: string; path: string[] }
+  | { op: "download"; url: string; at: FileAt }
 );
 
 export type DownloadReply =
@@ -95,7 +96,7 @@ async function run(request: DownloadRequest): Promise<null | number | { size: nu
   );
   if (begun !== 0) throw new Error(output.join("").trim() || "this URL cannot be downloaded");
   const file: SyncAccessHandle | undefined =
-    request.op === "download" ? await openSyncHandle(request.path, { create: true }) : undefined;
+    request.op === "download" ? await openFile(request.at, { create: true }) : undefined;
 
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(request.relay.url, ["wisp-v2"]);

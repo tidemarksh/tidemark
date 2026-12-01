@@ -1,6 +1,6 @@
 // A light Debian machine made with the SDK: its console in a terminal, and a command run in the guest through its
 // agent. `?kind=`, `?image=` (a cloud image's URL) and `?relay=` choose another.
-import { type TerminalLike, createMachine } from "@tidemarksh/sdk";
+import { type TerminalLike, createMachine, opfs } from "@tidemarksh/sdk";
 import { WTerm } from "@wterm/dom";
 import "@wterm/dom/src/terminal.css";
 
@@ -34,12 +34,13 @@ const terminal: TerminalLike = {
 };
 
 status.textContent = "making the machine (the first time, its image is fetched)";
+// (the disk is kept in this browser: a page that loads again goes on with it)
+const kind = params.get("kind") ?? "x86_64-light";
 const vm = await createMachine({
-  name: "play",
-  kind: params.get("kind") ?? "x86_64-light",
-  disks: [{ image: params.get("image") ?? DEBIAN, sizeGib: 16 }],
+  kind,
+  disks: [{ image: params.get("image") ?? DEBIAN, sizeGib: 16, at: opfs(`play/${kind}/disk.qcow2`) }],
   cloudInit: { user: "dev", password: "dev" },
-  relay: params.get("relay") ?? "ws://127.0.0.1:8765/",
+  net: { relay: params.get("relay") ?? "ws://127.0.0.1:8765/" },
   assets: `${location.origin}/vm/`,
 });
 vm.on("state", (state) => (status.textContent = state));

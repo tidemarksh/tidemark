@@ -1,6 +1,6 @@
 // A prepared machine: a light machine booted once from an image, suspended once it is ready, and written out so that a
-// page resumes it instead of booting (createMachine({ prepared })): its disk as it was then, its memory (the pieces
-// that are not zeros), its devices' state, and what the page needs to make the same machine (machine.json).
+// page resumes it instead of booting (`prepared(url)`): its disk as it was then, its memory (the pieces that are not
+// zeros), its devices' state, and what the page needs to make the same machine (machine.json).
 //
 // The state is the kernel's and the devices' as they ran: it resumes only on the same modules. machine.json names
 // them (a digest of the kind's kernels and the devices' modules), and a page with others refuses it.
@@ -8,22 +8,30 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  copyFileSync,
+  closeSync,
   createReadStream,
   createWriteStream,
+  existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 
+import { type LightFiles, file } from "@tidemarksh/machine";
 import { memoryWidth } from "@tidemarksh/user";
 
+import { openAssets } from "../kinds.ts";
+import { MAC, SUBNET, makeMachine } from "../machine.ts";
 import type { MachineKind } from "../types.ts";
-import { MAC, SUBNET, createMachine, diskBytes, lightFiles, ownLightFiles } from "./machine.ts";
+import { nodePlatform } from "./platform.ts";
 
 /** What machine.json says. */
 export interface PreparedMachine {
@@ -61,7 +69,7 @@ export interface PrepareOptions {
 
 /** The digest machine.json names the modules by: the kernel and the devices' module a machine of `mib` MiB runs on
  *  (a prepared machine has no screen). */
-export function modulesDigest(files: ReturnType<typeof lightFiles>, mib: number) {
+export function modulesDigest(files: LightFiles, mib: number) {
   const wide = memoryWidth(mib, null) === 64;
   const h = createHash("sha256");
   for (const f of wide ? [files.kernel64, files.devices64] : [files.kernel32, files.devices32])
@@ -69,19 +77,36 @@ export function modulesDigest(files: ReturnType<typeof lightFiles>, mib: number)
   return h.digest("hex");
 }
 
+/** A qcow2 image's size as a disk, and the name of the image it is over (none: over none). */
+function qcow2Header(path: string): { bytes: number; below: string | null } {
+  const fd = openSync(path, "r");
+  try {
+    const head = Buffer.alloc(32);
+    readSync(fd, head, 0, 32, 0);
+    const at = Number(head.readBigUInt64BE(8));
+    const length = head.readUInt32BE(16);
+    if (at === 0) return { bytes: Number(head.readBigUInt64BE(24)), below: null };
+    const name = Buffer.alloc(length);
+    readSync(fd, name, 0, length, at);
+    return { bytes: Number(head.readBigUInt64BE(24)), below: name.toString("utf8") };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export async function prepare(o: PrepareOptions): Promise<PreparedMachine> {
   const say = o.log ?? (() => {});
-  const isa = o.kind === "aarch64-light" ? "aarch64" : "x86_64";
   const work = join(o.out, "work");
   rmSync(work, { recursive: true, force: true });
   mkdirSync(work, { recursive: true });
-  const vm = await createMachine({
+  const disk = join(work, "disk.qcow2");
+  const vm = await makeMachine(nodePlatform, {
     kind: o.kind,
     cpus: o.cpus,
     memoryMib: o.memoryMib,
-    assets: o.assets,
-    disks: [{ image: o.image, sizeGib: o.diskGib, keepAt: join(work, "disk.qcow2") }],
-    keepStateAt: join(work, "state"),
+    ...(o.assets !== undefined ? { assets: o.assets } : {}),
+    disks: [{ image: o.image, sizeGib: o.diskGib, at: file(disk) }],
+    saveAt: file(join(work, "memory")),
   });
   const started = Date.now();
   await vm.start();
@@ -95,31 +120,34 @@ export async function prepare(o: PrepareOptions): Promise<PreparedMachine> {
     }
   }
   say(`ready after ${((Date.now() - started) / 1000).toFixed(1)} s; suspending`);
-  await vm.suspend();
+  const saved = await vm.suspend();
+  writeFileSync(join(o.out, "state"), saved.state);
   vm.dispose();
 
   say("writing it out");
-  const disk = join(work, "disk.qcow2");
-  const bytes = diskBytes(disk);
+  // (the disk is over the image, which qemu-img finds by the name the disk gives it, beside the disk)
+  const header = qcow2Header(disk);
+  if (header.below !== null) {
+    const image = /^https?:/.test(o.image) ? join(homedir(), ".cache/tidemark", header.below) : resolve(o.image);
+    if (!existsSync(join(work, header.below))) symlinkSync(image, join(work, header.below));
+  }
   execFileSync("qemu-img", ["convert", "-c", "-O", "qcow2", disk, join(o.out, "disk.qcow2")]);
-  await pipeline(
-    createReadStream(join(work, "state", "memory")),
-    createGzip(),
-    createWriteStream(join(o.out, "memory.gz")),
-  );
-  copyFileSync(join(work, "state", "state"), join(o.out, "state"));
+  await pipeline(createReadStream(join(work, "memory")), createGzip(), createWriteStream(join(o.out, "memory.gz")));
   rmSync(work, { recursive: true, force: true });
+  const assets = await openAssets(o.assets ?? nodePlatform.assetsBase(), nodePlatform, o.assets === undefined);
+  const kind = assets.lightKinds.find((k) => k.kind === o.kind);
+  if (kind === undefined) throw new Error(`no machine kind ${o.kind} is served at ${assets.base}`);
   const machine: PreparedMachine = {
     version: 1,
     kind: o.kind,
     cpus: o.cpus,
     memoryMib: o.memoryMib,
     mac: MAC,
-    subnet: `${[SUBNET.base >>> 24, (SUBNET.base >> 16) & 0xff, (SUBNET.base >> 8) & 0xff, SUBNET.base & 0xff].join(".")}/${SUBNET.prefix}`,
-    disk: { file: "disk.qcow2", bytes },
+    subnet: SUBNET,
+    disk: { file: "disk.qcow2", bytes: header.bytes },
     memory: "memory.gz",
     state: "state",
-    modules: modulesDigest(o.assets === undefined ? ownLightFiles(isa) : lightFiles(o.assets, isa), o.memoryMib),
+    modules: modulesDigest(assets.lightFiles(kind), o.memoryMib),
   };
   writeFileSync(join(o.out, "machine.json"), `${JSON.stringify(machine, null, 2)}\n`);
   return machine;

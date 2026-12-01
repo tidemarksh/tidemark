@@ -1,18 +1,37 @@
-// The SDK in a Node.js program: light machines, and what every machine has.
+// Tidemark's SDK in a Node.js program: the same machines as in a page (PC machines and light machines), their disks
+// files of the file system, their threads worker_threads, their network the host's sockets unless a relay or none is
+// named.
+
+import { makeMachine } from "../machine.ts";
+import { preparedOptions } from "../prepared.ts";
+import type { Machine, MachineOptions, NetOptions } from "../types.ts";
+import { nodePlatform } from "./platform.ts";
 
 export { Agent, AgentError, type AgentPort, type ExecOptions, type ExecResult } from "../agent.ts";
-export type { GuestConnection } from "@tidemarksh/machine";
+export { type FileAt, type GuestConnection, file } from "@tidemarksh/machine";
 export type {
   CloudInitOptions,
+  DiskOption,
   DiskOptions,
-  DiskSource,
   GuestPort,
+  ImageSource,
   Machine,
   MachineEvents,
   MachineKind,
   MachineOptions,
   MachineState,
+  NetOptions,
+  Snapshot,
   TerminalLike,
 } from "../types.ts";
-export { createMachine } from "./machine.ts";
 export { type GuestWebSocket, connectWebSocket } from "../websocket.ts";
+
+/** A machine made from `options`, in this program's threads (not started). */
+export function createMachine(options: MachineOptions): Promise<Machine> {
+  return makeMachine(nodePlatform, options);
+}
+
+/** The options of a machine that goes on from the machine prepared at `url` (`tidemark prepare`). */
+export function prepared(url: string, more: { net?: NetOptions; assets?: string } = {}): Promise<MachineOptions> {
+  return preparedOptions(nodePlatform, url, more);
+}

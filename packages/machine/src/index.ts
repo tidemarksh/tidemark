@@ -17,7 +17,7 @@ export { type Drives, type ImageBelow, type ImagePlace, type MachinePlaces, stor
 export * from "./storage.ts";
 export * from "./store.ts";
 export * from "./tabs.ts";
-export { checkUrlThroughRelay, downloadThroughRelay, testRelay } from "./downloads.ts";
+export { checkUrlThroughRelay, downloadThroughRelay, fetchThroughRelay, testRelay } from "./downloads.ts";
 export {
   type KindFiles,
   type LightFiles,

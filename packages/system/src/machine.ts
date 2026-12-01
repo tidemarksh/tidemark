@@ -203,8 +203,8 @@ export class VmMachine implements Machine {
       ]);
       const { disks, below, cds } = await places.drives();
       // a suspended machine resumes from its saved state
-      const restore = (await places.savedState()) !== null;
-      if (restore) this.log("Resuming from the saved state.");
+      const restore = await places.savedState();
+      if (restore !== null) this.log("Resuming from the saved state.");
       this.run({
         role: "first",
         id: this.config.id,

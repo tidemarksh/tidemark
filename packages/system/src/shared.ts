@@ -118,7 +118,7 @@ export interface FirstStart extends Common {
   fwCfg: { name: string; text: string }[];
   smbiosStrings: string[];
   /** the machine resumes from its saved state (`suspend`) instead of starting afresh */
-  restore: boolean;
+  restore: { state: Uint8Array; memory: FileAt } | null;
 }
 
 /** To every other thread: a processor, the one that looks at the devices every millisecond, the one that serves
