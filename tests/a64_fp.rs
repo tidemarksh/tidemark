@@ -99,6 +99,7 @@ const L: Locals = Locals {
     r: 3,
     flags: 4,
     ok: 5,
+    rules: fpa::RULES,
 };
 
 /// What the reference makes of instruction `i` with V1 = a, V2 = b, X1 = a (for the conversions from integers):

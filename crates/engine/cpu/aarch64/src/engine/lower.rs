@@ -1119,6 +1119,7 @@ impl<'a> Emitter<'a> {
             r,
             flags,
             ok,
+            rules: fpa::RULES,
         };
         let a = self.t64();
         let b = self.t64();
