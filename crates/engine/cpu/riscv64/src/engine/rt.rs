@@ -254,6 +254,14 @@ impl Runtime {
         (r, any)
     }
 
+    /// Whether an interrupt is pending, enabled in `sie` and allowed (at U-mode any; at S-mode with `sstatus.SIE`).
+    fn deliverable(&mut self) -> bool {
+        let allowed = self.st.level == level::U || self.st.csr.sstatus & sstatus::SIE != 0;
+        let machine = self.machine;
+        // SAFETY: the machine is the run's while translated code runs
+        allowed && crate::sys::pending_on(&mut self.st, unsafe { &mut *machine }) != 0
+    }
+
     /// `sstatus`'s SUM or MXR changed: what the inline tables remember under the old values that the new ones do not
     /// allow goes (MXR: everything; SUM cleared: the user pages S-mode reached through it).
     pub fn access_changed(&mut self) {
@@ -383,7 +391,11 @@ impl Runtime {
         for e in fx.drain(..) {
             match e {
                 SysEffect::AccessChanged => self.access_changed(),
-                SysEffect::InterruptWindow => unsafe { *self.ctx32(ctx::ATTN) |= ATTN_CHECK },
+                // (an interrupt the instruction let through: translated code leaves after it, and the dispatcher
+                // takes it; as AArch64's DAIF, only if one is pending, enabled and allowed now)
+                SysEffect::InterruptWindow if self.deliverable() => unsafe {
+                    *self.ctx32(ctx::ATTN) |= ATTN_CHECK
+                },
                 // (the floating-point unit turned on or off: the word translated code looks at follows)
                 SysEffect::ModeChanged => unsafe {
                     *self.ctx32(ctx::FS) = (self.st.fs() != sstatus::OFF) as u32;

@@ -382,7 +382,8 @@ pub fn write<M: Memory + ?Sized>(
             if changed & (sstatus::FS | sstatus::VS) != 0 {
                 fx.push(SysEffect::ModeChanged);
             }
-            if changed & sstatus::SIE != 0 {
+            // (clearing SIE lets nothing through: only setting it may)
+            if changed & st.csr.sstatus & sstatus::SIE != 0 {
                 fx.push(SysEffect::InterruptWindow);
             }
         }
