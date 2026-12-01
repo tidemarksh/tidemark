@@ -17,7 +17,7 @@ pub mod serial;
 
 pub use blk::{Done, Request, VirtioBlk, execute};
 pub use console::VirtioConsole;
-pub use gpu::VirtioGpu;
+pub use gpu::{GpuSave, VirtioGpu};
 pub use input::{InputKind, VirtioInput, VirtioTablet};
 pub use net::VirtioNet;
 pub use serial::VirtioSerial;

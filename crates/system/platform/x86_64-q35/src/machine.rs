@@ -101,6 +101,9 @@ impl Machine for Q35 {
     fn io_waiting(&self) -> bool {
         Q35::io_waiting(self)
     }
+    fn prepare_save(&mut self) -> Result<bool, String> {
+        Q35::prepare_save(self)
+    }
     fn save(&mut self, cpus: &[Option<ArchState>]) -> Vec<u8> {
         self.save_state(cpus)
     }

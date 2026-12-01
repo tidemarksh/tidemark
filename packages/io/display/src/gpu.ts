@@ -1,5 +1,7 @@
 // What the GPU worker is started with and what it says (gpu-worker.ts).
 
+import type { FileAt } from "@tidemarksh/machine";
+
 /** What the page gives a 3D GPU's worker (gpu-worker.ts). */
 export interface GpuStart {
   /** the VM's memory: the renderers run in rooms of it */
@@ -21,6 +23,10 @@ export interface GpuStart {
   venus: { renderer: string; link: number } | null;
   /** the Vulkan renderer's state in the log every two seconds; the machine tab's `venus-debug` parameter */
   venusDebug: boolean;
+  /** where the OpenGL renderer's resources' contents are written at a Suspend (none: the machine cannot be saved),
+   *  and where a restore reads them back from */
+  save: FileAt | null;
+  load: FileAt | null;
 }
 
 /** What the renderer worker tells the page. */

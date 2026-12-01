@@ -866,8 +866,8 @@ pub extern "C" fn tm_u_run_disk() -> i32 {
 }
 
 /// The devices' state, saved with the machine (Suspend: every CPU stopped), at `tm_u_saved`: its length; 0: not now
-/// (a disk request is in flight); `u32::MAX`: not at all while the GPU's renderer holds the guest's 3D (what it keeps
-/// in the browser's GPU is not part of the state, as for the PC machine). From then the devices change
+/// (a disk request is in flight, or a VirGL GPU's renderer has not written its contents to the save's file yet);
+/// `u32::MAX`: not at all (the GPU's renderer cannot be saved: why is in the log). From then the devices change
 /// nothing in the guest's memory (`FROZEN`).
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_u_save() -> u32 {
@@ -876,8 +876,15 @@ pub extern "C" fn tm_u_save() -> u32 {
     if m.in_flight.load(SeqCst) != 0 {
         return 0;
     }
-    if gpu(&mut bus).is_some_and(|g| g.renderer_in_use()) {
-        return u32::MAX;
+    if let Some(g) = gpu(&mut bus) {
+        match g.save_step(&m.mem, &mut ToCpus) {
+            tm_devices::virtio::GpuSave::Nothing | tm_devices::virtio::GpuSave::Saved(_) => {}
+            tm_devices::virtio::GpuSave::NotYet => return 0,
+            tm_devices::virtio::GpuSave::Failed(why) => {
+                log(&format!("the machine cannot be saved: {why}"));
+                return u32::MAX;
+            }
+        }
     }
     FROZEN.store(true, SeqCst);
     let mut out = Vec::new();

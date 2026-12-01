@@ -247,21 +247,24 @@ impl<M: Machine> Smp<M> {
 
     /// The machine's state, if it can be taken now: it is paused, every processor has stopped and left its state,
     /// and no disk request is held or waiting. The machine is then frozen. None: not yet (ask again).
-    pub fn try_save(&self) -> Option<Vec<u8>> {
+    pub fn try_save(&self) -> Result<Option<Vec<u8>>, String> {
         if !self.is_paused() {
-            return None;
+            return Ok(None);
         }
         let mut cpus = Vec::with_capacity(self.cpus);
         for p in &self.parked {
-            cpus.push(p.lock().unwrap().clone()?);
+            let Some(state) = p.lock().unwrap().clone() else {
+                return Ok(None);
+            };
+            cpus.push(state);
         }
         let mut m = self.machine();
-        if self.io_busy.load(SeqCst) || m.io_waiting() {
-            return None;
+        if self.io_busy.load(SeqCst) || m.io_waiting() || !m.prepare_save()? {
+            return Ok(None);
         }
         let saved = m.save(&cpus);
         m.set_frozen(true);
-        Some(saved)
+        Ok(Some(saved))
     }
 
     /// The saving was given up: the machine takes input again (resume it to run).

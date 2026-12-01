@@ -20,6 +20,7 @@ use tm_memory::PhysMem;
 
 use super::blob::{Blobs, Pool};
 use super::link::Link;
+use super::replay::{Record, Replay};
 
 /// A request taken from the control queue, not answered yet.
 pub(super) struct Held {
@@ -112,6 +113,26 @@ pub(super) struct ThreeD {
     pub scanout: Option<(u32, super::Rect)>,
     /// a reset to tell the renderers, before anything else
     reset: bool,
+    /// a save of the OpenGL renderer's contents asked for: None until it is done, then whether it went and its bytes
+    saving: Option<Option<(bool, u64)>>,
+    /// after a restore, what makes the OpenGL renderer what it was, to send before anything else: the replayed
+    /// records, then a load of the contents, then (once it is done) the scanout
+    restoring: VecDeque<Record>,
+    /// a load is out: nothing else goes until it is done
+    loading: bool,
+    /// what to send once the load is done
+    after_load: Vec<Record>,
+}
+
+/// Where a save of the OpenGL renderer's contents stands.
+pub(super) enum Save {
+    /// the renderer holds nothing of the guest's
+    Nothing,
+    /// not yet: requests are out, or the renderer has not finished
+    NotYet,
+    /// the contents are in the save's file (its bytes)
+    Saved(u64),
+    Failed(&'static str),
 }
 
 impl ThreeD {
@@ -135,7 +156,130 @@ impl ThreeD {
             resources: BTreeMap::new(),
             scanout: None,
             reset: false,
+            saving: None,
+            restoring: VecDeque::new(),
+            loading: false,
+            after_load: Vec::new(),
         }
+    }
+
+    /// The Vulkan renderer holds something of the guest's (its contexts or resources): not saved yet.
+    fn venus_in_use(&self) -> bool {
+        self.contexts.values().any(|&r| r == Renderer::Venus)
+            || self.resources.values().any(|o| o.owner == Renderer::Venus)
+    }
+
+    /// Every request taken is answered.
+    fn quiet(&self) -> bool {
+        self.pending.is_empty() && self.fenced.is_empty() && self.mapping.is_empty()
+    }
+
+    /// A step of saving the OpenGL renderer's contents (the machine stopped): once every request is answered, the
+    /// renderer is asked to write them; then its answer.
+    pub fn save_step(&mut self, replay: &Replay) -> Save {
+        if self.venus_in_use() {
+            return Save::Failed(
+                "the guest's Vulkan is in use, and its renderer's contents are not saved yet",
+            );
+        }
+        if replay.is_empty() {
+            return Save::Nothing;
+        }
+        match self.saving {
+            Some(Some((ok, bytes))) => {
+                self.saving = None;
+                if ok {
+                    Save::Saved(bytes)
+                } else {
+                    Save::Failed("the renderer could not write its contents")
+                }
+            }
+            Some(None) => Save::NotYet,
+            None => {
+                if self.quiet() {
+                    let (count, bytes) = replay.described();
+                    if self.virgl.push(op::SAVE, None, &[count], &bytes) {
+                        self.saving = Some(None);
+                    }
+                }
+                Save::NotYet
+            }
+        }
+    }
+
+    /// After a restore: make the OpenGL renderer what it was (`records`, then a load of its contents, then the
+    /// scanout), and know its contexts and resources again.
+    pub fn restore(&mut self, replay: &Replay, records: Vec<Record>) {
+        for ctx in replay.context_ids() {
+            self.contexts.insert(ctx, Renderer::Virgl);
+        }
+        for id in replay.resource_ids() {
+            self.resources.insert(
+                id,
+                Owned {
+                    owner: Renderer::Virgl,
+                    blob_size: 0,
+                    place: Some(None),
+                    shared: false,
+                },
+            );
+        }
+        self.restoring = records.into();
+        let (count, bytes) = replay.described();
+        self.restoring.push_back(Record {
+            op: op::LOAD,
+            words: vec![count],
+            bytes,
+        });
+        self.after_load.clear();
+        if let Some((id, [x, y, width, height])) = replay.scanout() {
+            self.scanout = Some((
+                id,
+                super::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+            ));
+            let rect = vec![id, x, y, width, height];
+            self.after_load.push(Record {
+                op: op::SCANOUT,
+                words: rect.clone(),
+                bytes: Vec::new(),
+            });
+            self.after_load.push(Record {
+                op: op::FLUSH,
+                words: rect,
+                bytes: Vec::new(),
+            });
+        }
+    }
+
+    /// Send what the restore still has to (false: it is not done, and nothing else may go yet).
+    fn restore_step(&mut self) -> bool {
+        while let Some(r) = self.restoring.front() {
+            if !self.virgl.push(r.op, None, &r.words, &r.bytes) {
+                return false;
+            }
+            if r.op == op::LOAD {
+                self.loading = true;
+            }
+            self.restoring.pop_front();
+            if self.loading {
+                return false;
+            }
+        }
+        if self.loading {
+            return false;
+        }
+        while let Some(r) = self.after_load.first() {
+            if !self.virgl.push(r.op, None, &r.words, &r.bytes) {
+                return false;
+            }
+            self.after_load.remove(0);
+        }
+        true
     }
 
     fn link(&self, r: Renderer) -> Option<&Link> {
@@ -179,6 +323,15 @@ impl ThreeD {
         }
         self.scanout = None;
         self.reset = true;
+        self.saving = None;
+        self.restoring.clear();
+        self.loading = false;
+        self.after_load.clear();
+    }
+
+    /// The restore's records are all sent and its load done: the guest's requests may go.
+    pub fn restored(&mut self) -> bool {
+        self.restore_step()
     }
 
     /// Tell the renderers a pending reset. False: no room yet.
@@ -216,6 +369,10 @@ impl ThreeD {
                     .ring
                     .map_or(Timeline::Device, |ring| Timeline::Ring(f.ctx, ring));
                 self.passed.insert((r, t), f.id);
+            } else if e.kind == event::SAVED && r == Renderer::Virgl {
+                self.saving = Some(Some(e.as_done()));
+            } else if e.kind == event::LOADED && r == Renderer::Virgl {
+                self.loading = false;
             } else if e.kind == event::PLACED {
                 let (resource, place) = e.as_place();
                 if let Some(o) = self.resources.get_mut(&resource) {
@@ -281,9 +438,9 @@ impl ThreeD {
         done
     }
 
-    /// Handle one control request in 3D mode.
-    pub fn handle(&mut self, held: Held, mem: &PhysMem) -> Step {
-        match self.decide(&held.request, mem) {
+    /// Handle one control request in 3D mode (`replay` follows what the OpenGL renderer is given).
+    pub fn handle(&mut self, held: Held, mem: &PhysMem, replay: &mut Replay) -> Step {
+        match self.decide(&held.request, mem, replay) {
             Decision::Reply(reply) => Step::Reply(held, reply),
             Decision::Wait => Step::Wait(held),
             Decision::Fenced {
@@ -309,7 +466,7 @@ impl ThreeD {
     }
 
     /// What request `req` asks for; what can go is handed to its renderer.
-    fn decide(&mut self, req: &[u8], mem: &PhysMem) -> Decision {
+    fn decide(&mut self, req: &[u8], mem: &PhysMem, replay: &mut Replay) -> Decision {
         use super::*;
         if req.len() < HEADER {
             return Decision::Reply(response(req, RESP_ERR_UNSPEC, &[]));
@@ -324,6 +481,8 @@ impl ThreeD {
         });
         let err = |kind: u32| Decision::Reply(response(req, kind, &[]));
         let owner = |id: u32| self.resources.get(&id).map(|r| r.owner);
+        // (a backing's runs of pages as the guest gave them: where in its memory, how long)
+        let mut backing: Vec<(u64, u32)> = Vec::new();
         // what goes to which renderer: (renderer, op, words, bytes)
         let send: (Renderer, u32, Vec<u32>, &[u8]) = match le32(req, 0) {
             CMD_GET_CAPSET_INFO => {
@@ -589,6 +748,7 @@ impl ThreeD {
                     };
                     let host = base + at;
                     words.extend([host as u32, (host >> 32) as u32, len]);
+                    backing.push((addr, len));
                 }
                 (Renderer::Virgl, op::ATTACH_BACKING, words, &[])
             }
@@ -691,6 +851,23 @@ impl ThreeD {
         };
         if !link.push(o, fence, &words, bytes) {
             return Decision::Wait;
+        }
+        // what the OpenGL renderer holds of the guest's, now that the command went
+        if r == Renderer::Virgl {
+            match o {
+                op::CTX_CREATE => replay.context_created(ctx, words[1], bytes),
+                op::CTX_DESTROY => replay.context_destroyed(ctx),
+                op::CTX_ATTACH | op::CTX_DETACH => {
+                    replay.attached(ctx, words[1], o == op::CTX_ATTACH)
+                }
+                op::RESOURCE_CREATE => replay.resource_created(&words),
+                op::RESOURCE_UNREF => replay.resource_unreffed(words[0]),
+                op::ATTACH_BACKING => replay.backing(words[0], Some(core::mem::take(&mut backing))),
+                op::DETACH_BACKING => replay.backing(words[0], None),
+                op::SUBMIT => replay.submitted(ctx, bytes),
+                op::SCANOUT => replay.scanned(words[0], [words[1], words[2], words[3], words[4]]),
+                _ => {}
+            }
         }
         // what the device keeps track of, now that the command went
         match o {

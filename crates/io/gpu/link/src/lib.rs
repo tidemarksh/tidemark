@@ -109,6 +109,13 @@ pub mod op {
     /// (to the OpenGL renderer) resource, address (low, high), size (low, high): a Vulkan blob the guest's OpenGL
     /// context uses (a dma-buf it imported), in the guest's memory (the Vulkan pool): the renderer reads it from there
     pub const SHARE_BLOB: u32 = 20;
+    /// (to the OpenGL renderer, the machine stopped and every command before it run) count, then for each resource
+    /// its id, target, format, width, height, depth, array size, last level, samples: write their contents to the
+    /// save's file ([`super::event::SAVED`])
+    pub const SAVE: u32 = 21;
+    /// as [`SAVE`]: read their contents back from the save's file, into the resources made again before it
+    /// ([`super::event::LOADED`])
+    pub const LOAD: u32 = 22;
 }
 
 /// A command record's header in bytes.
@@ -145,6 +152,11 @@ pub mod event {
     /// a blob was made: its place, as [`MAPPED`] says it (said whether or not it is mapped: another renderer may read
     /// it from there)
     pub const PLACED: u32 = 3;
+    /// the resources' contents are in the save's file: 1 (or 0: they could not be written, and why is in the log), the
+    /// bytes written (low, high)
+    pub const SAVED: u32 = 4;
+    /// the resources' contents were read back: 1 (or 0)
+    pub const LOADED: u32 = 5;
 }
 
 /// Where a link is, as either side reaches it: the words and bytes at offsets from its start.
@@ -391,6 +403,22 @@ impl Event {
                 0,
             ],
         }
+    }
+
+    /// A save's or a load's end ([`event::SAVED`], [`event::LOADED`]): whether it went, and the bytes written.
+    pub fn done(kind: u32, ok: bool, bytes: u64) -> Event {
+        Event {
+            kind,
+            args: [ok as u32, bytes as u32, (bytes >> 32) as u32, 0, 0, 0, 0],
+        }
+    }
+
+    /// What a [`Event::done`] says: whether it went, and the bytes.
+    pub fn as_done(&self) -> (bool, u64) {
+        (
+            self.args[0] != 0,
+            self.args[1] as u64 | (self.args[2] as u64) << 32,
+        )
     }
 
     /// A [`event::MAPPED`] or [`event::PLACED`] event's resource, and its place (address, size) if it has one.

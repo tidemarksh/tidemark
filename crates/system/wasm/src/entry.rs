@@ -467,16 +467,10 @@ pub extern "C" fn tm_poll(
     }
     static SAVING: AtomicU32 = AtomicU32::new(0);
     match (save != 0, SAVING.load(SeqCst)) {
-        // asked while the GPU worker's renderer holds the guest's 3D: it is not in the machine's state (refused)
-        (true, 0)
-            if v.smp
-                .with_machine(|m| Front::gpu(m).is_some_and(|g| g.renderer_in_use())) =>
-        {
-            return 3;
-        }
-        // asked, not taken yet: once every processor stopped and no disk request is held
-        (true, 0) if paused != 0 && v.smp.is_paused() => {
-            if let Some(state) = v.smp.try_save() {
+        // asked, not taken yet: once every processor stopped, no disk request is held, and a VirGL GPU's renderer
+        // has written its contents to the save's file
+        (true, 0) if paused != 0 && v.smp.is_paused() => match v.smp.try_save() {
+            Ok(Some(state)) => {
                 log(&format!(
                     "saved the machine's state ({} KiB)",
                     state.len() >> 10
@@ -485,7 +479,13 @@ pub extern "C" fn tm_poll(
                 SAVING.store(1, SeqCst);
                 return 2;
             }
-        }
+            Ok(None) => {}
+            // (refused: the machine goes on)
+            Err(why) => {
+                log(&format!("the machine cannot be saved: {why}"));
+                return 3;
+            }
+        },
         (false, 1) => {
             SAVING.store(0, SeqCst);
             SAVED.lock().unwrap().clear();

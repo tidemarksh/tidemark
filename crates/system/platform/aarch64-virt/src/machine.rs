@@ -101,6 +101,9 @@ impl Machine for Virt {
         s
     }
 
+    fn prepare_save(&mut self) -> Result<bool, String> {
+        Virt::prepare_save(self)
+    }
     fn io_waiting(&self) -> bool {
         Virt::io_waiting(self)
     }

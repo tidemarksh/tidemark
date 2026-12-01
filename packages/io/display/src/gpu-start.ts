@@ -1,5 +1,6 @@
 // Starting a 3D GPU's renderers (a VirGL GPU, with the guest's Vulkan if it is offered), for the PC and light machines.
 
+import type { FileAt } from "@tidemarksh/machine";
 import type { GpuMessage, GpuStart } from "./gpu.ts";
 
 /** Whether the guest's Vulkan is offered: a VirGL GPU, when the machine tab asked for it (its `vulkan` parameter) and
@@ -23,6 +24,9 @@ export interface GpuParts {
   vulkan: number;
   virgl: string;
   venus: string;
+  /** where a Suspend writes the OpenGL renderer's contents, and where a restore reads them from */
+  save: FileAt | null;
+  load: FileAt | null;
 }
 
 /** A 3D GPU's renderers: their own worker (its debug flags from the machine tab's parameters). `show`: the
@@ -47,6 +51,8 @@ export function startGpu(p: GpuParts, log: (text: string) => void, show: (pictur
     stats: params.has("virgl-stats"),
     venus: p.vulkan === 0 ? null : { renderer: new URL(p.venus, location.href).href, link: p.vulkan },
     venusDebug: params.has("venus-debug"),
+    save: p.save,
+    load: p.load,
   } satisfies GpuStart);
   return worker;
 }

@@ -613,6 +613,21 @@ impl Q35 {
     }
 
     /// A disk request or a CD/DVD read waits to be taken by the thread that serves them.
+    /// The GPU's renderer's contents saved apart first (see `Machine::prepare_save`).
+    pub fn prepare_save(&mut self) -> Result<bool, String> {
+        let Q35 {
+            pci, mem, lapic, ..
+        } = self;
+        match pci.gpu_mut().map(|g| g.save_step(mem, lapic)) {
+            None
+            | Some(tm_devices::virtio::GpuSave::Nothing | tm_devices::virtio::GpuSave::Saved(_)) => {
+                Ok(true)
+            }
+            Some(tm_devices::virtio::GpuSave::NotYet) => Ok(false),
+            Some(tm_devices::virtio::GpuSave::Failed(why)) => Err(why.into()),
+        }
+    }
+
     pub fn io_waiting(&self) -> bool {
         self.pci.blks().any(|b| b.has_requests(&self.mem)) || !self.ahci.reads_idle()
     }

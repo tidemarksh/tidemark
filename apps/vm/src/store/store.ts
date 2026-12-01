@@ -56,7 +56,7 @@ export interface VmRecord {
 }
 
 /** The files of a suspended machine's saved state, in its directory: guest memory, and the machine's state. */
-export const SUSPEND_FILES = { memory: "suspend-memory", state: "suspend-state" } as const;
+export const SUSPEND_FILES = { memory: "suspend-memory", state: "suspend-state", gpu: "suspend-memory.gpu" } as const;
 
 export interface VmSummary {
   config: VmConfig;
@@ -225,13 +225,15 @@ export class VmStore {
     await writeJson(directory, RECORD, { ...record, suspendedAt: now() } satisfies VmRecord);
   }
 
-  /** Drop a suspended machine's saved state (used by its resume, or discarded): it starts afresh next time. */
+  /** Drop a suspended machine's saved state (used by its resume, or discarded): it starts afresh next time. The GPU
+   *  renderer's contents stay: the GPU worker reads them after the machine says it was restored (they go when it
+   *  starts afresh, `removeVmFile`, and a new Suspend writes them anew). */
   async discardSuspended(id: string): Promise<void> {
     const directory = await (await this.vmsDirectory()).directory(id);
     if (directory === undefined) return;
     const record = await readJson<VmRecord>(directory, RECORD);
     if (record?.suspendedAt) await writeJson(directory, RECORD, { ...record, suspendedAt: null } satisfies VmRecord);
-    for (const name of Object.values(SUSPEND_FILES)) {
+    for (const name of [SUSPEND_FILES.memory, SUSPEND_FILES.state]) {
       try {
         await directory.remove(name);
       } catch {
@@ -286,6 +288,16 @@ export class VmStore {
   }
 
   /** A file of a machine (its UEFI variables), if it has one. */
+  /** Remove a machine's file, if it has it. */
+  async removeVmFile(id: string, name: string): Promise<void> {
+    const directory = await (await this.vmsDirectory()).directory(id);
+    try {
+      await directory?.remove(name);
+    } catch {
+      // (not there)
+    }
+  }
+
   async readVmFile(id: string, name: string): Promise<Blob | undefined> {
     const directory = await (await this.vmsDirectory()).directory(id);
     return directory?.read(name);

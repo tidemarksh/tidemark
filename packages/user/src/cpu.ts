@@ -26,6 +26,8 @@ interface Jspi {
   Suspending: new (f: (...args: never[]) => Promise<unknown>) => WebAssembly.ImportValue;
   promising<A extends unknown[]>(f: (...args: A) => unknown): (...args: A) => Promise<unknown>;
 }
+/** How long a save waits for the devices to be ready to be saved (a disk request, a GPU renderer's contents). */
+const SAVE_WAIT_MS = 60_000;
 const jspi = WebAssembly as unknown as Jspi;
 
 // (functions of the instance, not methods: they take no `this`)
@@ -154,11 +156,16 @@ async function start(s: CpuStart) {
   const snapshot = async (): Promise<number> => {
     refused = "";
     if (s.save === null) return -95;
-    const len = dx.tm_u_save() >>> 0;
+    // (not yet: a disk request is in flight, or a VirGL GPU's renderer is writing its contents to the save's file;
+    // asked again for a while, each asking moving the GPU's save on)
+    let len = dx.tm_u_save() >>> 0;
+    for (const until = performance.now() + SAVE_WAIT_MS; len === 0 && performance.now() < until;) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      len = dx.tm_u_save() >>> 0;
+    }
     if (len === 0) return -16;
     if (len === 0xffffffff) {
-      refused =
-        "the guest uses 3D (OpenGL through the VirGL GPU), which is kept in the browser's GPU, not in the machine's state";
+      refused = "the GPU's renderer cannot be saved (the machine's log says why)";
       return -95;
     }
     const devicesState = new Uint8Array(s.devices.memory.buffer, dx.tm_u_saved() >>> 0, len).slice();

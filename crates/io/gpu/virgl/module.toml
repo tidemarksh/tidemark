@@ -32,4 +32,6 @@ exports = [
   "tm_gpu_virgl_present",
   "tm_gpu_virgl_wait_ms",
   "tm_gpu_virgl_doorbell",
+  "tm_gpu_virgl_file_wanted",
+  "tm_gpu_virgl_file_given",
 ]

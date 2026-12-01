@@ -89,6 +89,11 @@ pub trait Machine: Send + 'static {
 
     /// A device holds a request the files thread has not taken yet (the state is not taken meanwhile).
     fn io_waiting(&self) -> bool;
+    /// What lives outside the machine's state is saved apart first (a VirGL GPU's renderer's contents, in the GPU
+    /// worker): true once it is, false while it is not yet (asked again), or why it cannot be.
+    fn prepare_save(&mut self) -> Result<bool, String> {
+        Ok(true)
+    }
     /// The machine's state with its processors' (none: the processor waits for a start).
     fn save(&mut self, cpus: &[Option<State<Self>>]) -> Vec<u8>;
     /// Frozen: nothing from outside changes the machine (while its state is saved).

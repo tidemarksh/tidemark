@@ -168,7 +168,14 @@ export class UserMachine implements Machine {
           this.shown = { memory: s.devices, guest: s.guest, at: s.at };
         },
         renderers: (g) => {
-          const parts = { memory: g.devices, guest: g.guest, link: g.link, vulkan: g.vulkan };
+          const parts = {
+            memory: g.devices,
+            guest: g.guest,
+            link: g.link,
+            vulkan: g.vulkan,
+            save: places.saveAt?.gpu ?? null,
+            load: restore?.gpu ?? null,
+          };
           this.gpu = startGpu({ ...parts, virgl: this.files.virgl, venus: this.files.venus }, log, (p) =>
             this.view.show(p),
           );

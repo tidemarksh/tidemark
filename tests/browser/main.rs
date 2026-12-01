@@ -330,8 +330,9 @@ const LIGHT: [(&str, &str); 2] = [
 
 /// A light machine's 3D (a VirGL GPU: the guest's OpenGL, rendered by the page's GPU worker), as `virgl_draws` for the
 /// PC machines: Mesa's renderer is virgl, kmscube draws on the screen, glmark2 gives a score, and the
-/// renderer's recorded GL state agrees with WebGL's. A machine that has used 3D is not saved (what the renderer keeps
-/// is in the browser's GPU): Suspend says so, and the machine goes on.
+/// renderer's recorded GL state agrees with WebGL's. Suspended while kmscube draws and resumed, the same kmscube goes
+/// on drawing on the renderer made again (its contexts, objects and resources' contents restored), and glmark2 runs
+/// after it.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES), the dev server and the relay, the light kernels built, and takes long"]
 async fn a_light_machine_draws_3d() {
@@ -395,16 +396,69 @@ async fn a_light_machine_draws_3d() {
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(0);
         assert!(score > 0, "{kind}: glmark2: {glmark:?}");
-        // (Suspend is refused, and the machine goes on)
-        m.click("Suspend").await;
+        // Suspend while kmscube draws, and resume: it goes on drawing until its time is up (timeout's 124)
+        m.line("clear; sudo timeout 60 kmscube > /tmp/kms2.log 2>&1; echo KMS2-DONE $?")
+            .await;
         tokio::time::sleep(Duration::from_secs(10)).await;
+        m.click("Suspend").await;
+        m.wait_status("Suspended", Duration::from_secs(300)).await;
+        m.start().await;
+        m.wait_status("Running", Duration::from_secs(120)).await;
+        m.click("Screen").await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        m.screenshot(&dir.join("kmscube-resumed.png")).await;
+        let resumed = m.screen_samples(8).await;
+        m.click("Terminal").await;
+        let end = m
+            .wait_line(
+                "kmscube's end after the restore",
+                Duration::from_secs(300),
+                |l| l.starts_with("KMS2-DONE"),
+            )
+            .await;
+        // (what the guest is doing once kmscube ended: tasks waiting in the kernel, the kernel's last words; each
+        // line on its own, so that one that does not end does not hide the others; kept before anything is judged)
+        m.line("echo PROBE-1; cat /proc/[0-9]*/stat 2>/dev/null | awk '$3 == \"D\" {print \"D\", $1, $2}'; echo PROBE-2")
+            .await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        m.line("sudo dmesg -t | tail -25; echo PROBE-3").await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        m.keep("probe").await;
+        std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
+        assert!(
+            resumed
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                > 4,
+            "{kind}: after the restore, kmscube drew nothing on the screen: {resumed:x?}"
+        );
+        assert_eq!(end, "KMS2-DONE 124", "{kind}: kmscube after the restore");
+        let again = m
+            .run(
+                6,
+                "sudo glmark2-es2-drm -b build:duration=3 2>&1 | grep -a 'glmark2 Score'",
+                Duration::from_secs(900),
+            )
+            .await;
+        assert!(
+            again.last().is_some_and(|l| l.contains("Score")),
+            "{kind}: glmark2 after the restore: {again:?}"
+        );
         let log = m.log().await;
         std::fs::write(dir.join("log.txt"), &log).unwrap();
+        let failed: Vec<&str> = log
+            .lines()
+            .filter(|l| {
+                l.contains("failed to dispatch")
+                    || l.contains("context error")
+                    || l.contains("cannot be saved")
+            })
+            .collect();
         assert!(
-            log.contains("kept in the browser's GPU"),
-            "{kind}: a machine that used 3D was saved, or said nothing"
+            failed.is_empty(),
+            "{kind}: the restored renderer: {failed:?}"
         );
-        m.wait_status("Running", Duration::from_secs(60)).await;
         let differs: Vec<&str> = log
             .lines()
             .filter(|l| l.contains("differs from WebGL's"))
@@ -982,8 +1036,58 @@ async fn virgl_draws() {
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(0);
         assert!(score > 0, "{kind}: glmark2: {glmark:?}");
+        // Suspend while kmscube draws, and resume: it goes on drawing until its time is up (timeout's 124)
+        m.line("clear; sudo timeout 60 kmscube > /tmp/kms2.log 2>&1; echo KMS2-DONE $?")
+            .await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        m.click("Suspend").await;
+        m.wait_status("Suspended", Duration::from_secs(300)).await;
+        m.start().await;
+        m.wait_status("Running", Duration::from_secs(120)).await;
+        m.click("Screen").await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        m.screenshot(&dir.join("kmscube-resumed.png")).await;
+        let resumed = m.screen_samples(8).await;
+        m.click("Terminal").await;
+        let end = m
+            .wait_line(
+                "kmscube's end after the restore",
+                Duration::from_secs(300),
+                |l| l.starts_with("KMS2-DONE"),
+            )
+            .await;
+        // (what the guest is doing once kmscube ended: tasks waiting in the kernel, the kernel's last words; each
+        // line on its own, so that one that does not end does not hide the others; kept before anything is judged)
+        m.line("echo PROBE-1; cat /proc/[0-9]*/stat 2>/dev/null | awk '$3 == \"D\" {print \"D\", $1, $2}'; echo PROBE-2")
+            .await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        m.line("sudo dmesg -t | tail -25; echo PROBE-3").await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        m.keep("probe").await;
+        std::fs::write(dir.join("log.txt"), m.log().await).unwrap();
+        assert!(
+            resumed
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                > 4,
+            "{kind}: after the restore, kmscube drew nothing on the screen: {resumed:x?}"
+        );
+        assert_eq!(end, "KMS2-DONE 124", "{kind}: kmscube after the restore");
         let log = m.log().await;
         std::fs::write(dir.join("log.txt"), &log).unwrap();
+        let failed: Vec<&str> = log
+            .lines()
+            .filter(|l| {
+                l.contains("failed to dispatch")
+                    || l.contains("context error")
+                    || l.contains("cannot be saved")
+            })
+            .collect();
+        assert!(
+            failed.is_empty(),
+            "{kind}: the restored renderer: {failed:?}"
+        );
         let differs: Vec<&str> = log
             .lines()
             .filter(|l| l.contains("differs from WebGL's"))

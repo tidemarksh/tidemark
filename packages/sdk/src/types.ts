@@ -72,6 +72,8 @@ export interface NetworkOptions {
 export interface Snapshot {
   state: Uint8Array;
   memory: FileAt;
+  /** a VirGL GPU's renderer's contents (written only if the guest used its 3D) */
+  gpu?: FileAt;
 }
 
 export interface MachineOptions {

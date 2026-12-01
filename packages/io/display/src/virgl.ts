@@ -3,6 +3,8 @@
 // (crates/io/devices/src/virtio/gpu/context.rs) hands it through their link; this drives it, as only a worker can: it
 // waits for the device's doorbell, gives the module its turns, and has the screen show what it draws.
 
+import { type SyncAccessHandle, openFile } from "@tidemarksh/machine";
+
 import type { Screen } from "./screen.ts";
 import type { GpuStart } from "./gpu.ts";
 
@@ -26,6 +28,37 @@ interface Module {
   _tm_gpu_virgl_present(): number;
   _tm_gpu_virgl_wait_ms(now: number): number;
   _tm_gpu_virgl_doorbell(): number;
+  /** what the renderer wants of the save's file: 0 nothing, 1 opened for writing (emptied), 2 for reading, 3 closed */
+  _tm_gpu_virgl_file_wanted(): number;
+  /** done: 1 open, -1 it could not be, 0 closed */
+  _tm_gpu_virgl_file_given(how: number): void;
+  /** the save's file while it is open (read by the module's library.js), and where its writes go on */
+  saveFile?: SyncAccessHandle | null;
+  saveEnd?: number;
+}
+
+/** Do what the renderer wants of the save's file (it waits meanwhile). */
+async function serveFile(m: Module, start: GpuStart, log: (text: string) => void): Promise<void> {
+  const wanted = m._tm_gpu_virgl_file_wanted();
+  if (wanted === 0) return;
+  if (wanted === 3) {
+    m.saveFile?.close();
+    m.saveFile = null;
+    m._tm_gpu_virgl_file_given(0);
+    return;
+  }
+  try {
+    const at = wanted === 1 ? start.save : (start.load ?? start.save);
+    if (at === null) throw new Error("the machine has nowhere to save the renderer's contents");
+    const file = await openFile(at, wanted === 1 ? { create: true } : { readOnly: true });
+    if (wanted === 1) file.truncate(0);
+    m.saveFile = file;
+    m.saveEnd = 0;
+    m._tm_gpu_virgl_file_given(1);
+  } catch (error) {
+    log(`3D: the save's file: ${error instanceof Error ? error.message : String(error)}`);
+    m._tm_gpu_virgl_file_given(-1);
+  }
 }
 
 /** Load the renderer and run it for as long as the worker lives. `ready`: it runs (the capability sets filled). */
@@ -58,6 +91,7 @@ export async function runVirgl(start: GpuStart, screen: Screen, log: (text: stri
   const doorbell = new Int32Array(memory.buffer, m._tm_gpu_virgl_doorbell(), 1);
   for (;;) {
     const due = m._tm_gpu_virgl_turn(performance.now());
+    await serveFile(m, start, log);
     if (due !== 0) screen.show(due >>> 16, due & 0xffff, () => m._tm_gpu_virgl_present() === 0);
     // wait for the device's doorbell, as long as the module says (the bell is read first: a ring after it ends the wait)
     const bell = Atomics.load(doorbell, 0);

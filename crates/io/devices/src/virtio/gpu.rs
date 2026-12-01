@@ -165,6 +165,21 @@ pub struct VirtioGpu {
     /// renderers hold anything is not suspended.
     #[serde(skip)]
     three_d: Option<Box<context::ThreeD>>,
+    /// what the OpenGL renderer holds of the guest's, as the records that would make it again
+    #[serde(default)]
+    replay: replay::Replay,
+}
+
+/// Where saving the OpenGL renderer's contents stands (`VirtioGpu::save_step`).
+pub enum GpuSave {
+    /// it holds nothing of the guest's: the machine is saved as it is
+    Nothing,
+    /// not yet: ask again
+    NotYet,
+    /// its contents are in the save's file (their bytes)
+    Saved(u64),
+    /// it cannot be saved (why)
+    Failed(&'static str),
 }
 
 /// The Vulkan renderer a GPU offers (Venus): guest memory's port, the pool in its store that the memory the renderer
@@ -281,6 +296,7 @@ impl VirtioGpu {
                 });
                 Box::new(context::ThreeD::new(venus, WINDOW_SIZE))
             }),
+            replay: replay::Replay::default(),
         }
     }
 
@@ -317,11 +333,41 @@ impl VirtioGpu {
         v.scanout.map(|(_, r)| (r.width, r.height))
     }
 
-    /// Take a saved state (Suspend), keeping the link with the GPU worker (its memory is this device's).
+    /// Take a saved state (Suspend), keeping the link with the GPU worker (its memory is this device's): the OpenGL
+    /// renderer, which starts empty, is made again what it held (the replayed records, then its contents loaded from
+    /// the save's file) before the guest's requests go to it.
     pub fn restore(&mut self, mut saved: VirtioGpu, mem: &PhysMem) {
         saved.three_d = self.three_d.take();
         saved.refill(mem);
         *self = saved;
+        if let Some(v) = self.three_d.as_mut()
+            && !self.replay.is_empty()
+        {
+            let base = mem.store_at();
+            // (a stream's record: its words before it)
+            let largest = v.virgl.largest().saturating_sub(64);
+            let records = self.replay.records(
+                |addr, len| mem.locate(addr, len as u64).map(|at| base + at),
+                largest,
+            );
+            v.restore(&self.replay, records);
+        }
+    }
+
+    /// A step of saving what the OpenGL renderer holds of the guest's (the machine stopped, Suspend): its contents
+    /// written to the save's file once every request is answered. The machine is saved once it says so.
+    pub fn save_step(&mut self, mem: &PhysMem, lapic: &mut dyn Msi) -> GpuSave {
+        if self.three_d.is_none() {
+            return GpuSave::Nothing;
+        }
+        self.pump(mem, lapic);
+        let replay = &self.replay;
+        match self.three_d.as_mut().unwrap().save_step(replay) {
+            context::Save::Nothing => GpuSave::Nothing,
+            context::Save::NotYet => GpuSave::NotYet,
+            context::Save::Saved(bytes) => GpuSave::Saved(bytes),
+            context::Save::Failed(why) => GpuSave::Failed(why),
+        }
     }
 
     /// What the GPU worker has done: answer the requests whose fences passed, and hand it what waited.
@@ -358,7 +404,7 @@ impl VirtioGpu {
         let Some(mut v) = self.three_d.take() else {
             return;
         };
-        if v.send_reset() {
+        if v.send_reset() && v.restored() {
             while let Some(held) = v.pending.pop_front() {
                 // (the display's size and EDID are the device's own, as in 2D)
                 if matches!(le32(&held.request, 0), CMD_GET_DISPLAY_INFO | CMD_GET_EDID) {
@@ -367,7 +413,7 @@ impl VirtioGpu {
                     answered = true;
                     continue;
                 }
-                match v.handle(held, mem) {
+                match v.handle(held, mem, &mut self.replay) {
                     context::Step::Reply(held, reply) => {
                         self.complete(mem, CONTROLQ, held.head, &held.chain, &reply);
                         answered = true;
@@ -468,6 +514,7 @@ impl VirtioGpu {
                 if let Some(v) = self.three_d.as_mut() {
                     v.reset();
                 }
+                self.replay.clear();
                 self.pump(mem, lapic);
                 true
             }
@@ -788,6 +835,7 @@ fn transfer(res: &mut Resource, r: Rect, offset: u64, mem: &PhysMem) -> bool {
 mod blob;
 mod context;
 mod link;
+mod replay;
 
 #[cfg(test)]
 mod tests;

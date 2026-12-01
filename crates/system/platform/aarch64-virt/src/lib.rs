@@ -228,6 +228,19 @@ impl Virt {
         self.dirty = true;
     }
 
+    /// The GPU's renderer's contents saved apart first (see `Machine::prepare_save`).
+    pub fn prepare_save(&mut self) -> Result<bool, String> {
+        let mem = self.mem.clone();
+        match self.gpu_mut().map(|g| g.save_step(&mem, &mut NoMsi)) {
+            None
+            | Some(tm_devices::virtio::GpuSave::Nothing | tm_devices::virtio::GpuSave::Saved(_)) => {
+                Ok(true)
+            }
+            Some(tm_devices::virtio::GpuSave::NotYet) => Ok(false),
+            Some(tm_devices::virtio::GpuSave::Failed(why)) => Err(why.into()),
+        }
+    }
+
     /// A disk request waits to be taken by the thread that serves the disks.
     pub fn io_waiting(&self) -> bool {
         self.pci.bus.blks().any(|b| b.has_requests(&self.mem))

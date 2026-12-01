@@ -24,6 +24,8 @@ pub struct Commands {
     /// each resource's backing: the iovec array virglrenderer keeps a pointer to, and the records its entries point to
     /// (the pages' places in the guest's memory: `guest_iov`)
     backings: BTreeMap<u32, (Vec<v::iovec>, Vec<u64>)>,
+    /// a save or a load asked for, until it is done (nothing after it is run meanwhile)
+    pub work: Option<crate::save::Work>,
 }
 
 /// The records of places in the guest's memory that iovec entries point to (the guest's
@@ -58,6 +60,7 @@ impl Commands {
             // SAFETY: within the link
             cursor: unsafe { link.add(tm_gpu_link::CURSOR) } as *mut u32,
             backings: BTreeMap::new(),
+            work: None,
         }
     }
 
@@ -197,6 +200,14 @@ impl Commands {
                     a(1) as u64 | (a(2) as u64) << 32,
                     a(3) as u64 | (a(4) as u64) << 32,
                 ),
+                op::SAVE => {
+                    let resources = crate::save::Described::all(a(0), rec.bytes_after(1));
+                    self.work = Some(crate::save::Work::Save(resources));
+                }
+                op::LOAD => {
+                    let resources = crate::save::Described::all(a(0), rec.bytes_after(1));
+                    self.work = Some(crate::save::Work::Load(resources));
+                }
                 op::RESET => {
                     let ids: Vec<u32> = self.backings.keys().copied().collect();
                     for id in ids {

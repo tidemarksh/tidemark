@@ -248,7 +248,13 @@ export async function makeMachine(platform: Platform, options: MachineOptions): 
 
   let restore = options.restore;
   const restored = new Set<() => void>();
-  const saveAt = { memory: options.saveAt ?? platform.scratch(id, "memory"), state: platform.scratch(id, "state") };
+  // (a VirGL GPU's renderer's contents beside the memory)
+  const memoryAt = options.saveAt ?? platform.scratch(id, "memory");
+  const saveAt = {
+    memory: memoryAt,
+    state: platform.scratch(id, "state"),
+    gpu: { ...memoryAt, path: `${memoryAt.path}.gpu` },
+  };
   const varsAt = options.varsAt ?? platform.scratch(id, "vars");
   const places: MachinePlaces = {
     drives: async () => ({ disks, below, cds }),
@@ -310,7 +316,7 @@ class SdkMachine implements Machine {
     private readonly config: VmConfig,
     private readonly platform: Platform,
     private readonly id: string,
-    private readonly saveAt: { memory: FileAt; state: FileAt },
+    private readonly saveAt: { memory: FileAt; state: FileAt; gpu: FileAt },
     private readonly restored: Set<() => void>,
   ) {}
 
@@ -376,7 +382,7 @@ class SdkMachine implements Machine {
     });
     await this.running.suspend();
     await stopped;
-    return { state: await this.platform.read(this.saveAt.state), memory: this.saveAt.memory };
+    return { state: await this.platform.read(this.saveAt.state), memory: this.saveAt.memory, gpu: this.saveAt.gpu };
   }
 
   reset(): void {

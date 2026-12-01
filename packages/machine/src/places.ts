@@ -34,10 +34,12 @@ export interface MachinePlaces {
   bootFiles(): Promise<{ kernel: Uint8Array; initrd: Uint8Array | null }>;
   /** the place of the firmware's variable store, and what is in it: made from `empty` the first time */
   variables(empty: Uint8Array): Promise<{ at: FileAt; bytes: Uint8Array }>;
-  /** where Suspend writes the machine's memory and its devices' state (none: the machine cannot be saved) */
-  readonly saveAt: { memory: FileAt; state: FileAt } | null;
-  /** the machine's saved state and where its memory is, if it is to go on from them */
-  savedState(): Promise<{ state: Uint8Array; memory: FileAt } | null>;
+  /** where Suspend writes the machine's memory, its devices' state, and a VirGL GPU's renderer's contents (none: the
+   *  machine cannot be saved) */
+  readonly saveAt: { memory: FileAt; state: FileAt; gpu: FileAt } | null;
+  /** the machine's saved state and where its memory (and its GPU renderer's contents) are, if it is to go on from
+   *  them */
+  savedState(): Promise<{ state: Uint8Array; memory: FileAt; gpu?: FileAt } | null>;
   /** the machine was saved and stopped */
   saved(): Promise<void>;
   /** the machine went on from its saved state: it is not to be used again */
@@ -49,4 +51,4 @@ export interface MachinePlaces {
 }
 
 /** The names of a saved machine's files (as machines have kept them): its memory and its devices' state. */
-export const SUSPEND_FILES = { memory: "suspend-memory", state: "suspend-state" } as const;
+export const SUSPEND_FILES = { memory: "suspend-memory", state: "suspend-state", gpu: "suspend-memory.gpu" } as const;

@@ -5,6 +5,7 @@
 // attached, and pausing and suspending are not implemented.
 
 import {
+  type FileAt,
   AGENT_RING_BYTES,
   type VmConfig,
   cloudInitFiles,
@@ -124,6 +125,8 @@ export class VmMachine implements Machine {
   private endWaiting: number | undefined;
   /** the places of the run (its configuration's) */
   private places: MachinePlaces | undefined;
+  /** where the GPU's renderer writes its contents at a Suspend, and reads them back from at a restore */
+  private gpuFiles: { save: FileAt | null; load: FileAt | null } = { save: null, load: null };
 
   /** `files`: where the VM's module and the firmware are served (`cargo xtask wasm`, `cargo xtask firmware`). */
   constructor(
@@ -205,6 +208,7 @@ export class VmMachine implements Machine {
       // a suspended machine resumes from its saved state
       const restore = await places.savedState();
       if (restore !== null) this.log("Resuming from the saved state.");
+      this.gpuFiles = { save: places.saveAt?.gpu ?? null, load: restore?.gpu ?? null };
       this.run({
         role: "first",
         id: this.config.id,
@@ -603,7 +607,7 @@ export class VmMachine implements Machine {
   /** A 3D GPU's renderers: their own worker, on the machine's memories, with the device's links (the Vulkan renderer's
    *  0 if the guest's Vulkan is not offered). */
   private startGpu(memory: WebAssembly.Memory, guest: WebAssembly.Memory, link: number, vulkan: number): void {
-    const parts = { memory, guest, link, vulkan, virgl: this.files.virgl, venus: this.files.venus };
+    const parts = { memory, guest, link, vulkan, virgl: this.files.virgl, venus: this.files.venus, ...this.gpuFiles };
     this.workers.push(
       startGpu(
         parts,

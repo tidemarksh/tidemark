@@ -18,4 +18,33 @@ addToLibrary({
   },
   tm_gpu_virgl_upload_shared__deps: ["$GLctx"],
   tm_gpu_virgl_upload_shared__sig: "viiiiiiii",
+
+  // The save's file, which the GPU worker opened as Module.saveFile (a FileSystemSyncAccessHandle) when the renderer
+  // asked (crates/io/gpu/virgl/src/save.rs): `len` bytes at `at` of the memory appended to it (the bytes written, or
+  // -1), or read from its `offset` (the bytes read, or -1). The memory is shared: the bytes go through a copy.
+  tm_gpu_virgl_file_write: (at, len) => {
+    const file = Module["saveFile"];
+    if (!file) return -1;
+    try {
+      const n = file.write(HEAPU8.slice(at >>> 0, (at >>> 0) + len), { at: Module["saveEnd"] });
+      Module["saveEnd"] += n;
+      return n;
+    } catch {
+      return -1;
+    }
+  },
+  tm_gpu_virgl_file_write__sig: "iii",
+  tm_gpu_virgl_file_read: (at, len, offset) => {
+    const file = Module["saveFile"];
+    if (!file) return -1;
+    try {
+      const into = new Uint8Array(len);
+      const n = file.read(into, { at: offset });
+      HEAPU8.set(into.subarray(0, n), at >>> 0);
+      return n;
+    } catch {
+      return -1;
+    }
+  },
+  tm_gpu_virgl_file_read__sig: "iiid",
 });

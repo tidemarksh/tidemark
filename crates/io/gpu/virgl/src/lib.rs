@@ -23,6 +23,8 @@ mod present;
 #[cfg(target_family = "wasm")]
 mod room;
 #[cfg(target_family = "wasm")]
+mod save;
+#[cfg(target_family = "wasm")]
 mod shared;
 #[cfg(target_family = "wasm")]
 mod start;

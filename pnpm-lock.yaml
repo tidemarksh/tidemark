@@ -54,7 +54,11 @@ importers:
 
   packages/engine: {}
 
-  packages/io/display: {}
+  packages/io/display:
+    dependencies:
+      '@tidemarksh/machine':
+        specifier: workspace:*
+        version: link:../../machine
 
   packages/io/net: {}
 

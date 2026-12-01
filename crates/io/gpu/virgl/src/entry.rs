@@ -89,13 +89,31 @@ pub extern "C" fn tm_gpu_virgl_turn(time: f64) -> u32 {
         } = r;
         let waited = time - *turned_at;
         // SAFETY: the device's link (its ring is in the memory this module shares)
-        Reader::new(link).take(|record| {
-            commands.run(record, link, present, stats.as_mut());
-            // a fenced command: its fence follows it
-            if let Some(f) = record.fence() {
-                fences.make(f, time);
+        if commands.work.is_none() {
+            // (the device sends nothing after a save or a load until it is done)
+            Reader::new(link).take(|record| {
+                commands.run(record, link, present, stats.as_mut());
+                // a fenced command: its fence follows it
+                if let Some(f) = record.fence() {
+                    fences.make(f, time);
+                }
+            });
+        }
+        if let Some(work) = commands.work.as_ref()
+            && let Some(done) = crate::save::step(work)
+        {
+            let kind = match work {
+                crate::save::Work::Save(_) => tm_gpu_link::event::SAVED,
+                crate::save::Work::Load(_) => tm_gpu_link::event::LOADED,
+            };
+            if let Err(why) = &done {
+                log(&alloc::format!("3D: {why}"), true);
             }
-        });
+            // (the device waits for it: it is posted when there is room)
+            let event = tm_gpu_link::Event::done(kind, done.is_ok(), *done.as_ref().unwrap_or(&0));
+            while !tm_gpu_link::post(link, event) {}
+            commands.work = None;
+        }
         fences.poll(link, time, stats.as_mut());
         let due = present
             .due(time)
@@ -131,7 +149,9 @@ pub extern "C" fn tm_gpu_virgl_wait_ms(time: f64) -> u32 {
     RENDERER.with(|slot| {
         let Some(r) = slot.as_ref() else { return 100 };
         // SAFETY: as in tm_gpu_virgl_turn
-        if Reader::new(&r.link).pending() {
+        if r.commands.work.is_some() {
+            1
+        } else if Reader::new(&r.link).pending() {
             0
         } else if r.fences.out() > 0 {
             1

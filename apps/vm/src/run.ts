@@ -57,10 +57,17 @@ export async function openMachine(store: VmStore, config: VmConfig): Promise<Mac
   );
   // a suspended machine goes on from its saved state
   let restore: Snapshot | undefined;
-  if ((await store.getVm(id))?.record.suspendedAt) {
+  if (!(await store.getVm(id))?.record.suspendedAt) {
+    // (a GPU renderer's contents from a save resumed before: not needed by a fresh start)
+    await store.removeVmFile(id, SUSPEND_FILES.gpu);
+  } else {
     const state = await store.readVmFile(id, SUSPEND_FILES.state);
     if (state === undefined) throw new Error("the machine's saved state is no longer in the storage");
-    restore = { state: new Uint8Array(await state.arrayBuffer()), memory: at(SUSPEND_FILES.memory) };
+    restore = {
+      state: new Uint8Array(await state.arrayBuffer()),
+      memory: at(SUSPEND_FILES.memory),
+      gpu: at(SUSPEND_FILES.gpu),
+    };
   }
   const relay = readRelaySettings();
   const ci = config.cloudInit;
