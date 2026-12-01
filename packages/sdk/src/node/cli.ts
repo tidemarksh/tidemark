@@ -9,11 +9,11 @@
 //
 // `tidemark prepare`: a prepared machine for a page to resume instead of booting (prepare.ts), written to DIR.
 //
-//   tidemark prepare --image FILE|URL --http-port PORT --out DIR [--arch x86_64|aarch64] [--cpus N] [--mem MIB]
-//                    [--disk GIB]
+//   tidemark prepare --image FILE|URL (--http-port PORT | --ready COMMAND) --out DIR [--arch x86_64|aarch64]
+//                    [--cpus N] [--mem MIB] [--disk GIB]
 //
-// The image boots on a light machine until an HTTP server answers on PORT, and is suspended there. qemu-img compresses
-// its disk.
+// The image boots on a light machine until an HTTP server answers on PORT, or COMMAND succeeds in the guest (through
+// its guest agent, which the image then has), and is suspended there. qemu-img compresses its disk.
 
 import { parseArgs } from "node:util";
 
@@ -28,6 +28,7 @@ if (process.argv[2] === "prepare") {
     options: {
       image: { type: "string" },
       "http-port": { type: "string" },
+      ready: { type: "string" },
       out: { type: "string" },
       arch: { type: "string", default: process.arch === "arm64" ? "aarch64" : "x86_64" },
       cpus: { type: "string", default: "4" },
@@ -35,8 +36,10 @@ if (process.argv[2] === "prepare") {
       disk: { type: "string", default: "16" },
     },
   });
-  if (p.image === undefined || p["http-port"] === undefined || p.out === undefined) {
-    say("tidemark prepare --image FILE|URL --http-port PORT --out DIR [--arch A] [--cpus N] [--mem MIB] [--disk GIB]");
+  if (p.image === undefined || (p["http-port"] === undefined && p.ready === undefined) || p.out === undefined) {
+    say(
+      "tidemark prepare --image FILE|URL (--http-port PORT | --ready COMMAND) --out DIR [--arch A] [--cpus N] [--mem MIB] [--disk GIB]",
+    );
     process.exit(2);
   }
   const started = Date.now();
@@ -46,7 +49,8 @@ if (process.argv[2] === "prepare") {
     cpus: Number(p.cpus),
     memoryMib: Number(p.mem),
     diskGib: Number(p.disk),
-    httpPort: Number(p["http-port"]),
+    ...(p["http-port"] !== undefined ? { httpPort: Number(p["http-port"]) } : {}),
+    ...(p.ready !== undefined ? { ready: p.ready } : {}),
     out: p.out,
     log: say,
   });

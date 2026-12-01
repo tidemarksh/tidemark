@@ -60,7 +60,9 @@ export interface PrepareOptions {
   memoryMib: number;
   diskGib: number;
   /** ready when an HTTP server answers on this port of the guest */
-  httpPort: number;
+  httpPort?: number;
+  /** ready when this shell command succeeds in the guest (through its guest agent) */
+  ready?: string;
   /** the directory the prepared machine is written to */
   out: string;
   assets?: string;
@@ -110,14 +112,20 @@ export async function prepare(o: PrepareOptions): Promise<PreparedMachine> {
   });
   const started = Date.now();
   await vm.start();
-  say("booting until the server answers");
+  if (o.httpPort === undefined && o.ready === undefined)
+    throw new Error("say when the machine is ready: a port or a command");
+  say(o.httpPort !== undefined ? "booting until the server answers" : "booting until the command succeeds");
   for (;;) {
     try {
-      if ((await vm.port(o.httpPort).fetch("/")).status > 0) break;
+      // (a try that is not answered in 3 s is given up: the guest may not be reachable yet)
+      const signal = AbortSignal.timeout(3000);
+      if (o.httpPort !== undefined && (await vm.port(o.httpPort).fetch("/", { signal })).status > 0) break;
+      if (o.ready !== undefined && (await vm.exec("/bin/sh", ["-c", o.ready])).code === 0) break;
     } catch {
-      if (Date.now() - started > 600_000) throw new Error(`nothing answered on port ${o.httpPort} in 10 minutes`);
-      await new Promise((r) => setTimeout(r, 200));
+      // not yet
     }
+    if (Date.now() - started > 600_000) throw new Error("the machine was not ready in 10 minutes");
+    await new Promise((r) => setTimeout(r, 1000));
   }
   say(`ready after ${((Date.now() - started) / 1000).toFixed(1)} s; suspending`);
   const saved = await vm.suspend();
