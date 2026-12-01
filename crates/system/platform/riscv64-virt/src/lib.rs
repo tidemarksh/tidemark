@@ -441,7 +441,7 @@ impl Virt {
 
     pub fn mmio_read(&mut self, _k: usize, pa: u64, size: u32) -> u64 {
         let plic_end = map::PLIC + plic::size(self.harts.len());
-        let v = match pa {
+        match pa {
             _ if (map::PLIC..plic_end).contains(&pa) => self.plic.read(pa - map::PLIC) as u64,
             _ if (map::UART..map::UART + 0x100).contains(&pa) => {
                 let v = self.uart.read((pa - map::UART) as u16) as u64;
@@ -469,8 +469,7 @@ impl Virt {
                 self.wake_harts();
                 v.unwrap_or(u64::MAX >> (64 - 8 * size))
             }
-        };
-        v
+        }
     }
 
     pub fn mmio_write(&mut self, _k: usize, pa: u64, size: u32, v: u64) {
