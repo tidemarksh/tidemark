@@ -52,6 +52,10 @@ path = "rv_fp.rs"
 name = "rv_vec"
 path = "rv_vec.rs"
 
+[[test]]
+name = "mul_high"
+path = "mul_high.rs"
+
 [dev-dependencies]
 tm-devices = { path = "../crates/io/devices" }
 tm-cpu-aarch64 = { path = "../crates/engine/cpu/aarch64" }

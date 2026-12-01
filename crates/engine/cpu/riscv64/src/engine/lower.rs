@@ -80,12 +80,11 @@ const F_SLOT: u32 = 2;
 const F_ATOMIC: u32 = 3;
 const F_REF: u32 = 4;
 const F_ZERO: u32 = 5;
-const F_MULH: u32 = 6;
-const F_FP: u32 = 7;
+const F_FP: u32 = 6;
 
 /// Names, parameters and results of the runtime functions a unit imports (module "rt"), in order (`rt.rs`'s
 /// `rtr_*`, exported by the engine's module as `rt_*`).
-pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 8] = {
+pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 7] = {
     use ValType::{I32, I64};
     [
         ("load", &[I64, I32], &[I64]),
@@ -94,7 +93,6 @@ pub const RT_IMPORTS: [(&str, &[ValType], &[ValType]); 8] = {
         ("atomic", &[I32, I64, I64, I64], &[I64]),
         ("ref", &[I32, I32, I64, I32], &[]),
         ("zero", &[I64, I32], &[]),
-        ("mulh", &[I64, I64, I32], &[I64]),
         ("fp", &[I32, I64, I64, I64], &[I64]),
     ]
 };
@@ -1140,14 +1138,19 @@ impl<'a> Ops for Emitter<'a> {
         let ty = if w32 { ValType::I32 } else { ValType::I64 };
         let r = match op {
             Bin::MulH | Bin::MulHSU | Bin::MulHU => {
+                // (the high half of the product, as x86's: less the other operand where a signed one is negative,
+                // MULH both, MULHSU rs1)
+                let (la, lb, t, u) = (self.t64(), self.t64(), self.t64(), self.t64());
                 self.push(a);
+                self.e(W::LocalSet(la));
                 self.push(b);
-                self.e(W::I32Const(match op {
-                    Bin::MulH => 0,
-                    Bin::MulHSU => 1,
-                    _ => 2,
-                }));
-                self.e(W::Call(F_MULH));
+                self.e(W::LocalSet(lb));
+                let signed: &[(u32, u32)] = match op {
+                    Bin::MulH => &[(la, lb), (lb, la)],
+                    Bin::MulHSU => &[(la, lb)],
+                    _ => &[],
+                };
+                tm_engine::wasm::mul_high(self, la, lb, [t, u], signed);
                 self.set64()
             }
             Bin::DivU | Bin::RemU => {

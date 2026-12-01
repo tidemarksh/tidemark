@@ -480,27 +480,15 @@ pub extern "C" fn rtr_zero(v: u64, insn: u32) {
     }
 }
 
-/// The high 64 bits of the 128-bit product: `kind` 0 signed by signed, 1 signed by unsigned, 2 unsigned.
-#[cfg_attr(feature = "runtime-exports", unsafe(export_name = "rt_mulh"))]
-pub extern "C" fn rtr_mulh(a: u64, b: u64, kind: u32) -> u64 {
-    let op = [
-        crate::ops::Bin::MulH,
-        crate::ops::Bin::MulHSU,
-        crate::ops::Bin::MulHU,
-    ][kind as usize % 3];
-    crate::exec::bin_eval(op, crate::ops::W::W64, a, b)
-}
-
 /// The runtime functions translated code imports.
 pub fn runtime() -> Vec<tm_engine::host::RtFn> {
-    let addrs: [*const (); 8] = [
+    let addrs: [*const (); 7] = [
         rtr_load as *const (),
         rtr_store as *const (),
         rtr_slot as *const (),
         rtr_atomic as *const (),
         rtr_ref as *const (),
         rtr_zero as *const (),
-        rtr_mulh as *const (),
         rtr_fp as *const (),
     ];
     super::lower::RT_IMPORTS

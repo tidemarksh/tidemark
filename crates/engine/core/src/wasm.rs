@@ -45,6 +45,54 @@ pub trait Sink {
     fn hint(&mut self, likely: u32);
 }
 
+/// The high 64 bits of the 128-bit product of the i64 locals `a` and `b`, pushed: from four 32 x 32 products (in the
+/// i64 temporaries `t` and `u`), less `y` where `x` is negative for each pair of `signed` (a signed by signed product:
+/// both pairs; signed by unsigned: one). (x86's since 2026-11-17, F2: 24 million runtime calls a run before.)
+pub fn mul_high(s: &mut impl Sink, a: u32, b: u32, [t, u]: [u32; 2], signed: &[(u32, u32)]) {
+    let lo = |s: &mut dyn FnMut(W<'static>), l: u32| {
+        s(W::LocalGet(l));
+        s(W::I64Const(0xffff_ffff));
+        s(W::I64And);
+    };
+    let hi = |s: &mut dyn FnMut(W<'static>), l: u32| {
+        s(W::LocalGet(l));
+        s(W::I64Const(32));
+        s(W::I64ShrU);
+    };
+    let e = &mut |w: W<'static>| s.e(w);
+    lo(e, a);
+    lo(e, b);
+    e(W::I64Mul);
+    e(W::LocalSet(t));
+    hi(e, a);
+    lo(e, b);
+    e(W::I64Mul);
+    hi(e, t);
+    e(W::I64Add);
+    e(W::LocalSet(u));
+    lo(e, a);
+    hi(e, b);
+    e(W::I64Mul);
+    lo(e, u);
+    e(W::I64Add);
+    e(W::LocalSet(t));
+    hi(e, a);
+    hi(e, b);
+    e(W::I64Mul);
+    hi(e, u);
+    e(W::I64Add);
+    hi(e, t);
+    e(W::I64Add);
+    for &(x, y) in signed {
+        e(W::LocalGet(x));
+        e(W::I64Const(63));
+        e(W::I64ShrS);
+        e(W::LocalGet(y));
+        e(W::I64And);
+        e(W::I64Sub);
+    }
+}
+
 /// The inline lookup of the table of remembered translations, in two steps around the caller's pushes of the
 /// address: after the address is pushed, [`tlb_last_page`] leaves the page of the access's last byte; after the
 /// address is pushed again, [`tlb_slot`] finds the entry (its offset to local `e`) and compares, leaving whether the

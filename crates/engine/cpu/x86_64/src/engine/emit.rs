@@ -840,54 +840,16 @@ impl<'a> Ops for Emitter<'a> {
             Bin::Rotl => self.e(W::I64Rotl),
             Bin::Rotr => self.e(W::I64Rotr),
             Bin::MulHiU | Bin::MulHiS => {
-                // The high half of the product from four 32 x 32 products (24 million runtime calls
-                // a run before: IMUL of 8 bytes needs it for OF, MUL and IMUL of one operand for RDX)
+                // (IMUL of 8 bytes needs the high half for OF, MUL and IMUL of one operand for RDX)
                 let (lb, la, t, u) = (self.t64(), self.t64(), self.t64(), self.t64());
                 self.e(W::LocalSet(lb));
                 self.e(W::LocalSet(la));
-                let lo = |e: &mut Self, l: u32| {
-                    e.e(W::LocalGet(l));
-                    e.e(W::I64Const(0xffff_ffff));
-                    e.e(W::I64And);
+                let signed: &[(u32, u32)] = if op == Bin::MulHiS {
+                    &[(la, lb), (lb, la)]
+                } else {
+                    &[]
                 };
-                let hi = |e: &mut Self, l: u32| {
-                    e.e(W::LocalGet(l));
-                    e.e(W::I64Const(32));
-                    e.e(W::I64ShrU);
-                };
-                lo(self, la);
-                lo(self, lb);
-                self.e(W::I64Mul);
-                self.e(W::LocalSet(t));
-                hi(self, la);
-                lo(self, lb);
-                self.e(W::I64Mul);
-                hi(self, t);
-                self.e(W::I64Add);
-                self.e(W::LocalSet(u));
-                lo(self, la);
-                hi(self, lb);
-                self.e(W::I64Mul);
-                lo(self, u);
-                self.e(W::I64Add);
-                self.e(W::LocalSet(t));
-                hi(self, la);
-                hi(self, lb);
-                self.e(W::I64Mul);
-                hi(self, u);
-                self.e(W::I64Add);
-                hi(self, t);
-                self.e(W::I64Add);
-                if op == Bin::MulHiS {
-                    for (x, y) in [(la, lb), (lb, la)] {
-                        self.e(W::LocalGet(x));
-                        self.e(W::I64Const(63));
-                        self.e(W::I64ShrS);
-                        self.e(W::LocalGet(y));
-                        self.e(W::I64And);
-                        self.e(W::I64Sub);
-                    }
-                }
+                tm_engine::wasm::mul_high(self, la, lb, [t, u], signed);
             }
         }
         let t = self.set64();
