@@ -157,6 +157,8 @@ fn boot_machine(mut machine: serde_json::Value) -> (String, Duration) {
         .arg(root().join("tests/user/ts-loader.mjs"))
         .arg(root().join("tests/user/boot.mjs"))
         .arg(&file)
+        // (the page's log: the test's own, beside the console it returns)
+        .stderr(std::process::Stdio::inherit())
         .output()
         .expect("run node (`nix develop` has it)");
     (
