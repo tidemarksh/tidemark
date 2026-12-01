@@ -18,8 +18,10 @@ point (patch 0009) as it is.
 The loops (kthreadd's and kthread_worker_fn's are in patch 0009):
 rcu_gp_kthread, the OOM reaper, kswapd, ksmd, kcompactd,
 khungtaskd, khvcd, kdevtmpfs, kauditd, jbd2, psimon, pktgen and aoe's
-threads: those of a booted Debian (with its modules built in); and a SCSI
-host's error handler (a CD/DVD drive's, virtio SCSI).
+threads: those of a booted Debian (with its modules built in); a SCSI
+host's error handler (a CD/DVD drive's, virtio SCSI); and ext4's lazy init
+(ext4lazyinit, which zeroes a new file system's inode tables for minutes
+after its first mount).
 
 Elsewhere the hooks are empty and nothing changes.
 
@@ -434,3 +436,14 @@ diff --git a/drivers/scsi/scsi_error.c b/drivers/scsi/scsi_error.c
  			continue;
  		}
  
+diff --git a/fs/ext4/super.c b/fs/ext4/super.c
+--- a/fs/ext4/super.c
++++ b/fs/ext4/super.c
+@@ -3874,6 +3874,7 @@
+ 	while (true) {
+ 		bool next_wakeup_initialized = false;
+ 
++		kthread_park_point();
+ 		next_wakeup = 0;
+ 		mutex_lock(&eli->li_list_mtx);
+ 		if (list_empty(&eli->li_request_list)) {
