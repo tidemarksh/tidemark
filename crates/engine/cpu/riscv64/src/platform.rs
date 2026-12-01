@@ -7,6 +7,10 @@ pub enum CallOutcome {
     Done,
     /// the hart stops itself (HSM's HART_STOP)
     Off,
+    /// the hart waits for an interrupt, as after WFI (HSM's retentive HART_SUSPEND), and goes on after the ECALL
+    Wait,
+    /// done; the translations other harts remember must go before they go on (RFENCE's SFENCE.VMA on other harts)
+    RemoteFence,
 }
 
 /// The CSRs the machine provides (their numbers).
@@ -35,6 +39,10 @@ pub trait Platform {
     /// levels, and SSIP if a software interrupt (an IPI) was sent to it since this was last asked (the hart keeps
     /// it pending in its own `sip` until software clears it).
     fn interrupts(&mut self) -> u64;
+
+    /// The interrupts the processor takes are now these (`sie`): a halted processor is woken when one of their lines
+    /// is up, and only then (WFI ends for an interrupt pending and enabled in `sie`).
+    fn enabled(&mut self, _sie: u64) {}
 
     /// The operating system is outside the processor: the processor runs U-mode only; an exception it would take to
     /// S-mode is not taken but ends the run ([`crate::step::Step::User`]). The answer does not change while the

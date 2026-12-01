@@ -120,6 +120,11 @@ pub fn exec<M: Memory + ?Sized>(
             match outcome {
                 CallOutcome::Done => Sys::Next,
                 CallOutcome::Off => Sys::Off,
+                CallOutcome::Wait => Sys::Wait,
+                CallOutcome::RemoteFence => {
+                    fx.push(SysEffect::RemoteTlbFlush);
+                    Sys::Next
+                }
             }
         }
         // EBREAK
@@ -383,6 +388,7 @@ pub fn write<M: Memory + ?Sized>(
         }
         SIE => {
             st.csr.sie = v & irq::MASK;
+            mem.platform().enabled(st.csr.sie);
             fx.push(SysEffect::InterruptWindow);
         }
         STVEC => {

@@ -31,6 +31,9 @@ pub enum SysEffect {
     InterruptWindow,
     /// FENCE.I: code may have changed
     CodeChanged,
+    /// every hart's remembered translations are invalid, and the others' must be forgotten before they go on (an SBI
+    /// remote fence)
+    RemoteTlbFlush,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

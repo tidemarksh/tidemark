@@ -13,6 +13,7 @@
 //! - [`step::step`]: one instruction. Repeating it is the reference execution.
 
 pub mod arch;
+pub mod engine;
 pub mod exc;
 pub mod exec;
 pub mod fp;
