@@ -35,14 +35,14 @@
 //!   `tests/browser/tmbench.c`) that the user-data writes. Measurement, to compare with the same image under another
 //!   emulator.
 //!
-//! They need the images (`TM_IMAGES`: debian-13-genericcloud-amd64.qcow2, -arm64.qcow2,
-//! debian-13.8.0-amd64-netinst.iso, -arm64-netinst.iso) and take long, so they run only when asked:
+//! They need the images (`TM_IMAGES`: debian-13-genericcloud-amd64.qcow2, -arm64.qcow2, debian-13-generic-riscv64.qcow2,
+//! debian-13.8.0-amd64-netinst.iso, -arm64-netinst.iso, -riscv64-netinst.iso) and take long, so they run only when asked:
 //!
 //! ```sh
 //! TM_IMAGES=<directory> cargo test -p tm-tests --test browser -- --ignored --nocapture --test-threads 1
 //! ```
 //!
-//! `TM_BROWSER_MACHINES` (default `x86_64-q35,aarch64-virt`) chooses the machine kinds. With `TM_BROWSER_KEEP`, a failed
+//! `TM_BROWSER_MACHINES` (default `x86_64-q35,aarch64-virt,riscv64-virt`) chooses the machine kinds. With `TM_BROWSER_KEEP`, a failed
 //! check or a wait that timed out leaves the machine running for an hour; with `TM_BROWSER_DESCRIBE=<seconds>`, the
 //! machine's state goes to its log when the guest's console stays silent that long (both for diagnosis). Profiles and
 //! screenshots are kept in `target/browser/`.
@@ -66,7 +66,7 @@ fn env_or(name: &str, default: &str) -> String {
 }
 
 fn kinds() -> Vec<String> {
-    env_or("TM_BROWSER_MACHINES", "x86_64-q35,aarch64-virt")
+    env_or("TM_BROWSER_MACHINES", "x86_64-q35,aarch64-virt,riscv64-virt")
         .split(',')
         .map(|s| s.trim().to_string())
         .collect()
@@ -84,6 +84,12 @@ fn machine(kind: &str) -> (&'static str, &'static str, &'static str) {
             "aarch64",
             "debian-13-genericcloud-arm64.qcow2",
             "debian-13.8.0-arm64-netinst.iso",
+        ),
+        // (Debian makes no genericcloud image for riscv64: the generic one, with cloud-init too)
+        "riscv64-virt" => (
+            "riscv64",
+            "debian-13-generic-riscv64.qcow2",
+            "debian-13.8.0-riscv64-netinst.iso",
         ),
         _ => panic!("no machine kind {kind}"),
     }
@@ -860,10 +866,10 @@ async fn on_the_generic_kernel(
     parameters: &[&str],
 ) -> (Web, PathBuf, Machine) {
     let (_, image, _) = machine(kind);
-    let kernel = if kind == "aarch64-virt" {
-        "linux-image-arm64"
-    } else {
-        "linux-image-amd64"
+    let kernel = match kind {
+        "aarch64-virt" => "linux-image-arm64",
+        "riscv64-virt" => "linux-image-riscv64",
+        _ => "linux-image-amd64",
     };
     let (web, dir) = browser(test, kind).await;
     let name = format!("{test}-{kind}");
