@@ -868,7 +868,8 @@ async fn keep_on_failure(ok: bool, dir: &std::path::Path) {
 }
 
 /// A machine of `kind` from the cloud image with a VirGL GPU, its tab opened with `parameters`, made to boot Debian's
-/// generic kernel (the cloud kernel has no DRM) with `packages` installed, logged in again after the restart.
+/// generic kernel (the cloud kernel has no DRM; RISC-V's image is the generic one) with `packages` installed, logged in
+/// again after the restart.
 async fn on_the_generic_kernel(
     kind: &str,
     test: &str,
@@ -920,11 +921,12 @@ async fn on_the_generic_kernel(
         installed.iter().any(|l| l == "installed 0"),
         "{kind}: installing: {installed:?}"
     );
-    // the generic kernel as GRUB's default
+    // the generic kernel as GRUB's default (RISC-V's is /boot/vmlinux-*, not compressed; its image has no cloud
+    // kernel, and the generic one is the default already)
     let grub = m
         .run(
             2,
-            "K=$(ls /boot/vmlinuz-* | grep -v cloud | head -1); V=${K#/boot/vmlinuz-}; \
+            "K=$(ls /boot/vmlinu[xz]-* | grep -v cloud | head -1); V=${K#/boot/vmlinu?-}; \
              sudo sed -i 's/^GRUB_DEFAULT=.*/GRUB_DEFAULT=saved/' /etc/default/grub; \
              sudo update-grub > /dev/null 2>&1; \
              sudo grub-set-default \"$(grep -o 'gnulinux-advanced-[0-9a-f-]*' /boot/grub/grub.cfg | head -1)>$(grep -o \"gnulinux-$V-advanced-[0-9a-f-]*\" /boot/grub/grub.cfg | head -1)\"; \
