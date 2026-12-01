@@ -1091,6 +1091,18 @@ fn debian_arm64_suspends_and_resumes() {
     suspends_and_resumes("aarch64", &image, "suspend-arm64");
 }
 
+/// Suspend as [`debian_suspends_and_resumes`], with Debian's own riscv64 cloud image (TM_DEBIAN_RISCV64, raw) on the
+/// RISC-V kernel.
+#[test]
+#[ignore = "needs Debian's riscv64 image (TM_DEBIAN_RISCV64), the relay (TM_USER_RELAY), the kernels and the modules built"]
+fn debian_riscv64_suspends_and_resumes() {
+    let image = PathBuf::from(
+        std::env::var("TM_DEBIAN_RISCV64")
+            .expect("TM_DEBIAN_RISCV64: Debian's riscv64 cloud image, raw"),
+    );
+    suspends_and_resumes("riscv64", &image, "suspend-riscv64");
+}
+
 /// Debian (the image at `image`, for instruction set `isa`) on 2 CPUs saved and restored: the test of
 /// [`debian_suspends_and_resumes`].
 fn suspends_and_resumes(isa: &str, image: &Path, name: &str) {
