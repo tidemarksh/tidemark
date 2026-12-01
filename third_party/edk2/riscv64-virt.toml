@@ -1,0 +1,23 @@
+# How `cargo xtask firmware` builds this machine kind's UEFI firmware (EDK2, with the tools of
+# `nix develop .#firmware`: the repository's flake.nix), and what it says of it. The code and the empty variable store
+# go to target/modules/<kind>/firmware/ (code.fd, vars.fd), with NOTICE.txt and LICENSES/.
+
+what = "The UEFI firmware of the RISC-V machine: EDK2's RiscVVirtQemu (RISCV64)"
+
+[edk2]
+# the same commit as the other machines'
+commit = "556dcfb466e9f05affeaff881d738807f8156d3c"
+about = "master of 2026-11-17, after edk2-stable202608"
+arch = "RISCV64"
+# (an S-mode payload: started by M-mode firmware with a0 the hart and a1 the device tree, as this machine starts it;
+# the machine answers SBI itself)
+platform = "OvmfPkg/RiscVVirt/RiscVVirtQemu.dsc"
+build = "RiscVVirtQemu"
+code = "RISCV_VIRT_CODE.fd"
+vars = "RISCV_VIRT_VARS.fd"
+# the commands the build runs (on PATH; `${NAME}`: an environment variable's value)
+tools = ["make", "gcc", "${GCC_RISCV64_PREFIX}gcc", "python3"]
+# the images' debug data and time stamps zeroed, as the AArch64 machine's: the same bytes anywhere
+build_options = ["RELEASE_GCC_RISCV64_GENFW_FLAGS = --zero"]
+# as the other machines' where RiscVVirtQemu has them
+defines = ["SECURE_BOOT_ENABLE=FALSE", "TPM2_ENABLE=TRUE", "NETWORK_HTTP_BOOT_ENABLE=FALSE"]

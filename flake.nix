@@ -154,8 +154,9 @@
         modules = pkgs.mkShell ({ packages = common ++ moduleTools; } // wasmC);
         web = pkgs.mkShell { packages = webTools; };
 
-        # the firmware task (cargo xtask firmware) and EDK2's tools: its compiler for x86-64 (the host's, gcc) and for
-        # AArch64, assembler, ACPI compiler and Python (no other compiler on PATH, which EDK2's build could pick up)
+        # the firmware task (cargo xtask firmware) and EDK2's tools: its compiler for x86-64 (the host's, gcc), for
+        # AArch64 and for RISC-V, assembler, ACPI compiler and Python (no other compiler on PATH, which EDK2's build
+        # could pick up)
         firmware = pkgs.mkShell {
           packages = [
             rust
@@ -167,6 +168,7 @@
             pkgs.libuuid
             pkgs.nasm
             pkgs.pkgsCross.aarch64-multiplatform.buildPackages.gcc
+            pkgs.pkgsCross.riscv64.buildPackages.gcc
           ];
           # (EDK2 chooses its own code generation; the compiler wrappers' hardening flags are not for firmware)
           hardeningDisable = [ "all" ];
@@ -175,7 +177,8 @@
           PYTHON_COMMAND = "python3";
           # EDK2's GCC toolchain finds the AArch64 compiler by this prefix
           GCC_AARCH64_PREFIX = pkgs.pkgsCross.aarch64-multiplatform.stdenv.cc.targetPrefix;
-          # (the AArch64 compiler's setup names itself CC and CXX; EDK2's BaseTools are programs for this machine, made
+          GCC_RISCV64_PREFIX = pkgs.pkgsCross.riscv64.stdenv.cc.targetPrefix;
+          # (the cross compilers' setups name themselves CC and CXX; EDK2's BaseTools are programs for this machine, made
           # with CC: the host's)
           shellHook = ''
             export CC=gcc CXX=g++
