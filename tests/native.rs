@@ -124,17 +124,26 @@ impl Console {
     }
 }
 
-/// Text without terminal escape sequences (ESC [ ... final byte) and carriage returns.
+/// Text without terminal escape sequences and carriage returns: CSI (ESC [ ... final byte), and the strings of OSC,
+/// DCS, SOS, PM and APC (ESC ], P, X, ^, _ ... up to ESC \ or BEL), which Ubuntu's systemd writes around commands (its
+/// terminal context, OSC 3008) and its terminal queries.
 fn plain(bytes: &[u8]) -> String {
     let mut s = String::new();
+    // 0 text, 1 after ESC, 2 in CSI, 3 in a string, 4 ESC in a string
     let mut esc = 0;
     for &b in bytes {
         match (esc, b) {
             (0, 0x1b) => esc = 1,
             (1, b'[') => esc = 2,
+            (1, b']' | b'P' | b'X' | b'^' | b'_') => esc = 3,
             (1, _) => esc = 0,
             (2, 0x40..=0x7e) => esc = 0,
             (2, _) => {}
+            (3, 0x07) => esc = 0,
+            (3, 0x1b) => esc = 4,
+            (3, _) => {}
+            (4, b'\\') => esc = 0,
+            (4, _) => esc = 3,
             (_, b'\r') => {}
             _ => s.push(b as char),
         }
