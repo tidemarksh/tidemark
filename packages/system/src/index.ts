@@ -12,5 +12,11 @@ export {
   growDisk,
   hashPassword,
   importDisk,
+  importImage,
+  growImage,
+  makeDisk,
+  makeDiskOver,
+  readImageRaw,
+  type Tools,
 } from "./images.ts";
-export { VmMachine, createMachine } from "./machine.ts";
+export { type SystemOptions, VmMachine, createMachine } from "./machine.ts";

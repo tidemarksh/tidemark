@@ -2,26 +2,29 @@
 // at a time through its `tm_image_*` exports. The page drives it with requests (`ImageRequest`) and hears a reply
 // for each (`ImageReply`), and progress while a disk image is imported.
 
-import { type SyncAccessHandle, missingImports, openSyncHandle, storageImports } from "@tidemarksh/machine";
+import { type FileAt, type SyncAccessHandle, missingImports, openFile, storageImports } from "@tidemarksh/machine";
 
-export type ImageRequest = { id: number } & (
-  | { op: "load"; wasmUrl: string }
-  /** a new, empty image of `size` bytes */
-  | { op: "create"; path: string[]; size: number }
-  /** a new image of `size` bytes over the image named `below` (its backing file) */
-  | { op: "over"; path: string[]; size: number; below: string }
-  /** a raw or qcow2 disk image from a file the user picked, written anew in this format; replies its size */
-  | { op: "import"; path: string[]; file: File }
-  /** make the image `size` bytes (never smaller) */
-  | { op: "grow"; path: string[]; size: number }
-  /** a password's SHA-512 crypt hash, with this salt; replies the hash */
-  | { op: "hash"; password: string; salt: Uint8Array }
-  /** replies the image's size; `below`: the images it is over, by the names it gives them */
-  | { op: "open"; path: string[]; below?: { path: string[]; name: string }[] }
-  /** replies the bytes, or null when they are all zeros */
-  | { op: "read"; offset: number; length: number }
-  | { op: "close" }
-);
+export type ImageRequest = { id: number } &
+  /** the VM's module (compiled, or where it is served) */
+  (
+    | { op: "load"; wasm: WebAssembly.Module | string }
+    /** a new, empty image of `size` bytes */
+    | { op: "create"; at: FileAt; size: number }
+    /** a new image of `size` bytes over the image named `below` (its backing file) */
+    | { op: "over"; at: FileAt; size: number; below: string }
+    /** a raw or qcow2 disk image (a file the user picked, or one at a place), written anew in this format; replies its
+     *  size */
+    | { op: "import"; at: FileAt; from: Blob | FileAt }
+    /** make the image `size` bytes (never smaller) */
+    | { op: "grow"; at: FileAt; size: number }
+    /** a password's SHA-512 crypt hash, with this salt; replies the hash */
+    | { op: "hash"; password: string; salt: Uint8Array }
+    /** replies the image's size; `below`: the images it is over, by the names it gives them */
+    | { op: "open"; at: FileAt; below?: { file: FileAt; name: string }[] }
+    /** replies the bytes, or null when they are all zeros */
+    | { op: "read"; offset: number; length: number }
+    | { op: "close" }
+  );
 
 export type ImageReply =
   | { id: number; ok: true; value?: number | string | ArrayBuffer | null }
@@ -48,10 +51,13 @@ let logged: string[] = [];
 
 const bytes = (ptr: number, len: number) => new Uint8Array(memory.buffer, ptr >>> 0, len);
 
-async function load(wasmUrl: string): Promise<void> {
-  const response = await fetch(wasmUrl);
-  if (!response.ok) throw new Error(`cannot read the VM's module at ${wasmUrl}: ${response.status}`);
-  const module = await WebAssembly.compile(await response.arrayBuffer());
+async function load(wasm: WebAssembly.Module | string): Promise<void> {
+  let module: WebAssembly.Module;
+  if (typeof wasm === "string") {
+    const response = await fetch(wasm);
+    if (!response.ok) throw new Error(`cannot read the VM's module at ${wasm}: ${response.status}`);
+    module = await WebAssembly.compile(await response.arrayBuffer());
+  } else module = wasm;
   memory = new WebAssembly.Memory({ initial: 1024, maximum: 65536, shared: true });
   const host: Record<string, unknown> = {
     host_log: (ptr: number, len: number) => logged.push(new TextDecoder().decode(bytes(ptr, len).slice())),
@@ -85,9 +91,9 @@ function failed(what: string): Error {
   return new Error(`${what}${logged.length > 0 ? `: ${logged.join("; ")}` : ""}`);
 }
 
-async function open(path: string[], create: boolean): Promise<void> {
+async function open(at: FileAt, create: boolean): Promise<void> {
   closeFiles();
-  files.push(await openSyncHandle(path, { create }));
+  files.push(await openFile(at, { create }));
 }
 
 function closeFiles(): void {
@@ -98,7 +104,7 @@ function closeFiles(): void {
 declare const FileReaderSync: { new (): { readAsArrayBuffer(blob: Blob): ArrayBuffer } };
 
 /** A file the user picked, as storage the module reads synchronously (`FileReaderSync`, which workers have). */
-function readOnly(file: File): SyncAccessHandle {
+function readOnly(file: Blob): SyncAccessHandle {
   const reader = new FileReaderSync();
   const refused = () => {
     throw new Error("the imported file is read only");
@@ -118,16 +124,24 @@ function readOnly(file: File): SyncAccessHandle {
   } as unknown as SyncAccessHandle;
 }
 
-async function importImage(id: number, path: string[], file: File): Promise<number> {
-  await open(path, true);
-  const head = new Uint8Array(await file.slice(0, 512).arrayBuffer());
+async function importImage(id: number, at: FileAt, from: Blob | FileAt): Promise<number> {
+  await open(at, true);
+  // (the image read from: a picked file through the synchronous reader, or a file at a place)
+  const source = from instanceof Blob ? readOnly(from) : await openFile(from, { readOnly: true });
+  const sourceSize = source.getSize();
+  const piece = (offset: number, length: number) => {
+    const data = new Uint8Array(Math.max(0, Math.min(length, sourceSize - offset)));
+    source.read(data, { at: offset });
+    return data;
+  };
+  const head = piece(0, 512);
   bytes(buffer, head.length).set(head);
   const qcow2 = x().tm_image_probe(buffer, head.length) === 1;
   let size: number;
   if (qcow2) {
     // read anew (whatever version, compressed or not) and written in this format; progress is in bytes of the
     // virtual disk
-    files[1] = readOnly(file);
+    files[1] = source;
     size = x().tm_image_convert_begin();
     if (size < 0) throw failed("the qcow2 image cannot be imported");
     for (let done = 0; done < size;) {
@@ -137,14 +151,15 @@ async function importImage(id: number, path: string[], file: File): Promise<numb
     }
   } else {
     // a raw image: its size rounded up to whole sectors
-    size = Math.ceil(file.size / 512) * 512;
+    size = Math.ceil(sourceSize / 512) * 512;
     if (x().tm_image_create(size) !== 1) throw failed("the image cannot be made");
-    for (let at = 0; at < file.size; at += CHUNK) {
-      const piece = new Uint8Array(await file.slice(at, at + CHUNK).arrayBuffer());
-      bytes(buffer, piece.length).set(piece);
-      if (x().tm_image_import(at, buffer, piece.length) !== 1) throw failed("the image cannot be written");
-      scope.postMessage({ id, progress: at + piece.length } satisfies ImageReply);
+    for (let offset = 0; offset < sourceSize; offset += CHUNK) {
+      const data = piece(offset, CHUNK);
+      bytes(buffer, data.length).set(data);
+      if (x().tm_image_import(offset, buffer, data.length) !== 1) throw failed("the image cannot be written");
+      scope.postMessage({ id, progress: offset + data.length } satisfies ImageReply);
     }
+    source.close();
   }
   if (x().tm_image_close() !== 1) throw failed("the image cannot be flushed");
   closeFiles();
@@ -161,16 +176,16 @@ function isZero(data: Uint8Array): boolean {
 async function handle(request: ImageRequest): Promise<number | string | ArrayBuffer | null | undefined> {
   switch (request.op) {
     case "load":
-      await load(request.wasmUrl);
+      await load(request.wasm);
       return undefined;
     case "create":
-      await open(request.path, true);
+      await open(request.at, true);
       if (x().tm_image_create(request.size) !== 1) throw failed("the image cannot be made");
       if (x().tm_image_close() !== 1) throw failed("the image cannot be flushed");
       closeFiles();
       return undefined;
     case "over": {
-      await open(request.path, true);
+      await open(request.at, true);
       const name = new TextEncoder().encode(request.below);
       bytes(buffer, name.length).set(name);
       if (x().tm_image_create_over(request.size, buffer, name.length) !== 1) throw failed("the image cannot be made");
@@ -179,9 +194,9 @@ async function handle(request: ImageRequest): Promise<number | string | ArrayBuf
       return undefined;
     }
     case "import":
-      return importImage(request.id, request.path, request.file);
+      return importImage(request.id, request.at, request.from);
     case "grow": {
-      await open(request.path, false);
+      await open(request.at, false);
       if (x().tm_image_open() < 0) throw failed("the image cannot be opened");
       if (x().tm_image_grow(request.size) !== 1) throw failed("the image cannot be grown");
       if (x().tm_image_close() !== 1) throw failed("the image cannot be flushed");
@@ -190,9 +205,9 @@ async function handle(request: ImageRequest): Promise<number | string | ArrayBuf
     }
     case "open": {
       // (a machine that runs on the image holds its file: opening it then fails, as it should)
-      await open(request.path, false);
+      await open(request.at, false);
       for (const [k, b] of (request.below ?? []).entries()) {
-        files.push(await openSyncHandle(b.path, { create: false }));
+        files.push(await openFile(b.file, { readOnly: true }));
         const name = new TextEncoder().encode(b.name);
         bytes(buffer, name.length).set(name);
         x().tm_image_below(k + 1, buffer, name.length);
