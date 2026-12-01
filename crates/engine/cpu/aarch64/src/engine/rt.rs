@@ -280,56 +280,9 @@ impl Runtime {
         (r, any)
     }
 
-    /// After an access of `size` bytes at `va` that succeeded: remember its page for translated code, if it is RAM
-    /// of normal memory and the access stays inside it (a write: if the page holds no translated code). A device
-    /// was reached otherwise: the interrupts may have changed.
-    fn remember(&mut self, va: u64, size: u32, write: bool, p: Priv) {
-        if (va & 0xfff) + size as u64 > 4096 {
-            return;
-        }
-        let machine = self.machine;
-        let (hit, _) = self.with_memory(unsafe { &mut *machine }, |m, st| {
-            m.page(st, crate::mmu::untag(st, va), write, p)
-        });
-        match hit {
-            Ok(h) if !h.device && h.ram.is_some() => {
-                // (where the page starts in the store: a page need not start at a multiple of 4 KiB there, as a
-                // device's memory shared with the guest does not)
-                let ram = h.ram.unwrap() - (va & 0xfff);
-                // (where translated code finds the page: in the guest's memory)
-                let in_memory = self.mem.store_at() + ram;
-                let user = self.st.pstate.el == 0 || p == Priv::Unprivileged;
-                self.core
-                    .tlb_put_at(user, va, in_memory, h.pa, h.size, h.global, write);
-            }
-            _ => unsafe { *self.ctx32(ctx::ATTN) |= ATTN_CHECK },
-        }
-    }
-
-    /// A load or store by translated code that did not find its page in the inline tables.
+    /// A load or store by translated code that did not find its page in the inline tables (`tm_engine::rt::access`).
     fn access(&mut self, va: u64, buf: &mut [u8], write: bool, p: Priv) -> bool {
-        let machine = self.machine;
-        let (r, code) = self.with_memory(unsafe { &mut *machine }, |m, st| {
-            if write {
-                m.write(st, va, buf, p)
-            } else {
-                m.read(st, va, buf, p)
-            }
-        });
-        match r {
-            Ok(()) => {
-                if code && unsafe { *self.ctx32(ctx::EXC) } == 0 {
-                    // code this vCPU runs was written: leave after this instruction
-                    unsafe { *self.ctx32(ctx::EXC) = 2 };
-                }
-                self.remember(va, buf.len() as u32, write, p);
-                true
-            }
-            Err(f) => {
-                self.fault(f);
-                false
-            }
-        }
+        tm_engine::rt::access(self, va, buf, write, p)
     }
 }
 
@@ -693,4 +646,50 @@ pub fn runtime() -> Vec<tm_engine::host::RtFn> {
             addr,
         })
         .collect()
+}
+
+impl tm_engine::rt::Misses for Runtime {
+    type Arch = super::Arm;
+    type How = Priv;
+    type Fault = Fault;
+    fn core(&mut self) -> &mut tm_engine::rt::Core<super::Arm> {
+        &mut self.core
+    }
+    fn reference_access(
+        &mut self,
+        va: u64,
+        buf: &mut [u8],
+        write: bool,
+        p: Priv,
+    ) -> (Result<(), Fault>, bool) {
+        let machine = self.machine;
+        self.with_memory(unsafe { &mut *machine }, |m, st| {
+            if write {
+                m.write(st, va, buf, p)
+            } else {
+                m.read(st, va, buf, p)
+            }
+        })
+    }
+    fn fault(&mut self, f: Fault) {
+        Runtime::fault(self, f);
+    }
+    fn page_of(&mut self, va: u64, write: bool, p: Priv) -> Option<tm_engine::rt::Page> {
+        let machine = self.machine;
+        // (Armv8.0 without the hardware update of the access and dirty flags: a write's translation of a page it may
+        // not write faults, and sets nothing)
+        let (h, _) = self.with_memory(unsafe { &mut *machine }, |m, st| {
+            m.page(st, crate::mmu::untag(st, va), write, p)
+        });
+        h.ok().map(|h| tm_engine::rt::Page {
+            pa: h.pa,
+            // (a device's memory is not remembered)
+            ram: if h.device { None } else { h.ram },
+            size: h.size,
+            global: h.global,
+        })
+    }
+    fn user(&self, p: Priv) -> bool {
+        self.st.pstate.el == 0 || p == Priv::Unprivileged
+    }
 }

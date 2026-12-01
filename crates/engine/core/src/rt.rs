@@ -6,7 +6,106 @@ use std::collections::HashMap;
 
 use tm_engine_api::PhysMem;
 
-use crate::layout::{CALLS, EMPTY, NO_PAGE, TLB_SIZE, TlbEntry, ctx};
+use crate::layout::{ATTN_CHECK, CALLS, EMPTY, NO_PAGE, TLB_SIZE, TlbEntry, ctx};
+
+/// A guest page's translation as an instruction set's walk (or its own TLB) gives it to the shared runtime: the
+/// physical address of the address looked up, where that address is in the RAM's backing store (`None`: not RAM, a
+/// device's), the bytes the mapping covers, and whether it stays when the address space changes.
+#[derive(Clone, Copy, Debug)]
+pub struct Page {
+    pub pa: u64,
+    pub ram: Option<u64>,
+    pub size: u64,
+    pub global: bool,
+}
+
+/// What an instruction set's runtime gives the shared handling of translated code's loads and stores that missed the
+/// inline tables ([`access`], [`remember`]): the reference's access, its page lookups, which table an access goes in.
+/// (2026-12-01: AArch64's and RISC-V's runtimes each had the same `access` and `remember`; RISC-V's alone had x86's
+/// rule for pages a write would not fault on, and its vector accesses by the reference did not remember their page.)
+pub trait Misses {
+    type Arch: crate::dispatch::Arch;
+    /// How an access is checked besides reading or writing (AArch64's LDTR and STTR: as EL0's; RISC-V: nothing).
+    type How: Copy;
+    type Fault;
+    fn core(&mut self) -> &mut Core<Self::Arch>;
+    /// The access by the reference meaning, on the processor's state: done, or its fault; and whether it wrote a page
+    /// that holds translated code.
+    fn reference_access(
+        &mut self,
+        va: u64,
+        buf: &mut [u8],
+        write: bool,
+        how: Self::How,
+    ) -> (Result<(), Self::Fault>, bool);
+    /// The fault of an access, delivered.
+    fn fault(&mut self, f: Self::Fault);
+    /// The page of `va` for a read (`write`: a write) in the processor's state now; `None`: such an access faults.
+    /// (No side effect: a walk of an instruction set that sets accessed or dirty bits itself must not set them here.)
+    fn page_of(&mut self, va: u64, write: bool, how: Self::How) -> Option<Page>;
+    /// Whether the access goes in the table of user-mode accesses.
+    fn user(&self, how: Self::How) -> bool;
+    /// Just before the page of `va`, RAM, is remembered: false keeps it out (RISC-V: a user page reached through
+    /// SUM, when its list of them is full; it notes the page here).
+    fn may_remember(&mut self, _va: u64, _user: bool) -> bool {
+        true
+    }
+}
+
+/// A load or store of translated code that did not find its page in the inline tables: by the reference meaning, and
+/// its page remembered after it ([`remember`]); code this vCPU runs written: translated code leaves after the
+/// instruction. False: it faulted (delivered).
+pub fn access<R: Misses + ?Sized>(
+    r: &mut R,
+    va: u64,
+    buf: &mut [u8],
+    write: bool,
+    how: R::How,
+) -> bool {
+    let (res, code) = r.reference_access(va, buf, write, how);
+    match res {
+        Ok(()) => {
+            let core = r.core();
+            // SAFETY: the context block's word, in the linear memory
+            if code && unsafe { *core.ctx32(ctx::EXC) } == 0 {
+                unsafe { *core.ctx32(ctx::EXC) = 2 };
+            }
+            remember(r, va, buf.len() as u32, write, how);
+            true
+        }
+        Err(f) => {
+            r.fault(f);
+            false
+        }
+    }
+}
+
+/// After an access of `size` bytes at `va` that succeeded (`write`: a store): its page remembered for translated
+/// code if it is RAM and the access stays inside it, for writing too if the access wrote or a write through it would
+/// not fault now (x86's X, 2026-11-17: the first store after loads from a page misses no more), and it holds no
+/// translated code. A device was reached otherwise: the interrupts may have changed, translated code looks after the
+/// instruction.
+pub fn remember<R: Misses + ?Sized>(r: &mut R, va: u64, size: u32, write: bool, how: R::How) {
+    if (va & 0xfff) + size as u64 > 4096 {
+        return;
+    }
+    match r.page_of(va, write, how) {
+        Some(p) if p.ram.is_some() => {
+            let writable = write || r.page_of(va, true, how).is_some();
+            let user = r.user(how);
+            if !r.may_remember(va, user) {
+                return;
+            }
+            let core = r.core();
+            // (where the page starts in the store, and so in the guest's memory: a page need not start at a multiple
+            // of 4 KiB there, as a device's memory shared with the guest does not)
+            let in_memory = core.mem.store_at() + p.ram.unwrap() - (va & 0xfff);
+            core.tlb_put_at(user, va, in_memory, p.pa, p.size, p.global, writable);
+        }
+        // SAFETY: the context block's word, in the linear memory
+        _ => unsafe { *r.core().ctx32(ctx::ATTN) |= ATTN_CHECK },
+    }
+}
 
 pub struct Core<A: crate::dispatch::Arch> {
     pub mem: PhysMem,

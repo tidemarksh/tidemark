@@ -279,69 +279,15 @@ impl Runtime {
         }
     }
 
-    /// After an access of `size` bytes at `va` that succeeded: remember its page for translated code, if it is RAM
-    /// and the access stays inside it, for writing too if the access wrote or the page is writable and dirty (a write
-    /// through it would not fault: x86's X, 2026-11-17), and it holds no translated code. A device was reached
-    /// otherwise: the interrupts may have changed.
+    /// After an access of `size` bytes at `va` that succeeded: its page remembered for translated code
+    /// (`tm_engine::rt::remember`).
     fn remember(&mut self, va: u64, size: u32, write: bool) {
-        if (va & 0xfff) + size as u64 > 4096 {
-            return;
-        }
-        let machine = self.machine;
-        let ((hit, writable), _) = self.with_memory(unsafe { &mut *machine }, |m, st| {
-            let h = m.page(st, va, write);
-            // (with Svade a write's translation of a page that is not dirty faults, and sets nothing)
-            let writable = write || (h.is_ok() && m.page(st, va, true).is_ok());
-            (h, writable)
-        });
-        match hit {
-            Ok(h) if h.ram.is_some() => {
-                // (where the page starts in the store: a page need not start at a multiple of 4 KiB there, as a
-                // device's memory shared with the guest does not)
-                let ram = h.ram.unwrap() - (va & 0xfff);
-                let in_memory = self.mem.store_at() + ram;
-                let user = self.st.level == level::U;
-                if !user && va >> 63 == 0 {
-                    // (a page of the user half: perhaps reached through SUM)
-                    if self.st.csr.sstatus & sstatus::SUM == 0 {
-                        // (not through SUM; remembered as any other)
-                    } else if self.sum_pages.len() >= 64 {
-                        return;
-                    } else {
-                        self.sum_pages.push(va & !0xfff);
-                    }
-                }
-                self.core
-                    .tlb_put_at(user, va, in_memory, h.pa, h.size, h.global, writable);
-            }
-            _ => unsafe { *self.ctx32(ctx::ATTN) |= ATTN_CHECK },
-        }
+        tm_engine::rt::remember(self, va, size, write, ());
     }
 
-    /// A load or store by translated code that did not find its page in the inline tables.
+    /// A load or store by translated code that did not find its page in the inline tables (`tm_engine::rt::access`).
     fn access(&mut self, va: u64, buf: &mut [u8], write: bool) -> bool {
-        let machine = self.machine;
-        let (r, code) = self.with_memory(unsafe { &mut *machine }, |m, st| {
-            if write {
-                m.write(st, va, buf)
-            } else {
-                m.read(st, va, buf)
-            }
-        });
-        match r {
-            Ok(()) => {
-                if code && unsafe { *self.ctx32(ctx::EXC) } == 0 {
-                    // code this vCPU runs was written: leave after this instruction
-                    unsafe { *self.ctx32(ctx::EXC) = 2 };
-                }
-                self.remember(va, buf.len() as u32, write);
-                true
-            }
-            Err(f) => {
-                self.fault(f);
-                false
-            }
-        }
+        tm_engine::rt::access(self, va, buf, write, ())
     }
 
     /// The instruction `insn` (32-bit, a compressed one given expanded; `len` bytes) at `pc`, by the reference, on
@@ -571,4 +517,58 @@ pub extern "C" fn rtr_fp(insn: u32, a: u64, b: u64, c: u64) -> u64 {
     }
     unsafe { *r.ctx32(ctx::FCSR) = r.st.fcsr };
     out
+}
+
+impl tm_engine::rt::Misses for Runtime {
+    type Arch = super::Rv;
+    type How = ();
+    type Fault = Fault;
+    fn core(&mut self) -> &mut tm_engine::rt::Core<super::Rv> {
+        &mut self.core
+    }
+    fn reference_access(
+        &mut self,
+        va: u64,
+        buf: &mut [u8],
+        write: bool,
+        _: (),
+    ) -> (Result<(), Fault>, bool) {
+        let machine = self.machine;
+        self.with_memory(unsafe { &mut *machine }, |m, st| {
+            if write {
+                m.write(st, va, buf)
+            } else {
+                m.read(st, va, buf)
+            }
+        })
+    }
+    fn fault(&mut self, f: Fault) {
+        Runtime::fault(self, f);
+    }
+    fn page_of(&mut self, va: u64, write: bool, _: ()) -> Option<tm_engine::rt::Page> {
+        let machine = self.machine;
+        // (with Svade a write's translation of a page that is not dirty faults, and sets nothing)
+        let (h, _) = self.with_memory(unsafe { &mut *machine }, |m, st| m.page(st, va, write));
+        h.ok().map(|h| tm_engine::rt::Page {
+            pa: h.pa,
+            ram: h.ram,
+            size: h.size,
+            global: h.global,
+        })
+    }
+    fn user(&self, _: ()) -> bool {
+        self.st.level == level::U
+    }
+    fn may_remember(&mut self, va: u64, user: bool) -> bool {
+        // (a page of the user half at S-mode, with SUM: perhaps reached through it; noted, and forgotten when SUM is
+        // cleared, `access_changed`; else remembered as any other)
+        if user || va >> 63 != 0 || self.st.csr.sstatus & sstatus::SUM == 0 {
+            return true;
+        }
+        if self.sum_pages.len() >= 64 {
+            return false;
+        }
+        self.sum_pages.push(va & !0xfff);
+        true
+    }
 }
