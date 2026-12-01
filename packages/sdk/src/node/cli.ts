@@ -2,15 +2,15 @@
 // `tidemark`: a light machine in the terminal. Debian 13 (its cloud image, fetched once into ~/.cache/tidemark), its
 // console here, the internet through the relay inside this process. Ctrl-] quits.
 //
-//   tidemark [--arch x86_64|aarch64] [--cpus N] [--mem MIB] [--disk GIB] [--data FILE] [--image FILE|URL] [--user NAME]
+//   tidemark [--arch x86_64|aarch64|riscv64] [--cpus N] [--mem MIB] [--disk GIB] [--data FILE] [--image FILE|URL] [--user NAME]
 //
 // --data keeps the machine's disk in FILE (made from the image the first time); without it the disk goes when the
 // machine stops. The user (default `dev`, password `dev`) may use sudo.
 //
 // `tidemark prepare`: a prepared machine for a page to resume instead of booting (prepare.ts), written to DIR.
 //
-//   tidemark prepare --image FILE|URL --http-port PORT --out DIR [--arch x86_64|aarch64] [--cpus N] [--mem MIB]
-//                    [--disk GIB]
+//   tidemark prepare --image FILE|URL --http-port PORT --out DIR [--arch x86_64|aarch64|riscv64] [--cpus N]
+//                    [--mem MIB] [--disk GIB]
 //
 // The image boots on a light machine until an HTTP server answers on PORT, and is suspended there. qemu-img compresses
 // its disk.
@@ -19,6 +19,9 @@ import { parseArgs } from "node:util";
 
 import { createMachine } from "./machine.ts";
 import { prepare } from "./prepare.ts";
+
+/** The instruction set `--arch` names (x86-64 for any other name). */
+const isaOf = (arch: string | undefined) => (arch === "aarch64" || arch === "riscv64" ? arch : "x86_64");
 
 const say = (text: string) => process.stderr.write(`[tidemark] ${text}\n`);
 
@@ -42,7 +45,7 @@ if (process.argv[2] === "prepare") {
   const started = Date.now();
   await prepare({
     image: p.image,
-    kind: p.arch === "aarch64" ? "aarch64-light" : "x86_64-light",
+    kind: `${isaOf(p.arch)}-light`,
     cpus: Number(p.cpus),
     memoryMib: Number(p.mem),
     diskGib: Number(p.disk),
@@ -65,10 +68,14 @@ const { values: o } = parseArgs({
     user: { type: "string", default: "dev" },
   },
 });
-const arch = o.arch === "aarch64" ? "aarch64" : "x86_64";
-const image =
-  o.image ??
-  `https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-${arch === "aarch64" ? "arm64" : "amd64"}.qcow2`;
+const arch = isaOf(o.arch);
+// (Debian makes no genericcloud image for riscv64: the generic one, with cloud-init too)
+const images = {
+  x86_64: "genericcloud-amd64",
+  aarch64: "genericcloud-arm64",
+  riscv64: "generic-riscv64",
+};
+const image = o.image ?? `https://cloud.debian.org/images/cloud/trixie/latest/debian-13-${images[arch]}.qcow2`;
 say("making the machine");
 const vm = await createMachine({
   kind: `${arch}-light`,

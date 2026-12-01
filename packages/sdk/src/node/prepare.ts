@@ -71,7 +71,7 @@ export function modulesDigest(files: ReturnType<typeof lightFiles>, mib: number)
 
 export async function prepare(o: PrepareOptions): Promise<PreparedMachine> {
   const say = o.log ?? (() => {});
-  const isa = o.kind === "aarch64-light" ? "aarch64" : "x86_64";
+  const isa = /^(x86_64|aarch64|riscv64)-light$/.exec(o.kind)?.[1] ?? "x86_64";
   const work = join(o.out, "work");
   rmSync(work, { recursive: true, force: true });
   mkdirSync(work, { recursive: true });

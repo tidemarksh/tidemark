@@ -4,7 +4,8 @@ import type { GuestConnection } from "@tidemarksh/machine";
 
 import type { ExecOptions, ExecResult } from "./agent.ts";
 
-/** A machine kind, as its `machine.json` names it: `x86_64-q35`, `aarch64-virt`, `x86_64-light`, `aarch64-light`. */
+/** A machine kind, as its `machine.json` names it: `x86_64-q35`, `aarch64-virt`, `riscv64-virt`, `x86_64-light`,
+ *  `aarch64-light`, `riscv64-light`. */
 export type MachineKind = string;
 
 /** Where a disk's bytes come from: a URL (fetched, through the relay when its server does not allow the page), a

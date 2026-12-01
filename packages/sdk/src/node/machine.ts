@@ -94,12 +94,12 @@ async function imageFile(source: string | Blob | Uint8Array, scratch: string): P
   return file;
 }
 
-/** A light machine of `options.kind` (`x86_64-light`, `aarch64-light`). Its disks made from images are files that go
+/** A light machine of `options.kind` (`x86_64-light`, `aarch64-light`, `riscv64-light`). Its disks made from images are files that go
  *  when the machine is disposed, but those `keepAt` names; a disk given as `{ saved: path }` is that file. */
 export async function createMachine(options: MachineOptions & { name?: string }): Promise<Machine> {
-  const isa = /^(x86_64|aarch64)-light$/.exec(options.kind)?.[1];
+  const isa = /^(x86_64|aarch64|riscv64)-light$/.exec(options.kind)?.[1];
   if (isa === undefined)
-    throw new Error(`${options.kind}: a program runs light machines only (x86_64-light, aarch64-light)`);
+    throw new Error(`${options.kind}: a program runs light machines only (x86_64-light, aarch64-light, riscv64-light)`);
   const f = options.assets === undefined ? ownLightFiles(isa) : lightFiles(options.assets, isa);
   const scratch = join(tmpdir(), `tidemark-${process.pid}-${crypto.randomUUID().slice(0, 8)}`);
   mkdirSync(scratch, { recursive: true });
