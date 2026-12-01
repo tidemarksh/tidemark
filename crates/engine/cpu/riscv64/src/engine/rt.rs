@@ -40,7 +40,20 @@ pub mod ctx {
     pub const VTYPE: u64 = VL + 8;
     pub const VSTART: u64 = VTYPE + 8;
     pub const V: u64 = (VSTART + 8 + 15) & !15;
-    pub const END: u64 = V + 32 * 16;
+    /// The reservation of the last LR while translated code runs (`tm_engine::emit::Monitor`): address, value, (a
+    /// pair's high half: none here), size in bytes (u32, 0: none); the state's `reservation` is copied in and out with
+    /// the registers
+    pub const MON_ADDR: u64 = V + 32 * 16;
+    pub const MON_VALUE: u64 = MON_ADDR + 8;
+    pub const MON_HIGH: u64 = MON_ADDR + 16;
+    pub const MON_SIZE: u64 = MON_ADDR + 24;
+    pub const MON: tm_engine::emit::Monitor = tm_engine::emit::Monitor {
+        addr: MON_ADDR,
+        value: MON_VALUE,
+        high: MON_HIGH,
+        size: MON_SIZE,
+    };
+    pub const END: u64 = MON_SIZE + 8;
     pub const VTYPE_OFF: u64 = u64::MAX;
 }
 const _: () = assert!(ctx::END <= TLB_OFF);
@@ -285,6 +298,31 @@ impl Runtime {
         tm_engine::rt::remember(self, va, size, write, ());
     }
 
+    /// The reservation into the context block (translated code is about to run, or a runtime function changed it),
+    /// and back.
+    pub fn monitor_to_ctx(&mut self) {
+        let m = self.st.reservation;
+        // SAFETY: the context block's words, in the linear memory
+        unsafe {
+            *self.ctx32(ctx::MON_SIZE) = m.map_or(0, |m| m.size);
+            if let Some(m) = m {
+                *self.ctx64(ctx::MON_ADDR) = m.addr;
+                *self.ctx64(ctx::MON_VALUE) = m.value;
+            }
+        }
+    }
+    pub fn monitor_from_ctx(&mut self) {
+        // SAFETY: as in `monitor_to_ctx`
+        self.st.reservation = unsafe {
+            let size = *self.ctx32(ctx::MON_SIZE);
+            (size != 0).then(|| crate::arch::Reservation {
+                addr: *self.ctx64(ctx::MON_ADDR),
+                size,
+                value: *self.ctx64(ctx::MON_VALUE),
+            })
+        };
+    }
+
     /// A load or store by translated code that did not find its page in the inline tables (`tm_engine::rt::access`).
     fn access(&mut self, va: u64, buf: &mut [u8], write: bool) -> bool {
         tm_engine::rt::access(self, va, buf, write, ())
@@ -408,12 +446,15 @@ pub extern "C" fn rtr_atomic(insn: u32, a: u64, b: u64, c: u64) -> u64 {
     r.st.x[rs2 as usize] = b;
     r.st.x[rs1 as usize] = a;
     r.st.x[0] = 0;
+    // (LR and SC: on the reservation, the context block's while translated code runs)
+    r.monitor_from_ctx();
     let machine = r.machine;
     let ((exc, out), code) = r.with_memory(unsafe { &mut *machine }, |m, st| {
         let mut e = crate::exec::Exec::new(st, m, insn);
         crate::sem::exec(&mut e, insn, 4, 0);
         (e.exc, if rd == 0 { 0 } else { e.st.x[rd as usize] })
     });
+    r.monitor_to_ctx();
     r.st.x[rs1 as usize] = saved.0;
     r.st.x[rs2 as usize] = saved.1;
     r.st.x[rd as usize] = saved.2;

@@ -1059,8 +1059,36 @@ impl Emitter<'_> {
         // AMOADD, AMOSWAP, AMOXOR, AMOAND, AMOOR of a word or a doubleword: wasm's atomic read-modify-write on the
         // guest's memory (sequentially consistent: at least what .aq and .rl ask), where the address is aligned and
         // the inline table lets the page be written (RAM, no translated code on it), as x86's LOCK instructions; else
-        // the reference (LR, SC, the minimums and maximums, AMOCAS, Zabha's, and a misaligned or missing page)
+        // the reference (the minimums and maximums, AMOCAS, Zabha's, and a misaligned or missing page)
         let wide = bits(i, 14, 12) == 3;
+        // LR and SC of a word or a doubleword (Linux's locks and cmpxchg): an atomic load and the reservation in the
+        // context block, a compare-and-exchange where the reservation is of this address (`Base::load_reserved`,
+        // `store_conditional`, as AArch64's LDXR and STXR); else the reference
+        let f5 = bits(i, 31, 27);
+        if matches!(bits(i, 14, 12), 2 | 3) && (f5 == 0b00011 || (f5 == 0b00010 && rs2 == 0)) {
+            let size = if wide { 8 } else { 4 };
+            let table = self.tlb;
+            let local = if f5 == 0b00010 {
+                Base::load_reserved(self, a, size, table, ctx::MON)
+            } else {
+                Base::store_conditional(self, a, size, b, table, ctx::MON)
+            };
+            let r = self.atomic_call(i, a, b, c);
+            self.push(r);
+            self.e(W::LocalSet(local));
+            self.close();
+            // (LR.W's word sign-extended: the reference's is already)
+            let v = if f5 == 0b00010 && !wide {
+                self.e(W::LocalGet(local));
+                self.e(W::I32WrapI64);
+                self.e(W::I64ExtendI32S);
+                self.set64()
+            } else {
+                TV::L(local)
+            };
+            self.set_xr(rd, v);
+            return;
+        }
         let op = match (bits(i, 14, 12), bits(i, 31, 27)) {
             (2 | 3, f5 @ (0b00000 | 0b00001 | 0b00100 | 0b01100 | 0b01000)) => Some(f5),
             _ => None,
@@ -1108,6 +1136,11 @@ impl Emitter<'_> {
     }
     /// The atomic instruction by the reference's meaning (`rt_atomic`): atomic with every other processor's.
     fn atomic_by_reference(&mut self, i: u32, rd: u32, a: TV, b: TV, c: TV) {
+        let v = self.atomic_call(i, a, b, c);
+        self.set_xr(rd, v);
+    }
+    /// The atomic instruction's result by the reference (rd's value).
+    fn atomic_call(&mut self, i: u32, a: TV, b: TV, c: TV) -> TV {
         self.e(W::I32Const(i as i32));
         self.push(a);
         self.push(b);
@@ -1115,7 +1148,7 @@ impl Emitter<'_> {
         self.e(W::Call(F_ATOMIC));
         let v = self.set64();
         self.after_rt();
-        self.set_xr(rd, v);
+        v
     }
     /// `a` plus a constant, as a value.
     fn plus(&mut self, a: TV, off: i64) -> TV {

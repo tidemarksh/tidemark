@@ -117,14 +117,17 @@ pub(super) fn apply(v: &mut V, effects: &[SysEffect]) {
     }
 }
 
-/// The state a trap and SRET read and write, from the context block (where translated code keeps it): the PC.
+/// The state a trap and SRET read and write, from the context block (where translated code keeps it): the PC, the
+/// reservation.
 fn state_from_ctx(rt: &mut Runtime) {
+    rt.monitor_from_ctx();
     // SAFETY: the context block is the vCPU's, in the linear memory
     rt.st.pc = unsafe { *rt.ctx64(ctx::PC) };
 }
 
 /// And back.
 fn state_to_ctx(rt: &mut Runtime) {
+    rt.monitor_to_ctx();
     // SAFETY: as in `state_from_ctx`
     unsafe { *rt.ctx64(ctx::PC) = rt.st.pc };
 }
@@ -150,6 +153,8 @@ fn stop_for_system(v: &mut V, step: u32) -> Option<Exit> {
         return None;
     }
     rt.st.reservation = None;
+    // (the context block's too: it is copied back to the state when the run leaves translated code)
+    rt.monitor_to_ctx();
     Some(crate::user::stop(&Exception {
         cause: cause::ECALL_U,
         tval: 0,
@@ -297,11 +302,13 @@ impl Arch for Rv {
         }
         rt.f_to_ctx();
         rt.v_to_ctx();
+        rt.monitor_to_ctx();
     }
     fn from_ctx(v: &mut V) {
         let rt = &mut *v.rt;
         rt.f_from_ctx();
         rt.v_from_ctx();
+        rt.monitor_from_ctx();
         unsafe {
             for r in 1..32 {
                 rt.st.x[r] = *rt.ctx64(ctx::X + 8 * r as u64);
