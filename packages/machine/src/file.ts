@@ -32,6 +32,9 @@ export class FileInUseError extends Error {
   override name = "FileInUseError";
 }
 
+/** How long a file held by another handle is waited for (a thread that was just stopped lets go of it). */
+const IN_USE_WAIT_MS = 5_000;
+
 /** Open the file at `at` (in a thread that may block). */
 export function openFile(at: FileAt, options: OpenOptions = {}): Promise<SyncAccessHandle> {
   return at.kind === "opfs" ? openOpfs(at.path, options) : openNode(at.path, options);
@@ -43,17 +46,20 @@ async function openOpfs(path: string, options: OpenOptions): Promise<SyncAccessH
   const parts = path.split("/").filter((p) => p !== "");
   for (const name of parts.slice(0, -1)) directory = await directory.getDirectoryHandle(name, { create });
   const handle = await directory.getFileHandle(parts[parts.length - 1], { create });
-  let h: SyncAccessHandle;
-  try {
-    h = await (handle as unknown as { createSyncAccessHandle(): Promise<SyncAccessHandle> }).createSyncAccessHandle();
-  } catch (error) {
-    // (the browser lets one handle hold a file: another tab's machine has it)
-    if (error instanceof DOMException && error.name === "NoModificationAllowedError") {
-      throw new FileInUseError(`${path} is open in another tab or thread`);
+  // (the browser lets one handle hold a file, and closes a stopped thread's a moment after it stops: a machine made
+  // again in the same page, on the same files, waits for that; another tab's machine holds them for good)
+  for (const until = Date.now() + IN_USE_WAIT_MS; ;) {
+    try {
+      const h = await (
+        handle as unknown as { createSyncAccessHandle(): Promise<SyncAccessHandle> }
+      ).createSyncAccessHandle();
+      return sharedViews(h);
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "NoModificationAllowedError")) throw error;
+      if (Date.now() >= until) throw new FileInUseError(`${path} is open in another tab or thread`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    throw error;
   }
-  return sharedViews(h);
 }
 
 /**
