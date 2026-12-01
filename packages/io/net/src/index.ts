@@ -244,20 +244,24 @@ export async function runNetwork(
   }
   log(`network: ${cards.length} card(s) on ${nets.map((net) => net.id.slice(0, 8)).join(", ")}`);
 
-  // The internet: a gateway for each card on a network that goes out, and the relay's connection.
+  // Gateways: one for each card on a network that goes out to the internet (through the relay's connection), and,
+  // for the page's connections to the guest (the portal), one for the first card when none goes out: the guest's
+  // ports are reached through a card's gateway, and a machine with no way out has its ports all the same.
   const outward = cards.filter((card) => netOf(card.network).internet);
-  const gateways = new Set<number>();
   if (outward.length > 0 && relay === null) {
     log("internet: no relay is set (Network page), so the guests cannot reach the internet");
     linked({ state: "unset" });
-  } else if (outward.length > 0 && relay !== null) {
+  }
+  const gatewayed = relay !== null && outward.length > 0 ? outward : portal !== null ? cards.slice(0, 1) : [];
+  const gateways = new Set<number>();
+  if (gatewayed.length > 0) {
     const text = new TextEncoder();
-    const user = text.encode(relay.user);
-    const password = text.encode(relay.password);
+    const user = text.encode(relay?.user ?? "");
+    const password = text.encode(relay?.password ?? "");
     const strings = x.tm_alloc(user.length + password.length + 1) >>> 0;
     bytes(strings, user.length).set(user);
     bytes(strings + user.length, password.length).set(password);
-    for (const card of outward) {
+    for (const card of gatewayed) {
       const net = netOf(card.network);
       x.tm_gateway_mac(net.base, net.prefix, leasesBuf);
       bytes(leasesBuf + 6, 6).set(card.mac);
@@ -275,6 +279,8 @@ export async function runNetwork(
       );
       gateways.add(card.k);
     }
+  }
+  if (relay !== null && outward.length > 0) {
     const relayBuf = x.tm_alloc(RELAY_ROOM) >>> 0;
     // (a larger message from another relay: a larger buffer, kept for the next one)
     let inBuf = relayBuf;
@@ -341,16 +347,18 @@ export async function runNetwork(
     };
     connect();
     log(`internet: ${outward.length} card(s) go out through the relay at ${relay.url}`);
+    relayFlush = flush;
+  }
+  if (gatewayed.length > 0) {
     setInterval(() => {
       x.tm_gw_pump(Date.now());
-      flush();
+      relayFlush();
       portalFlush();
     }, GATEWAY_TICK_MS);
-    relayFlush = flush;
 
-    // The portal: the page's connections to the guest behind the first card that goes out.
+    // The portal: the page's connections to the guest behind the first card with a gateway.
     if (portal !== null) {
-      const card = outward[0].k;
+      const card = gatewayed[0].k;
       const portalBuf = x.tm_alloc(PORTAL_ROOM) >>> 0;
       portalFlush = () => {
         for (;;) {
@@ -375,7 +383,7 @@ export async function runNetwork(
             x.tm_portal_send(m.conn, portalBuf, piece.length, Date.now());
           }
         } else x.tm_portal_close(m.conn, Date.now());
-        flush();
+        relayFlush();
         portalFlush();
       };
     }
