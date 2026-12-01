@@ -1264,9 +1264,20 @@ impl<'a> Ops for Emitter<'a> {
                 self.set_w(w)
             }
             Bin::ClMul | Bin::ClMulH | Bin::ClMulR => {
-                // (rare: the reference's)
-                self.unsupported = true;
-                TV::C(0)
+                // (Zbc: Linux's CRC32 with it in RVA23; a loop, as wasm has no carry-less multiply)
+                use tm_engine::wasm::Carryless;
+                let (la, lb, r, k) = (self.t64(), self.t64(), self.t64(), self.t64());
+                self.push(a);
+                self.e(W::LocalSet(la));
+                self.push(b);
+                self.e(W::LocalSet(lb));
+                let part = match op {
+                    Bin::ClMul => Carryless::Low,
+                    Bin::ClMulH => Carryless::High,
+                    _ => Carryless::Reversed,
+                };
+                tm_engine::wasm::carryless(self, la, lb, [r, k], part);
+                self.set64()
             }
             _ => {
                 self.push_w(a, w);
