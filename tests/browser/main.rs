@@ -66,10 +66,13 @@ fn env_or(name: &str, default: &str) -> String {
 }
 
 fn kinds() -> Vec<String> {
-    env_or("TM_BROWSER_MACHINES", "x86_64-q35,aarch64-virt,riscv64-virt")
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .collect()
+    env_or(
+        "TM_BROWSER_MACHINES",
+        "x86_64-q35,aarch64-virt,riscv64-virt",
+    )
+    .split(',')
+    .map(|s| s.trim().to_string())
+    .collect()
 }
 
 /// The instruction set's name for itself (uname -m), and its images' names.
@@ -750,7 +753,10 @@ async fn an_iso_boots() {
             .wait_line(
                 "the firmware to boot the CD/DVD",
                 Duration::from_secs(600),
-                |l| (l.contains("BdsDxe: starting") && l.contains("DVD")) || l.contains("installer menu"),
+                |l| {
+                    (l.contains("BdsDxe: starting") && l.contains("DVD"))
+                        || l.contains("installer menu")
+                },
             )
             .await;
         m.screenshot(&dir.join("boot.png")).await;
