@@ -151,9 +151,22 @@ fn plain(bytes: &[u8]) -> String {
     s
 }
 
-/// One run: boot, log in, ask, power off. The answers, and how long the login prompt took.
+/// One run of the kind's Debian image: boot, log in, ask, power off. The answers, and how long the login prompt took.
 fn run(kind: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<String>, Duration) {
-    let (_, image, code, vars) = machine(kind);
+    let (_, image, ..) = machine(kind);
+    run_image(kind, engine, &images.join(image), "debian", None, timeout)
+}
+
+/// One run of the cloud image `image`, whose user is `user`, on the CPU model `cpu` (none: the kind's default).
+fn run_image(
+    kind: &str,
+    engine: &str,
+    image: &Path,
+    user: &str,
+    cpu: Option<&str>,
+    timeout: Duration,
+) -> (Vec<String>, Duration) {
+    let (_, _, code, vars) = machine(kind);
     // (under target/, not the system's temporary directory: each run copies a disk image)
     let dir = root().join(format!(
         "target/native/{kind}-{engine}-{}",
@@ -162,7 +175,7 @@ fn run(kind: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<Strin
     std::fs::create_dir_all(&dir).unwrap();
     let disk = dir.join("disk.qcow2");
     let store = dir.join("vars.fd");
-    import(&images.join(image), &disk, DISK_BYTES);
+    import(image, &disk, DISK_BYTES);
     std::fs::copy(&vars, &store).expect("the variable store");
     let tool = root().join("target/release/tm-run");
     assert!(
@@ -171,6 +184,7 @@ fn run(kind: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<Strin
     );
     let mut child = Command::new(tool)
         .args(["--machine", kind, "--engine", engine])
+        .args(cpu.iter().flat_map(|c| ["--cpu", c]))
         .arg("--firmware")
         .arg(&code)
         .arg("--vars")
@@ -234,7 +248,7 @@ fn run(kind: &str, engine: &str, images: &Path, timeout: Duration) -> (Vec<Strin
         let Some(p) = c.wait("tmnative login:", from, Duration::from_secs(60)) else {
             continue;
         };
-        c.send("debian");
+        c.send(user);
         let Some(p) = c.wait("Password:", p, Duration::from_secs(60)) else {
             from = c.len();
             continue;
@@ -315,6 +329,41 @@ fn every_engine_answers_alike() {
             );
         }
     }
+}
+
+/// Ubuntu 26.04's riscv64 cloud image (ubuntu-26.04-server-cloudimg-riscv64.img in `TM_IMAGES`), unchanged, on
+/// riscv64-virt with the RVA23 CPU model (Ubuntu's riscv64 programs are built for RVA23: the vector unit is needed):
+/// through UEFI, its login prompt, the same answers as Debian's.
+#[test]
+#[ignore = "needs Ubuntu's riscv64 cloud image (TM_IMAGES) and takes long"]
+fn ubuntu_runs_on_rva23() {
+    let images =
+        PathBuf::from(std::env::var("TM_IMAGES").expect("TM_IMAGES: the images' directory"));
+    let timeout = Duration::from_secs(
+        std::env::var("TM_NATIVE_TIMEOUT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(7200),
+    );
+    let image = images.join("ubuntu-26.04-server-cloudimg-riscv64.img");
+    let (answers, _) = run_image(
+        "riscv64-virt",
+        "translate",
+        &image,
+        "ubuntu",
+        Some("RVA23"),
+        timeout,
+    );
+    assert_eq!(
+        answers,
+        [
+            "riscv64",
+            "status: done",
+            &cpus().to_string(),
+            "eebe38051480245b7da6d408af6748766362eedb5c0478ca15d8c477cc3f0b56"
+        ],
+        "Ubuntu on RVA23: the guest's answers"
+    );
 }
 
 /// Vector code on riscv64-virt with the RVA23 CPU model: tests/fixtures/initramfs/vector-riscv64.c (compiled here with
