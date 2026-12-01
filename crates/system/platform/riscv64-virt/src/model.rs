@@ -4,9 +4,9 @@
 
 /// The models' names (`machine.json`).
 pub const NAMES: &[&str] = &["RVA20", "RVA23"];
-/// (RVA20 while the engine leaves vector instructions to the reference: with V, a distribution's C library takes its
-/// vector string functions)
-pub const DEFAULT: &str = "RVA20";
+/// (RVA23: Ubuntu's riscv64 programs are built for it, and do not run on RVA20; Debian's run on either, about 5%
+/// slower on RVA23, design/riscv64-ja.md 9)
+pub const DEFAULT: &str = "RVA23";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Model {

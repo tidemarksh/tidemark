@@ -29,8 +29,9 @@ Supm. `tests/qemu.rs` compares U-mode code, vector code included, with QEMU's us
 - `engine/rt.rs`, `engine/glue.rs`: runtime functions, and the glue on a miss of the inline TLB.
 - `engine/switch.rs`: the targets of a switch's jump table.
 
-Floating-point arithmetic, atomic instructions and CSRs call the reference from translated code. Vector
-instructions leave translated code, which is why RVA20 is the default model.
+Floating-point arithmetic, the high half of a product and the common AMOs are computed in wasm, and so are the
+common vector instructions (`engine/vec.rs`) for the configuration of the `vsetvli` before them; the other vector
+instructions, LR and SC, and the CSRs call the reference from translated code. RVA23 is the default model.
 
 ## Light machines
 

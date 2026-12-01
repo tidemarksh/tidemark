@@ -27,8 +27,8 @@ Under **Advanced** you can set up to 64 processors and 64 GiB of memory.
 
 ## CPU model
 
-x86-64 machines: x86-64-v2 (default) or x86-64-v1. AArch64 machines: Armv8.0-A. RISC-V machines: RVA20 (default)
-or RVA23 (Ubuntu 26.04 needs RVA23).
+x86-64 machines: x86-64-v2 (default) or x86-64-v1. AArch64 machines: Armv8.0-A. RISC-V machines: RVA23 (default;
+Ubuntu 26.04 needs it) or RVA20.
 
 ## Boot
 
