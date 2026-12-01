@@ -351,3 +351,241 @@ mod aarch64 {
         ("frame", 2136, 0xce22ec431d0ac820),
     ];
 }
+
+mod riscv64 {
+    use super::*;
+    use tm_cpu_riscv64::engine::{RvCode, lower as emit};
+
+    /// With a 32-bit guest memory: (name, wasm length, FNV-1a 64 of the wasm)
+    const EXPECTED32: &[(&str, usize, u64)] = &[
+        ("addv", 2143, 0x6b3eb5b78c12d91f),
+        ("bits", 1726, 0xccfe0b4bf9de012e),
+        ("calls", 1302, 0x6d57060ddfe0b9df),
+        ("classify", 1308, 0x950f419d4c94a035),
+        ("copy", 1706, 0xc2e408e766367e0b),
+        ("dispatch", 2414, 0x9be71538c57a1e7a),
+        ("divide", 1226, 0x5ea1faaca724f931),
+        ("helper", 1197, 0xcad0aa94858a5878),
+        ("poly", 1844, 0xc7ad9404149e92eb),
+        ("strlen_", 1360, 0x8df2bc3ff956b3e9),
+        ("sum", 1535, 0xd01663e7fa664209),
+    ];
+    /// With a 64-bit guest memory
+    const EXPECTED64: &[(&str, usize, u64)] = &[
+        ("addv", 2136, 0x7e8c9a639a2ea9c1),
+        ("bits", 1722, 0xb08e7a06eadf01d0),
+        ("calls", 1297, 0x995e385518fd4174),
+        ("classify", 1303, 0x48c997a6d9b90c20),
+        ("copy", 1700, 0x3f3e6a780ab7b554),
+        ("dispatch", 2407, 0x4ba5665ad0e1894e),
+        ("divide", 1222, 0xde65a6537702628b),
+        ("helper", 1192, 0xad09407e7b1e9e48),
+        ("poly", 1839, 0x5169ae7ceb116d63),
+        ("strlen_", 1355, 0x1e3acb8aaca5acc8),
+        ("sum", 1530, 0x85155a5fbfd25dd2),
+    ];
+
+    /// `user`: as a program's code (the units with a stack plan).
+    fn translate_at(image: &Image, entry: u64, size: u64, guest64: bool, user: bool) -> Vec<u8> {
+        // (a parcel as fetched: a compressed instruction's 16 bits, or the 32 of another)
+        let mut decode = |va: u64| -> Option<u32> {
+            let b = image.at(va)?;
+            let lo = u16::from_le_bytes(b.get(..2)?.try_into().unwrap()) as u32;
+            if lo & 3 != 3 {
+                return Some(lo);
+            }
+            b.get(..4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        };
+        let mut read32 = |va: u64| -> Option<u32> {
+            image
+                .at(va)?
+                .get(..4)
+                .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        };
+        let mut u = tm_engine::unit::discover(
+            &RvCode,
+            entry,
+            &[],
+            &mut decode,
+            &leaves(entry),
+            &mut read32,
+            &|_| true,
+        )
+        .unwrap_or_else(|| panic!("nothing found at {entry:#x}"));
+        assert!(
+            u.hi <= entry + size + 16,
+            "the unit stays near the function"
+        );
+        emit::settle_entries(&mut u);
+        let table = u
+            .has_indirect_jump
+            .then(|| emit::EntryTable::plan(&u.entries, u.lo));
+        // (as the engine builds a unit: its function, in a module of its own)
+        let f = emit::emit(
+            &mut u,
+            user,
+            SLOT,
+            0,
+            table.as_ref().map(|t| t.0),
+            &mut slot_for,
+            guest64,
+        );
+        emit::module(
+            &[&f],
+            tm_engine::wasm::Memories {
+                shared: true,
+                guest64,
+            },
+        )
+    }
+
+    fn image() -> Image {
+        Image::new(
+            include_bytes!("fixtures/riscv64/fns.bin"),
+            include_str!("fixtures/riscv64/fns.syms"),
+        )
+    }
+
+    #[test]
+    fn translations_are_unchanged() {
+        let image = image();
+        for (guest64, expected, what) in [
+            (false, EXPECTED32, "riscv64, 32-bit guest memory"),
+            (true, EXPECTED64, "riscv64, 64-bit guest memory"),
+        ] {
+            let got: Vec<(String, usize, u64)> = image
+                .functions
+                .iter()
+                .map(|(name, a, size)| {
+                    let w = translate_at(&image, *a, *size, guest64, false);
+                    validate(name, &w);
+                    (name.clone(), w.len(), fnv(&w))
+                })
+                .collect();
+            check(what, &got, expected);
+        }
+    }
+
+    /// As a program's code, with a 32-bit guest memory: the stack plan's code too
+    const EXPECTED_USER: &[(&str, usize, u64)] = &[
+        ("addv", 2341, 0xcbac7a7f38ce1af1),
+        ("bits", 1912, 0xa4e6b89952a0a47b),
+        ("calls", 1492, 0xeb4b5cfd65721936),
+        ("classify", 1498, 0xd5052e1d97f7ff85),
+        ("copy", 1900, 0xaa6d43ad33b7ab47),
+        ("dispatch", 2442, 0x7489b9dc59a88725),
+        ("divide", 1412, 0xb05c0b211efd9b2a),
+        ("helper", 1387, 0x9eabc986d658a32d),
+        ("poly", 2034, 0x9bd57809839f6cc2),
+        ("strlen_", 1550, 0x005493241a99aa4a),
+        ("sum", 1725, 0x0ca6d7e6b13ce3a9),
+    ];
+
+    #[test]
+    fn user_translations_are_unchanged() {
+        let image = image();
+        let got: Vec<(String, usize, u64)> = image
+            .functions
+            .iter()
+            .map(|(name, a, size)| {
+                let w = translate_at(&image, *a, *size, false, true);
+                validate(name, &w);
+                (name.clone(), w.len(), fnv(&w))
+            })
+            .collect();
+        check("riscv64 user units", &got, EXPECTED_USER);
+    }
+
+    /// The switch of `dispatch` jumps through its table inside the unit: every case is an entry.
+    #[test]
+    fn a_switch_jumps_inside_its_unit() {
+        let image = image();
+        let (_, at, size) = image
+            .functions
+            .iter()
+            .find(|f| f.0 == "dispatch")
+            .cloned()
+            .expect("dispatch");
+        let mut decode = |va: u64| -> Option<u32> {
+            let b = image.at(va)?;
+            let lo = u16::from_le_bytes(b.get(..2)?.try_into().unwrap()) as u32;
+            if lo & 3 != 3 {
+                return Some(lo);
+            }
+            b.get(..4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        };
+        let mut read32 = |va: u64| -> Option<u32> {
+            image
+                .at(va)?
+                .get(..4)
+                .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        };
+        let u = tm_engine::unit::discover(
+            &RvCode,
+            at,
+            &[],
+            &mut decode,
+            &leaves(at),
+            &mut read32,
+            &|_| true,
+        )
+        .unwrap();
+        // (ten cases, some sharing their code)
+        assert!(u.entries.len() >= 8, "{:x?}", u.entries);
+        assert!(u.entries.iter().all(|e| *e >= at && *e < at + size));
+    }
+
+    /// A function with a stack frame, as compilers make one: the stack plan's window is the frame, and its accesses
+    /// through sp are made directly.
+    const FRAME: [u32; 8] = [
+        0xfe01_0113, // addi sp, sp, -32
+        0x0011_3c23, // sd ra, 24(sp)
+        0x00a1_3423, // sd a0, 8(sp)
+        0x0081_3583, // ld a1, 8(sp)
+        0x0015_8513, // addi a0, a1, 1
+        0x0181_3083, // ld ra, 24(sp)
+        0x0201_0113, // addi sp, sp, 32
+        0x0000_8067, // ret
+    ];
+    const FRAME_AT: u64 = 0x40_0000;
+
+    #[test]
+    fn a_stack_frame_has_a_plan() {
+        let mut decode = |va: u64| -> Option<u32> {
+            FRAME.get(va.checked_sub(FRAME_AT)? as usize / 4).copied()
+        };
+        let mut u = tm_engine::unit::discover(
+            &RvCode,
+            FRAME_AT,
+            &[],
+            &mut decode,
+            &|_| false,
+            &mut |_| None,
+            &|_| true,
+        )
+        .unwrap();
+        emit::settle_entries(&mut u);
+        let p = tm_engine::stack::plan(&RvCode, &u, &|a, i| emit::stack_use(*i, a), 0)
+            .expect("the frame has a plan");
+        assert_eq!((p.lo, p.hi, p.below, p.above), (-32, 0, 32, 0));
+        assert_eq!(p.offs[&(FRAME_AT + 4)], -32);
+        assert_eq!(p.offs[&(FRAME_AT + 28)], 0);
+        let w = {
+            let f = emit::emit(&mut u, true, SLOT, 0, None, &mut slot_for, false);
+            emit::module(
+                &[&f],
+                tm_engine::wasm::Memories {
+                    shared: true,
+                    guest64: false,
+                },
+            )
+        };
+        validate("frame", &w);
+        check(
+            "riscv64 stack frame",
+            &[("frame".to_string(), w.len(), fnv(&w))],
+            EXPECTED_FRAME,
+        );
+    }
+    const EXPECTED_FRAME: &[(&str, usize, u64)] = &[("frame", 1208, 0x56b12d2bf1847768)];
+}

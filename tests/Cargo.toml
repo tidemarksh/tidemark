@@ -47,6 +47,7 @@ path = "a64_fp.rs"
 [dev-dependencies]
 tm-devices = { path = "../crates/io/devices" }
 tm-cpu-aarch64 = { path = "../crates/engine/cpu/aarch64" }
+tm-cpu-riscv64 = { path = "../crates/engine/cpu/riscv64" }
 tm-cpu-x86_64 = { path = "../crates/engine/cpu/x86_64" }
 tm-engine = { path = "../crates/engine/core" }
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "fast_fmt"] }
