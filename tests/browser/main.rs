@@ -127,6 +127,7 @@ async fn a_light_machine_works() {
     for (kind, system) in [
         ("x86_64-light", "x86_64-q35"),
         ("aarch64-light", "aarch64-virt"),
+        ("riscv64-light", "riscv64-virt"),
     ] {
         let (uname, image, _) = machine(system);
         let (web, dir) = browser("light", kind).await;
@@ -329,9 +330,10 @@ async fn on_a_light_machine(
 }
 
 /// The light machines' kinds, and the system kinds whose images they boot.
-const LIGHT: [(&str, &str); 2] = [
+const LIGHT: [(&str, &str); 3] = [
     ("x86_64-light", "x86_64-q35"),
     ("aarch64-light", "aarch64-virt"),
+    ("riscv64-light", "riscv64-virt"),
 ];
 
 /// A light machine's 3D (a VirGL GPU: the guest's OpenGL, rendered by the page's GPU worker), as `virgl_draws` for the
