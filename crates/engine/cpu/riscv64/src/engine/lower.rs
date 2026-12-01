@@ -1049,6 +1049,58 @@ impl Emitter<'_> {
         let a = self.xr(rs1);
         let b = self.xr(rs2);
         let c = self.xr(rd);
+        // AMOADD, AMOSWAP, AMOXOR, AMOAND, AMOOR of a word or a doubleword: wasm's atomic read-modify-write on the
+        // guest's memory (sequentially consistent: at least what .aq and .rl ask), where the address is aligned and
+        // the inline table lets the page be written (RAM, no translated code on it), as x86's LOCK instructions; else
+        // the reference (LR, SC, the minimums and maximums, AMOCAS, Zabha's, and a misaligned or missing page)
+        let wide = bits(i, 14, 12) == 3;
+        let op = match (bits(i, 14, 12), bits(i, 31, 27)) {
+            (2 | 3, f5 @ (0b00000 | 0b00001 | 0b00100 | 0b01100 | 0b01000)) => Some(f5),
+            _ => None,
+        };
+        if let Some(op) = op {
+            let size = if wide { 8 } else { 4 };
+            let table = self.tlb;
+            let e = self.tlb_hit(a, size, table, true);
+            self.push(a);
+            self.e(W::I64Const(size as i64 - 1));
+            self.e(W::I64And);
+            self.e(W::I64Eqz);
+            self.e(W::I32And);
+            self.open_if(true);
+            self.tlb_address(a, e, table);
+            self.push(b);
+            if !wide {
+                self.e(W::I32WrapI64);
+            }
+            let m = ga(0, if wide { 3 } else { 2 });
+            self.e(match (op, wide) {
+                (0b00000, false) => W::I32AtomicRmwAdd(m),
+                (0b00000, true) => W::I64AtomicRmwAdd(m),
+                (0b00001, false) => W::I32AtomicRmwXchg(m),
+                (0b00001, true) => W::I64AtomicRmwXchg(m),
+                (0b00100, false) => W::I32AtomicRmwXor(m),
+                (0b00100, true) => W::I64AtomicRmwXor(m),
+                (0b01100, false) => W::I32AtomicRmwAnd(m),
+                (0b01100, true) => W::I64AtomicRmwAnd(m),
+                (_, false) => W::I32AtomicRmwOr(m),
+                (_, true) => W::I64AtomicRmwOr(m),
+            });
+            // (a word's old value, sign-extended)
+            if !wide {
+                self.e(W::I64ExtendI32S);
+            }
+            let v = self.set64();
+            self.set_xr(rd, v);
+            self.e(W::Else);
+            self.atomic_by_reference(i, rd, a, b, c);
+            self.close();
+            return;
+        }
+        self.atomic_by_reference(i, rd, a, b, c);
+    }
+    /// The atomic instruction by the reference's meaning (`rt_atomic`): atomic with every other processor's.
+    fn atomic_by_reference(&mut self, i: u32, rd: u32, a: TV, b: TV, c: TV) {
         self.e(W::I32Const(i as i32));
         self.push(a);
         self.push(b);
