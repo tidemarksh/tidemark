@@ -6,7 +6,8 @@
 //! inside the unit is structured wasm control flow ([`tm_engine::shape`]). There are no flags to keep.
 //!
 //! The floating-point registers stay in the context block: loads, stores, moves and sign injections are done here,
-//! the arithmetic by the reference's meaning, called with its operands (`rt_fp`). The atomic instructions are the
+//! the arithmetic by the shared forms (`tm_engine::fpa`) where they hold and the rounding is to nearest, ties to even,
+//! else by the reference's meaning, called with its operands (`rt_fp`). The atomic instructions are the
 //! reference's too (`rt_atomic`), and the CSRs and the vector instructions (`rt_ref`, on the registers in the context
 //! block; the vector registers are the reference's state). What changes the translation or the level (a write of
 //! `satp`, SFENCE.VMA, ECALL, SRET, WFI) is left to the reference: the unit leaves before it.
@@ -52,13 +53,23 @@ const NX: u32 = 2;
 /// the stack plan's: the stack window's page difference to the guest's memory (i64), and whether it was found (i32)
 const L_SDELTA: u32 = TX + NX;
 const L_SOK: u32 = L_SDELTA + 1;
-const LOCALS: [(u32, ValType); 5] = [
+/// f64: the floating-point forms' temporaries (`tm_engine::fpa::Locals`)
+const TF: u32 = L_SOK + 1;
+const LOCALS: [(u32, ValType); 6] = [
     (T64 + N64, ValType::I64),
     (6 + N32, ValType::I32),
     (NX, ValType::V128),
     (1, ValType::I64),
     (1, ValType::I32),
+    (8, ValType::F64),
 ];
+
+/// fflags (`fcsr`'s low bits) as the shared forms raise them: RISC-V decides tininess after rounding.
+const FP_RULES: tm_engine::fpa::Rules = tm_engine::fpa::Rules {
+    inexact: 1,
+    underflow: 2,
+    tiny_after_rounding: true,
+};
 
 // imported functions (after them comes the unit's own function)
 pub(super) const F_LOAD: u32 = 0;
@@ -118,6 +129,40 @@ pub fn translated_other(i: u32) -> bool {
         || crate::vec::is_vector(i)
         || i & 0x707f == 0x100f
         || (is_csr(i) && bits(i, 31, 20) != SATP)
+}
+
+/// FLE (`rm` 0), FLT (1), FEQ (2) of the operands in i64 locals `a` and `b` (their bits): 1 or 0 into `l.r`; holds
+/// unless either is a NaN.
+fn compare(double: bool, rm: u32, a: u32, b: u32, l: tm_engine::fpa::Locals) -> Vec<W<'static>> {
+    let [x, y, ..] = l.f;
+    let mut out = Vec::new();
+    for (from, to) in [(a, x), (b, y)] {
+        out.push(W::LocalGet(from));
+        if double {
+            out.push(W::F64ReinterpretI64);
+        } else {
+            out.extend([W::I32WrapI64, W::F32ReinterpretI32, W::F64PromoteF32]);
+        }
+        out.push(W::LocalSet(to));
+    }
+    out.extend([
+        W::LocalGet(x),
+        W::LocalGet(y),
+        [W::F64Le, W::F64Lt, W::F64Eq][rm as usize].clone(),
+        W::I64ExtendI32U,
+        W::LocalSet(l.r),
+        W::I32Const(0),
+        W::LocalSet(l.flags),
+        W::LocalGet(x),
+        W::LocalGet(x),
+        W::F64Eq,
+        W::LocalGet(y),
+        W::LocalGet(y),
+        W::F64Eq,
+        W::I32And,
+        W::LocalSet(l.ok),
+    ]);
+    out
 }
 
 /// What a floating-point instruction does with the integer registers (bits as `probe`'s).
@@ -506,8 +551,175 @@ impl Emitter<'_> {
                     _ => self.fp_by_reference(i, rd, rs1, rs2, rs3),
                 }
             }
-            _ => self.fp_by_reference(i, rd, rs1, rs2, rs3),
+            _ => {
+                if !self.fparith(i) {
+                    self.fp_by_reference(i, rd, rs1, rs2, rs3)
+                }
+            }
         }
+    }
+    /// Floating-point arithmetic translated code computes itself (`tm_engine::fpa`), where the rounding is to nearest,
+    /// ties to even (the instruction's, or `frm`'s when it names the dynamic mode; a conversion to an integer: towards
+    /// zero), the single-precision operands are NaN-boxed, and the form says its result holds; elsewhere the reference
+    /// runs the instruction (called from here, as `fp_by_reference` does). False: not one of these (nothing was
+    /// emitted).
+    fn fparith(&mut self, i: u32) -> bool {
+        use tm_engine::fpa::{self, Bin as F};
+        let (rd, rs1, rs2, rs3) = (
+            bits(i, 11, 7),
+            bits(i, 19, 15),
+            bits(i, 24, 20),
+            bits(i, 31, 27),
+        );
+        let rm = bits(i, 14, 12);
+        let fmt = bits(i, 26, 25);
+        if fmt > 1 {
+            return false;
+        }
+        let double = fmt == 1;
+        // (what rounds needs the mode to nearest: the instruction's, or the dynamic one, looked at below)
+        let rounds = match i & 0x7f {
+            0x53 => match rs3 {
+                0b00000..=0b00011 | 0b01011 => true,
+                0b01000 => !double,
+                0b11010 => rs2 >= 2 || !double,
+                _ => false,
+            },
+            _ => true,
+        };
+        if rounds && !matches!(rm, 0 | 7) {
+            return false;
+        }
+        /// Where the result goes
+        enum To {
+            F,
+            X { wide: bool },
+        }
+        let ok = self.t32();
+        let flags = self.t32();
+        let r = self.t64();
+        let l = fpa::Locals {
+            f: std::array::from_fn(|k| TF + k as u32),
+            r,
+            flags,
+            ok,
+            rules: FP_RULES,
+        };
+        let (a, b, c) = (self.t64(), self.t64(), self.t64());
+        // (the operands: which are floating-point registers of which width, which an integer register)
+        let mut boxed: Vec<u32> = Vec::new();
+        let f = |em: &mut Self, reg: u32, into: u32, single: bool, boxed: &mut Vec<u32>| {
+            em.ctx_load64(ctx::F + 8 * reg as u64);
+            em.e(W::LocalSet(into));
+            if single {
+                boxed.push(into);
+            }
+        };
+        let (to, code) = match i & 0x7f {
+            0x53 => match rs3 {
+                0b00000..=0b00011 => {
+                    let op = [F::Add, F::Sub, F::Mul, F::Div][rs3 as usize];
+                    f(self, rs1, a, !double, &mut boxed);
+                    f(self, rs2, b, !double, &mut boxed);
+                    (To::F, fpa::binary(op, double, a, b, l))
+                }
+                0b01011 if rs2 == 0 => {
+                    f(self, rs1, a, !double, &mut boxed);
+                    (To::F, fpa::sqrt(double, a, l))
+                }
+                // FMIN, FMAX (no rounding)
+                0b00101 if rm <= 1 => {
+                    f(self, rs1, a, !double, &mut boxed);
+                    f(self, rs2, b, !double, &mut boxed);
+                    let op = if rm == 0 { F::MinNm } else { F::MaxNm };
+                    (To::F, fpa::binary(op, double, a, b, l))
+                }
+                // FCVT.S.D (rounds), FCVT.D.S (exact)
+                0b01000 if rs2 == 1 - fmt => {
+                    f(self, rs1, a, double, &mut boxed);
+                    (To::F, fpa::convert(double, a, l))
+                }
+                // FCVT.W, WU, L, LU: towards zero only (the instruction's mode)
+                0b11000 if rs2 <= 3 && rm == 1 => {
+                    f(self, rs1, a, !double, &mut boxed);
+                    let wide = rs2 >= 2;
+                    (
+                        To::X { wide },
+                        fpa::to_int(double, wide, rs2 & 1 == 0, a, l),
+                    )
+                }
+                // FCVT.S/D.W, WU, L, LU
+                0b11010 if rs2 <= 3 => {
+                    let v = self.xr(rs1);
+                    self.push(v);
+                    self.e(W::LocalSet(a));
+                    let wide = rs2 >= 2;
+                    (To::F, fpa::from_int(double, wide, rs2 & 1 == 0, a, l))
+                }
+                // FLE, FLT, FEQ: holds unless either operand is a NaN (the reference raises NV for a signaling one,
+                // FLT and FLE for any)
+                0b10100 if rm <= 2 => {
+                    f(self, rs1, a, !double, &mut boxed);
+                    f(self, rs2, b, !double, &mut boxed);
+                    (To::X { wide: true }, compare(double, rm, a, b, l))
+                }
+                _ => return false,
+            },
+            // FMADD, FMSUB, FNMSUB, FNMADD: rs1 * rs2 + rs3, each negated as the opcode says
+            op @ (0x43 | 0x47 | 0x4b | 0x4f) => {
+                f(self, rs1, a, !double, &mut boxed);
+                f(self, rs2, b, !double, &mut boxed);
+                f(self, rs3, c, !double, &mut boxed);
+                let (neg_n, neg_a) = (op & 8 != 0, op & 4 != 0);
+                (To::F, fpa::mul_add(double, neg_n, neg_a, a, b, c, l))
+            }
+            _ => return false,
+        };
+        for w in code {
+            self.e(w);
+        }
+        // the result holds, the single-precision operands are NaN-boxed, and the dynamic mode is to nearest
+        self.e(W::LocalGet(ok));
+        for x in boxed {
+            self.e(W::LocalGet(x));
+            self.e(W::I64Const(32));
+            self.e(W::I64ShrU);
+            self.e(W::I64Const(0xffff_ffff));
+            self.e(W::I64Eq);
+            self.e(W::I32And);
+        }
+        if rounds && rm == 7 {
+            self.ctx_load32(ctx::FCSR);
+            self.e(W::I32Const(0xe0));
+            self.e(W::I32And);
+            self.e(W::I32Eqz);
+            self.e(W::I32And);
+        }
+        self.open_if(true);
+        match to {
+            To::F => {
+                let v = self.boxed(TV::L(r), if double { 8 } else { 4 });
+                self.set_f(rd, v);
+            }
+            To::X { wide } => {
+                // (a 32-bit result is sign-extended, as every RV64 W result)
+                let v = if wide {
+                    TV::L(r)
+                } else {
+                    Ops::sext(self, TV::L(r), 32)
+                };
+                self.set_xr(rd, v);
+            }
+        }
+        self.ctx_addr();
+        self.ctx_load32(ctx::FCSR);
+        self.e(W::LocalGet(flags));
+        self.e(W::I32Or);
+        self.e(W::I32Store(ma(ctx::FCSR, 2)));
+        self.e(W::Else);
+        self.fp_by_reference(i, rd, rs1, rs2, rs3);
+        self.close();
+        true
     }
     /// The floating-point instruction by the reference's meaning, on its operands (`rt_fp`).
     fn fp_by_reference(&mut self, i: u32, rd: u32, rs1: u32, rs2: u32, rs3: u32) {

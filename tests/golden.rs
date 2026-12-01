@@ -358,7 +358,7 @@ mod riscv64 {
 
     /// With a 32-bit guest memory: (name, wasm length, FNV-1a 64 of the wasm)
     const EXPECTED32: &[(&str, usize, u64)] = &[
-        ("addv", 2143, 0x6b3eb5b78c12d91f),
+        ("addv", 2503, 0x27e59cc9e4790898),
         ("bits", 1726, 0xccfe0b4bf9de012e),
         ("calls", 1302, 0x6d57060ddfe0b9df),
         ("classify", 1308, 0x950f419d4c94a035),
@@ -366,13 +366,13 @@ mod riscv64 {
         ("dispatch", 2414, 0x9be71538c57a1e7a),
         ("divide", 1226, 0x5ea1faaca724f931),
         ("helper", 1197, 0xcad0aa94858a5878),
-        ("poly", 1844, 0xc7ad9404149e92eb),
+        ("poly", 2198, 0xd661147453d63cb1),
         ("strlen_", 1360, 0x8df2bc3ff956b3e9),
         ("sum", 1535, 0xd01663e7fa664209),
     ];
     /// With a 64-bit guest memory
     const EXPECTED64: &[(&str, usize, u64)] = &[
-        ("addv", 2136, 0x7e8c9a639a2ea9c1),
+        ("addv", 2496, 0x81ce2f0631a29210),
         ("bits", 1722, 0xb08e7a06eadf01d0),
         ("calls", 1297, 0x995e385518fd4174),
         ("classify", 1303, 0x48c997a6d9b90c20),
@@ -380,7 +380,7 @@ mod riscv64 {
         ("dispatch", 2407, 0x4ba5665ad0e1894e),
         ("divide", 1222, 0xde65a6537702628b),
         ("helper", 1192, 0xad09407e7b1e9e48),
-        ("poly", 1839, 0x5169ae7ceb116d63),
+        ("poly", 2193, 0xf01eb01ffed652ca),
         ("strlen_", 1355, 0x1e3acb8aaca5acc8),
         ("sum", 1530, 0x85155a5fbfd25dd2),
     ];
@@ -468,7 +468,7 @@ mod riscv64 {
 
     /// As a program's code, with a 32-bit guest memory: the stack plan's code too
     const EXPECTED_USER: &[(&str, usize, u64)] = &[
-        ("addv", 2341, 0xcbac7a7f38ce1af1),
+        ("addv", 2701, 0xd9aaa2b27e64dac7),
         ("bits", 1912, 0xa4e6b89952a0a47b),
         ("calls", 1492, 0xeb4b5cfd65721936),
         ("classify", 1498, 0xd5052e1d97f7ff85),
@@ -476,7 +476,7 @@ mod riscv64 {
         ("dispatch", 2442, 0x7489b9dc59a88725),
         ("divide", 1412, 0xb05c0b211efd9b2a),
         ("helper", 1387, 0x9eabc986d658a32d),
-        ("poly", 2034, 0x9bd57809839f6cc2),
+        ("poly", 2388, 0xcaf4e17f1fa01a6d),
         ("strlen_", 1550, 0x005493241a99aa4a),
         ("sum", 1725, 0x0ca6d7e6b13ce3a9),
     ];
