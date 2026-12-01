@@ -21,8 +21,8 @@ pub struct Page {
 
 /// What an instruction set's runtime gives the shared handling of translated code's loads and stores that missed the
 /// inline tables ([`access`], [`remember`]): the reference's access, its page lookups, which table an access goes in.
-/// (2026-12-01: AArch64's and RISC-V's runtimes each had the same `access` and `remember`; RISC-V's alone had x86's
-/// rule for pages a write would not fault on, and its vector accesses by the reference did not remember their page.)
+/// (One handling for every instruction set's runtime: which pages are remembered, and for what, is decided the same
+/// way for each.)
 pub trait Misses {
     type Arch: crate::dispatch::Arch;
     /// How an access is checked besides reading or writing (AArch64's LDTR and STTR: as EL0's; RISC-V: nothing).
@@ -82,8 +82,8 @@ pub fn access<R: Misses + ?Sized>(
 
 /// After an access of `size` bytes at `va` that succeeded (`write`: a store): its page remembered for translated
 /// code if it is RAM and the access stays inside it, for writing too if the access wrote or a write through it would
-/// not fault now (x86's X, 2026-11-17: the first store after loads from a page misses no more), and it holds no
-/// translated code. A device was reached otherwise: the interrupts may have changed, translated code looks after the
+/// not fault now (so that the first store after loads from a page does not miss as well), and it holds no translated
+/// code. A device was reached otherwise: the interrupts may have changed, translated code looks after the
 /// instruction.
 pub fn remember<R: Misses + ?Sized>(r: &mut R, va: u64, size: u32, write: bool, how: R::How) {
     if (va & 0xfff) + size as u64 > 4096 {

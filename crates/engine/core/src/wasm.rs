@@ -47,7 +47,8 @@ pub trait Sink {
 
 /// The high 64 bits of the 128-bit product of the i64 locals `a` and `b`, pushed: from four 32 x 32 products (in the
 /// i64 temporaries `t` and `u`), less `y` where `x` is negative for each pair of `signed` (a signed by signed product:
-/// both pairs; signed by unsigned: one). (x86's since 2026-11-17, F2: 24 million runtime calls a run before.)
+/// both pairs; signed by unsigned: one). (Here rather than by a runtime call: a division by a constant compiles to a
+/// high half, about 490,000 of them a second in a bash loop.)
 pub fn mul_high(s: &mut impl Sink, a: u32, b: u32, [t, u]: [u32; 2], signed: &[(u32, u32)]) {
     let lo = |s: &mut dyn FnMut(W<'static>), l: u32| {
         s(W::LocalGet(l));
