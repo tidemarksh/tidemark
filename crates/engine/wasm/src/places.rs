@@ -5,6 +5,8 @@
 
 #[cfg(feature = "aarch64")]
 use tm_cpu_aarch64::user;
+#[cfg(feature = "riscv64")]
+use tm_cpu_riscv64::user;
 #[cfg(feature = "x86_64")]
 use tm_cpu_x86_64::user;
 use tm_memory::guest;

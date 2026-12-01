@@ -344,3 +344,61 @@ mod calls {
         port().fiq_pending() as u32
     }
 }
+
+#[cfg(feature = "riscv64-virt")]
+mod calls {
+    use super::{call_at, guest, port};
+    use tm_cpu_riscv64::platform::CallOutcome;
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn tm_m_mmio_read(addr: u64, size: u32) -> u64 {
+        port().mmio_read(addr, size)
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn tm_m_mmio_write(addr: u64, size: u32, value: u64) {
+        port().mmio_write(addr, size, value)
+    }
+    /// 1 and the value in the shared place, or 0: the machine has no such CSR
+    #[unsafe(no_mangle)]
+    pub extern "C" fn tm_m_csr_read(csr: u32) -> u32 {
+        match port().csr_read(csr as u16) {
+            Some(v) => {
+                guest::tm_guest_put64(call_at(), v);
+                1
+            }
+            None => 0,
+        }
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn tm_m_csr_write(csr: u32, value: u64) -> u32 {
+        port().csr_write(csr as u16, value).is_some() as u32
+    }
+    /// a0..a7 in the shared place, both ways; 0 done, 1 the hart stops itself, 2 it waits for an interrupt, 3 done
+    /// and the other harts must forget their translations
+    #[unsafe(no_mangle)]
+    pub extern "C" fn tm_m_sbi() -> u32 {
+        let at = call_at();
+        let mut a = [0u64; 8];
+        for (i, r) in a.iter_mut().enumerate() {
+            *r = guest::tm_guest_get64(at + 8 * i as u64);
+        }
+        let outcome = port().sbi(&mut a);
+        for (i, r) in a.iter().enumerate() {
+            guest::tm_guest_put64(at + 8 * i as u64, *r);
+        }
+        match outcome {
+            CallOutcome::Done => 0,
+            CallOutcome::Off => 1,
+            CallOutcome::Wait => 2,
+            CallOutcome::RemoteFence => 3,
+        }
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn tm_m_interrupts() -> u64 {
+        port().interrupts()
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn tm_m_enabled(sie: u64) {
+        port().enabled(sie)
+    }
+}

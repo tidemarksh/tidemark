@@ -1,5 +1,5 @@
 //! The engine as one wasm module for the browser, for one instruction set: the crate built with its feature
-//! (`x86_64`, `aarch64`; `cargo xtask wasm` writes `target/modules/engine/<instruction set>/engine.wasm`, and
+//! (`x86_64`, `aarch64`, `riscv64`; `cargo xtask wasm` writes `target/modules/engine/<instruction set>/engine.wasm`, and
 //! `engine-64.wasm` for a 64-bit guest memory). A product's module (the machine: `crates/system/wasm`) drives it
 //! through the `tm_engine_*` and `tm_vcpu_*` exports, on the same guest memory; the page (`packages/engine`)
 //! compiles its translated code and gives it the `host_*` imports.
@@ -24,13 +24,19 @@ use tm_engine_api::{
 };
 use tm_memory::guest;
 
-#[cfg(all(feature = "x86_64", not(feature = "aarch64")))]
+#[cfg(feature = "x86_64")]
 type TranslatingEngine = tm_cpu_x86_64::engine::TranslatingEngine<tm_cpu_x86_64::engine::X86>;
-#[cfg(all(feature = "aarch64", not(feature = "x86_64")))]
+#[cfg(feature = "aarch64")]
 type TranslatingEngine = tm_engine::dispatch::TranslatingEngine<tm_cpu_aarch64::engine::Arm>;
-#[cfg(not(any(feature = "x86_64", feature = "aarch64")))]
+#[cfg(feature = "riscv64")]
+type TranslatingEngine = tm_engine::dispatch::TranslatingEngine<tm_cpu_riscv64::engine::Rv>;
+#[cfg(not(any(feature = "x86_64", feature = "aarch64", feature = "riscv64")))]
 compile_error!("build with one instruction set's feature");
-#[cfg(all(feature = "x86_64", feature = "aarch64"))]
+#[cfg(any(
+    all(feature = "x86_64", feature = "aarch64"),
+    all(feature = "x86_64", feature = "riscv64"),
+    all(feature = "aarch64", feature = "riscv64")
+))]
 compile_error!("build with one instruction set's feature, not two");
 
 type Vcpu = <TranslatingEngine as tm_engine_api::Engine>::Vcpu;
@@ -242,6 +248,8 @@ pub extern "C" fn tm_vcpu_set_state(len: u32) -> u32 {
 
 #[cfg(feature = "aarch64")]
 use tm_cpu_aarch64::user;
+#[cfg(feature = "riscv64")]
+use tm_cpu_riscv64::user;
 #[cfg(feature = "x86_64")]
 use tm_cpu_x86_64::user;
 
@@ -261,7 +269,7 @@ pub extern "C" fn tm_vcpu_make_user(k: u32, controls: u64, places: u64) -> u32 {
         .collect();
     #[cfg(feature = "x86_64")]
     let st = user::user_mode(&c);
-    #[cfg(feature = "aarch64")]
+    #[cfg(any(feature = "aarch64", feature = "riscv64"))]
     let st = user::user_mode(&c, k);
     let m = made();
     let vcpu = m.engine.new_vcpu(VcpuId(k), m.mem.clone(), st);
@@ -353,7 +361,7 @@ pub extern "C" fn tm_vcpu_set_pgd(cr3: u64) {
 
 /// The page tables this thread's vCPU translates with changed (outside a run): `kind` 0 every translation, 1 every
 /// translation but those of global pages (an address space's), 2 the translation of the page of `addr`. What a guest's
-/// own invalidation does (x86's INVLPG and CR3, AArch64's TLBI), for an operating system outside the processor.
+/// own invalidation does (x86's INVLPG and CR3, AArch64's TLBI, RISC-V's SFENCE.VMA), for an operating system outside the processor.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_vcpu_flush(kind: u32, addr: u64) {
     use tm_engine::dispatch::Flush;
@@ -379,6 +387,20 @@ pub extern "C" fn tm_vcpu_set_pgd(ttbr0: u64) {
         let (_, vcpu) = v.as_mut().expect("tm_vcpu_make has not run on this thread");
         vcpu.state_in_place().sys.ttbr0_el1 = ttbr0;
         vcpu.flush(Flush::All);
+    })
+}
+
+/// RISC-V: this thread's vCPU runs with the page tables `satp` names (between runs): another address space, whose
+/// translations it drops but the global pages'.
+#[cfg(feature = "riscv64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_vcpu_set_pgd(satp: u64) {
+    use tm_engine::dispatch::Flush;
+    VCPU.with(|v| {
+        let mut v = v.borrow_mut();
+        let (_, vcpu) = v.as_mut().expect("tm_vcpu_make has not run on this thread");
+        vcpu.state_in_place().csr.satp = satp;
+        vcpu.flush(Flush::NonGlobal);
     })
 }
 

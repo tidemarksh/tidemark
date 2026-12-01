@@ -162,3 +162,50 @@ impl tm_cpu_aarch64::Platform for Calls {
         crate::user_only()
     }
 }
+
+#[cfg(feature = "riscv64")]
+const NAMES: &[u8] =
+    b"tm_m_mmio_read\0tm_m_mmio_write\0tm_m_csr_read\0tm_m_csr_write\0tm_m_sbi\0tm_m_interrupts\0\
+tm_m_enabled\0";
+
+/// RISC-V: a CSR's value (a read the machine answered) and an SBI call's a0..a7 are in the shared place.
+#[cfg(feature = "riscv64")]
+impl tm_cpu_riscv64::Platform for Calls {
+    fn mmio_read(&mut self, addr: u64, size: u32) -> u64 {
+        slot!(0, fn(u64, u32) -> u64)(addr, size)
+    }
+    fn mmio_write(&mut self, addr: u64, size: u32, value: u64) {
+        slot!(1, fn(u64, u32, u64))(addr, size, value)
+    }
+    fn csr_read(&mut self, csr: u16) -> Option<u64> {
+        (slot!(2, fn(u32) -> u32)(csr as u32) != 0).then(|| guest::tm_guest_get64(self.at))
+    }
+    fn csr_write(&mut self, csr: u16, value: u64) -> Option<()> {
+        (slot!(3, fn(u32, u64) -> u32)(csr as u32, value) != 0).then_some(())
+    }
+    fn sbi(&mut self, a: &mut [u64; 8]) -> tm_cpu_riscv64::platform::CallOutcome {
+        use tm_cpu_riscv64::platform::CallOutcome;
+        for (i, r) in a.iter().enumerate() {
+            guest::tm_guest_put64(self.at + 8 * i as u64, *r);
+        }
+        let outcome = slot!(4, fn() -> u32)();
+        for (i, r) in a.iter_mut().enumerate() {
+            *r = guest::tm_guest_get64(self.at + 8 * i as u64);
+        }
+        match outcome {
+            0 => CallOutcome::Done,
+            1 => CallOutcome::Off,
+            2 => CallOutcome::Wait,
+            _ => CallOutcome::RemoteFence,
+        }
+    }
+    fn interrupts(&mut self) -> u64 {
+        slot!(5, fn() -> u64)()
+    }
+    fn enabled(&mut self, sie: u64) {
+        slot!(6, fn(u64))(sie)
+    }
+    fn user_only(&self) -> bool {
+        crate::user_only()
+    }
+}

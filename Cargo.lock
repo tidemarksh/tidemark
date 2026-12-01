@@ -1911,6 +1911,7 @@ name = "tm-engine-wasm"
 version = "0.1.0"
 dependencies = [
  "tm-cpu-aarch64",
+ "tm-cpu-riscv64",
  "tm-cpu-x86_64",
  "tm-engine",
  "tm-engine-api",
@@ -2130,6 +2131,7 @@ version = "0.1.0"
 dependencies = [
  "sha-crypt",
  "tm-cpu-aarch64",
+ "tm-cpu-riscv64",
  "tm-cpu-x86_64",
  "tm-devices",
  "tm-engine-api",
@@ -2138,6 +2140,7 @@ dependencies = [
  "tm-net-host",
  "tm-netstack",
  "tm-platform-aarch64-virt",
+ "tm-platform-riscv64-virt",
  "tm-platform-x86_64-q35",
  "tm-vmm",
 ]

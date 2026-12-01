@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 # The instruction set the module runs (one per module).
 x86_64 = ["dep:tm-cpu-x86_64"]
 aarch64 = ["dep:tm-cpu-aarch64"]
+riscv64 = ["dep:tm-cpu-riscv64"]
 
 # (only the browser build has anything: natively the crate is empty, and its features reach no other crate)
 [target.'cfg(target_family = "wasm")'.dependencies]
@@ -21,3 +22,4 @@ tm-engine = { path = "../core" }
 tm-memory = { path = "../memory" }
 tm-cpu-x86_64 = { path = "../cpu/x86_64", optional = true, features = ["runtime-exports"] }
 tm-cpu-aarch64 = { path = "../cpu/aarch64", optional = true, features = ["runtime-exports"] }
+tm-cpu-riscv64 = { path = "../cpu/riscv64", optional = true, features = ["runtime-exports"] }

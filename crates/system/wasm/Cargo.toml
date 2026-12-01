@@ -13,11 +13,13 @@ crate-type = ["cdylib"]
 # The machine kind the module runs (one per module): its crate brings its instruction set's engine.
 x86_64-q35 = ["dep:tm-platform-x86_64-q35", "dep:tm-cpu-x86_64"]
 aarch64-virt = ["dep:tm-platform-aarch64-virt", "dep:tm-cpu-aarch64"]
+riscv64-virt = ["dep:tm-platform-riscv64-virt", "dep:tm-cpu-riscv64"]
 
 [dependencies]
 tm-engine-api = { path = "../../engine/api" }
 tm-cpu-x86_64 = { path = "../../engine/cpu/x86_64", optional = true }
 tm-cpu-aarch64 = { path = "../../engine/cpu/aarch64", optional = true }
+tm-cpu-riscv64 = { path = "../../engine/cpu/riscv64", optional = true }
 tm-platform-x86_64-q35 = { path = "../platform/x86_64-q35", optional = true }
 tm-devices = { path = "../../io/devices" }
 tm-memory = { path = "../../engine/memory" }
@@ -25,6 +27,7 @@ tm-net-host = { path = "../../io/net-host" }
 tm-netstack = { path = "../../io/netstack" }
 tm-vmm = { path = "../vmm" }
 tm-platform-aarch64-virt = { path = "../platform/aarch64-virt", optional = true }
+tm-platform-riscv64-virt = { path = "../platform/riscv64-virt", optional = true }
 tm-machine = { path = "../machine" }
 # the cloud-init user's password, hashed in the page
 sha-crypt = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
