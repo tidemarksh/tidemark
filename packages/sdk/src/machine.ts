@@ -216,9 +216,12 @@ export async function makeMachine(platform: Platform, options: MachineOptions): 
     display: options.screen ? "screen" : "terminal",
     screenDevice: options.screen ?? "vga",
     kernelBoot:
-      boot === undefined
-        ? null
-        : { kernel: "kernel", initrd: boot.initrd ? "initrd" : null, cmdline: boot.cmdline ?? "" },
+      boot !== undefined
+        ? { kernel: "kernel", initrd: boot.initrd ? "initrd" : null, cmdline: boot.cmdline ?? options.cmdline ?? "" }
+        : kind.light && options.cmdline !== undefined
+          ? // (a light machine boots its own kernel: this is only its command line)
+            { kernel: "", initrd: null, cmdline: options.cmdline }
+          : null,
     fwCfg: options.fwCfg ?? [],
     smbiosStrings: options.smbiosStrings ?? [],
     bootOrder: options.bootOrder ?? made.bootOrder,

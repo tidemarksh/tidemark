@@ -94,6 +94,9 @@ export interface MachineOptions {
   cpuFeatures?: string[];
   /** boot a kernel directly (instead of the firmware's boot from the disks) */
   kernelBoot?: { kernel: ImageSource; initrd?: ImageSource | null; cmdline?: string };
+  /** the kernel's command line: a light machine's (instead of its own: the first disk's first partition as the root,
+   *  its console), or a kernel booted directly's */
+  cmdline?: string;
   /** files the guest finds through fw_cfg, the SMBIOS strings (type 11), the firmware's boot order */
   fwCfg?: FwCfgItem[];
   smbiosStrings?: string[];
