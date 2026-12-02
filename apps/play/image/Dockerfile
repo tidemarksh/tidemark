@@ -57,6 +57,16 @@ Name=en* eth*
 [Network]
 DHCP=ipv4
 EOF
+# The console (the page's terminal): dev logged in at once, a shell when the page resumes the machine
+COPY <<"EOF" /etc/systemd/system/serial-getty@hvc0.service.d/autologin.conf
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin dev --noclear --keep-baud 115200,57600,38400,9600 - ${TERM}
+EOF
+# (the kernel's messages stay in its log, dmesg: only its errors come to the console)
+COPY <<"EOF" /etc/sysctl.d/20-quiet-console.conf
+kernel.printk = 3 4 1 3
+EOF
 # (the kernel mounts the root read-only: systemd mounts it again as fstab says)
 COPY <<EOF /etc/fstab
 /dev/vda1 / ext4 defaults,noatime 0 0

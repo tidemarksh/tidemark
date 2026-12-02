@@ -11,7 +11,7 @@ const isolation = {
 export default defineConfig({
   // (in development the page is also play.tm.localhost: of the same site as the portals, <name>.portal.tm.localhost;
   // the editor's webviews are <hash>.webview.play.tm.localhost)
-  // (the editor's Service Worker is served from src/ in development, and controls /code...)
+  // (the editor's Service Worker is served from src/ in development, and controls /editor...)
   server: {
     headers: { ...isolation, "Service-Worker-Allowed": "/" },
     allowedHosts: ["play.tm.localhost", ".webview.play.tm.localhost"],
@@ -29,14 +29,13 @@ export default defineConfig({
       input: {
         main: "index.html",
         sample: "sample.html",
-        code: "code.html",
-        docker: "docker.html",
+        editor: "editor.html",
         bridge: "portal-bridge.html",
-        resources: "src/code/resources-sw.ts",
+        resources: "src/editor/resources-sw.ts",
       },
       // (the editor's Service Worker at a fixed path, which the page registers)
       output: {
-        entryFileNames: (chunk) => (chunk.name === "resources" ? "code-resources-sw.js" : "assets/[name]-[hash].js"),
+        entryFileNames: (chunk) => (chunk.name === "resources" ? "editor-resources-sw.js" : "assets/[name]-[hash].js"),
       },
     },
   },

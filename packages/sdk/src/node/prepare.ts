@@ -110,6 +110,11 @@ export async function prepare(o: PrepareOptions): Promise<PreparedMachine> {
     disks: [{ image: o.image, sizeGib: o.diskGib, at: file(disk) }],
     saveAt: file(join(work, "memory")),
   });
+  const logs: string[] = [];
+  vm.on("log", (line) => {
+    logs.push(line);
+    if (logs.length > 100) logs.shift();
+  });
   const started = Date.now();
   await vm.start();
   if (o.httpPort === undefined && o.ready === undefined)
@@ -128,7 +133,10 @@ export async function prepare(o: PrepareOptions): Promise<PreparedMachine> {
     await new Promise((r) => setTimeout(r, 1000));
   }
   say(`ready after ${((Date.now() - started) / 1000).toFixed(1)} s; suspending`);
-  const saved = await vm.suspend();
+  const saved = await vm.suspend().catch((error: unknown) => {
+    // (why it could not be suspended is in the machine's log)
+    throw new Error(`${error instanceof Error ? error.message : String(error)}:\n${logs.slice(-20).join("\n")}`);
+  });
   writeFileSync(join(o.out, "state"), saved.state);
   vm.dispose();
 

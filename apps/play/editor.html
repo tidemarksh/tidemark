@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tidemark: an editor in a tab</title>
+    <link rel="stylesheet" href="/code-oss/out/vs/workbench/workbench.web.main.internal.css" />
+    <style>
+      #starting {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        font:
+          14px system-ui,
+          sans-serif;
+        color: #69727d;
+        background: #f4f5f7;
+      }
+      @media (prefers-color-scheme: dark) {
+        #starting {
+          color: #95a0ad;
+          background: #15181c;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="starting"><span id="step">starting</span></div>
+    <script type="module" src="/src/editor/main.ts"></script>
+  </body>
+</html>

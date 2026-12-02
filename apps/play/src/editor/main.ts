@@ -1,69 +1,44 @@
-// The editor: Code OSS's workbench in this page, its server (the remote extension host: files, terminals, extensions,
-// language servers) in a light Debian machine. The workbench reaches its server through the SDK: a WebSocket over a
-// TCP connection to the guest's port, with no server in between. It opens on the tutorial's folder: its README in
-// front, a terminal tab with a coding agent beside it; a link to the guest's own server (http://localhost:PORT) opens
-// in a portal. The machine is prepared: its image (image/Dockerfile, `pnpm image`) booted until it was ready and
-// suspended there (`tidemark prepare`, `pnpm prepare-demo`); the page resumes it.
-import { type Portal, connectWebSocket, createMachine, openPortal, prepared } from "@tidemarksh/sdk";
+// The editor: Code OSS's workbench in this frame (editor.html, in the demos' page), its server (the remote extension
+// host: files, terminals, extensions, language servers) in the demos' machine, which the page has. The workbench
+// reaches its server through the page (host.ts; frame.ts is what both agree on): a WebSocket over a TCP connection to
+// the guest's port, with no server in between. A frame of its own, so that its keys, styles and globals stay its own.
+// It opens on the tutorial's folder: its README in front, a terminal tab with a coding agent beside it; a link to the
+// guest's own server (http://localhost:PORT) opens in a portal.
 
-import { portalSite } from "../portal-site.ts";
-import { ASSETS, PREPARED, RELAY, WEBVIEWS } from "../site.ts";
+import { WEBVIEWS } from "../site.ts";
+import { type EditorHost, HOST_NAME, type HostSocket } from "./frame.ts";
 import { RESOURCE_PATH, type ResourceAnswer } from "./resources.ts";
 
-// (the Service Worker that passes the workbench's fetches of the guest's files to this page: registered while the
-// machine starts, controlling this page before the workbench is made)
+const PORT = 8000;
+const AUTHORITY = `tidemark:${PORT}`;
+/** the folder the editor opens: the tutorial (image/tutorial) */
+const FOLDER = "/home/dev/tutorial";
+const step = document.querySelector<HTMLElement>("#step")!;
+const say = (text: string) => {
+  step.textContent = text;
+  console.info(`[editor] ${(performance.now() / 1000).toFixed(1)} s: ${text}`);
+};
+
+const host = (parent as unknown as Record<string, EditorHost | undefined>)[HOST_NAME];
+if (host === undefined) {
+  say("The editor opens in the demos' page.");
+  throw new Error("no page with the machine");
+}
+
+// (the Service Worker that passes the workbench's fetches of the guest's files to this frame: registered while the
+// server starts, controlling this frame before the workbench is made)
 const controlled = (async () => {
-  const script = import.meta.env.DEV ? "/src/code/resources-sw.ts" : "/code-resources-sw.js";
-  await navigator.serviceWorker.register(script, { type: "module", scope: "/code" });
+  const script = import.meta.env.DEV ? "/src/editor/resources-sw.ts" : "/editor-resources-sw.js";
+  await navigator.serviceWorker.register(script, { type: "module", scope: "/editor" });
   if (navigator.serviceWorker.controller === null) {
     await new Promise((resolve) =>
       navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true }),
     );
   }
 })();
-const PORT = 8000;
-const AUTHORITY = `tidemark:${PORT}`;
-/** the folder the editor opens: the tutorial (image/tutorial) */
-const FOLDER = "/home/dev/tutorial";
-const params = new URLSearchParams(location.search);
-const starting = document.querySelector<HTMLElement>("#starting")!;
-const step = document.querySelector<HTMLElement>("#step")!;
-const shown = document.querySelector<HTMLElement>("#console")!;
-// (each step and when it began, in the console too)
-const say = (text: string) => {
-  step.textContent = text;
-  console.info(`[code] ${(performance.now() / 1000).toFixed(1)} s: ${text}`);
-};
-
-say("making the machine ready");
-const vm = await createMachine(
-  await prepared(params.get("prepared") ?? `${PREPARED}demo/`, {
-    net: { relay: params.get("relay") ?? RELAY },
-    assets: ASSETS,
-  }),
-);
-// (the machine's console while it starts: its last lines, without the terminal's control sequences)
-let lines = "";
-const decoder = new TextDecoder();
-const CONTROL = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, "g");
-const offConsole = vm.on("console", (bytes) => {
-  lines = (lines + decoder.decode(bytes).replace(CONTROL, "").replaceAll("\r", "")).slice(-4000);
-  shown.textContent = lines.split("\n").slice(-24).join("\n");
-});
-say("starting the machine");
-await vm.start();
 
 say("starting the editor's server in the machine");
-// (its port answers once the machine is up and the server listens)
-for (;;) {
-  try {
-    // (a try that is not answered in 3 s is given up: the guest may not be reachable yet)
-    if ((await vm.port(PORT).fetch("/version", { signal: AbortSignal.timeout(3000) })).status < 500) break;
-  } catch {
-    // not yet
-  }
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-}
+await host.ready;
 
 say("starting the editor");
 const base = `${location.origin}/code-oss/`;
@@ -89,21 +64,12 @@ navigator.serviceWorker.addEventListener("message", (event: MessageEvent<{ type?
 });
 await controlled;
 
-/** The guest's own servers the editor opens, each in a portal: one a port, kept (the same origin each time). */
-const portals = new Map<number, Portal>();
 /** A link to the guest's own server (http://localhost:PORT/...) as the same path in its port's portal. */
 function resolveExternalUri(uri: { scheme: string; toString(skipEncoding?: boolean): string }) {
   if (uri.scheme !== "http") return uri;
   const link = new URL(uri.toString(true));
   if (!["localhost", "127.0.0.1", "0.0.0.0"].includes(link.hostname)) return uri;
-  const port = Number(link.port || 80);
-  let portal = portals.get(port);
-  if (portal === undefined) {
-    portal = openPortal(vm, port, portalSite === undefined ? {} : { site: portalSite });
-    portals.set(port, portal);
-    say(`the guest's port ${port} opens in a portal, ${portal.url}`);
-  }
-  const at = new URL(portal.url);
+  const at = new URL(host!.portal(Number(link.port || 80)));
   at.pathname = link.pathname;
   for (const [k, v] of link.searchParams) at.searchParams.append(k, v);
   at.hash = link.hash;
@@ -122,21 +88,22 @@ async function command(id: string, ...args: unknown[]): Promise<unknown> {
   }
 }
 
-/** The workbench's sockets: each a WebSocket to the server over a TCP connection the SDK opens to the guest. */
+/** The workbench's sockets: each a WebSocket to the server, which the page opens over a TCP connection to the guest. */
 const webSocketFactory = {
   create(url: string) {
     const data = new Emitter();
     const open = new Emitter();
     const close = new Emitter();
     const error = new Emitter();
-    let ws: Awaited<ReturnType<typeof connectWebSocket>> | undefined;
+    let ws: HostSocket | undefined;
     let ended = false;
     const parsed = new URL(url);
     void (async () => {
       try {
-        ws = await connectWebSocket(await vm.port(PORT).connect(), parsed.pathname + parsed.search, AUTHORITY);
+        ws = await host!.socket(PORT, parsed.pathname + parsed.search, AUTHORITY);
         if (ended) return ws.close();
-        ws.onMessage((m) => data.fire(m.buffer.slice(m.byteOffset, m.byteOffset + m.byteLength)));
+        // (the page's bytes copied into this frame's own array)
+        ws.onMessage((m) => data.fire(new Uint8Array(m).buffer));
         ws.onClose((code, reason) => close.fire({ code, reason, wasClean: code === 1000, event: undefined }));
         open.fire();
       } catch (e) {
@@ -163,9 +130,8 @@ const webSocketFactory = {
   },
 };
 
-offConsole();
 say("the editor runs");
-starting.remove();
+document.querySelector("#starting")!.remove();
 create(document.body, {
   remoteAuthority: AUTHORITY,
   webSocketFactory,
@@ -178,7 +144,7 @@ create(document.body, {
     open: async () => false,
   },
   configurationDefaults: {
-    // (light or dark as the computer is set, as this page)
+    // (light or dark as the computer is set, as the page)
     "window.autoDetectColorScheme": true,
     "workbench.preferredLightColorTheme": "Default Light Modern",
     "workbench.preferredDarkColorTheme": "Default Dark Modern",

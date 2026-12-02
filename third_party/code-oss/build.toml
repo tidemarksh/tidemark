@@ -1,5 +1,5 @@
 # How `cargo xtask code-oss` builds Code OSS (Visual Studio Code's open source, MIT) for the demo's editor
-# (apps/play/code.html): the project fetched at a fixed commit into target/, installed with the pnpm and built with the
+# (apps/play/editor.html): the project fetched at a fixed commit into target/, installed with the pnpm and built with the
 # Node.js its release names (`nix develop .#code-oss` has the Node.js, and what its native modules build with; pnpm
 # comes through npx). Its workbench (`vscode-web-min`) goes to apps/play/public/code-oss/; its server
 # (`vscode-reh-linux-x64-min`, which runs in the guest), its native modules built again in a container of the guest's

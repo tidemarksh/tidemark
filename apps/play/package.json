@@ -8,7 +8,7 @@
     "dev": "vp dev",
     "build": "vp build",
     "image": "sh image/build.sh",
-    "prepare-demo": "node --import ../../tests/user/ts-loader.mjs ../../packages/sdk/src/node/cli.ts prepare --image public/images/debian-13-demo-x86_64.qcow2 --ready 'docker image inspect nginx:alpine >/dev/null && curl -fsS -o /dev/null http://127.0.0.1:8000/version' --out public/prepared/demo"
+    "prepare-demo": "node --import ../../tests/user/ts-loader.mjs ../../packages/sdk/src/node/cli.ts prepare --image public/images/debian-13-demo-x86_64.qcow2 --ready 'docker image inspect nginx:alpine >/dev/null && curl -fsS -o /dev/null http://127.0.0.1:8000/version && pgrep -u dev -x bash >/dev/null' --out public/prepared/demo"
   },
   "dependencies": {
     "@tidemarksh/sdk": "workspace:*",

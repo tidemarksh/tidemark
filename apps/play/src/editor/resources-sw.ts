@@ -1,7 +1,7 @@
 // The editor's Service Worker: what the workbench and its workers fetch of the guest's files (an extension's grammar or
 // icon, at the workbench's remote resource path) is asked of the editor's page, which reads it from the guest over the
 // workbench's own connection (Code OSS's `remoteResourceProvider`), and answered with what the page says. Every other
-// request goes on as if there were no Service Worker. Its scope is the editor's page (/code...).
+// request goes on as if there were no Service Worker. Its scope is the editor's frame (/editor...).
 
 import { RESOURCE_PATH, type ResourceAnswer } from "./resources.ts";
 
