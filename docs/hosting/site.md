@@ -79,6 +79,9 @@ that a guest's pages share nothing with the VM app's or with each other. It need
 (`*.portal.<domain>`, for example from Let's Encrypt with a DNS challenge) and a server that answers:
 
 - `/__tidemark/sw.js` with the built `sw.js` and the header `Service-Worker-Allowed: /`;
+- `/__tidemark/webview/` with the editor's webviews (Code OSS's previews and its extensions' views, each on an origin of
+  its own under the same wildcard name), with the headers `Cross-Origin-Embedder-Policy: require-corp` and
+  `Cross-Origin-Resource-Policy: cross-origin`, as the demos' page embeds them;
 - every other path under `/__tidemark/` with the built file of that name;
 - every path not under `/__tidemark/` with `index.html`.
 
@@ -95,6 +98,11 @@ server {
     location = /__tidemark/sw.js {
         add_header Service-Worker-Allowed /;
         try_files /sw.js =404;
+    }
+    location /__tidemark/webview/ {
+        add_header Cross-Origin-Embedder-Policy require-corp;
+        add_header Cross-Origin-Resource-Policy cross-origin;
+        rewrite ^/__tidemark/(.*)$ /$1 break;
     }
     location /__tidemark/ {
         rewrite ^/__tidemark/(.*)$ /$1 break;

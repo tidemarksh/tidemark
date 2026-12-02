@@ -8,7 +8,7 @@
 //!   and the demos' prepared machines (`prepared/`), under the SDK's version (a prepared machine belongs to the
 //!   modules it was made with);
 //! - `portal`: the portal's site, served for every `<name>.portal.<domain>` (its server answers every path that is not
-//!   under `/__tidemark/` with its page).
+//!   under `/__tidemark/` with its page), with the editor's webviews (Code OSS's `pre/`) under `/__tidemark/webview/`.
 //!
 //! It needs what the site is made of built first: the modules, firmware and kernels (`cargo xtask wasm`, `wasm user`,
 //! `linux <isa>`, `firmware`), the editor (`cargo xtask code-oss`) and the demos' prepared machine (`pnpm image` and
@@ -23,6 +23,8 @@ use crate::{MODULES, root};
 /// The file server of the public site, and its relay, unless named.
 const DL: &str = "https://dl.tidemark.sh/";
 const RELAY: &str = "wss://relay.tidemark.sh/";
+/// The portal's wildcard name, which the SDK opens portals under; the editor's webviews are there too.
+const PORTAL: &str = "portal.tidemark.sh";
 
 /// The static host's limits: a file's size, a site's files.
 const MAX_FILE: u64 = 25 << 20;
@@ -63,10 +65,12 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
     }
     let assets = format!("{dl}{version}/modules/");
     let prepared = format!("{dl}{version}/prepared/");
+    let webviews = format!("https://{{{{uuid}}}}.{PORTAL}/__tidemark/webview/");
     let env = [
         ("VITE_TIDEMARK_ASSETS", assets.as_str()),
         ("VITE_TIDEMARK_PREPARED", prepared.as_str()),
         ("VITE_TIDEMARK_RELAY", relay.as_str()),
+        ("VITE_TIDEMARK_WEBVIEWS", webviews.as_str()),
     ];
     for dir in ["apps/vm", "apps/play", "packages/portal"] {
         if !pnpm_build(&root, dir, &env) {
@@ -122,6 +126,12 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
         std::fs::write(site.join("licenses.txt"), text).expect("write licenses.txt");
     }
     copy_tree(&root.join("target/portal"), &out.join("portal"), &|_| true);
+    // (the editor's webviews: each on an origin of its own, `<hash>.portal.<domain>`)
+    copy_tree(
+        &root.join("apps/play/public/code-oss/out/vs/workbench/contrib/webview/browser/pre"),
+        &out.join("portal/webview"),
+        &|_| true,
+    );
     let files = out.join("dl").join(&version);
     // (the modules served, not what was put beside them by hand while measuring)
     copy_tree(&root.join(MODULES), &files.join("modules"), &|p| {

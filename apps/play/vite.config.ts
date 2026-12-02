@@ -1,7 +1,7 @@
 import { defineConfig } from "vite-plus";
 
 // The machine's workers share memory, which needs a cross-origin isolated page; what it embeds from the same site (the
-// editor's webviews, each on an origin of its own) says it may be.
+// editor's webviews, each on an origin of its own under the portal's name) says it may be.
 const isolation = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "require-corp",
@@ -10,11 +10,11 @@ const isolation = {
 
 export default defineConfig({
   // (in development the page is also play.tm.localhost: of the same site as the portals, <name>.portal.tm.localhost;
-  // the editor's webviews are <hash>.webview.play.tm.localhost)
+  // this server also gives the editor's webviews at <hash>.portal.tm.localhost, as the portal's server does when built)
   // (the editor's Service Worker is served from src/ in development, and controls /editor...)
   server: {
     headers: { ...isolation, "Service-Worker-Allowed": "/" },
-    allowedHosts: ["play.tm.localhost", ".webview.play.tm.localhost"],
+    allowedHosts: ["play.tm.localhost", ".portal.tm.localhost"],
   },
   preview: { headers: isolation },
   // (public/: the editor's Code OSS, built by `cargo xtask code-oss`, and its extension; the machines' modules,
