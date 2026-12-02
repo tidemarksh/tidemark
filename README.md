@@ -46,6 +46,7 @@ Tested in Chrome and Edge. Firefox is not tested yet.
 - [Using the app](docs/vm/README.md)
 - [The SDK](docs/sdk/README.md) and [the `tidemark` command](docs/cli/README.md)
 - [Running a relay](docs/hosting/relay.md) and [hosting the site](docs/hosting/site.md)
+- [Performance](docs/performance.md), next to QEMU with KVM and with TCG
 - [Architecture](docs/architecture/README.md)
 - [Contributing](CONTRIBUTING.md)
 
