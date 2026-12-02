@@ -1,0 +1,142 @@
+vrend: a sampler view's swizzle applied in the shader where the host has no texture swizzle (WebGL2)
+
+WebGL2 has no texture swizzle (GL_TEXTURE_SWIZZLE_* is not in it), so the swizzles virglrenderer sets as texture
+parameters were dropped: a format kept in another (A8 in R8, OOOR) sampled as its storage, and a view's own swizzle
+lost. Xorg's glamor keeps glyphs in A8 pictures: every character was drawn as a filled box.
+
+Where the host has no texture swizzle (built with Emscripten), each sampler view whose swizzle is not the identity is
+named in the shader key (sampler_views_lower_swizzle_mask, tex_swizzle: as for texture buffers, from the view's
+composed swizzle), the shaders are selected again when a bound view's swizzle changes, and texture() applies it to
+what it samples as texelFetch() already did for texture buffers. Gathers and shadow lookups are left as they were.
+
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -2644,6 +2644,37 @@
+    return 0;
+ }
+ 
++/* WebGL2 has no texture swizzle (GL_TEXTURE_SWIZZLE_*): a sampler view's swizzle (its own, composed with the one
++ * its format needs, as A8 kept in R8 does) is applied by the shader to what it samples (the shader key's
++ * sampler_views_lower_swizzle_mask and tex_swizzle), as it is for texture buffers. */
++static inline bool vrend_lower_tex_swizzle(void)
++{
++#ifdef __EMSCRIPTEN__
++   return true;
++#else
++   return false;
++#endif
++}
++
++/* The view's swizzle as pipe swizzles; false: it is the identity. */
++static bool vrend_view_swizzle(const struct vrend_sampler_view *view, enum pipe_swizzle swizzle[4])
++{
++   bool identity = true;
++   for (int i = 0; i < 4; ++i) {
++      switch (view->gl_swizzle[i]) {
++      case GL_RED: swizzle[i] = PIPE_SWIZZLE_X; break;
++      case GL_GREEN: swizzle[i] = PIPE_SWIZZLE_Y; break;
++      case GL_BLUE: swizzle[i] = PIPE_SWIZZLE_Z; break;
++      case GL_ALPHA: swizzle[i] = PIPE_SWIZZLE_W; break;
++      case GL_ZERO: swizzle[i] = PIPE_SWIZZLE_0; break;
++      case GL_ONE: swizzle[i] = PIPE_SWIZZLE_1; break;
++      default: swizzle[i] = PIPE_SWIZZLE_X + i; break;
++      }
++      identity = identity && swizzle[i] == (enum pipe_swizzle)(PIPE_SWIZZLE_X + i);
++   }
++   return !identity;
++}
++
+ static inline GLenum to_gl_swizzle(enum pipe_swizzle swizzle)
+ {
+    switch (swizzle) {
+@@ -3692,6 +3723,17 @@
+ 
+       shader_view->dirty_mask |= (1u << index);
+ 
++      /* (the shaders apply the views' swizzles: a view whose swizzle differs from the one it replaces selects them
++       * again) */
++      if (vrend_lower_tex_swizzle()) {
++         enum pipe_swizzle a[4], b[4];
++         struct vrend_sampler_view *old = shader_view->views[index];
++         bool was = old && old->texture->target != GL_TEXTURE_BUFFER && vrend_view_swizzle(old, a);
++         bool is = view->texture->target != GL_TEXTURE_BUFFER && vrend_view_swizzle(view, b);
++         if (was != is || (is && memcmp(a, b, sizeof(a))))
++            ctx->sub->shader_dirty = true;
++      }
++
+       if (!has_bit(view->texture->storage_bits, VREND_STORAGE_GL_BUFFER)) {
+          if (view->texture->gl_id == view->gl_id) {
+             glBindTexture(view->target, view->gl_id);
+@@ -4331,6 +4373,15 @@
+             vrend_shader_sampler_views_mask_set(key->sampler_views_lower_swizzle_mask, i);
+             key->tex_swizzle[i] = swizzle[0]  |
+                                   swizzle[1] << 3 |
++                                  swizzle[2] << 6 |
++                                  swizzle[3] << 9;
++         }
++      } else if (vrend_lower_tex_swizzle()) {
++         enum pipe_swizzle swizzle[4];
++         if (vrend_view_swizzle(view, swizzle)) {
++            vrend_shader_sampler_views_mask_set(key->sampler_views_lower_swizzle_mask, i);
++            key->tex_swizzle[i] = swizzle[0]  |
++                                  swizzle[1] << 3 |
+                                   swizzle[2] << 6 |
+                                   swizzle[3] << 9;
+          }
+--- a/src/vrend/vrend_shader.c
++++ b/src/vrend/vrend_shader.c
+@@ -3123,6 +3123,31 @@
+ }
+ 
+ // TODO Consider exposing non-const ctx-> members as args to make *ctx const
++/* "  val = vec4(...);": the swizzle the key gives sampler view `index` applied to `val` (what was sampled, as floats or
++ * as the bits of integers) */
++static void emit_lowered_swizzle(struct dump_ctx *ctx, int index, enum vrend_type_qualifier dtypeprefix)
++{
++   int16_t packed_swizzles = ctx->key->tex_swizzle[index];
++   emit_buff(&ctx->glsl_strbufs, "  val = vec4(");
++   for (int i = 0; i < 4; ++i) {
++      if (i > 0)
++         emit_buff(&ctx->glsl_strbufs, ", ");
++      int swz = (packed_swizzles >> (i * 3)) & 7;
++      switch (swz) {
++      case PIPE_SWIZZLE_0: emit_buf(&ctx->glsl_strbufs, "0.0"); break;
++      case PIPE_SWIZZLE_1:
++         switch (dtypeprefix) {
++         case UINT_BITS_TO_FLOAT: emit_buf(&ctx->glsl_strbufs, "uintBitsToFloat(1u)"); break;
++         case INT_BITS_TO_FLOAT: emit_buf(&ctx->glsl_strbufs, "intBitsToFloat(1)"); break;
++         default: emit_buf(&ctx->glsl_strbufs, "1.0"); break;
++         }
++         break;
++      default: emit_buff(&ctx->glsl_strbufs, "val%s", get_swizzle_string(swz));
++      }
++   }
++   emit_buff(&ctx->glsl_strbufs, ");\n");
++}
++
+ static void translate_tex(struct dump_ctx *ctx,
+                           const struct tgsi_full_instruction *inst,
+                           const struct source_info *sinfo,
+@@ -3570,6 +3595,22 @@
+                          srcs[0], src_swizzle, offset, bias,
+                          dinfo->dst_override_no_wm[0] ? "" : writemask);
+          }
++      } else if (inst->Instruction.Opcode != TGSI_OPCODE_TG4 &&
++                 vrend_shader_sampler_views_mask_get(ctx->key->sampler_views_lower_swizzle_mask, sinfo->sreg_index)) {
++         /* The view's swizzle, which the host does not apply (WebGL2 has no texture swizzle), applied to what is
++          * sampled:
++          *
++          * {
++          *    vec4 val = texture( );
++          *    val = vec4(0/1/swizzle_x, ...);
++          *    dest.writemask = val.writemask;
++          * }
++          */
++         emit_buff(&ctx->glsl_strbufs, "{\n  vec4 val = vec4(%s(texture%s(%s, %s%s%s%s)));\n",
++                   get_string(dtypeprefix), tex_ext, srcs[sampler_index], srcs[0], src_swizzle, offset, bias);
++         emit_lowered_swizzle(ctx, sinfo->sreg_index, dtypeprefix);
++         emit_buff(&ctx->glsl_strbufs, "  %s = %s(val%s);\n}\n",
++                   dst, get_string(dinfo->dstconv), dinfo->dst_override_no_wm[0] ? "" : writemask);
+       } else {
+          emit_buff(&ctx->glsl_strbufs, "%s = %s(%s(texture%s(%s, %s%s%s%s)%s));\n",
+                    dst, get_string(dinfo->dstconv), get_string(dtypeprefix),

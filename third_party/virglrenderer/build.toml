@@ -15,8 +15,9 @@ url = "https://gitlab.freedesktop.org/virgl/virglrenderer.git"
 # its tag 1.3.0
 commit = "ca50e008863837e094747a69974dde3ae148aeaa"
 about = "1.3.0"
-# the bytes shared with the guest are in the guest's memory, beside the renderer's: reached through include/tm_guest.h
-patches = ["guest-memory.patch"]
+# the bytes shared with the guest are in the guest's memory, beside the renderer's: reached through include/tm_guest.h;
+# a sampler view's swizzle applied in the shader (WebGL2 has no texture swizzle)
+patches = ["guest-memory.patch", "texture-swizzle.patch"]
 
 [toolchain]
 kind = "emscripten"

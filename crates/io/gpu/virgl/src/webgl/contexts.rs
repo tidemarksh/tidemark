@@ -999,10 +999,13 @@ pub fn unpack() -> (GLint, GLint, GLint, GLint, GLint) {
     })
 }
 
-/// (`GL_TEXTURE_TILING_EXT` is the memory objects' and WebGL's error: left out)
+/// (`GL_TEXTURE_TILING_EXT` is the memory objects' and WebGL's error, and WebGL2 has no texture swizzle
+/// (`GL_TEXTURE_SWIZZLE_R` to `_A`: the shaders apply the views' swizzles, `texture-swizzle.patch` of
+/// `third_party/virglrenderer`): left out)
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_glTexParameteri(target: GLenum, pname: GLenum, param: GLint) {
-    if pname != super::memory::TEXTURE_TILING {
+    const SWIZZLE: core::ops::RangeInclusive<GLenum> = 0x8E42..=0x8E45;
+    if pname != super::memory::TEXTURE_TILING && !SWIZZLE.contains(&pname) {
         unsafe { glTexParameteri(target, pname, param) };
     }
 }
