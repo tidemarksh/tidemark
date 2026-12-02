@@ -110,11 +110,6 @@ h1 {
   color: var(--muted);
   font-size: 15px;
 }
-h2 {
-  margin: var(--space-6) 0 var(--space-3);
-  font-size: 15px;
-}
-
 button,
 .button {
   display: inline-flex;
@@ -251,82 +246,8 @@ dl.summary dd {
   font-size: 13px;
 }
 
-table.grid {
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
-}
-table.grid th,
-table.grid td {
-  height: var(--row-height);
-  padding: 0 var(--space-4);
-  text-align: left;
-  border-bottom: 1px solid var(--border);
-  white-space: nowrap;
-}
-table.grid tbody tr:last-child td {
-  border-bottom: none;
-}
-table.grid th {
-  height: var(--header-row-height);
-  background: var(--panel-alt);
-  color: var(--muted);
-  font-weight: 600;
-  font-size: 12px;
-}
-table.grid td.num,
-table.grid th.num {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-table.grid code {
-  font: 13px var(--mono);
-}
-.scroll {
-  overflow-x: auto;
-}
-.below {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  margin-top: var(--space-3);
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.two {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--space-4);
-}
-pre.code {
-  margin: 0 0 var(--space-3);
-  padding: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--panel-alt);
-  font: 13px/1.55 var(--mono);
-  overflow-x: auto;
-}
-
-footer {
-  margin-top: var(--space-6);
-  padding: var(--space-4) 0 var(--space-5);
-  border-top: 1px solid var(--border);
-  color: var(--muted);
-  font-size: 12px;
-}
-footer a {
-  margin-left: var(--space-4);
-}
-
 @media (max-width: 860px) {
-  .machine,
-  .two {
+  .machine {
     grid-template-columns: minmax(0, 1fr);
   }
   .screen {
@@ -461,7 +382,7 @@ body {
   .tree .label {
     display: none;
   }
-  /* (one row: the pages, the demos among them; the rest is in the top bar) */
+  /* (one row: the demos; the rest is in the top bar) */
   .tree > ul:first-of-type {
     display: flex;
     overflow-x: auto;
@@ -470,7 +391,7 @@ body {
   .tree > ul:first-of-type ul {
     display: contents;
   }
-  .tree > ul:first-of-type > li > .item:not(.nested):not([href="#/overview"]),
+  .tree > ul:first-of-type > li > .item:not(.nested),
   .tree > ul:last-of-type {
     display: none;
   }

@@ -1,8 +1,8 @@
 // The demos' page: one machine for both demos, resumed from where it was prepared (the demos' machine: image/Dockerfile,
 // `pnpm image`, booted until it was ready and suspended there, `pnpm prepare-demo`). The tree on the left switches
 // what the rest shows (the address's #): Docker (the machine's console, a real shell; nginx run in a container and
-// opened in a portal, a tab of its own on an origin of its own), the editor (Code OSS in a frame, its server in the same
-// machine), and an overview.
+// opened in a portal, a tab of its own on an origin of its own) and the editor (Code OSS in a frame, its server in the
+// same machine). What Tidemark is, and the way to the rest of it, is the entry page's (tidemark.sh).
 
 import { type TerminalLike, createMachine, openPortal, prepared } from "@tidemarksh/sdk";
 import { WTerm } from "@wterm/dom";
@@ -29,14 +29,14 @@ const say = (text: string) => {
 };
 
 // The views: the one the address names, and the tree's item for it.
-const VIEWS = ["docker", "editor", "overview"];
+const VIEWS = ["docker", "editor"];
 let machineRuns: () => void;
 const running = new Promise<void>((resolve) => (machineRuns = resolve));
 function show() {
   const named = location.hash.replace(/^#\/?/, "");
   const view = VIEWS.includes(named) ? named : "docker";
   for (const v of document.querySelectorAll(".view")) v.classList.toggle("shown", v.id === view);
-  for (const a of document.querySelectorAll(".item.nested[data-view], .item[href='#/overview']"))
+  for (const a of document.querySelectorAll(".item.nested[data-view]"))
     a.classList.toggle("selected", a.getAttribute("data-view") === view);
   // (the editor's frame, made the first time it is shown, once the machine runs; kept after)
   if (view === "editor" && editor.childElementCount === 0) {

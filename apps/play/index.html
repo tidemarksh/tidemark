@@ -15,23 +15,13 @@
   </head>
   <body>
     <header class="topbar">
-      <a class="brand" href="#/">tidemark</a>
+      <a class="brand" href="https://tidemark.sh/">tidemark</a>
       <span class="spacer"></span>
       <a href="https://github.com/tidemarksh/tidemark">GitHub</a>
     </header>
 
     <nav class="tree" aria-label="Navigation">
       <ul>
-        <li>
-          <a class="item" href="#/overview" data-view="overview"
-            ><svg viewBox="0 0 24 24">
-              <rect width="7" height="9" x="3" y="3" rx="1" />
-              <rect width="7" height="5" x="14" y="3" rx="1" />
-              <rect width="7" height="9" x="14" y="12" rx="1" />
-              <rect width="7" height="5" x="3" y="16" rx="1" /></svg
-            >Overview</a
-          >
-        </li>
         <li>
           <a class="item" href="#/docker" data-view="docker"
             ><svg viewBox="0 0 24 24">
@@ -140,142 +130,6 @@
       </section>
 
       <section class="view" id="editor"></section>
-
-      <section class="view page" id="overview">
-        <h1>Unmodified operating systems, in a browser tab</h1>
-        <p class="intro">
-          Tidemark runs PCs and Linux machines in the page itself: their code is translated to WebAssembly, and only the
-          relay that takes them to the internet runs outside the browser.
-        </p>
-        <h2>What it runs</h2>
-        <div class="scroll">
-          <table class="grid">
-            <thead>
-              <tr>
-                <th>Machine</th>
-                <th>Processor</th>
-                <th>Firmware</th>
-                <th>Boots</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>PC (<code>x86_64-q35</code>)</td>
-                <td>x86-64-v2</td>
-                <td>UEFI or BIOS</td>
-                <td>ISOs and cloud images as they are: Debian, Ubuntu, Arch, ...</td>
-              </tr>
-              <tr>
-                <td>Arm board (<code>aarch64-virt</code>)</td>
-                <td>Armv8.0-A</td>
-                <td>UEFI</td>
-                <td>Arm64 ISOs and cloud images</td>
-              </tr>
-              <tr>
-                <td>RISC-V board (<code>riscv64-virt</code>)</td>
-                <td>RVA23</td>
-                <td>UEFI</td>
-                <td>RISC-V ISOs and cloud images</td>
-              </tr>
-              <tr>
-                <td>Light machine</td>
-                <td>x86-64, Arm64, RISC-V</td>
-                <td>none</td>
-                <td>A cloud image's Linux programs on Tidemark's own kernel, in a page or in Node.js</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="below">
-          <a class="button primary" href="https://vm.tidemark.sh/">Open the app</a>
-          <span>Make machines of your own, with a screen, networks and the guest's 3D. They stay in your browser.</span>
-        </div>
-
-        <h2>How fast</h2>
-        <div class="scroll">
-          <table class="grid">
-            <thead>
-              <tr>
-                <th>Seconds, Debian 13, 2 processors</th>
-                <th class="num">QEMU, KVM</th>
-                <th class="num">QEMU, TCG</th>
-                <th class="num">Tidemark PC</th>
-                <th class="num">Tidemark light</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Boot to the login prompt</td>
-                <td class="num">37</td>
-                <td class="num">74–75</td>
-                <td class="num">60–61</td>
-                <td class="num">26–30</td>
-              </tr>
-              <tr>
-                <td>Perl: a sum over 3,000,000 numbers</td>
-                <td class="num">0.2</td>
-                <td class="num">1.05</td>
-                <td class="num">1.10–1.11</td>
-                <td class="num">0.95</td>
-              </tr>
-              <tr>
-                <td>A shell loop of 100,000 steps</td>
-                <td class="num">0.31</td>
-                <td class="num">2.31–2.39</td>
-                <td class="num">2.33</td>
-                <td class="num">2.25</td>
-              </tr>
-              <tr>
-                <td>Python: JSON of 2,000 lists</td>
-                <td class="num">0.2–0.3</td>
-                <td class="num">2.31–2.52</td>
-                <td class="num">1.90–1.92</td>
-                <td class="num">1.82–2.03</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="below">
-          <span>Tidemark in Chromium, QEMU natively, on the same computer.</span>
-          <a href="https://github.com/tidemarksh/tidemark/blob/main/docs/performance.md">How it was measured</a>
-        </div>
-
-        <h2>Build on it</h2>
-        <div class="two">
-          <div class="panel">
-            <h3>The SDK</h3>
-            <pre class="code">
-import { createMachine } from "@tidemarksh/sdk";
-
-const vm = await createMachine({
-  kind: "x86_64-light",
-  disks: [{ image, sizeGib: 8 }],
-});
-await vm.start();</pre>
-            <a href="https://github.com/tidemarksh/tidemark/blob/main/docs/sdk/README.md"
-              >Machines in your page or in Node.js</a
-            >
-            <p><a href="/sample.html">An example</a> boots Debian from its cloud image.</p>
-          </div>
-          <div class="panel">
-            <h3>In a terminal</h3>
-            <pre class="code">npx @tidemarksh/sdk</pre>
-            <a href="https://github.com/tidemarksh/tidemark/blob/main/docs/cli/README.md"
-              >A light Debian machine in your terminal</a
-            >
-            <h3 style="margin-top: var(--space-5)">Hosting it yourself</h3>
-            <a href="https://github.com/tidemarksh/tidemark/blob/main/docs/hosting/site.md"
-              >The app and the relay on your own servers</a
-            >
-          </div>
-        </div>
-
-        <footer>
-          Tidemark · MIT or Apache-2.0. Tested in Chromium-based browsers on the desktop.
-          <a href="https://github.com/tidemarksh/tidemark">Source</a>
-          <a href="/licenses.txt">Licenses</a>
-        </footer>
-      </section>
     </main>
 
     <script type="module" src="/src/index.ts"></script>
