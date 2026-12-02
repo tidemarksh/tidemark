@@ -8,5 +8,12 @@ export const ASSETS: string = import.meta.env.VITE_TIDEMARK_ASSETS ?? `${locatio
 /** Where the prepared machines are (`<name>/` each) */
 export const PREPARED: string = import.meta.env.VITE_TIDEMARK_PREPARED ?? `${location.origin}/prepared/`;
 
+/** Where the editor's webviews (its previews, its extensions' views) come from: Code OSS's `pre/` on an origin of its
+ *  own for each, `{{uuid}}` its first label (the workbench names it, and the webview checks it). In development, this
+ *  server under webview.<its host>. */
+export const WEBVIEWS: string =
+  import.meta.env.VITE_TIDEMARK_WEBVIEWS ??
+  `${location.protocol}//{{uuid}}.webview.${location.host}/code-oss/out/vs/workbench/contrib/webview/browser/pre/`;
+
 /** The relay the machines go out through */
 export const RELAY: string = import.meta.env.VITE_TIDEMARK_RELAY ?? "ws://127.0.0.1:8765/";

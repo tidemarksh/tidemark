@@ -107,9 +107,9 @@ fn resume(name: &str, port: &str, path: &str, command: Option<&str>) -> serde_js
 }
 
 #[test]
-#[ignore = "needs the editor's prepared machine (apps/play: pnpm prepare-code) and the modules built"]
+#[ignore = "needs the demos' prepared machine (apps/play: pnpm prepare-demo) and the modules built"]
 fn the_editors_machine_resumes() {
-    let r = resume("code", "8000", "/version", None);
+    let r = resume("demo", "8000", "/version", None);
     assert!(
         r["answer"]["status"].as_u64().is_some_and(|s| s < 500),
         "the editor's server: {r}"
@@ -121,10 +121,10 @@ fn the_editors_machine_resumes() {
 }
 
 #[test]
-#[ignore = "needs the Docker demo's prepared machine (apps/play: pnpm prepare-docker) and the modules built"]
+#[ignore = "needs the demos' prepared machine (apps/play: pnpm prepare-demo) and the modules built"]
 fn the_docker_machine_resumes_and_runs_a_container() {
     let r = resume(
-        "docker",
+        "demo",
         "8080",
         "/",
         Some("docker run -d --rm --name web -p 8080:80 nginx:alpine"),

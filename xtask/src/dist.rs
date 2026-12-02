@@ -11,8 +11,8 @@
 //!   under `/__tidemark/` with its page).
 //!
 //! It needs what the site is made of built first: the modules, firmware and kernels (`cargo xtask wasm`, `wasm user`,
-//! `linux <isa>`, `firmware`), the editor (`cargo xtask code-oss`) and the prepared machines (`pnpm prepare-code`,
-//! `pnpm prepare-docker` in apps/play); and pnpm (in `nix develop .#web`). It checks what the static host takes: no
+//! `linux <isa>`, `firmware`), the editor (`cargo xtask code-oss`) and the demos' prepared machine (`pnpm image` and
+//! `pnpm prepare-demo` in apps/play); and pnpm (in `nix develop .#web`). It checks what the static host takes: no
 //! file over 25 MiB, no more than 20,000 files a site.
 
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ const HEADERS: &str =
     "/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n";
 
 /// The demos' prepared machines (apps/play/public/prepared/<name>).
-const PREPARED: [&str; 2] = ["code", "docker"];
+const PREPARED: [&str; 1] = ["demo"];
 
 pub(crate) fn dist(args: &[String]) -> ExitCode {
     let mut dl = DL.to_string();

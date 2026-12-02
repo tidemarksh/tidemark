@@ -23,6 +23,5 @@ await vm.start(); // goes on where it was prepared
   its own with the same subnet.
 - The image must start its server itself (a systemd service, for example): nothing is run in the guest but `COMMAND`.
 
-The demos (`apps/play`) are prepared this way: the editor (Debian with Code OSS's server: `cargo xtask code-oss`, then
-`pnpm image` and `pnpm prepare-code`) and Docker (Debian with Docker and nginx's image: `pnpm image-docker` and
-`pnpm prepare-docker`).
+The demos' machine (`apps/play`) is prepared this way: Debian with Code OSS's server, the tutorial's folder, Docker and
+nginx's image (`cargo xtask code-oss`, then `pnpm image` and `pnpm prepare-demo`).

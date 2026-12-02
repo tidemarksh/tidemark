@@ -1,0 +1,11 @@
+{
+  "name": "hello",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24"
+  }
+}

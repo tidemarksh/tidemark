@@ -15,8 +15,8 @@ With them, a relay ([Running a relay](relay.md)) takes the machines to the inter
 ## Building
 
 What the site is made of comes first (the README's build steps): the modules, kernels and firmware, the editor's
-workbench (`cargo xtask code-oss`), and the demos' prepared machines (`pnpm image`, `pnpm prepare-code`,
-`pnpm image-docker` and `pnpm prepare-docker` in `apps/play`). Then:
+workbench (`cargo xtask code-oss`), and the demos' prepared machine (`pnpm image` and `pnpm prepare-demo` in
+`apps/play`). Then:
 
 ```sh
 cargo xtask dist --dl https://dl.example.org/ --relay wss://relay.example.org/
