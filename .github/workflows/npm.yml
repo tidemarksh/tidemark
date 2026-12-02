@@ -1,13 +1,13 @@
-# The SDK's npm packages (@tidemarksh/sdk, @tidemarksh/linux-x86_64, @tidemarksh/linux-aarch64), of the version a
-# tag names (v0.1.0), published by npm's trusted publishing (this workflow is each package's trusted publisher on
-# npmjs.com, allowed `npm publish`; no token), with provenance. A package not yet on npm has no settings to name its
+# The SDK's npm packages (@tidemarksh/sdk, @tidemarksh/linux-x86_64, @tidemarksh/linux-aarch64,
+# @tidemarksh/linux-riscv64), of the version a tag names (v0.1.0), published by npm's trusted publishing (this workflow
+# is each package's trusted publisher on npmjs.com, allowed `npm publish`; no token), with provenance. A package not yet on npm has no settings to name its
 # trusted publisher in: the first release publishes with the secret NPM_TOKEN, removed after. Run by hand, it builds
 # the packages and keeps them as the run's artifact, publishing nothing.
 #
 # The parts are built side by side, each in the flake's shell of its own tools (flake.nix), and each only when what it
 # is built from changed: its output is kept in the Actions cache under a key made of its inputs (their files, and its
 # shell's derivation, which names every tool's version).
-#   kernel (x86_64, aarch64)  the slowest part. Its wasm-ld (third_party/llvm's change to lld) is not in nixpkgs'
+#   kernel (each instruction set's)  the slowest part. Its wasm-ld (third_party/llvm's change to lld) is not in nixpkgs'
 #                             binary cache: built once, then kept in a binary cache of the job's own. The compiler's
 #                             results are kept by ccache, so a change to the kernel compiles again only what it touches.
 #   modules                   the machines', engine's and devices' wasm and the GPU renderers; the renderers' libraries
@@ -48,7 +48,7 @@ jobs:
       # (each kernel's build is kept apart: one that fails does not cancel the other)
       fail-fast: false
       matrix:
-        isa: [x86_64, aarch64]
+        isa: [x86_64, aarch64, riscv64]
     steps:
       - uses: actions/checkout@v5
       - uses: cachix/install-nix-action@v31
@@ -269,6 +269,10 @@ jobs:
         with:
           name: kernel-aarch64
           path: target/modules/user/aarch64
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-riscv64
+          path: target/modules/user/riscv64
       - name: The light kinds' list (each kernel job wrote its own alone; this is the list `cargo xtask linux` writes)
         working-directory: target/modules/user
         run: |
@@ -297,4 +301,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: for p in linux-x86_64 linux-aarch64 sdk; do (cd "packages/sdk/dist/$p" && npm publish --access public); done
+        run: for p in linux-x86_64 linux-aarch64 linux-riscv64 sdk; do (cd "packages/sdk/dist/$p" && npm publish --access public); done
