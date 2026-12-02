@@ -1,4 +1,5 @@
-//! The public site, built and laid out as it is served (`cargo xtask dist [--dl URL] [--relay URL]`), into
+//! The public site, built and laid out as it is served (`cargo xtask dist [--dl URL] [--relay URL] [--portal URL]
+//! [--pages ORIGINS]`), into
 //! target/dist (docs/hosting/site.md says where each part goes):
 //!
 //! - `pages/vm`, `pages/play`: the VM app and the demos' site (static, each with its `_headers`: the cross-origin
@@ -23,8 +24,10 @@ use crate::{MODULES, root};
 /// The file server of the public site, and its relay, unless named.
 const DL: &str = "https://dl.tidemark.sh/";
 const RELAY: &str = "wss://relay.tidemark.sh/";
-/// The portal's wildcard name, which the SDK opens portals under; the editor's webviews are there too.
-const PORTAL: &str = "portal.tidemark.sh";
+/// The portal's site, whose name portals open under (`<name>.portal.tidemark.sh`); the editor's webviews are there
+/// too. The pages that may open portals, unless named: Tidemark's sites.
+const PORTAL: &str = "https://portal.tidemark.sh/";
+const PAGES: &str = "https://play.tidemark.sh,https://vm.tidemark.sh";
 
 /// The static host's limits: a file's size, a site's files.
 const MAX_FILE: u64 = 25 << 20;
@@ -33,6 +36,9 @@ const MAX_FILES: usize = 20_000;
 /// The cross-origin isolation of every page of a site (Cloudflare Pages' `_headers`).
 const HEADERS: &str =
     "/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n";
+/// The demos' site's too: the editor's files may be read from another origin (its webviews are on the portal's).
+const EDITOR_HEADERS: &str =
+    "/code-oss/*\n  Access-Control-Allow-Origin: *\n  Cross-Origin-Resource-Policy: cross-origin\n";
 
 /// The demos' prepared machines (apps/play/public/prepared/<name>).
 const PREPARED: [&str; 1] = ["demo"];
@@ -40,17 +46,26 @@ const PREPARED: [&str; 1] = ["demo"];
 pub(crate) fn dist(args: &[String]) -> ExitCode {
     let mut dl = DL.to_string();
     let mut relay = RELAY.to_string();
+    let mut portal = PORTAL.to_string();
+    let mut pages = PAGES.to_string();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match (a.as_str(), it.next()) {
             ("--dl", Some(v)) => dl = with_slash(v),
             ("--relay", Some(v)) => relay = with_slash(v),
+            ("--portal", Some(v)) => portal = with_slash(v),
+            ("--pages", Some(v)) => pages = v.clone(),
             _ => {
-                eprintln!("dist: [--dl URL] [--relay URL]");
+                eprintln!("dist: [--dl URL] [--relay URL] [--portal URL] [--pages ORIGINS]");
                 return ExitCode::FAILURE;
             }
         }
     }
+    // (a portal is `<name>.<the portal's host>`: its scheme, its host, and its port if it names one)
+    let Some((scheme, host)) = portal.trim_end_matches('/').split_once("://") else {
+        eprintln!("dist: --portal {portal}: a URL, as https://portal.example.org/");
+        return ExitCode::FAILURE;
+    };
     let root = root();
     let version = match sdk_version(&root) {
         Some(v) => v,
@@ -65,12 +80,14 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
     }
     let assets = format!("{dl}{version}/modules/");
     let prepared = format!("{dl}{version}/prepared/");
-    let webviews = format!("https://{{{{uuid}}}}.{PORTAL}/__tidemark/webview/");
+    let webviews = format!("{scheme}://{{{{uuid}}}}.{host}/__tidemark/webview/");
     let env = [
         ("VITE_TIDEMARK_ASSETS", assets.as_str()),
         ("VITE_TIDEMARK_PREPARED", prepared.as_str()),
         ("VITE_TIDEMARK_RELAY", relay.as_str()),
+        ("VITE_TIDEMARK_PORTAL", portal.as_str()),
         ("VITE_TIDEMARK_WEBVIEWS", webviews.as_str()),
+        ("VITE_PORTAL_PAGES", pages.as_str()),
     ];
     for dir in ["apps/vm", "apps/play", "packages/portal"] {
         if !pnpm_build(&root, dir, &env) {
@@ -90,9 +107,8 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
         &play.join("code-oss"),
         &|_| true,
     );
-    for site in [&vm, &play] {
-        std::fs::write(site.join("_headers"), HEADERS).expect("write _headers");
-    }
+    std::fs::write(vm.join("_headers"), HEADERS).expect("write _headers");
+    std::fs::write(play.join("_headers"), format!("{HEADERS}{EDITOR_HEADERS}")).expect("write _headers");
     for (site, dir) in [(&vm, "apps/vm"), (&play, "apps/play")] {
         let bundled = match crate::notices::npm(&root, dir) {
             Ok(text) => text,
@@ -175,7 +191,8 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
     );
     let (count, bytes, _) = survey(&out.join("portal"));
     println!(
-        "target/dist/portal: {count} files, {} KiB; the relay: {relay}",
+        "target/dist/portal: {count} files, {} KiB, for {portal} (the pages that may open portals: {pages}); the relay: \
+         {relay}",
         bytes >> 10
     );
     if ok {

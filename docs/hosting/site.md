@@ -19,10 +19,14 @@ workbench (`cargo xtask code-oss`), and the demos' prepared machine (`pnpm image
 `apps/play`). Then:
 
 ```sh
-cargo xtask dist --dl https://dl.example.org/ --relay wss://relay.example.org/
+cargo xtask dist --dl https://dl.example.org/ --relay wss://relay.example.org/ \
+  --portal https://portal.example.org/ --pages https://play.example.org,https://vm.example.org
 ```
 
-Without `--dl` and `--relay`, the places are tidemark.sh's (`https://dl.tidemark.sh/`, `wss://relay.tidemark.sh/`).
+Without them, the places are tidemark.sh's (`https://dl.tidemark.sh/`, `wss://relay.tidemark.sh/`,
+`https://portal.tidemark.sh/`, and its pages `https://play.tidemark.sh` and `https://vm.tidemark.sh`). `--portal` is
+the portal's site: a portal opens at `<name>.` and its host. `--pages` lists the origins of the pages that may open
+portals (the portal answers no other page).
 The pages take the large files from `<dl>/<version>/`, with `<version>` the SDK's: a prepared machine belongs to the
 modules it was made with, so a new version goes beside the old one.
 
@@ -38,7 +42,10 @@ Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-On another host, send these with every response. With Cloudflare Pages:
+`pages/play` also lets the editor's files be read from the portal's origin, where the editor's webviews are:
+under `/code-oss/`, `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin`.
+
+On another host, send these with the responses they are for. With Cloudflare Pages:
 
 ```sh
 npx wrangler pages deploy target/dist/pages/vm --project-name <vm project>
@@ -113,8 +120,7 @@ server {
 }
 ```
 
-The pages that may open portals are listed in `packages/portal/src/config.ts` (`PAGES`); a site of your own adds its
-origins there before building.
+The pages that may open portals are the ones `--pages` names.
 
 ## The relay
 
