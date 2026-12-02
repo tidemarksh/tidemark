@@ -7,13 +7,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The crates built for wasm: the machines', the engine's, the light machine's devices', the downloads', and the GPU
-/// renderers' (with the C libraries they link, whose notices are beside them).
-const WASM_CRATES: [&str; 6] = [
+/// The crates built for wasm: the machines', the engine's, the light machine's devices', the downloads', the saved
+/// memory's decoder, and the GPU renderers' (with the C libraries they link, whose notices are beside them).
+const WASM_CRATES: [&str; 7] = [
     "tm-wasm",
     "tm-engine-wasm",
     "tm-user-wasm",
     "tm-download-wasm",
+    "tm-unzstd-wasm",
     "tm-gpu-virgl",
     "tm-gpu-venus",
 ];
@@ -159,7 +160,8 @@ pub(crate) fn rust(root: &Path) -> Result<String, String> {
 
     let mut text = String::from(
         "Third-party notices of Tidemark's wasm modules (the machines', the engine's, the light machine's devices', the \
-         downloads' and the GPU renderers'): the Rust standard library and the crates they are built with. The UEFI \
+         downloads', the saved memory's decoder and the GPU renderers'): the Rust standard library and the crates they \
+         are built with (zstd's C, in zstd-sys, among them). The UEFI \
          firmware, the light machines' Linux kernels and the C libraries of the GPU renderers have their own notices \
          beside them (NOTICE.txt, LICENSES/, COPYING).\n\n",
     );

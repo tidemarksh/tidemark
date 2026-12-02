@@ -23,7 +23,7 @@ import {
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { createGzip } from "node:zlib";
+import { constants, createZstdCompress } from "node:zlib";
 
 import { type LightFiles, file } from "@tidemarksh/machine";
 import { memoryWidth } from "@tidemarksh/user";
@@ -31,6 +31,7 @@ import { memoryWidth } from "@tidemarksh/user";
 import { openAssets } from "../kinds.ts";
 import { MAC, SUBNET, makeMachine } from "../machine.ts";
 import type { MachineKind } from "../types.ts";
+import { UNZSTD_WINDOW_LOG } from "../unzstd.ts";
 import { nodePlatform } from "./platform.ts";
 
 /** What machine.json says. */
@@ -44,7 +45,7 @@ export interface PreparedMachine {
   subnet: string;
   /** the disk (a compressed qcow2) and its size as a disk */
   disk: { file: string; bytes: number };
-  /** the memory's pieces that are not zeros, one after another, gzipped; the devices' state */
+  /** the memory's pieces that are not zeros, one after another, compressed with zstd; the devices' state */
   memory: string;
   state: string;
   /** the SHA-256 of the kernel and the devices' module the machine runs on (those of its memory's width), one after
@@ -148,7 +149,16 @@ export async function prepare(o: PrepareOptions): Promise<PreparedMachine> {
     if (!existsSync(join(work, header.below))) symlinkSync(image, join(work, header.below));
   }
   execFileSync("qemu-img", ["convert", "-c", "-O", "qcow2", disk, join(o.out, "disk.qcow2")]);
-  await pipeline(createReadStream(join(work, "memory")), createGzip(), createWriteStream(join(o.out, "memory.gz")));
+  // (zstd with a long window, as the SDK's decoder takes: about a fifth smaller than gzip, and two fifths with the
+  // window; the compressing takes minutes, the decoding a second or two)
+  const zstd = createZstdCompress({
+    params: {
+      [constants.ZSTD_c_compressionLevel]: 19,
+      [constants.ZSTD_c_windowLog]: UNZSTD_WINDOW_LOG,
+      [constants.ZSTD_c_enableLongDistanceMatching]: 1,
+    },
+  });
+  await pipeline(createReadStream(join(work, "memory")), zstd, createWriteStream(join(o.out, "memory.zst")));
   rmSync(work, { recursive: true, force: true });
   const assets = await openAssets(o.assets ?? nodePlatform.assetsBase(), nodePlatform, o.assets === undefined);
   const kind = assets.lightKinds.find((k) => k.kind === o.kind);
@@ -161,7 +171,7 @@ export async function prepare(o: PrepareOptions): Promise<PreparedMachine> {
     mac: MAC,
     subnet: SUBNET,
     disk: { file: "disk.qcow2", bytes: header.bytes },
-    memory: "memory.gz",
+    memory: "memory.zst",
     state: "state",
     modules: modulesDigest(assets.lightFiles(kind), o.memoryMib),
   };

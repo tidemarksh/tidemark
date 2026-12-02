@@ -15,7 +15,8 @@ await vm.start(); // goes on where it was prepared
 ```
 
 `DIR` holds `machine.json`, the disk (`disk.qcow2`, compressed with `qemu-img`, which must be on `PATH`), the memory
-(`memory.gz`: only the parts that are not zeros) and the devices' state.
+(`memory.zst`: only the parts that are not zeros, compressed with zstd with a long window, which the SDK decodes
+itself) and the devices' state. Compressing the memory takes a few minutes.
 
 - The saved state belongs to the kernels and device modules it was made with. `machine.json` records their digest, and
   the page refuses a prepared machine made with other ones. Prepare it again whenever you update Tidemark.

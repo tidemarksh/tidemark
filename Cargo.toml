@@ -28,6 +28,7 @@ members = [
   "crates/io/netstack",
   "crates/io/relay",
   "crates/io/relay-proto",
+  "crates/io/unzstd-wasm",
   "crates/system/machine",
   "crates/system/platform/aarch64-virt",
   "crates/system/platform/riscv64-virt",

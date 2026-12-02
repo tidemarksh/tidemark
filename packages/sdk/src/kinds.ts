@@ -37,6 +37,8 @@ export interface Assets {
   readonly toolsWasm: string;
   /** the download module (TLS and the relay's protocol), for downloads through the relay */
   readonly downloadWasm: string;
+  /** zstd's decoder, for a prepared machine's saved memory */
+  readonly unzstdWasm: string;
   /** the machine of a configuration, on the kind it names (not started) */
   run(
     config: VmConfig,
@@ -70,6 +72,7 @@ export async function openAssets(base: string, platform: Platform, own = false):
     lightFiles: (kind) => platform.lightFiles(kind, lightFiles(base, kind), own),
     toolsWasm: kindFiles(base, kinds[0]).wasm,
     downloadWasm: `${base}tidemark-download.wasm`,
+    unzstdWasm: `${base}tidemark-unzstd.wasm`,
     run(config, how) {
       const kind = assets.kind(config.machine);
       const bytes = platform.moduleBytes;

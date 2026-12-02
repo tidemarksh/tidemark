@@ -128,12 +128,15 @@
         pkgs.qemu-user
       ];
 
-      # C for wasm32-wasip1 (ring, in the download module; the kernel's clang too): the unwrapped clang, as Nix's
-      # wrapper is for the host
+      # C for wasm32-wasip1 (ring, in the download module; the kernel's clang too) and wasm32-unknown-unknown (zstd,
+      # in the decoder module): the unwrapped clang, as Nix's wrapper is for the host
       wasmC = {
         CC_wasm32_wasip1 = "${pkgs.clang.cc}/bin/clang";
         CFLAGS_wasm32_wasip1 = "-resource-dir ${pkgs.clang}/resource-root";
         AR_wasm32_wasip1 = "${pkgs.llvm}/bin/llvm-ar";
+        CC_wasm32_unknown_unknown = "${pkgs.clang.cc}/bin/clang";
+        CFLAGS_wasm32_unknown_unknown = "-resource-dir ${pkgs.clang}/resource-root";
+        AR_wasm32_unknown_unknown = "${pkgs.llvm}/bin/llvm-ar";
       };
     in
     {

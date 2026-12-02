@@ -31,6 +31,7 @@ const isas = readdirSync(join(MODULES, "user"), { withFileTypes: true })
 for (const file of [
   "machines.json",
   "user/machines.json",
+  "tidemark-unzstd.wasm",
   ...isas.flatMap((i) => KERNEL_FILES.map((f) => `user/${i}/${f}`)),
 ]) {
   if (!existsSync(join(MODULES, file))) {

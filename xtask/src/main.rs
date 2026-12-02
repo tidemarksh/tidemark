@@ -183,7 +183,8 @@ fn wasm(only: Option<&str>) -> ExitCode {
         }
     }
     // the light machine's devices (one module: they do not depend on the instruction set)
-    // (and the download module: the page fetches a machine's image through the relay with it)
+    // (and the download module: the page fetches a machine's image through the relay with it; and the decoder of
+    // prepared machines' saved memory)
     if user {
         return if build_module(
             &root,
@@ -193,6 +194,7 @@ fn wasm(only: Option<&str>) -> ExitCode {
             &out.join("user"),
             "devices",
         ) && build_download(&root, &hidden, &out)
+            && build_unzstd(&root, &hidden, &out)
             && write_notices(&root, &out)
         {
             ExitCode::SUCCESS
@@ -207,7 +209,10 @@ fn wasm(only: Option<&str>) -> ExitCode {
     if gpu::build(&root, &hidden) != ExitCode::SUCCESS {
         return ExitCode::FAILURE;
     }
-    if !build_download(&root, &hidden, &out) || !write_notices(&root, &out) {
+    if !build_download(&root, &hidden, &out)
+        || !build_unzstd(&root, &hidden, &out)
+        || !write_notices(&root, &out)
+    {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
@@ -667,6 +672,45 @@ fn notices(t: &FirmwareTarget, src: &Path, build: &Path, out: &Path) -> std::io:
 }
 
 /// The download module (TLS and the relay's protocol), into the page's directory `out`.
+fn build_unzstd(root: &Path, hidden: &Hidden, out: &Path) -> bool {
+    // the decoder of prepared machines' saved memory (zstd's C, through zstd-sys), with no imports
+    let status = Command::new("cargo")
+        .current_dir(root)
+        .env_remove("RUSTFLAGS")
+        .env("CARGO_ENCODED_RUSTFLAGS", hidden.rustflags().join("\x1f"))
+        .env(
+            "CFLAGS_wasm32_unknown_unknown",
+            format!(
+                "{} {}",
+                std::env::var("CFLAGS_wasm32_unknown_unknown").unwrap_or_default(),
+                hidden.cflags().join(" ")
+            ),
+        )
+        .args([
+            "build",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--release",
+            "-p",
+            "tm-unzstd-wasm",
+            "--target-dir",
+            "target/wasm",
+        ])
+        .status()
+        .expect("run cargo");
+    if !status.success() {
+        eprintln!("the decoder module's build failed");
+        return false;
+    }
+    let built = root.join("target/wasm/wasm32-unknown-unknown/release/tm_unzstd_wasm.wasm");
+    std::fs::copy(&built, out.join("tidemark-unzstd.wasm")).expect("copy the decoder module");
+    println!(
+        "target/modules/tidemark-unzstd.wasm: {} bytes",
+        std::fs::metadata(&built).unwrap().len()
+    );
+    true
+}
+
 fn build_download(root: &Path, hidden: &Hidden, out: &Path) -> bool {
     // the download module (TLS and the relay's protocol), for WASI: std's clock and randomness come from the page
     let status = Command::new("cargo")

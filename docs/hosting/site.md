@@ -53,7 +53,7 @@ npx wrangler pages deploy target/dist/pages/play --project-name <play project>
 - allow the sites' origins with CORS: `GET` and `HEAD`, the request header `Range`, and the response headers
   `Content-Range`, `Content-Length` and `Accept-Ranges` exposed;
 - send `.wasm` as `application/wasm` and `.mjs` as `text/javascript`, and nothing compressed in transit that the page
-  would then receive decompressed (`memory.gz` is read as it is stored).
+  would then receive decompressed (`memory.zst` is read as it is stored).
 
 With Cloudflare R2: a bucket with a custom domain, a CORS rule like
 

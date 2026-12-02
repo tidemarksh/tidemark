@@ -1,0 +1,13 @@
+[package]
+name = "tm-unzstd-wasm"
+description = "A streaming zstd decoder, as a small wasm module for the page and Node.js (a prepared machine's saved memory): zstd's own C decoder, no imports."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+zstd-safe = { version = "8.4", default-features = false }

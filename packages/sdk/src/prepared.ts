@@ -1,5 +1,5 @@
 // A prepared machine (`tidemark prepare`): a light machine booted once from an image, suspended once it was ready, and
-// written out (machine.json, its disk, its memory gzipped, its devices' state). `prepared(url)` makes the options of a
+// written out (machine.json, its disk, its memory compressed with zstd, its devices' state). `prepared(url)` makes the options of a
 // machine that goes on from there: its disk a new one over the prepared disk (read from its URL as the guest reads
 // it), its memory fetched once and kept, its network as it was prepared on.
 
@@ -8,6 +8,7 @@ import { memoryWidth } from "@tidemarksh/user";
 import { openAssets } from "./kinds.ts";
 import type { Platform } from "./platform.ts";
 import type { MachineOptions, NetOptions } from "./types.ts";
+import { unzstd } from "./unzstd.ts";
 
 /** What a prepared machine's machine.json says. */
 interface PreparedMachine {
@@ -57,11 +58,19 @@ export async function preparedOptions(
   ).slice(0, 24);
   const memory = platform.cache(`${name}.memory`);
   if (!(await platform.exists(memory))) {
-    // (gzipped: a server may send it as it is, or say it is gzip-encoded, which the browser undoes itself)
-    const response = await fetch(new URL(m.memory, at));
+    // (compressed: zstd (.zst, with a window no browser decodes by itself) or gzip; a server may send it as it is, or
+    // say it is encoded so, which the browser undoes itself)
+    const zstd = m.memory.endsWith(".zst");
+    const [response, decoder] = await Promise.all([
+      fetch(new URL(m.memory, at)),
+      zstd ? platform.bytes(assets.unzstdWasm).then((wasm) => unzstd(wasm)) : new DecompressionStream("gzip"),
+    ]);
     if (!response.ok || response.body === null) throw new Error(`${m.memory}: ${response.status}`);
-    const encoded = response.headers.get("content-encoding")?.includes("gzip") ?? false;
-    await platform.write(memory, encoded ? response.body : response.body.pipeThrough(new DecompressionStream("gzip")));
+    const encoded = response.headers.get("content-encoding")?.includes(zstd ? "zstd" : "gzip") ?? false;
+    await platform.write(
+      memory,
+      encoded ? response.body : response.body.pipeThrough(decoder as ReadableWritablePair<Uint8Array, Uint8Array>),
+    );
   }
   const state = await platform.bytes(new URL(m.state, at).href);
   return {
