@@ -5,6 +5,7 @@ use std::process::{Command, ExitCode};
 
 mod bindings;
 mod code_oss;
+mod dist;
 mod gpu;
 mod guest;
 mod linux;
@@ -18,6 +19,7 @@ fn main() -> ExitCode {
         Some("third-party") => third_party::third_party(std::env::args().nth(2).as_deref()),
         Some("linux") => linux::linux(std::env::args().nth(2).as_deref()),
         Some("code-oss") => code_oss::code_oss(),
+        Some("dist") => dist::dist(&std::env::args().skip(2).collect::<Vec<_>>()),
         None | Some("help" | "-h" | "--help") => {
             print_usage();
             ExitCode::SUCCESS
@@ -50,7 +52,10 @@ fn print_usage() {
          for the demo's editor (in `nix develop .#code-oss`)\n  \
          linux        build the Linux kernel for wasm of the light machine for each instruction set\n             \
          (third_party/linux/build.toml) into target/third_party/linux/<isa>/vmlinux.wasm; `linux <isa>` builds one\n  \
-         bindings     make the Rust bindings of C headers (crates/io/gpu/*/bindings.toml) with bindgen; committed"
+         bindings     make the Rust bindings of C headers (crates/io/gpu/*/bindings.toml) with bindgen; committed\n  \
+         dist         build the public site and lay it out as it is served into target/dist: the VM app's and the\n             \
+         demos' static sites, the large files for the file server, the portal (`dist --dl URL --relay URL`: other\n             \
+         places than tidemark.sh's; docs/hosting/site.md)"
     );
 }
 

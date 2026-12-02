@@ -1,8 +1,9 @@
 import { type DiskTools, type KindInfo as MachineKind, diskTools, listKinds } from "@tidemarksh/sdk";
 
 // Where the VM's modules and the UEFI firmware are served (built by `cargo xtask wasm` and `cargo xtask firmware`
-// into target/modules, the page's static files: each machine kind's in `<kind>/`).
-const BASE = import.meta.env.BASE_URL;
+// into target/modules: each machine kind's in `<kind>/`): the page's static files, or where a build for the public
+// site names (VITE_TIDEMARK_ASSETS: its file server, `cargo xtask dist`).
+const BASE: string = import.meta.env.VITE_TIDEMARK_ASSETS ?? import.meta.env.BASE_URL;
 
 /** Where the kinds' modules, firmware and kernels are served (the SDK's `assets`). */
 export function assetsBase(): string {

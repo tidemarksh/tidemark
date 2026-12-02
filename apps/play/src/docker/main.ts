@@ -6,7 +6,7 @@ import { createMachine, openPortal, prepared } from "@tidemarksh/sdk";
 
 import { portalSite } from "../portal-site.ts";
 
-const PREPARED = `${location.origin}/prepared/docker/`;
+import { ASSETS, PREPARED } from "../site.ts";
 /** the port nginx is published on in the guest */
 const PORT = 8080;
 const params = new URLSearchParams(location.search);
@@ -21,9 +21,7 @@ const say = (text: string) => {
   console.info(`[docker] ${(performance.now() / 1000).toFixed(1)} s: ${text}`);
 };
 
-const vm = await createMachine(
-  await prepared(params.get("prepared") ?? PREPARED, { assets: `${location.origin}/vm/` }),
-);
+const vm = await createMachine(await prepared(params.get("prepared") ?? `${PREPARED}docker/`, { assets: ASSETS }));
 await vm.start();
 // (the guest agent answers once the resumed guest runs again)
 for (;;) {

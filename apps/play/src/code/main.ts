@@ -5,7 +5,7 @@
 // resumes it.
 import { connectWebSocket, createMachine, prepared } from "@tidemarksh/sdk";
 
-const PREPARED = `${location.origin}/prepared/code/`;
+import { ASSETS, PREPARED, RELAY } from "../site.ts";
 const PORT = 8000;
 const AUTHORITY = `tidemark:${PORT}`;
 const params = new URLSearchParams(location.search);
@@ -20,9 +20,9 @@ const say = (text: string) => {
 
 say("making the machine ready");
 const vm = await createMachine(
-  await prepared(params.get("prepared") ?? PREPARED, {
-    net: { relay: params.get("relay") ?? "ws://127.0.0.1:8765/" },
-    assets: `${location.origin}/vm/`,
+  await prepared(params.get("prepared") ?? `${PREPARED}code/`, {
+    net: { relay: params.get("relay") ?? RELAY },
+    assets: ASSETS,
   }),
 );
 // (the machine's console while it starts: its last lines, without the terminal's control sequences)

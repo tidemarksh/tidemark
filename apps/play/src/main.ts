@@ -4,6 +4,8 @@ import { type TerminalLike, createMachine, opfs } from "@tidemarksh/sdk";
 import { WTerm } from "@wterm/dom";
 import "@wterm/dom/src/terminal.css";
 
+import { ASSETS, RELAY } from "./site.ts";
+
 const DEBIAN = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2";
 const params = new URLSearchParams(location.search);
 const status = document.querySelector("#status")!;
@@ -40,8 +42,8 @@ const vm = await createMachine({
   kind,
   disks: [{ image: params.get("image") ?? DEBIAN, sizeGib: 16, at: opfs(`play/${kind}/disk.qcow2`) }],
   cloudInit: { user: "dev", password: "dev" },
-  net: { relay: params.get("relay") ?? "ws://127.0.0.1:8765/" },
-  assets: `${location.origin}/vm/`,
+  net: { relay: params.get("relay") ?? RELAY },
+  assets: ASSETS,
 });
 vm.on("state", (state) => (status.textContent = state));
 vm.attachTerminal(terminal);

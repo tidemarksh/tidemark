@@ -14,7 +14,8 @@ export default defineConfig({
   // Build output stays out of git, with the rest of the build products in the repository's target/.
   build: { target: "es2023", outDir: "../../target/vm", emptyOutDir: true },
   // (the modules, kernels and firmware, as `cargo xtask` builds them)
-  publicDir: "../../target/modules",
+  // (the modules beside the page; a build for the public site has them on its file server, VITE_TIDEMARK_ASSETS)
+  publicDir: process.env.VITE_TIDEMARK_ASSETS ? false : "../../target/modules",
   // (every worker is a module worker; the light machine's threads start with a top-level await, which only an ES
   // module has)
   worker: { format: "es" },

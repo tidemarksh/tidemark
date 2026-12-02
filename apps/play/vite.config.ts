@@ -12,6 +12,8 @@ export default defineConfig({
   preview: { headers: isolation },
   // (public/: the editor's Code OSS, built by `cargo xtask code-oss`, and its extension; the machines' modules,
   // firmware and kernels in vm/, a link to the VM app's)
+  // (a build for the public site has its large files elsewhere: no public/ in it; `cargo xtask dist` adds the editor)
+  publicDir: process.env.VITE_TIDEMARK_ASSETS ? false : "public",
   build: {
     target: "es2023",
     outDir: "../../target/play",

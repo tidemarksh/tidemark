@@ -11,9 +11,13 @@ export interface RelaySettings {
 
 const KEY = "tidemark.relay";
 
+/** The relay used when none was chosen in this browser: the public site's (VITE_TIDEMARK_RELAY, `cargo xtask dist`). */
+const DEFAULT_RELAY: string | undefined = import.meta.env.VITE_TIDEMARK_RELAY;
+
 export function readRelaySettings(): RelaySettings | null {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<RelaySettings> | null;
+    if (saved === null && DEFAULT_RELAY) return { url: DEFAULT_RELAY, user: "", password: "" };
     if (saved === null || typeof saved.url !== "string" || saved.url.trim() === "") return null;
     return { url: saved.url.trim(), user: saved.user ?? "", password: saved.password ?? "" };
   } catch {
