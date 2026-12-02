@@ -11,7 +11,7 @@
 
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { transformWithOxc } from "vite-plus";
 
 import { kernelPackage } from "./src/assets.ts";
@@ -168,7 +168,10 @@ writeFileSync(
 // the modules, but the kernels
 cpSync(MODULES, join(OUT, "modules"), {
   recursive: true,
-  filter: (from) => !isas.some((i) => KERNEL_FILES.some((f) => from === join(MODULES, "user", i, f))),
+  // (the kernels go in their own packages; what was put beside the modules by hand while measuring, tmp-*, stays out)
+  filter: (from) =>
+    !isas.some((i) => KERNEL_FILES.some((f) => from === join(MODULES, "user", i, f))) &&
+    !basename(from).startsWith("tmp-"),
 });
 
 // the package's own description: its entries in the layout above
