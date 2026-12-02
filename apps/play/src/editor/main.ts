@@ -150,6 +150,8 @@ create(document.body, {
     "workbench.preferredDarkColorTheme": "Default Dark Modern",
     // (what it opens with is opened below)
     "workbench.startupEditor": "none",
+    // (the README's preview in this page's extension host: the machine's is busy starting the languages' servers then)
+    "remote.extensionKind": { "vscode.markdown-language-features": ["ui"] },
     // (the workbench's chat asks for a GitHub account and takes the keyboard: the coding agents are in the terminal)
     "chat.disableAIFeatures": true,
     "workbench.secondarySideBar.defaultVisibility": "hidden",
