@@ -12,16 +12,17 @@
  * The page asks on CPU 0 (WASM_IRQ_SUSPEND); wasm_parkd asks every task to
  * park (a user task with TIF_NOTIFY_SIGNAL, which ends its interruptible
  * waits and restarts its system call; a kernel thread is woken in its
- * interruptible or idle wait, which ends at its park point), for at most 2
- * s, then parks itself. CPU 0's idle loop, with every other CPU held in
- * theirs, finds every task parked and asks the page to save the machine
- * (wasm_host_snapshot): the memory, the devices, the clock. A task an
- * interrupt wakes meanwhile runs to its park point first (a held CPU lets it
- * run); once the other CPUs are frozen, CPU 0 looks again; a machine whose
- * tasks keep waking, or whose CPUs do not stop, for 2 s is not saved. A restored
- * machine enters wasm_resume_start (kernel/cpu.S) on CPU 0's idle task:
- * every task's stack is gone; the other CPUs start again in their idle
- * loops, and the parked tasks are woken.
+ * interruptible or idle wait, which ends at its park point), for at most
+ * WASM_PARK_TIMEOUT_MS, then parks itself. CPU 0's idle loop, with every
+ * other CPU held in theirs, finds every task parked and asks the page to
+ * save the machine (wasm_host_snapshot): the memory, the devices, the
+ * clock. A task an interrupt wakes meanwhile runs to its park point first (a
+ * held CPU lets it run); once the other CPUs are frozen, CPU 0 looks again; a
+ * machine whose tasks keep waking, or whose CPUs do not stop, for
+ * WASM_PARK_TIMEOUT_MS is not saved. A restored machine enters
+ * wasm_resume_start (kernel/cpu.S) on CPU 0's idle task: every task's stack
+ * is gone; the other CPUs start again in their idle loops, and the parked
+ * tasks are woken.
  */
 #include <linux/atomic.h>
 #include <linux/cpu.h>
@@ -34,6 +35,14 @@
 #include <asm/engine.h>
 #include <asm/irq.h>
 #include <asm/wasm.h>
+
+/*
+ * How long tasks may take to park, and the CPUs to stop: as long as the
+ * freezer gives tasks to freeze (kernel/power/process.c,
+ * freeze_timeout_msecs). Most park within a second; one in an uninterruptible
+ * wait (its I/O, a sleep) parks when that ends.
+ */
+#define WASM_PARK_TIMEOUT_MS (20 * MSEC_PER_SEC)
 
 /* tasks are asked to park */
 static bool wasm_parking;
@@ -143,7 +152,7 @@ static void wasm_parkd_restart(void *unused);
 
 static void wasm_park_cycle(void)
 {
-	unsigned long until = jiffies + 2 * HZ;
+	unsigned long until = jiffies + msecs_to_jiffies(WASM_PARK_TIMEOUT_MS);
 	char comm[TASK_COMM_LEN] = "";
 	pid_t pid = 0;
 
@@ -170,7 +179,8 @@ static void wasm_park_cycle(void)
 		schedule_timeout_idle(msecs_to_jiffies(10));
 	}
 	/* this one too: CPU 0's idle loop saves the machine */
-	WRITE_ONCE(wasm_final_until, wasm_host_time_ns() + 2 * NSEC_PER_SEC);
+	WRITE_ONCE(wasm_final_until,
+		   wasm_host_time_ns() + WASM_PARK_TIMEOUT_MS * NSEC_PER_MSEC);
 	WRITE_ONCE(wasm_park_final, true);
 	wasm_park_point(wasm_parkd_restart, NULL);
 }

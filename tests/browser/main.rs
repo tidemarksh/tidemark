@@ -42,8 +42,9 @@
 //! TM_IMAGES=<directory> cargo test -p tm-tests --test browser -- --ignored --nocapture --test-threads 1
 //! ```
 //!
-//! `TM_BROWSER_MACHINES` (default `x86_64-q35,aarch64-virt,riscv64-virt`) chooses the machine kinds. With `TM_BROWSER_KEEP`, a failed
-//! check or a wait that timed out leaves the machine running for an hour; with `TM_BROWSER_DESCRIBE=<seconds>`, the
+//! `TM_BROWSER_MACHINES` (default `x86_64-q35,aarch64-virt,riscv64-virt`) chooses the machine kinds, and the light kinds
+//! of their instruction sets. With `TM_BROWSER_KEEP`, a failed check or a wait that timed out leaves the machine running
+//! for an hour; with `TM_BROWSER_DESCRIBE=<seconds>`, the
 //! machine's state goes to its log when the guest's console stays silent that long (both for diagnosis). Profiles and
 //! screenshots are kept in `target/browser/`.
 
@@ -118,6 +119,50 @@ async fn browser(test: &str, kind: &str) -> (Web, PathBuf) {
         .await;
     web.enable_internet().await;
     (web, dir)
+}
+
+/// A PC machine whose guest reboots (cloud-init's power_state, once its first boot is done) starts again and boots its
+/// disk a second time, as a PC does: the guest's reset is not a power off.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the images (TM_IMAGES), the dev server and the relay"]
+async fn a_machine_starts_again_when_its_guest_reboots() {
+    // (each boot counted on the disk and said on the serial line; the reboot after the first)
+    const USER_DATA: &str = "#cloud-config\n\
+        bootcmd:\n  - [sh, -c, 'n=$(( $(cat /var/lib/tm-boots 2>/dev/null || echo 0) + 1 )); echo $n > /var/lib/tm-boots; echo TM-BOOT $n > /dev/ttyS0 2>/dev/null || echo TM-BOOT $n > /dev/console']\n\
+        power_state:\n  mode: reboot\n  delay: now\n";
+    for kind in kinds() {
+        let (_, image, _) = machine(&kind);
+        let (web, dir) = browser("reboot", &kind).await;
+        let id = web
+            .create(&NewMachine {
+                card: "From a cloud image",
+                image: &images().join(image),
+                name: &format!("reboot-{kind}"),
+                kind: &kind,
+                display: "Serial terminal only",
+                password: Some(PASSWORD),
+                size: None,
+                cpus: None,
+                user_data: Some(USER_DATA),
+            })
+            .await;
+        let m = web.open_machine(&id, &dir).await;
+        m.start().await;
+        m.wait_line("the first boot", Duration::from_secs(1800), |l| {
+            l.contains("TM-BOOT 1")
+        })
+        .await;
+        m.wait_line("the guest's reboot", Duration::from_secs(1800), |l| {
+            l.contains("reboot: Restarting system")
+        })
+        .await;
+        m.wait_line("the second boot", Duration::from_secs(1800), |l| {
+            l.contains("TM-BOOT 2")
+        })
+        .await;
+        m.wait_status("Running", Duration::from_secs(60)).await;
+        eprintln!("{kind}: rebooted by its guest and booted again");
+    }
 }
 
 /// A light machine (Linux on Tidemark's own kernel: `@tidemarksh/user`) of each instruction set, made from Debian's own
@@ -339,6 +384,15 @@ const LIGHT: [(&str, &str); 3] = [
     ("riscv64-light", "riscv64-virt"),
 ];
 
+/// The light kinds whose instruction sets' PC kinds `TM_BROWSER_MACHINES` names.
+fn light() -> Vec<(&'static str, &'static str)> {
+    let kinds = kinds();
+    LIGHT
+        .into_iter()
+        .filter(|(_, system)| kinds.iter().any(|k| k == system))
+        .collect()
+}
+
 /// A light machine's 3D (a VirGL GPU: the guest's OpenGL, rendered by the page's GPU worker), as `virgl_draws` for the
 /// PC machines: Mesa's renderer is virgl, kmscube draws on the screen, glmark2 gives a score, and the
 /// renderer's recorded GL state agrees with WebGL's. Suspended while kmscube draws and resumed, the same kmscube goes
@@ -347,7 +401,7 @@ const LIGHT: [(&str, &str); 3] = [
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES), the dev server and the relay, the light kernels built, and takes long"]
 async fn a_light_machine_draws_3d() {
-    for (kind, system) in LIGHT {
+    for (kind, system) in light() {
         let (_web, dir, m) = on_a_light_machine(
             kind,
             system,
@@ -493,7 +547,7 @@ async fn a_light_machine_draws_3d() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the images (TM_IMAGES), the dev server and the relay, the light kernels built, and takes long"]
 async fn a_light_machine_runs_vulkan() {
-    for (kind, system) in LIGHT {
+    for (kind, system) in light() {
         let (_web, dir, m) = on_a_light_machine(
             kind,
             system,
