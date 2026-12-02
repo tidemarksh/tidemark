@@ -1,6 +1,7 @@
 // A file of the storage that is a copy of one at a URL, filled as it is read: what a read needs and the copy lacks is
-// fetched (HTTP ranges, synchronously: only a worker may) into the local file, and a file of one byte per piece says
-// which pieces are there, so nothing is fetched twice. Read only: an image a disk is over.
+// fetched (HTTP ranges, synchronously: only a worker may) into the local file, with what follows it when the reads go
+// on in order (`REMOTE_AHEAD`), and a file of one byte per piece says which pieces are there, so nothing is fetched
+// twice. Read only: an image a disk is over.
 //
 // After the piece marks, that file holds what the server said of the file when the copy was begun (its ETag,
 // Last-Modified and size): a file at the URL that is not that one any more (made again, a new version) is refused,
@@ -10,6 +11,14 @@ import type { SyncAccessHandle } from "./storage.ts";
 
 /** The pieces a remote file is fetched in. */
 export const REMOTE_PIECE = 256 * 1024;
+
+/**
+ * The most pieces one request fetches ahead of a read that goes on from where the last fetch ended (4 MiB). A read
+ * waits for its request, and so does every other request of the disk: a reader that goes on in order is served in
+ * fewer, longer requests (the window doubles each time it goes on, as Linux's readahead does), and one that jumps
+ * gets one piece.
+ */
+export const REMOTE_AHEAD = 16;
 
 /** The copy of the file at `url` (`size` bytes) in `local`, the pieces it holds marked in `fetched`. */
 export function remoteHandle(
@@ -39,6 +48,17 @@ export function remoteHandle(
     have.fill(1, first, last + 1);
     fetched.write(have.subarray(first, last + 1), { at: first });
   };
+  // (the pieces fetched ahead of the next read that goes on in order, and where the last fetch ended)
+  let window = 1;
+  let goesOnAt = -1;
+  /** Fetch the missing pieces `first` to `last`, and the missing ones after them that the window takes. */
+  const fetchRun = (first: number, last: number) => {
+    window = first === goesOnAt ? Math.min(window * 2, REMOTE_AHEAD) : 1;
+    let end = last;
+    while (end + 1 < pieces && have[end + 1] === 0 && end + 1 - first < window) end++;
+    fetchPieces(first, end);
+    goesOnAt = end + 1;
+  };
   return {
     read(buffer, options) {
       const at = options?.at ?? 0;
@@ -49,7 +69,7 @@ export function remoteHandle(
         const missing = p * REMOTE_PIECE < end && have[p] === 0;
         if (missing && run < 0) run = p;
         if (!missing && run >= 0) {
-          fetchPieces(run, p - 1);
+          fetchRun(run, p - 1);
           run = -1;
         }
       }

@@ -6,7 +6,15 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 
-import { FileInUseError, REMOTE_PIECE, type SyncAccessHandle, file, openFile, remoteHandle } from "@tidemarksh/machine";
+import {
+  FileInUseError,
+  REMOTE_AHEAD,
+  REMOTE_PIECE,
+  type SyncAccessHandle,
+  file,
+  openFile,
+  remoteHandle,
+} from "@tidemarksh/machine";
 
 let dir: string;
 beforeEach(() => {
@@ -109,6 +117,44 @@ describe("remoteHandle (a copy of a file at a URL)", () => {
     h.read(into, { at: REMOTE_PIECE + 3 });
     h.close();
     expect(fetched).toHaveLength(1);
+  });
+
+  test("fetches more at a time while the reads go on in order, and one piece after a jump", async () => {
+    const n = 64;
+    const body = new Uint8Array(n * REMOTE_PIECE).map((_, k) => (k * 7) % 253);
+    const fetched = serve(body, '"v1"');
+    const local = await openFile(file(join(dir, "seq")), { create: true });
+    const marks = await openFile(file(join(dir, "seq.fetched")), { create: true });
+    const h = remoteHandle(local, marks, "https://example.test/image", n * REMOTE_PIECE);
+    const pieces = () =>
+      fetched.map((r) => {
+        const [from, to] = /bytes=(\d+)-(\d+)/.exec(r)!.slice(1).map(Number);
+        return (to + 1 - from) / REMOTE_PIECE;
+      });
+    // (a reader that goes on in order, 64 KiB at a time, to the end)
+    const into = new Uint8Array(64 * 1024);
+    for (let at = 0; at < n * REMOTE_PIECE; at += into.length) {
+      h.read(into, { at });
+      expect(into[5]).toBe(body[at + 5]);
+    }
+    expect(pieces()).toEqual([1, 2, 4, 8, REMOTE_AHEAD, REMOTE_AHEAD, REMOTE_AHEAD, 1]);
+    h.close();
+
+    // (a jump: one piece, then growing again from there)
+    fetched.length = 0;
+    const local2 = await openFile(file(join(dir, "jump")), { create: true });
+    const marks2 = await openFile(file(join(dir, "jump.fetched")), { create: true });
+    const j = remoteHandle(local2, marks2, "https://example.test/image", n * REMOTE_PIECE);
+    for (const piece of [0, 10, 11, 13]) j.read(into, { at: piece * REMOTE_PIECE });
+    expect(fetched).toEqual(
+      [
+        [0, 0],
+        [10, 10],
+        [11, 12],
+        [13, 16],
+      ].map(([a, b]) => `bytes=${a * REMOTE_PIECE}-${(b + 1) * REMOTE_PIECE - 1}`),
+    );
+    j.close();
   });
 
   test("refuses a copy of a file that has changed at the URL", async () => {
