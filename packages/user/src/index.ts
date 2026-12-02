@@ -256,11 +256,15 @@ export function boot(o: BootOptions): Machine {
   /** the word the watcher sleeps on (the kernel's: it notifies it when it changes a deadline) */
   let changed = 0;
   let saving: ((r: { ok: boolean; why: string }) => void) | undefined;
+  /** What was typed and the console's ring has no room for yet, in order (`typedAt`: how much of the first went in). */
+  const typedPending: Uint8Array[] = [];
+  let typedAt = 0;
   let end: (why: string) => void = () => {};
   const stopped = new Promise<string>((resolve) => {
     end = (why) => {
       for (const t of threads) t.terminate();
       end = () => {};
+      typedPending.length = 0;
       // (a terminated thread closes none of its files: in Node.js, their locks are let go here)
       const files = [...(o.disks ?? []), ...(o.below ?? [])].flatMap((d) => [
         d.file,
@@ -428,14 +432,29 @@ export function boot(o: BootOptions): Machine {
 
   const ring = new Int32Array(input, 0, 2);
   const typed = new Uint8Array(input, INPUT_AT, INPUT_BYTES);
-  const write = (bytes: Uint8Array) => {
+  // What is typed goes into the console's ring, which the guest empties as it reads (its console polls it); what does
+  // not fit waits, and goes in as room is made.
+  const feedTyped = () => {
+    const head = Atomics.load(ring, INPUT_HEAD);
     let tail = Atomics.load(ring, INPUT_TAIL);
-    for (const b of bytes) {
-      if ((tail + 1) % INPUT_BYTES === Atomics.load(ring, INPUT_HEAD)) break;
-      typed[tail] = b;
-      tail = (tail + 1) % INPUT_BYTES;
+    while (typedPending.length > 0) {
+      const first = typedPending[0];
+      while (typedAt < first.length && (tail + 1) % INPUT_BYTES !== head) {
+        typed[tail] = first[typedAt++];
+        tail = (tail + 1) % INPUT_BYTES;
+      }
+      if (typedAt < first.length) break;
+      typedPending.shift();
+      typedAt = 0;
     }
     Atomics.store(ring, INPUT_TAIL, tail);
+    if (typedPending.length > 0) setTimeout(feedTyped, 5);
+  };
+  const write = (bytes: Uint8Array) => {
+    const idle = typedPending.length === 0;
+    // (a copy: the caller may use its bytes again)
+    if (bytes.length > 0) typedPending.push(bytes.slice());
+    if (idle) feedTyped();
   };
   const type = (text: string) => write(new TextEncoder().encode(text));
   // (an interrupt of CPU 0's: it takes it at its next one, its timer's at the latest, or when it wakes)
