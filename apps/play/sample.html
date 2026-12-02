@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tidemark: Debian from its cloud image</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: system-ui, sans-serif;
+        background: #0f1b2d;
+        color: #e6edf3;
+      }
+      header {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        padding: 8px 12px;
+      }
+      #terminal {
+        height: calc(100vh - 96px);
+      }
+      #output {
+        margin: 0;
+        padding: 4px 12px;
+        height: 40px;
+        overflow: auto;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <a href="/" style="color: inherit">Tidemark</a>
+      <span id="status">starting</span>
+      <button id="run" disabled>Run uname -a in the guest</button>
+      <button id="serve" disabled>Serve /etc from the guest and fetch /hostname</button>
+    </header>
+    <div id="terminal"></div>
+    <pre id="output"></pre>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -3,41 +3,106 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Tidemark play</title>
+    <title>Tidemark</title>
+    <meta
+      name="description"
+      content="Unmodified operating systems and Linux programs in a browser tab: the machine runs in the page itself."
+    />
     <style>
       body {
-        margin: 0;
-        font-family: system-ui, sans-serif;
+        font:
+          16px/1.55 system-ui,
+          sans-serif;
+        margin: 4rem auto;
+        max-width: 52rem;
+        padding: 0 1.2rem;
         background: #0f1b2d;
         color: #e6edf3;
       }
-      header {
-        display: flex;
-        gap: 12px;
-        align-items: center;
-        padding: 8px 12px;
+      h1 {
+        font-size: 2.2rem;
+        margin: 0 0 0.4rem;
       }
-      #terminal {
-        height: calc(100vh - 96px);
+      .lead {
+        color: #b6c2cf;
+        margin: 0 0 2.5rem;
       }
-      #output {
-        margin: 0;
-        padding: 4px 12px;
-        height: 40px;
-        overflow: auto;
-        font-size: 12px;
+      .demos {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+        gap: 1rem;
+      }
+      a.card {
+        display: block;
+        padding: 1.1rem 1.2rem;
+        border: 1px solid #2c3e57;
+        border-radius: 10px;
+        background: #13233a;
+        color: inherit;
+        text-decoration: none;
+      }
+      a.card:hover {
+        border-color: #5b8cc9;
+      }
+      a.card strong {
+        display: block;
+        font-size: 1.15rem;
+        margin-bottom: 0.3rem;
+      }
+      a.card span {
+        color: #b6c2cf;
+      }
+      h2 {
+        font-size: 1.1rem;
+        margin: 2.5rem 0 0.6rem;
+      }
+      ul {
+        padding-left: 1.2rem;
+        color: #b6c2cf;
+      }
+      a {
+        color: #8cb8ff;
+      }
+      footer {
+        margin-top: 3rem;
+        color: #7d8b99;
+        font-size: 0.9rem;
       }
     </style>
   </head>
   <body>
-    <header>
-      <strong>Tidemark play</strong>
-      <span id="status">starting</span>
-      <button id="run" disabled>Run uname -a in the guest</button>
-      <button id="serve" disabled>Serve /etc from the guest and fetch /hostname</button>
-    </header>
-    <div id="terminal"></div>
-    <pre id="output"></pre>
-    <script type="module" src="/src/main.ts"></script>
+    <h1>Tidemark</h1>
+    <p class="lead">
+      Unmodified operating systems and Linux programs, running in a browser tab. The machine runs in the page itself: no
+      plugin, and no server runs it for you.
+    </p>
+    <div class="demos">
+      <a class="card" href="/docker.html">
+        <strong>Docker in a tab</strong>
+        <span
+          >A Linux machine with Docker goes on in your tab in seconds. Run nginx in a container and open it in a tab of
+          its own.</span
+        >
+      </a>
+      <a class="card" href="/code.html">
+        <strong>An editor in a tab</strong>
+        <span>Code OSS's server runs in a Linux machine in your tab, and the editor works on the machine's files.</span>
+      </a>
+      <a class="card" href="https://vm.tidemark.sh/">
+        <strong>Machines of your own</strong>
+        <span
+          >x86-64, Arm64 and RISC-V PCs from ISOs and cloud images, with their firmware; and light Linux machines.</span
+        >
+      </a>
+    </div>
+    <h2>Build on it</h2>
+    <ul>
+      <li>
+        <a href="https://github.com/tidemarksh/tidemark/blob/main/docs/sdk/README.md">The SDK</a>: machines in your own
+        page or in Node.js. <a href="/sample.html">Its example</a> boots Debian from its cloud image.
+      </li>
+      <li><a href="https://github.com/tidemarksh/tidemark">The source</a>: MIT or Apache-2.0.</li>
+    </ul>
+    <footer>Tested in Chromium-based browsers on the desktop.</footer>
   </body>
 </html>

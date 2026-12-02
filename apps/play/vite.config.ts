@@ -17,7 +17,13 @@ export default defineConfig({
     outDir: "../../target/play",
     emptyOutDir: true,
     rollupOptions: {
-      input: { main: "index.html", code: "code.html", docker: "docker.html", bridge: "portal-bridge.html" },
+      input: {
+        main: "index.html",
+        sample: "sample.html",
+        code: "code.html",
+        docker: "docker.html",
+        bridge: "portal-bridge.html",
+      },
     },
   },
   worker: { format: "es" },
