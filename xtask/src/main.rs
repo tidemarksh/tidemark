@@ -9,6 +9,7 @@ mod dist;
 mod gpu;
 mod guest;
 mod linux;
+mod notices;
 mod third_party;
 
 fn main() -> ExitCode {
@@ -192,6 +193,7 @@ fn wasm(only: Option<&str>) -> ExitCode {
             &out.join("user"),
             "devices",
         ) && build_download(&root, &hidden, &out)
+            && write_notices(&root, &out)
         {
             ExitCode::SUCCESS
         } else {
@@ -205,10 +207,26 @@ fn wasm(only: Option<&str>) -> ExitCode {
     if gpu::build(&root, &hidden) != ExitCode::SUCCESS {
         return ExitCode::FAILURE;
     }
-    if !build_download(&root, &hidden, &out) {
+    if !build_download(&root, &hidden, &out) || !write_notices(&root, &out) {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// The notices of the Rust the modules are built with, beside them (`notices::rust`).
+fn write_notices(root: &Path, out: &Path) -> bool {
+    match notices::rust(root) {
+        Ok(text) => {
+            let file = out.join("THIRD-PARTY-NOTICES.txt");
+            std::fs::write(&file, text).expect("write the notices");
+            println!("{}: the Rust crates' notices", file.display());
+            true
+        }
+        Err(why) => {
+            eprintln!("the notices: {why}");
+            false
+        }
+    }
 }
 
 /// The paths of the machine a module is built on, which the module must not carry (they name the person who built it

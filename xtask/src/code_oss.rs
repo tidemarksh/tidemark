@@ -90,6 +90,13 @@ pub fn code_oss() -> ExitCode {
         eprintln!("code-oss: copy to {}: {e}", out.display());
         return ExitCode::FAILURE;
     }
+    // (its license and third-party notices, served with it: the site's licenses.txt points at them)
+    for notice in ["LICENSE.txt", "ThirdPartyNotices.txt"] {
+        if let Err(e) = std::fs::copy(src.join(notice), out.join(notice)) {
+            eprintln!("code-oss: copy {notice}: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
     if let Err(e) = server(&root, &b, &build, &src) {
         eprintln!("code-oss: the server: {e}");
         return ExitCode::FAILURE;

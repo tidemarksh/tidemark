@@ -423,6 +423,18 @@ svg.lucide {
   margin-right: var(--space-3);
 }
 
+.topbar .topbar-link {
+  color: var(--bar-text);
+  opacity: 0.8;
+  font-size: 0.9em;
+  text-decoration: none;
+}
+
+.topbar .topbar-link:hover {
+  opacity: 1;
+  text-decoration: underline;
+}
+
 .tree {
   grid-area: tree;
   overflow: auto;

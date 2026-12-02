@@ -19,6 +19,13 @@ export const ManagerLayout: ParentComponent = (props) => {
           tidemark
         </a>
         <span class="spacer" />
+        {/* (the licenses of what the page is made of: made with the public site, `cargo xtask dist`) */}
+        <a class="topbar-link" href="https://github.com/tidemarksh/tidemark" target="_blank" rel="noopener">
+          Source
+        </a>
+        <a class="topbar-link" href="licenses.txt" target="_blank" rel="noopener">
+          Licenses
+        </a>
         {/* Shows the theme it switches to. */}
         <button
           type="button"

@@ -89,6 +89,38 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
     for site in [&vm, &play] {
         std::fs::write(site.join("_headers"), HEADERS).expect("write _headers");
     }
+    for (site, dir) in [(&vm, "apps/vm"), (&play, "apps/play")] {
+        let bundled = match crate::notices::npm(&root, dir) {
+            Ok(text) => text,
+            Err(why) => {
+                eprintln!("dist: {why}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let editor = if dir == "apps/play" {
+            "The editor's workbench is Code OSS (MIT): its license and third-party notices are code-oss/LICENSE.txt and \
+             code-oss/ThirdPartyNotices.txt. The demos' machines run Debian 13 (the Docker demo's also holds nginx's \
+             official image, on Alpine Linux): each package's license is in the machine's /usr/share/doc/<package>/\
+             copyright, and Debian's sources are at https://sources.debian.org/.\n\n"
+        } else {
+            ""
+        };
+        let text = format!(
+            "This site is Tidemark's (https://github.com/tidemarksh/tidemark), under the MIT license or the Apache \
+             License 2.0, at your option; both texts follow. The machines' modules, firmware and kernels are served \
+             from {assets} with their notices: THIRD-PARTY-NOTICES.txt there (the Rust they are built with), and \
+             NOTICE.txt beside the firmware, the kernels and the GPU renderers.\n\n{editor}== Tidemark: \
+             LICENSE-MIT\n\n{}\n\n== Tidemark: LICENSE-APACHE\n\n{}\n\n== The npm packages bundled into the \
+             pages\n\n{bundled}",
+            std::fs::read_to_string(root.join("LICENSE-MIT"))
+                .unwrap_or_default()
+                .trim_end(),
+            std::fs::read_to_string(root.join("LICENSE-APACHE"))
+                .unwrap_or_default()
+                .trim_end(),
+        );
+        std::fs::write(site.join("licenses.txt"), text).expect("write licenses.txt");
+    }
     copy_tree(&root.join("target/portal"), &out.join("portal"), &|_| true);
     let files = out.join("dl").join(&version);
     // (the modules served, not what was put beside them by hand while measuring)
