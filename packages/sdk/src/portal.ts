@@ -1,5 +1,5 @@
 // The portal, the machine's tab's side: a guest's web server opened in a tab of its own, on an origin of its own
-// (`<name>.portal.tidemark.sh`), as any site. The portal's site (packages/portal) is a page and a Service Worker; what
+// (a name of the portal's site, which the page's own site serves: docs/hosting/site.md), as any site. The portal's site (packages/portal) is a page and a Service Worker; what
 // the guest's pages ask for comes here, over a MessagePort, and goes to the guest's port over TCP (HTTP/1.1, the
 // answer passed on as it comes; WebSocket). The portal's page reaches this tab through an iframe of this tab's origin
 // (the bridge page, which calls `portalBridge`) and the broker, a SharedWorker of this origin.
@@ -8,14 +8,13 @@ import { type StreamRequest, requestStream } from "./http.ts";
 import type { Machine } from "./types.ts";
 import { connectWebSocket } from "./websocket.ts";
 
-/** Where a portal of `name` is: by default `https://<name>.portal.tidemark.sh/`. */
+/** Where the portal's site answers for a portal of `name` (for example `https://${name}-portal.example.org/`): a site
+ *  the page's own site serves, which lets this page's origin open portals. */
 export type PortalSite = (name: string) => string;
-
-export const DEFAULT_PORTAL_SITE: PortalSite = (name) => `https://${name}.portal.tidemark.sh/`;
 
 export interface PortalOptions {
   /** where the portal's site answers for a name */
-  site?: PortalSite;
+  site: PortalSite;
   /** the portal's name, its origin's first label (by default a new one, ending in the port) */
   name?: string;
   /** the bridge page of this origin, which calls `portalBridge` (by default /portal-bridge.html) */
@@ -116,9 +115,9 @@ async function socket(machine: Machine, port: number, m: WebSocketMessage, talk:
  * Open the guest's `port` (its web server) in a portal: returns its address, which the page opens in a tab of its own
  * (`window.open(portal.url)`). It lasts while this tab and the machine do.
  */
-export function openPortal(machine: Machine, port: number, options: PortalOptions = {}): Portal {
+export function openPortal(machine: Machine, port: number, options: PortalOptions): Portal {
   const name = options.name ?? newName(port);
-  const site = options.site ?? DEFAULT_PORTAL_SITE;
+  const site = options.site;
   const bridge = new URL(options.bridge ?? "/portal-bridge.html", location.href).href;
   const shared = broker();
   shared.port.start();
@@ -143,9 +142,9 @@ export function openPortal(machine: Machine, port: number, options: PortalOption
  * The bridge page's work (an iframe of the machine's page's origin in the portal's page): it hands the portal's page
  * a connection to the machine's tab, for the portal named in its address (`?name=`) and only to that portal's origin.
  */
-export function portalBridge(options: { site?: PortalSite } = {}): void {
+export function portalBridge(options: { site: PortalSite }): void {
   const name = new URLSearchParams(location.search).get("name") ?? "";
-  const origin = new URL((options.site ?? DEFAULT_PORTAL_SITE)(name)).origin;
+  const origin = new URL(options.site(name)).origin;
   const shared = broker();
   const waiting: ((port: MessagePort | null) => void)[] = [];
   shared.port.onmessage = (message: MessageEvent<{ port?: boolean }>) =>

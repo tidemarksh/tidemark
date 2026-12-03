@@ -3,4 +3,4 @@ import { portalBridge } from "@tidemarksh/sdk";
 
 import { portalSite } from "./portal-site.ts";
 
-portalBridge(portalSite === undefined ? {} : { site: portalSite });
+portalBridge({ site: portalSite });

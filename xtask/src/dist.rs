@@ -8,8 +8,9 @@
 //! - `dl/<version>/`: the large files, on the file server: the machines' modules, firmware and kernels (`modules/`),
 //!   and the demos' prepared machines (`prepared/`), under the SDK's version (a prepared machine belongs to the
 //!   modules it was made with);
-//! - `portal`: the portal's site, served for every `<name>.portal.<domain>` (its server answers every path that is not
-//!   under `/__tidemark/` with its page), with the editor's webviews (Code OSS's `pre/`) under `/__tidemark/webview/`.
+//! - `portal`: the portal's site, laid out as it is served for every name of it (`/index.html` for every path that is
+//!   not a file; its files under `/__tidemark/`, the editor's webviews (Code OSS's `pre/`) under
+//!   `/__tidemark/webview/`; `_headers` for the headers they need).
 //!
 //! It needs what the site is made of built first: the modules, firmware and kernels (`cargo xtask wasm`, `wasm user`,
 //! `linux <isa>`, `firmware`), the editor (`cargo xtask code-oss`) and the demos' prepared machine (`pnpm image` and
@@ -24,10 +25,68 @@ use crate::{MODULES, root};
 /// The file server of the public site, and its relay, unless named.
 const DL: &str = "https://dl.tidemark.sh/";
 const RELAY: &str = "wss://relay.tidemark.sh/";
-/// The portal's site, whose name portals open under (`<name>.portal.tidemark.sh`); the editor's webviews are there
-/// too. The pages that may open portals, unless named: Tidemark's sites.
-const PORTAL: &str = "https://portal.tidemark.sh/";
+/// Where the portal's site answers for a portal of a name (`{name}` in it); the editor's webviews are on the same
+/// server, with the name's label a hash (`{{uuid}}`, as Code OSS names them). The pages that may open portals, unless
+/// named: Tidemark's sites.
+const PORTAL: &str = "https://{name}-portal.tidemark.sh/";
 const PAGES: &str = "https://play.tidemark.sh,https://vm.tidemark.sh";
+
+/// The portal's headers (Cloudflare's `_headers`): its Service Worker's scope is the whole origin; the webviews are
+/// embedded by a cross-origin isolated page.
+const PORTAL_HEADERS: &str = "/__tidemark/sw.js\n  Service-Worker-Allowed: /\n/__tidemark/webview/*\n  \
+                              Cross-Origin-Embedder-Policy: require-corp\n  Cross-Origin-Resource-Policy: cross-origin\n";
+
+/// Code OSS's node modules (`node_modules/`), which Cloudflare's tools leave out of a site (wrangler's Pages and Workers
+/// uploads skip every folder of that name), as `modules/`; its bundles, which find them at `vs/../../node_modules`, told
+/// so.
+fn rename_node_modules(code: &Path) -> Result<(), String> {
+    const FROM: &str = "vs/../../node_modules";
+    const TO: &str = "vs/../../modules";
+    std::fs::rename(code.join("node_modules"), code.join("modules"))
+        .map_err(|e| format!("{}/node_modules: {e}", code.display()))?;
+    let mut told = 0;
+    let mut stack = vec![code.join("out")];
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "js") {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                if text.contains(FROM) {
+                    std::fs::write(&path, text.replace(FROM, TO))
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    told += 1;
+                }
+            }
+        }
+    }
+    if told == 0 {
+        return Err(format!(
+            "no bundle under {} names {FROM}",
+            code.join("out").display()
+        ));
+    }
+    Ok(())
+}
+
+/// The webviews' address for the portal's `template`: its first label, which holds `{name}`, a hash (`{{uuid}}`).
+/// `https://{name}-portal.example.org/` gives `https://{{uuid}}.example.org/__tidemark/webview/`, and
+/// `https://{name}.portal.example.org/` gives `https://{{uuid}}.portal.example.org/__tidemark/webview/`. None if
+/// `{name}` is not in the first label.
+fn webviews_of(template: &str) -> Option<String> {
+    let (scheme, rest) = template.split_once("://")?;
+    let (first, after) = rest.split_once('.')?;
+    if !first.contains("{name}") {
+        return None;
+    }
+    let host_and_port = after.split('/').next()?;
+    Some(format!(
+        "{scheme}://{{{{uuid}}}}.{host_and_port}/__tidemark/webview/"
+    ))
+}
 
 /// The static host's limits: a file's size, a site's files.
 const MAX_FILE: u64 = 25 << 20;
@@ -61,9 +120,12 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
             }
         }
     }
-    // (a portal is `<name>.<the portal's host>`: its scheme, its host, and its port if it names one)
-    let Some((scheme, host)) = portal.trim_end_matches('/').split_once("://") else {
-        eprintln!("dist: --portal {portal}: a URL, as https://portal.example.org/");
+    // (the webviews: the portal's address with the label that holds the name a hash, `{{uuid}}`; Code OSS checks that
+    // a webview's host begins with its hash and a dot)
+    let Some(webviews) = webviews_of(&portal) else {
+        eprintln!(
+            "dist: --portal {portal}: an address with {{name}} in its first label, as https://{{name}}-portal.example.org/"
+        );
         return ExitCode::FAILURE;
     };
     let root = root();
@@ -80,7 +142,6 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
     }
     let assets = format!("{dl}{version}/modules/");
     let prepared = format!("{dl}{version}/prepared/");
-    let webviews = format!("{scheme}://{{{{uuid}}}}.{host}/__tidemark/webview/");
     let env = [
         ("VITE_TIDEMARK_ASSETS", assets.as_str()),
         ("VITE_TIDEMARK_PREPARED", prepared.as_str()),
@@ -107,8 +168,13 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
         &play.join("code-oss"),
         &|_| true,
     );
+    if let Err(why) = rename_node_modules(&play.join("code-oss")) {
+        eprintln!("dist: {why}");
+        return ExitCode::FAILURE;
+    }
     std::fs::write(vm.join("_headers"), HEADERS).expect("write _headers");
-    std::fs::write(play.join("_headers"), format!("{HEADERS}{EDITOR_HEADERS}")).expect("write _headers");
+    std::fs::write(play.join("_headers"), format!("{HEADERS}{EDITOR_HEADERS}"))
+        .expect("write _headers");
     for (site, dir) in [(&vm, "apps/vm"), (&play, "apps/play")] {
         let bundled = match crate::notices::npm(&root, dir) {
             Ok(text) => text,
@@ -141,13 +207,26 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
         );
         std::fs::write(site.join("licenses.txt"), text).expect("write licenses.txt");
     }
-    copy_tree(&root.join("target/portal"), &out.join("portal"), &|_| true);
-    // (the editor's webviews: each on an origin of its own, `<hash>.portal.<domain>`)
+    // (the portal's page at the top, for every path that is not a file; its files, and the editor's webviews, each on
+    // an origin of its own, under /__tidemark/)
+    let portal_out = out.join("portal");
+    copy_tree(
+        &root.join("target/portal"),
+        &portal_out.join("__tidemark"),
+        &|p| p.file_name().is_none_or(|n| n != "index.html"),
+    );
+    std::fs::copy(
+        root.join("target/portal/index.html"),
+        portal_out.join("index.html"),
+    )
+    .expect("copy the portal's page");
     copy_tree(
         &root.join("apps/play/public/code-oss/out/vs/workbench/contrib/webview/browser/pre"),
-        &out.join("portal/webview"),
+        &portal_out.join("__tidemark/webview"),
         &|_| true,
     );
+    std::fs::write(portal_out.join("_headers"), PORTAL_HEADERS)
+        .expect("write the portal's _headers");
     let files = out.join("dl").join(&version);
     // (the modules served, not what was put beside them by hand while measuring)
     copy_tree(&root.join(MODULES), &files.join("modules"), &|p| {

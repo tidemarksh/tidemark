@@ -36,7 +36,7 @@ export function offerEditorHost(vm: Machine, serverPort: number): void {
     portal(port) {
       let url = portals.get(port);
       if (url === undefined) {
-        url = openPortal(vm, port, portalSite === undefined ? {} : { site: portalSite }).url;
+        url = openPortal(vm, port, { site: portalSite }).url;
         portals.set(port, url);
       }
       return url;

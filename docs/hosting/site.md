@@ -2,13 +2,13 @@
 
 `cargo xtask dist` builds the VM app, the demos and the portal, and lays out what each host serves in `target/dist`:
 
-| Directory               | What                                                                                            | Host                            |
-| ----------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------- |
-| `pages/vm`              | the VM app                                                                                      | a static host (`vm.<domain>`)   |
-| `pages/play`            | the demos and their entry page                                                                  | a static host (`play.<domain>`) |
-| `dl/<version>/modules`  | the machines' modules, firmware and kernels                                                     | a file server (`dl.<domain>`)   |
-| `dl/<version>/prepared` | the demos' prepared machines                                                                    | the same file server            |
-| `portal`                | the portal's site: a guest's web server in a tab of its own, for every `<name>.portal.<domain>` | a server of your own            |
+| Directory               | What                                                                                      | Host                            |
+| ----------------------- | ----------------------------------------------------------------------------------------- | ------------------------------- |
+| `pages/vm`              | the VM app                                                                                | a static host (`vm.<domain>`)   |
+| `pages/play`            | the demos and their entry page                                                            | a static host (`play.<domain>`) |
+| `dl/<version>/modules`  | the machines' modules, firmware and kernels                                               | a file server (`dl.<domain>`)   |
+| `dl/<version>/prepared` | the demos' prepared machines                                                              | the same file server            |
+| `portal`                | the portal's site: a guest's web server in a tab of its own, for every name of the portal | a server for every name         |
 
 With them, a relay ([Running a relay](relay.md)) takes the machines to the internet.
 
@@ -20,13 +20,13 @@ workbench (`cargo xtask code-oss`), and the demos' prepared machine (`pnpm image
 
 ```sh
 cargo xtask dist --dl https://dl.example.org/ --relay wss://relay.example.org/ \
-  --portal https://portal.example.org/ --pages https://play.example.org,https://vm.example.org
+  --portal 'https://{name}-portal.example.org/' --pages https://play.example.org,https://vm.example.org
 ```
 
 Without them, the places are tidemark.sh's (`https://dl.tidemark.sh/`, `wss://relay.tidemark.sh/`,
-`https://portal.tidemark.sh/`, and its pages `https://play.tidemark.sh` and `https://vm.tidemark.sh`). `--portal` is
-the portal's site: a portal opens at `<name>.` and its host. `--pages` lists the origins of the pages that may open
-portals (the portal answers no other page).
+`https://{name}-portal.tidemark.sh/`, and its pages `https://play.tidemark.sh` and `https://vm.tidemark.sh`).
+`--portal` is where the portal's site answers for a portal of a name, `{name}` in its first label (`https://{name}.portal.example.org/`
+works as well). `--pages` lists the origins of the pages that may open portals (the portal answers no other page).
 The pages take the large files from `<dl>/<version>/`, with `<version>` the SDK's: a prepared machine belongs to the
 modules it was made with, so a new version goes beside the old one.
 
@@ -81,18 +81,37 @@ module after the copy (`curl -I https://dl.example.org/<version>/modules/gpu/vir
 
 ## The portal
 
-The portal opens a guest's web server at `https://<name>-<port>.portal.<domain>/`: a site of its own for each, so
-that a guest's pages share nothing with the VM app's or with each other. It needs a wildcard certificate
-(`*.portal.<domain>`, for example from Let's Encrypt with a DNS challenge) and a server that answers:
+The portal opens a guest's web server at an address of its own, the name in its first label
+(`https://<name>-portal.<domain>/`, as `--portal` says): a site of its own for each, so that a guest's pages share
+nothing with the VM app's or with each other. The editor's webviews (Code OSS's previews and its extensions' views)
+are on the same server, each at an origin whose first label is a hash: the portal's address with that label replaced
+(`https://<hash>.<domain>/__tidemark/webview/` for `https://{name}-portal.<domain>/`).
 
-- `/__tidemark/sw.js` with the built `sw.js` and the header `Service-Worker-Allowed: /`;
-- `/__tidemark/webview/` with the editor's webviews (Code OSS's previews and its extensions' views, each on an origin of
-  its own under the same wildcard name), with the headers `Cross-Origin-Embedder-Policy: require-corp` and
-  `Cross-Origin-Resource-Policy: cross-origin`, as the demos' page embeds them;
-- every other path under `/__tidemark/` with the built file of that name;
-- every path not under `/__tidemark/` with `index.html`.
+`target/dist/portal` is laid out as it is served, for every one of those names:
 
-With nginx:
+- every path that is not a file is `index.html`;
+- `/__tidemark/sw.js` needs the header `Service-Worker-Allowed: /`, and `/__tidemark/webview/` the headers
+  `Cross-Origin-Embedder-Policy: require-corp` and `Cross-Origin-Resource-Policy: cross-origin` (the demos' page,
+  cross-origin isolated, embeds them). `_headers` says so, in Cloudflare's form.
+
+It needs a certificate for every name: a wildcard. With names in the first label under your domain
+(`<name>-portal.<domain>`, `<hash>.<domain>`), Cloudflare's free certificate covers them. A Worker with only static
+assets serves them:
+
+```jsonc
+// wrangler.jsonc
+{
+  "name": "portal",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "target/dist/portal", "not_found_handling": "single-page-application" },
+  // (every name under the domain; the hosts that are something else are routes without a Worker)
+  "routes": [{ "pattern": "*.example.org/*", "zone_name": "example.org" }],
+}
+```
+
+with a proxied DNS record for `*.<domain>`. On a server of your own, with names under `portal.<domain>`
+(`--portal 'https://{name}.portal.example.org/'`) and a certificate for `*.portal.<domain>` (Let's Encrypt with a DNS
+challenge), nginx:
 
 ```nginx
 server {
@@ -104,18 +123,13 @@ server {
 
     location = /__tidemark/sw.js {
         add_header Service-Worker-Allowed /;
-        try_files /sw.js =404;
     }
     location /__tidemark/webview/ {
         add_header Cross-Origin-Embedder-Policy require-corp;
         add_header Cross-Origin-Resource-Policy cross-origin;
-        rewrite ^/__tidemark/(.*)$ /$1 break;
-    }
-    location /__tidemark/ {
-        rewrite ^/__tidemark/(.*)$ /$1 break;
     }
     location / {
-        try_files /index.html =404;
+        try_files $uri /index.html;
     }
 }
 ```

@@ -1,9 +1,11 @@
 // What a portal's page runs, the guest's pages and the portal's own: the connection to the machine's tab (an iframe of
 // the machine's page's origin, the bridge, hands it), given to the Service Worker when it asks; and WebSocket to this
 // origin made to go to the guest. The Service Worker puts this function into each HTML page of the guest, inline,
-// before the page's own scripts (`pageMain.toString()`): it uses nothing from outside itself.
+// before the page's own scripts (`pageMain.toString()`, called with the portal's name): it uses nothing from outside
+// itself.
 
-export function pageMain(): void {
+/** `name`: the portal's, as its address has it (config.ts, `portalName`). */
+export function pageMain(name: string): void {
   const portalWindow = window as unknown as {
     __tidemarkPortal?: { connect(): Promise<MessagePort | null> };
     WebSocket: typeof WebSocket;
@@ -12,7 +14,6 @@ export function pageMain(): void {
 
   // ---- the connection to the machine's tab, through the bridge
   const bridgeUrl = localStorage.getItem("tidemark-bridge");
-  const name = location.hostname.split(".")[0];
   const bridgeOrigin = bridgeUrl === null ? "" : new URL(bridgeUrl).origin;
   let frame: HTMLIFrameElement | null = null;
   let ready: Promise<void> | null = null;

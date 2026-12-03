@@ -122,7 +122,7 @@ run.onclick = async () => {
     }
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
-  open.href = openPortal(vm, NGINX, portalSite === undefined ? {} : { site: portalSite }).url;
+  open.href = openPortal(vm, NGINX, { site: portalSite }).url;
   open.hidden = false;
   run.disabled = false;
   run.textContent = "Run it again";

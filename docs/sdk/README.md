@@ -133,17 +133,18 @@ needed. `fetch` takes `init.signal` to give up on a server that does not answer.
 
 ## Opening a guest's web server in a tab
 
-`openPortal(machine, port)` gives an address that opens the guest's server in a tab of its own, on an origin of its own
-(`https://<name>.portal.tidemark.sh/`): its pages, their requests and their WebSocket go to the guest through your
-page. Your site serves a small page that calls `portalBridge()` (by default at `/portal-bridge.html`): the portal's tab
-reaches your page through it. The portal lasts while your page and the machine do.
+`openPortal(machine, port, { site })` gives an address that opens the guest's server in a tab of its own, on an
+origin of its own: its pages, their requests and their WebSocket go to the guest through your page. `site` says where
+your portal answers for a name: you serve the portal's site (the built `packages/portal`, for every name under one
+domain, [Hosting the site](../hosting/site.md#the-portal)), which answers your pages only. Your site also serves a small
+page that calls `portalBridge({ site })` (by default at `/portal-bridge.html`): the portal's tab reaches your page
+through it. The portal lasts while your page and the machine do.
 
 ```ts
-const portal = openPortal(vm, 8080);
+const site = (name: string) => `https://${name}-portal.example.org/`;
+const portal = openPortal(vm, 8080, { site });
 window.open(portal.url);
 ```
-
-`site` names a portal of your own (the built `packages/portal`, served for every name under one domain).
 
 ## Prepared machines
 

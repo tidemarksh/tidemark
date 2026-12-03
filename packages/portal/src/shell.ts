@@ -2,7 +2,7 @@
 // portal (its bridge page, given once in the address, if it is one of the pages that may), puts the Service Worker in,
 // gives it a connection to the machine's tab, and loads the page again: the guest's this time.
 
-import { PAGES } from "./config.ts";
+import { PAGES, portalName } from "./config.ts";
 import { pageMain } from "./page.ts";
 
 const say = (text: string) => {
@@ -29,7 +29,11 @@ async function open(): Promise<void> {
     say("This browser runs no Service Worker here, which the portal needs.");
     return;
   }
-  pageMain();
+  if (portalName(location.host) === "") {
+    say(`${location.host} is not a portal's address here.`);
+    return;
+  }
+  pageMain(portalName(location.host));
   const worker = import.meta.env.DEV ? "/__tidemark/src/sw.ts" : "/__tidemark/sw.js";
   await navigator.serviceWorker.register(worker, { type: "module", scope: "/" });
   await navigator.serviceWorker.ready;

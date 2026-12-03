@@ -1,17 +1,10 @@
 import type { PortalSite } from "@tidemarksh/sdk";
 
-/** The portal's site a build names (`cargo xtask dist --portal`): portals open at `<name>.<its host>`. */
-const named = import.meta.env.VITE_TIDEMARK_PORTAL as string | undefined;
+/** Where portals open: the portal's site with `{name}` in it, as a build names it (`cargo xtask dist --portal`); in
+ *  development, the portal's development server (packages/portal) under tm.localhost, the same site as this page's
+ *  address there (play.tm.localhost); otherwise Tidemark's. */
+const template =
+  (import.meta.env.VITE_TIDEMARK_PORTAL as string | undefined) ??
+  (import.meta.env.DEV ? "http://{name}.portal.tm.localhost:5182/" : "https://{name}-portal.tidemark.sh/");
 
-/** Where portals open: in development, the portal's development server (packages/portal) under tm.localhost, the
- *  same site as this page's address there (play.tm.localhost); in a build, the site it names, else the SDK's
- *  (portal.tidemark.sh). */
-export const portalSite: PortalSite | undefined = import.meta.env.DEV
-  ? (name) => `http://${name}.portal.tm.localhost:5182/`
-  : named !== undefined
-    ? (name) => {
-        const site = new URL(named);
-        site.hostname = `${name}.${site.hostname}`;
-        return site.href;
-      }
-    : undefined;
+export const portalSite: PortalSite = (name) => template.replace("{name}", name);

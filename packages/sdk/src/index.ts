@@ -30,14 +30,7 @@ export type {
 export { type GuestWebSocket, connectWebSocket } from "./websocket.ts";
 export type { DiskTools, MachineKind as KindInfo, RawTarget, Relay, UrlCheck } from "./pieces.ts";
 export type { BootDevice, FwCfgItem, RelayLink } from "@tidemarksh/machine";
-export {
-  DEFAULT_PORTAL_SITE,
-  type Portal,
-  type PortalOptions,
-  type PortalSite,
-  openPortal,
-  portalBridge,
-} from "./portal.ts";
+export { type Portal, type PortalOptions, type PortalSite, openPortal, portalBridge } from "./portal.ts";
 
 export const { listKinds, diskTools, testRelay, checkUrl, checkUrlThroughRelay, fetchThroughRelay } =
   piecesFor(webPlatform);

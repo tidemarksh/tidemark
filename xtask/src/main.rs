@@ -714,7 +714,7 @@ fn build_unzstd(root: &Path, hidden: &Hidden, out: &Path) -> bool {
 fn build_download(root: &Path, hidden: &Hidden, out: &Path) -> bool {
     // the download module (TLS and the relay's protocol), for WASI: std's clock and randomness come from the page
     let status = Command::new("cargo")
-        .current_dir(&root)
+        .current_dir(root)
         .env_remove("RUSTFLAGS")
         .env("CARGO_ENCODED_RUSTFLAGS", hidden.rustflags().join("\x1f"))
         // (its C, ring's, too)

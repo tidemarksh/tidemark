@@ -4,6 +4,7 @@
 // with each request, and set from each answer. A Service Worker may be stopped by the browser at any time, and its
 // connection with it: then it asks its pages for a new one.
 
+import { portalName } from "./config.ts";
 import { pageMain } from "./page.ts";
 
 // (the Service Worker's global scope, typed as much as is used: the DOM's types are the pages')
@@ -155,7 +156,7 @@ function answer(reply: MessagePort, request: Request): Promise<Response> {
 /** The page with the portal's script first in its head (before the page's own scripts). */
 async function withScript(response: Response): Promise<Response> {
   const html = await response.text();
-  const tag = `<script>(${pageMain.toString()})();</script>`;
+  const tag = `<script>(${pageMain.toString()})(${JSON.stringify(portalName(location.host))});</script>`;
   const head = /<head(\s[^>]*)?>/i.exec(html);
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
   const at = head !== null ? head.index + head[0].length : doctype !== null ? doctype[0].length : 0;
