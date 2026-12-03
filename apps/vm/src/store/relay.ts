@@ -12,7 +12,7 @@ export interface RelaySettings {
 const KEY = "tidemark.relay";
 
 /** The relay used when none was chosen in this browser: the public site's (VITE_TIDEMARK_RELAY, `cargo xtask dist`). */
-const DEFAULT_RELAY: string | undefined = import.meta.env.VITE_TIDEMARK_RELAY;
+export const DEFAULT_RELAY: string | undefined = import.meta.env.VITE_TIDEMARK_RELAY;
 
 export function readRelaySettings(): RelaySettings | null {
   try {

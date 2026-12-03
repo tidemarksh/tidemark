@@ -5,4 +5,4 @@
 3. Start the machine. It opens in its own tab.
 4. Log in on the terminal or the screen.
 
-For internet access, set a relay on the **Networks** page ([Networks](network.md)).
+Machines reach the internet through the site's relay ([Networks](network.md)).

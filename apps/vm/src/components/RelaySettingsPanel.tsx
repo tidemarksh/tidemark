@@ -4,7 +4,13 @@
 
 import { Show, createSignal } from "solid-js";
 import { testRelay } from "@tidemarksh/sdk";
-import { checkRelayUrl, readRelaySettings, type RelaySettings, writeRelaySettings } from "../store/relay.ts";
+import {
+  DEFAULT_RELAY as defaultRelay,
+  checkRelayUrl,
+  readRelaySettings,
+  type RelaySettings,
+  writeRelaySettings,
+} from "../store/relay.ts";
 
 import { NetworkIcon, SaveIcon } from "../icons.ts";
 import { assetsBase } from "../wasm.ts";
@@ -41,9 +47,25 @@ export function RelaySettingsPanel() {
   return (
     <div class="form relay-settings">
       <p class="hint">
-        A relay carries downloads from servers that do not let this page read their files (Debian's and Ubuntu's own,
-        for example). Run one on this machine with <code>cargo run --release -p tm-relay</code> and set{" "}
-        <code>ws://127.0.0.1:8765/</code>. The relay sees which servers are reached, not what comes over HTTPS.
+        A relay takes the machines to the internet, and carries downloads from servers that do not let this page read
+        their files (Debian's and Ubuntu's own, for example). It sees which servers are reached, not what goes over
+        HTTPS.{" "}
+        <Show when={defaultRelay}>
+          {(url) => (
+            <>
+              This site's relay (<code>{url()}</code>) is used unless you set another.{" "}
+            </>
+          )}
+        </Show>
+        To run your own, see{" "}
+        <a
+          href="https://github.com/tidemarksh/tidemark/blob/main/docs/hosting/relay.md"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Running a relay
+        </a>
+        .
       </p>
       <label class="field">
         <span>Relay URL</span>

@@ -13,6 +13,7 @@ import { type VmConfig, VM_CONFIG_VERSION, migrateVmConfig } from "./config.ts";
 import { type StoreDirectory, openOpfsRoot } from "./directory.ts";
 import { fileNameOf } from "./file-name.ts";
 import { DEFAULT_NETWORK_NAME, type NetworkConfig, NETWORK_CONFIG_VERSION, newNetworkConfig } from "./network.ts";
+import { readRelaySettings } from "./relay.ts";
 
 /** An installer's ISO, a machine's disk, a file to boot directly (a kernel, an initrd), or a cloud image kept as it
  *  was downloaded: the base each new machine's disk is copied from. */
@@ -439,11 +440,15 @@ export class VmStore {
     await (await this.imagesDirectory()).remove(id);
   }
 
-  /** The network a new machine is plugged into: the first one, made ("Default") when there is none. */
+  /** The network a new machine is plugged into: the first one, made ("Default") when there is none; it reaches the
+   *  internet when this browser has a relay (the public site's, by default). */
   async ensureDefaultNetwork(): Promise<NetworkConfig> {
     const networks = await this.listNetworkConfigs();
     if (networks.length > 0) return networks[0];
-    const config = newNetworkConfig(crypto.randomUUID(), DEFAULT_NETWORK_NAME, []);
+    const config = {
+      ...newNetworkConfig(crypto.randomUUID(), DEFAULT_NETWORK_NAME, []),
+      internet: readRelaySettings() !== null,
+    };
     await this.createNetwork(config);
     return config;
   }
