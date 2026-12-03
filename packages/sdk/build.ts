@@ -198,7 +198,8 @@ writeFileSync(
           default: entry("src/index.js"),
         },
       },
-      bin: { tidemark: entry("src/node/cli.js") },
+      // (a bin's path without "./": npm 11 takes "./" there for an error and corrects it on publish)
+      bin: { tidemark: entry("src/node/cli.js").slice(2) },
       dependencies: Object.fromEntries(isas.map((i) => [kernelPackage(i), sdk.version])),
       repository: repository("packages/sdk"),
     },
