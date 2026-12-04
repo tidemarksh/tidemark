@@ -492,12 +492,12 @@ impl Gateway {
         self.udp.retain(|f| f.id != id);
     }
 
-    /// Every stream is gone (the relay's connection ended): every connection is reset.
+    /// Every stream is gone (the relay's connection ended): every connection through the relay is reset. The page's
+    /// own connections and exchanges with the guest never went through it, and go on.
     pub fn reset(&mut self) {
-        for f in &mut self.tcp {
+        for f in self.tcp.iter_mut().filter(|f| !f.inbound) {
             f.remote_end = Some(false);
         }
-        // (the page's own exchanges of datagrams with the guest never went through the relay)
         self.udp.retain(|f| f.inbound);
     }
 

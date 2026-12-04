@@ -315,6 +315,76 @@ fn the_page_connects_to_a_guests_server() {
 }
 
 #[test]
+fn the_relays_end_leaves_the_pages_connection_to_the_guest() {
+    let mut g = Gateway::new(Ipv4Addr::new(10, 0, 1, 0), 24, GW_MAC, GUEST_MAC, 0);
+    let mut guest = Guest::new();
+    let tcp_socket = || {
+        guest_tcp::Socket::new(
+            guest_tcp::SocketBuffer::new(vec![0; 65536]),
+            guest_tcp::SocketBuffer::new(vec![0; 65536]),
+        )
+    };
+    let server = guest.sockets.add(tcp_socket());
+    guest
+        .sockets
+        .get_mut::<guest_tcp::Socket>(server)
+        .listen(25565)
+        .unwrap();
+    // a connection of the guest's own, out through the relay
+    let out = guest.sockets.add(tcp_socket());
+    let cx = guest.iface.context();
+    guest
+        .sockets
+        .get_mut::<guest_tcp::Socket>(out)
+        .connect(cx, IpEndpoint::new(SITE.into(), 80), 49152)
+        .unwrap();
+    assert!(!g.take_frame(&dhcp_request(GUEST), 0));
+    let id = g.connect_guest(25565, 1).unwrap();
+    let mut actions = Vec::new();
+    for t in 1..10 {
+        actions.extend(run_inbound(&mut g, &mut guest, t));
+    }
+    assert!(matches!(actions[..], [Action::Open { port: 80, .. }]));
+    let state = |guest: &Guest, h| guest.sockets.get::<guest_tcp::Socket>(h).state();
+    assert_eq!(state(&guest, server), guest_tcp::State::Established);
+    assert_eq!(state(&guest, out), guest_tcp::State::Established);
+    // the relay's connection ends: the guest's own connection is reset, the page's is not, and the page is told nothing
+    g.reset();
+    let mut actions = Vec::new();
+    for t in 10..20 {
+        actions.extend(run_inbound(&mut g, &mut guest, t));
+    }
+    assert_eq!(state(&guest, out), guest_tcp::State::Closed);
+    assert_eq!(state(&guest, server), guest_tcp::State::Established);
+    assert!(actions.is_empty(), "{actions:?}");
+    // and it goes on both ways
+    g.data(id, b"after", 20);
+    let s = guest.sockets.get_mut::<guest_tcp::Socket>(server);
+    s.send_slice(b"back").unwrap();
+    let mut actions = Vec::new();
+    for t in 20..30 {
+        actions.extend(run_inbound(&mut g, &mut guest, t));
+    }
+    let mut taken = Vec::new();
+    let s = guest.sockets.get_mut::<guest_tcp::Socket>(server);
+    while s.can_recv() {
+        s.recv(|b| {
+            taken.extend_from_slice(b);
+            (b.len(), ())
+        })
+        .unwrap();
+    }
+    assert_eq!(taken, b"after");
+    assert_eq!(
+        actions,
+        [Action::Send {
+            id,
+            data: b"back".to_vec()
+        }]
+    );
+}
+
+#[test]
 fn the_page_exchanges_datagrams_with_a_guests_port() {
     let gateway = Ipv4Addr::new(10, 0, 1, 1);
     let mut g = Gateway::new(Ipv4Addr::new(10, 0, 1, 0), 24, GW_MAC, GUEST_MAC, 0);
