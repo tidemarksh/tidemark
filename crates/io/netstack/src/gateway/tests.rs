@@ -314,6 +314,63 @@ fn the_page_connects_to_a_guests_server() {
     assert!(g.tcp.is_empty());
 }
 
+#[test]
+fn the_page_exchanges_datagrams_with_a_guests_port() {
+    let gateway = Ipv4Addr::new(10, 0, 1, 1);
+    let mut g = Gateway::new(Ipv4Addr::new(10, 0, 1, 0), 24, GW_MAC, GUEST_MAC, 0);
+    assert_eq!(
+        g.connect_guest_udp(19132, 0),
+        None,
+        "the guest's address is not known yet"
+    );
+    assert!(!g.take_frame(&dhcp_request(GUEST), 0));
+    let id = g.connect_guest_udp(19132, 1).unwrap();
+    // the page's datagram reaches the guest's port, from a port of the gateway's address
+    g.data(id, b"ping", 1);
+    let frame = g.next_frame().unwrap();
+    let eth = EthernetFrame::new_checked(&frame[..]).unwrap();
+    assert_eq!(eth.dst_addr(), EthernetAddress(GUEST_MAC));
+    let ip = Ipv4Packet::new_checked(eth.payload()).unwrap();
+    let udp = UdpPacket::new_checked(ip.payload()).unwrap();
+    assert_eq!(
+        (ip.src_addr(), ip.dst_addr(), udp.dst_port()),
+        (gateway, GUEST, 19132)
+    );
+    assert!(udp.verify_checksum(&ip.src_addr().into(), &ip.dst_addr().into()));
+    assert_eq!(udp.payload(), b"ping");
+    let local = udp.src_port();
+    // the guest's answer from that port goes to the page, a datagram as it was, and nothing to the relay
+    let answer = |g: &Gateway, from: u16, data: &[u8]| {
+        g.ethernet_to_gateway(&udp_packet((GUEST, from), (gateway, local), data))
+    };
+    let pong = answer(&g, 19132, b"pong");
+    assert!(g.take_frame(&pong, 2));
+    let other = answer(&g, 19133, b"from another port");
+    assert!(
+        !g.take_frame(&other, 2),
+        "only the port the page exchanges with"
+    );
+    assert_eq!(
+        std::iter::from_fn(|| g.next_action()).collect::<Vec<_>>(),
+        [Action::Send {
+            id,
+            data: b"pong".to_vec()
+        }]
+    );
+    // the relay's connection ending does not end it
+    g.reset();
+    g.data(id, b"still", 3);
+    assert!(g.next_frame().is_some());
+    // nothing either way for a while: its end goes to the page, and the gateway lets go of it
+    g.poll(3 + UDP_IDLE_MS + 1, |_| usize::MAX);
+    assert_eq!(g.next_action(), Some(Action::Close { id }));
+    assert!(g.udp.is_empty());
+    // the page's own end lets go of one at once
+    let id = g.connect_guest_udp(19132, 4).unwrap();
+    g.closed(id, true);
+    assert!(g.udp.is_empty());
+}
+
 /// As `run`, for a guest whose packets go to the gateway's own address (a connection the page opened).
 fn run_inbound(g: &mut Gateway, guest: &mut Guest, t: u64) -> Vec<Action> {
     let mut actions = Vec::new();

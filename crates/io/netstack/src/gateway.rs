@@ -12,7 +12,8 @@
 //!
 //! The page may also connect to a port of the guest ([`Gateway::connect_guest`], the portal's way to the guest's
 //! servers): the gateway connects from its own address, and the connection is a flow as the relay's are, its data
-//! and its end going to the page instead.
+//! and its end going to the page instead. The page exchanges UDP datagrams with a port of the guest the same way
+//! ([`Gateway::connect_guest_udp`]), from a port of the gateway's address, a datagram at a time.
 
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
@@ -131,6 +132,8 @@ struct UdpFlow {
     /// where the guest's datagrams went (the gateway, for DNS): the answers come from there
     shown_as: (Ipv4Addr, u16),
     last_ms: u64,
+    /// the page exchanges datagrams with the guest (`remote` is then the gateway's own end): nothing goes to the relay
+    inbound: bool,
 }
 
 pub struct Gateway {
@@ -249,6 +252,21 @@ impl Gateway {
                 self.poll(now_ms, |_| usize::MAX);
                 return true;
             }
+            // a datagram from the port the page exchanges datagrams with, to the gateway's end of that exchange
+            if ip.next_header() == IpProtocol::Udp
+                && let Ok(udp) = UdpPacket::new_checked(ip.payload())
+                && let Some(f) = self.udp.iter_mut().find(|f| {
+                    f.inbound && f.remote.1 == udp.dst_port() && f.guest_port == udp.src_port()
+                })
+            {
+                f.last_ms = now_ms;
+                let id = f.id;
+                self.actions.push_back(Action::Send {
+                    id,
+                    data: udp.payload().to_vec(),
+                });
+                return true;
+            }
             // DNS for an outside name: to the resolver, answered as if by the gateway
             if ip.next_header() == IpProtocol::Udp
                 && let Ok(udp) = UdpPacket::new_checked(ip.payload())
@@ -352,12 +370,7 @@ impl Gateway {
             tcp::SocketBuffer::new(vec![0u8; TCP_BUFFER]),
         );
         socket.set_nagle_enabled(false);
-        let local = self.next_port;
-        self.next_port = if local == u16::MAX {
-            FIRST_PORT
-        } else {
-            local + 1
-        };
+        let local = self.local_port();
         let cx = self.iface.context();
         socket
             .connect(
@@ -382,6 +395,36 @@ impl Gateway {
         });
         self.poll(now_ms, |_| usize::MAX);
         Some(id)
+    }
+
+    /// Exchange UDP datagrams with the guest's `port` from a port of the gateway's address: the flow's id. `data`
+    /// sends one datagram to the guest; each datagram the guest sends back from that port comes as an `Action::Send`,
+    /// and the flow's end as `Action::Close` (after `UDP_IDLE_MS` with nothing either way). None: the guest's address
+    /// is not known yet (it has sent nothing).
+    pub fn connect_guest_udp(&mut self, port: u16, now_ms: u64) -> Option<u32> {
+        self.guest_ip?;
+        let local = self.local_port();
+        let id = self.id();
+        self.udp.push(UdpFlow {
+            id,
+            guest_port: port,
+            remote: (self.gateway, local),
+            shown_as: (self.gateway, local),
+            last_ms: now_ms,
+            inbound: true,
+        });
+        Some(id)
+    }
+
+    /// The next port of the gateway's address for a flow the page opens to the guest.
+    fn local_port(&mut self) -> u16 {
+        let local = self.next_port;
+        self.next_port = if local == u16::MAX {
+            FIRST_PORT
+        } else {
+            local + 1
+        };
+        local
     }
 
     fn udp_out(
@@ -409,6 +452,7 @@ impl Gateway {
                     remote,
                     shown_as,
                     last_ms: now_ms,
+                    inbound: false,
                 });
                 self.actions.push_back(Action::Open {
                     id,
@@ -453,7 +497,8 @@ impl Gateway {
         for f in &mut self.tcp {
             f.remote_end = Some(false);
         }
-        self.udp.clear();
+        // (the page's own exchanges of datagrams with the guest never went through the relay)
+        self.udp.retain(|f| f.inbound);
     }
 
     fn ethernet(&self, packet: &[u8]) -> Vec<u8> {
