@@ -121,7 +121,7 @@ page, a qcow2 image read from its URL as the guest reads it (HTTP ranges) instea
 | `attachTerminal(terminal)`, `resizeTerminal(cols, rows)`               | the console (xterm.js's Terminal, or anything with write and onData) |
 | `attachScreen(canvas)`, `requestScreenSize(w, h)`, `screenshot()`      | the screen with keyboard and pointer (in a page)                     |
 | `exec(path, args)`, `readFile(path)`, `writeFile(path, data)`          | through the guest agent (below)                                      |
-| `port(n).fetch(path, init)`, `port(n).connect()`                       | HTTP, or a TCP connection, to a port of the guest                    |
+| `port(n).fetch(path, init)`, `port(n).connect()`, `port(n).udp()`      | HTTP, a TCP connection, or UDP datagrams, to a port of the guest     |
 | `on("state" \| "console" \| "log" \| "relay" \| "restored", listener)` | its events                                                           |
 | `relay`, `dispose()`                                                   | the link to the relay; let go of everything                          |
 
@@ -129,7 +129,10 @@ page, a qcow2 image read from its URL as the guest reads it (HTTP ranges) instea
 `userData`), the SDK adds the lines that install and start it. Commands fail after 3 s while it is not running yet.
 
 `port(n)` reaches the guest from your code through the machine's own network, with no server in between and no relay
-needed. `fetch` takes `init.signal` to give up on a server that does not answer.
+needed. `fetch` takes `init.signal` to give up on a server that does not answer. `udp()` exchanges datagrams with the
+port, from a port of the machine's gateway: each `send` is one datagram (of at most 1472 bytes, what a frame of the
+guest's network carries), each piece `onData` gives is one, and the exchange ends (`null`) after 2 minutes with none
+either way.
 
 ## Opening a guest's web server in a tab
 

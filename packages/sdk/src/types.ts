@@ -1,6 +1,6 @@
 // The SDK's public types: what a page or a Node.js program builds a machine from, and what it does with one.
 
-import type { BootDevice, FileAt, FwCfgItem, GuestConnection, RelayLink } from "@tidemarksh/machine";
+import type { BootDevice, FileAt, FwCfgItem, GuestConnection, GuestDatagrams, RelayLink } from "@tidemarksh/machine";
 
 import type { ExecOptions, ExecResult } from "./agent.ts";
 
@@ -142,12 +142,14 @@ export interface TerminalLike {
   readonly rows?: number;
 }
 
-/** A TCP port of the guest, reached from the page. */
+/** A port of the guest, reached from the page. */
 export interface GuestPort {
-  /** HTTP to the port's server (one request a connection; `init.signal` gives up on it) */
+  /** HTTP to the port's TCP server (one request a connection; `init.signal` gives up on it) */
   fetch(path: string, init?: RequestInit): Promise<Response>;
   /** a TCP connection to it */
   connect(): Promise<GuestConnection>;
+  /** UDP datagrams to and from it */
+  udp(): Promise<GuestDatagrams>;
 }
 
 export interface MachineEvents {

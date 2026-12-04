@@ -9,7 +9,7 @@ import type { Machine, MachineOptions, NetOptions } from "../types.ts";
 import { nodePlatform } from "./platform.ts";
 
 export { Agent, AgentError, type AgentPort, type ExecOptions, type ExecResult } from "../agent.ts";
-export { type FileAt, type GuestConnection, file } from "@tidemarksh/machine";
+export { type FileAt, type GuestConnection, type GuestDatagrams, file } from "@tidemarksh/machine";
 export type {
   CloudInitOptions,
   DiskFile,

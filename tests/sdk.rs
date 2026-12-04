@@ -1,7 +1,8 @@
 //! The SDK in Node.js (packages/sdk's Node entry, from the repository's sources): a PC machine and a light machine log
 //! in through cloud-init and their guest agent runs a command; a light machine is suspended to a snapshot and restored
-//! from it (the guest goes on, its disk takes writes); the demos' prepared machines resume through `prepared(url)`
-//! and their servers answer. Each needs the modules built (target/modules), and its images or prepared machine.
+//! from it (the guest goes on, its disk takes writes); a light machine's UDP server answers the program's datagrams
+//! (`port(n).udp()`); the demos' prepared machines resume through `prepared(url)` and their servers answer. Each needs
+//! the modules built (target/modules), and its images or prepared machine.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -85,6 +86,21 @@ fn a_light_machine_is_restored_from_a_snapshot() {
         "the guest did not go on: {r}"
     );
     assert_eq!(r["written"], "kept", "{r}");
+}
+
+#[test]
+#[ignore = "needs Debian's cloud image (TM_IMAGES), the light kernels and the modules built"]
+fn the_program_exchanges_datagrams_with_a_guests_udp_port() {
+    let r = run("udp.mjs", &["x86_64-light", &image(DEBIAN_AMD64)], None);
+    assert_eq!(
+        r["answers"],
+        serde_json::json!([
+            { "bytes": 6, "same": true },
+            { "bytes": 1005, "same": true },
+            { "bytes": 1405, "same": true },
+        ]),
+        "each datagram back whole, as the guest's server sent it"
+    );
 }
 
 /// A prepared machine of the demos (apps/play/public/prepared/<name>), resumed with what is fetched kept in a home of

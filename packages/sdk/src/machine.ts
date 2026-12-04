@@ -444,6 +444,7 @@ class SdkMachine implements Machine {
     return {
       fetch: async (path, init) => fetchOver(await this.running.connect(number), number, path, init),
       connect: () => this.running.connect(number),
+      udp: () => this.running.connectUdp(number),
     };
   }
 
