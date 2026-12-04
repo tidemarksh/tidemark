@@ -82,6 +82,7 @@ interface NetExports {
   tm_relay_take(buf: number, cap: number): number;
   tm_relay_status(): number;
   tm_portal_open(k: number, port: number, now: number): number;
+  tm_portal_open_udp(k: number, port: number, now: number): number;
   tm_portal_send(conn: number, ptr: number, len: number, now: number): void;
   tm_portal_close(conn: number, now: number): void;
   tm_portal_take(buf: number, cap: number): number;
@@ -134,9 +135,10 @@ let portalFlush: () => void = () => {};
 /** The page's connections to the guest's TCP ports (the portal), on a MessagePort between the page and the network
  *  thread: the page asks to open one (`req` names the asking), sends on it and ends it; the thread says which
  *  connection it opened (-1: none: the machine has no card going out, or its guest has sent nothing yet), and passes
- *  on what the guest sends and its end. */
+ *  on what the guest sends and its end. One opened with `udp` exchanges datagrams with the guest's UDP port: each
+ *  `send` is one datagram, and each `data` one. */
 export type PortalRequest =
-  | { op: "open"; req: number; port: number }
+  | { op: "open"; req: number; port: number; udp?: boolean }
   | { op: "send"; conn: number; data: Uint8Array }
   | { op: "close"; conn: number };
 export type PortalEvent =
@@ -360,6 +362,8 @@ export async function runNetwork(
     if (portal !== null) {
       const card = gatewayed[0].k;
       const portalBuf = x.tm_alloc(PORTAL_ROOM) >>> 0;
+      // (the connections that exchange datagrams: what the page sends on one goes whole, as one datagram)
+      const datagrams = new Set<number>();
       portalFlush = () => {
         for (;;) {
           const n = x.tm_portal_take(portalBuf, PORTAL_ROOM);
@@ -374,15 +378,30 @@ export async function runNetwork(
       };
       portal.onmessage = ({ data: m }: MessageEvent<PortalRequest>) => {
         if (m.op === "open") {
-          const conn = x.tm_portal_open(card, m.port, Date.now());
+          const conn = m.udp
+            ? x.tm_portal_open_udp(card, m.port, Date.now())
+            : x.tm_portal_open(card, m.port, Date.now());
+          if (m.udp && conn >= 0) datagrams.add(conn);
           portal.postMessage({ op: "opened", req: m.req, conn } satisfies PortalEvent);
         } else if (m.op === "send") {
-          for (let at = 0; at < m.data.length; at += PORTAL_ROOM) {
-            const piece = m.data.subarray(at, at + PORTAL_ROOM);
-            bytes(portalBuf, piece.length).set(piece);
-            x.tm_portal_send(m.conn, portalBuf, piece.length, Date.now());
+          if (datagrams.has(m.conn)) {
+            // (whole, or not at all: one larger than the room, far larger than the guest's network's frames carry,
+            // is lost, as a datagram may be)
+            if (m.data.length <= PORTAL_ROOM) {
+              bytes(portalBuf, m.data.length).set(m.data);
+              x.tm_portal_send(m.conn, portalBuf, m.data.length, Date.now());
+            }
+          } else {
+            for (let at = 0; at < m.data.length; at += PORTAL_ROOM) {
+              const piece = m.data.subarray(at, at + PORTAL_ROOM);
+              bytes(portalBuf, piece.length).set(piece);
+              x.tm_portal_send(m.conn, portalBuf, piece.length, Date.now());
+            }
           }
-        } else x.tm_portal_close(m.conn, Date.now());
+        } else {
+          datagrams.delete(m.conn);
+          x.tm_portal_close(m.conn, Date.now());
+        }
         relayFlush();
         portalFlush();
       };

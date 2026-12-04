@@ -11,6 +11,7 @@ import {
   AgentQueue,
   type FileAt,
   type GuestConnection,
+  type GuestDatagrams,
   Portal,
   releaseLocks,
 } from "@tidemarksh/machine";
@@ -116,6 +117,8 @@ export interface Machine {
   stopped: Promise<string>;
   /** connect to the guest's TCP `port` (the portal's way to the guest's servers) */
   connect: (port: number) => Promise<GuestConnection>;
+  /** exchange datagrams with the guest's UDP `port` */
+  connectUdp: (port: number) => Promise<GuestDatagrams>;
   /** bytes for the guest agent (qemu-ga, on the port `org.qemu.guest_agent.0`); what it writes */
   agentSend: (bytes: Uint8Array) => void;
   onAgent: (listener: (bytes: Uint8Array) => void) => () => void;
@@ -518,6 +521,8 @@ export function boot(o: BootOptions): Machine {
     },
     connect: (port) =>
       nics.length > 0 ? portal.connect(port) : Promise.reject(new Error("the machine has no network card")),
+    connectUdp: (port) =>
+      nics.length > 0 ? portal.connectUdp(port) : Promise.reject(new Error("the machine has no network card")),
     agentSend: (bytes) => {
       const idle = agentPending.empty;
       agentPending.push(bytes);

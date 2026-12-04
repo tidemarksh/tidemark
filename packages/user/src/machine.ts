@@ -15,6 +15,7 @@ import {
   cloudInitFiles,
   type LightFiles,
   type GuestConnection,
+  type GuestDatagrams,
   type MachinePlaces,
   type RelaySettings,
 } from "@tidemarksh/machine";
@@ -284,6 +285,11 @@ export class UserMachine implements Machine {
   connect(port: number): Promise<GuestConnection> {
     if (this.running === undefined) return Promise.reject(new Error("the machine does not run"));
     return this.running.connect(port);
+  }
+
+  connectUdp(port: number): Promise<GuestDatagrams> {
+    if (this.running === undefined) return Promise.reject(new Error("the machine does not run"));
+    return this.running.connectUdp(port);
   }
 
   readonly agent: AgentPort = {

@@ -22,6 +22,7 @@ import {
   type RelayLink,
   type MachineFiles,
   type GuestConnection,
+  type GuestDatagrams,
   Portal,
   AgentQueue,
 } from "@tidemarksh/machine";
@@ -623,6 +624,11 @@ export class VmMachine implements Machine {
   connect(port: number): Promise<GuestConnection> {
     if (this.portal === undefined) return Promise.reject(new Error("the machine has no network card, or does not run"));
     return this.portal.connect(port);
+  }
+
+  connectUdp(port: number): Promise<GuestDatagrams> {
+    if (this.portal === undefined) return Promise.reject(new Error("the machine has no network card, or does not run"));
+    return this.portal.connectUdp(port);
   }
 
   readonly agent: AgentPort = {

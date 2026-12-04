@@ -3,12 +3,13 @@
 //! network thread owns the relay's WebSocket: it passes every message in (`tm_relay_message`), sends what
 //! `tm_relay_take` gives, and calls `tm_gw_pump` often (the gateways' TCP has timers).
 //!
-//! The page's own connections to a guest's ports (the portal) go through the same gateways: `tm_portal_open`,
-//! `tm_portal_send`, `tm_portal_close`, and what comes back through `tm_portal_take`.
+//! The page's own connections to a guest's ports (the portal) go through the same gateways: `tm_portal_open` (TCP) or
+//! `tm_portal_open_udp` (datagrams), `tm_portal_send`, `tm_portal_close`, and what comes back through
+//! `tm_portal_take`.
 
 use std::collections::VecDeque;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use tm_netstack::gateway::{Action, Gateway, Kind};
@@ -37,6 +38,8 @@ struct State {
     conns: HashMap<u32, (u32, u32)>,
     next_conn: u32,
     portal_out: VecDeque<(u32, Option<Vec<u8>>)>,
+    /// the page's connections that exchange datagrams: what comes for them is passed a datagram at a time, whole
+    datagrams: HashSet<u32>,
 }
 
 /// `tm_relay_status`: the session is being set up (or there is none)
@@ -92,6 +95,7 @@ pub unsafe extern "C" fn tm_gw_start(
         conns: HashMap::new(),
         next_conn: 1,
         portal_out: VecDeque::new(),
+        datagrams: HashSet::new(),
     });
     let g = Gateway::new(
         base.into(),
@@ -343,20 +347,37 @@ fn pump(s: &mut State, now: u64) -> Vec<(u32, Vec<u8>)> {
 /// guest has not been heard from yet.
 #[unsafe(no_mangle)]
 pub extern "C" fn tm_portal_open(k: u32, port: u32, now: f64) -> i32 {
+    portal_open(k, now, false, |g| g.connect_guest(port as u16, now as u64))
+}
+
+/// Exchange UDP datagrams with `port` of the guest behind card `k`: the connection's number, on which each
+/// `tm_portal_send` is one datagram and each piece `tm_portal_take` gives is one; -1 as `tm_portal_open`'s.
+#[unsafe(no_mangle)]
+pub extern "C" fn tm_portal_open_udp(k: u32, port: u32, now: f64) -> i32 {
+    portal_open(k, now, true, |g| {
+        g.connect_guest_udp(port as u16, now as u64)
+    })
+}
+
+fn portal_open(
+    k: u32,
+    now: f64,
+    datagrams: bool,
+    open: impl FnOnce(&mut Gateway) -> Option<u32>,
+) -> i32 {
     let frames = {
         let mut guard = STATE.lock().unwrap();
         let Some(s) = guard.as_mut() else { return -1 };
-        let Some(flow) = s
-            .gateways
-            .get_mut(&k)
-            .and_then(|g| g.connect_guest(port as u16, now as u64))
-        else {
+        let Some(flow) = s.gateways.get_mut(&k).and_then(open) else {
             return -1;
         };
         let conn = s.next_conn;
         s.next_conn = s.next_conn.wrapping_add(1).max(1);
         s.portal.insert((k, flow), conn);
         s.conns.insert(conn, (k, flow));
+        if datagrams {
+            s.datagrams.insert(conn);
+        }
         let frames = pump(s, now as u64);
         (conn, frames)
     };
@@ -364,7 +385,7 @@ pub extern "C" fn tm_portal_open(k: u32, port: u32, now: f64) -> i32 {
     frames.0 as i32
 }
 
-/// Bytes the page sends on connection `conn`.
+/// Bytes the page sends on connection `conn` (one datagram, on one that exchanges datagrams).
 ///
 /// # Safety
 /// `ptr..ptr + len` is memory of this module.
@@ -395,6 +416,7 @@ pub extern "C" fn tm_portal_close(conn: u32, now: f64) {
             return;
         };
         s.portal.remove(&(k, flow));
+        s.datagrams.remove(&conn);
         if let Some(g) = s.gateways.get_mut(&k) {
             g.closed(flow, true);
         }
@@ -404,7 +426,8 @@ pub extern "C" fn tm_portal_close(conn: u32, now: f64) {
 }
 
 /// What came for the page on its connections, one piece at a time, copied to `buf` (room for `cap`): the
-/// connection's number (4 bytes, little-endian), 1 and its data, or 2 for its end; the length. -1: nothing.
+/// connection's number (4 bytes, little-endian), 1 and its data, or 2 for its end; the length. -1: nothing. On a
+/// connection that exchanges datagrams, a piece is one datagram.
 ///
 /// # Safety
 /// `buf` and `cap` are memory of this module.
@@ -412,26 +435,31 @@ pub extern "C" fn tm_portal_close(conn: u32, now: f64) {
 pub unsafe extern "C" fn tm_portal_take(buf: *mut u8, cap: usize) -> i32 {
     let mut guard = STATE.lock().unwrap();
     let Some(s) = guard.as_mut() else { return -1 };
-    let Some((conn, piece)) = s.portal_out.pop_front() else {
-        return -1;
-    };
-    let mut m = conn.to_le_bytes().to_vec();
-    match piece {
-        Some(data) => {
-            // (a piece larger than the room goes in parts)
-            let room = cap.saturating_sub(5);
-            m.push(1);
-            if data.len() > room {
-                m.extend_from_slice(&data[..room]);
-                s.portal_out.push_front((conn, Some(data[room..].to_vec())));
-            } else {
-                m.extend_from_slice(&data);
+    let room = cap.saturating_sub(5);
+    loop {
+        let Some((conn, piece)) = s.portal_out.pop_front() else {
+            return -1;
+        };
+        let mut m = conn.to_le_bytes().to_vec();
+        match piece {
+            // (a datagram is passed whole or not at all: one larger than the room is lost, as a datagram may be. The
+            // guest's frames are of at most 1500 bytes, the page's room of 64 KiB)
+            Some(data) if data.len() > room && s.datagrams.contains(&conn) => continue,
+            Some(data) => {
+                // (a piece of a stream larger than the room goes in parts)
+                m.push(1);
+                if data.len() > room {
+                    m.extend_from_slice(&data[..room]);
+                    s.portal_out.push_front((conn, Some(data[room..].to_vec())));
+                } else {
+                    m.extend_from_slice(&data);
+                }
             }
+            None => m.push(2),
         }
-        None => m.push(2),
+        unsafe { std::ptr::copy_nonoverlapping(m.as_ptr(), buf, m.len()) };
+        return m.len() as i32;
     }
-    unsafe { std::ptr::copy_nonoverlapping(m.as_ptr(), buf, m.len()) };
-    m.len() as i32
 }
 
 /// The relay's Wisp session: `SETTING_UP` (0), `READY` | version, or `REFUSED` | close reason.
