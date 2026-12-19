@@ -46,9 +46,26 @@ export interface Assets {
   ): Machine;
 }
 
+const assetsCache = new WeakMap<Platform, Map<string, Promise<Assets>>>();
+
 /** The kinds served below `base` (`own`: the program named no place, so the platform's own, whose kernels may be
  *  elsewhere). */
-export async function openAssets(base: string, platform: Platform, own = false): Promise<Assets> {
+export function openAssets(base: string, platform: Platform, own = false): Promise<Assets> {
+  let byKey = assetsCache.get(platform);
+  if (byKey === undefined) {
+    byKey = new Map();
+    assetsCache.set(platform, byKey);
+  }
+  const key = `${base}|${own ? "1" : "0"}`;
+  let cached = byKey.get(key);
+  if (cached !== undefined) return cached;
+  cached = loadAssets(base, platform, own);
+  cached.catch(() => byKey.delete(key));
+  byKey.set(key, cached);
+  return cached;
+}
+
+async function loadAssets(base: string, platform: Platform, own = false): Promise<Assets> {
   const json = async <T>(path: string): Promise<T> =>
     JSON.parse(new TextDecoder().decode(await platform.bytes(`${base}${path}`))) as T;
   const [kinds, lightKinds] = await Promise.all([

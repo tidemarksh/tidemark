@@ -89,8 +89,8 @@ export class GuestAgentClient {
     return this.hasDaemon;
   }
 
-  /** Probe `tidemark-agentd` on :7681 first; if guest is still waking, verify via exec then retry :7681. */
-  async detect(): Promise<GuestIdentity> {
+  /** Probe `tidemark-agentd` on :7681 first; if guest is still waking, fast-poll before falling back to exec. */
+  async detect(preferDaemon = false): Promise<GuestIdentity> {
     const pingDaemon = async (timeoutMs: number): Promise<GuestIdentity | null> => {
       try {
         const r = await this.vm.port(AGENT_PORT).fetch("/api/ping", { signal: AbortSignal.timeout(timeoutMs) });
@@ -107,12 +107,23 @@ export class GuestAgentClient {
       return null;
     };
 
-    const direct = await pingDaemon(1500);
-    if (direct) return direct;
+    if (preferDaemon) {
+      // On prepared snapshots tidemark-agentd is already listening in RAM and answers in <10 ms
+      // as soon as memory restore completes — fast-polling avoids a 1.5s timeout + multi-second systemctl exec!
+      const deadline = performance.now() + 4000;
+      while (performance.now() < deadline) {
+        const fast = await pingDaemon(350);
+        if (fast) return fast;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    } else {
+      const direct = await pingDaemon(800);
+      if (direct) return direct;
+    }
 
-    // Guest may still be resuming; wait for qemu-guest-agent, then probe tidemark-agentd once more
+    // Guest may still be resuming or running a stock image without tidemark-agentd
     const fallback = await this.detectViaExec();
-    const afterWake = await pingDaemon(2500);
+    const afterWake = await pingDaemon(1500);
     if (afterWake) return afterWake;
 
     this.hasDaemon = false;

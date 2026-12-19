@@ -57,6 +57,22 @@ function module(url: string): Promise<WebAssembly.Module> {
   return m;
 }
 
+/** Start compiling a module from already-fetched bytes so `UserMachine.start()` reuses it with zero re-fetch or compile wait. */
+export function primeModuleBytes(url: string, bytes: Uint8Array): Promise<WebAssembly.Module> {
+  let m = compiled.get(url);
+  if (m === undefined) {
+    m = WebAssembly.compile(bytes as BufferSource);
+    m.catch(() => compiled.delete(url));
+    compiled.set(url, m);
+  }
+  return m;
+}
+
+/** Pre-fetch and streaming-compile a module in the background (browser only; no-op when `fetch` cannot reach `url`). */
+export function preloadModule(url: string): Promise<WebAssembly.Module> {
+  return module(url);
+}
+
 /** What a light machine runs on besides its configuration and its modules. */
 export interface UserOptions {
   /** the places of a configuration (each start asks: the configuration may have changed) */

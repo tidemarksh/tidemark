@@ -148,19 +148,6 @@ const EMPTY_SERVICES: ServiceStatus = {
   dockerSocketActive: false,
 };
 
-async function preparedExists(url: string): Promise<boolean> {
-  try {
-    const r = await fetch(url);
-    if (!r.ok) return false;
-    const ct = r.headers.get("content-type") ?? "";
-    if (!ct.includes("json")) return false;
-    const data = (await r.json()) as { version?: number; kind?: string };
-    return data?.version === 1 && typeof data?.kind === "string";
-  } catch {
-    return false;
-  }
-}
-
 export const RuntimeProvider: ParentComponent = (props) => {
   const [arch, setArch] = createSignal<IsaArch>(initialArch());
   const [vmState, setVmState] = createSignal<MachineState>("stopped");
@@ -232,18 +219,23 @@ export const RuntimeProvider: ParentComponent = (props) => {
     }
   };
 
-  const resolvePreparedUrl = async (target: IsaArch): Promise<string | null> => {
+  const loadPrepared = async (target: IsaArch, relayUrl: string) => {
     const params = new URLSearchParams(location.search);
     const custom = params.get("prepared");
-    if (custom) return custom;
+    const candidates = custom
+      ? [custom]
+      : target === "x86_64"
+        ? [`${PREPARED}${ARCHES[target].preparedDir}/`, `${PREPARED}demo/`]
+        : [`${PREPARED}${ARCHES[target].preparedDir}/`];
 
-    const primary = `${PREPARED}${ARCHES[target].preparedDir}/`;
-    if (await preparedExists(`${primary}machine.json`)) return primary;
-
-    // Dev fallback for x86_64: reuse existing `prepared/demo/` if `web-x86_64` has not been built yet
-    if (target === "x86_64") {
-      const demo = `${PREPARED}demo/`;
-      if (await preparedExists(`${demo}machine.json`)) return demo;
+    for (const url of candidates) {
+      try {
+        // Skip duplicate pre-flight machine.json fetch: call prepared() directly and fall back on miss.
+        const options = await prepared(url, { net: { relay: relayUrl }, assets: ASSETS });
+        return { url, options };
+      } catch {
+        // try next candidate or fall back to cloud image
+      }
     }
     return null;
   };
@@ -274,20 +266,16 @@ export const RuntimeProvider: ParentComponent = (props) => {
     const relayUrl = new URLSearchParams(location.search).get("relay") ?? RELAY;
 
     try {
-      const preparedUrl = await resolvePreparedUrl(target);
+      setBootSource("prepared");
+      setPhase("resuming");
+      setBootMessage(`Loading ${ARCHES[target].label} memory snapshot…`);
+      const loaded = await loadPrepared(target, relayUrl);
       if (seq !== activeBootSeq) return;
 
+      const preparedUrl = loaded?.url ?? null;
       let vm: Machine;
-      if (preparedUrl) {
-        setBootSource("prepared");
-        setPhase("resuming");
-        setBootMessage(`Loading ${ARCHES[target].label} memory snapshot…`);
-        const options = await prepared(preparedUrl, {
-          net: { relay: relayUrl },
-          assets: ASSETS,
-        });
-        if (seq !== activeBootSeq) return;
-        vm = await createMachine(options);
+      if (loaded) {
+        vm = await createMachine(loaded.options);
       } else {
         setBootSource("cloud");
         setPhase("booting");
@@ -362,10 +350,10 @@ export const RuntimeProvider: ParentComponent = (props) => {
       for (let attempt = 0; attempt < 180; attempt++) {
         if (seq !== activeBootSeq) return;
         try {
-          detected = await agent.detect();
+          detected = await agent.detect(preparedUrl !== null);
           break;
         } catch {
-          await new Promise((r) => setTimeout(r, 250));
+          await new Promise((r) => setTimeout(r, 150));
         }
       }
       if (seq !== activeBootSeq) return;
