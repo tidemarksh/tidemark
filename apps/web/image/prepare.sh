@@ -67,7 +67,7 @@ if ! command -v qemu-img >/dev/null 2>&1; then
   done
 fi
 
-exec node --import "$root/tests/user/ts-loader.mjs" \
+node --import "$root/tests/user/ts-loader.mjs" \
   "$root/packages/sdk/src/node/cli.ts" \
   prepare \
   --arch "$arch" \
@@ -77,3 +77,20 @@ exec node --import "$root/tests/user/ts-loader.mjs" \
   --image "$image" \
   --ready "$ready" \
   --out "$out"
+
+# Content-address snapshot payloads so CDN/browser caches can hold them as `immutable`
+# without ever mixing an old memory.zst/disk.qcow2 with a newer state/machine.json.
+rev=$(sha256sum "$out/state" "$out/memory.zst" | sha256sum | cut -c1-12)
+mv "$out/disk.qcow2" "$out/disk.${rev}.qcow2"
+mv "$out/memory.zst" "$out/memory.${rev}.zst"
+mv "$out/state" "$out/state.${rev}"
+node -e '
+const fs = require("node:fs");
+const [p, rev] = process.argv.slice(1);
+const m = JSON.parse(fs.readFileSync(p, "utf8"));
+m.disk.file = `disk.${rev}.qcow2`;
+m.memory = `memory.${rev}.zst`;
+m.state = `state.${rev}`;
+fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
+' "$out/machine.json" "$rev"
+echo "prepared web-${arch} (rev ${rev})"
