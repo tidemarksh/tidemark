@@ -24,8 +24,11 @@ fi
 #  1. Wait for tidemark-agentd on :7681 and autologin bash on hvc0.
 #  2. Wait for preloaded nginx:alpine image import (images.service) if tarball was present.
 #  3. Stop docker.service & containerd.service (leaving docker.socket listening for on-demand activation!).
-#  4. Drop page caches and zero-scrub free physical RAM pages immediately before suspend so vm.suspend()
-#     skips them and memory.zst stays ultra-compact for fast cold startup!
+#  4. Drop page caches and zero-scrub free physical RAM pages so vm.suspend() skips them
+#     and memory.zst stays ultra-compact.
+#  5. Warm ONLY the minimal hot pages touched in the first second of resume (tidemark-agentd
+#     /api/ping, /api/stats, /api/fs/list and dev shell) so cold browser visits avoid dozens of
+#     serial HTTP Range fetches against disk.qcow2.
 ready='
   curl -fsS -o /dev/null http://127.0.0.1:7681/api/ping &&
   pgrep -u dev -x bash >/dev/null &&
@@ -47,7 +50,11 @@ if scrub > 0:
         m[off] = 1
         m[off] = 0
     m.close()
-"
+" &&
+  curl -fsS -o /dev/null http://127.0.0.1:7681/api/ping &&
+  curl -fsS -o /dev/null http://127.0.0.1:7681/api/stats &&
+  curl -fsS -o /dev/null "http://127.0.0.1:7681/api/fs/list?path=/home/dev" &&
+  su - dev -c "ls /home/dev >/dev/null"
 '
 
 if ! command -v qemu-img >/dev/null 2>&1; then
