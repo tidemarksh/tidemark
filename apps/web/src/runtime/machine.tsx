@@ -65,7 +65,7 @@ export const ARCHES: Record<IsaArch, ArchDescriptor> = {
     kind: "aarch64-light",
     preparedDir: "web-aarch64",
     cloudImage: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-arm64.qcow2",
-    supportsCodeOss: false,
+    supportsCodeOss: true,
   },
   riscv64: {
     id: "riscv64",

@@ -5,9 +5,9 @@ set -eu
 
 arch="${1:-x86_64}"
 case "$arch" in
-  x86_64)  platform="linux/amd64"; with_code_oss=1 ;;
-  aarch64) platform="linux/arm64"; with_code_oss=0 ;;
-  riscv64) platform="linux/riscv64"; with_code_oss=0 ;;
+  x86_64)  platform="linux/amd64"; with_code_oss=1; code_oss_arch="x64" ;;
+  aarch64) platform="linux/arm64"; with_code_oss=1; code_oss_arch="arm64" ;;
+  riscv64) platform="linux/riscv64"; with_code_oss=0; code_oss_arch="" ;;
   *) echo "usage: $0 [x86_64|aarch64|riscv64]" >&2; exit 2 ;;
 esac
 
@@ -22,11 +22,11 @@ cp "$here/Dockerfile" "$here/tidemark-agentd.c" "$context/"
 cp -r "$root/apps/play/image/tutorial" "$context/tutorial"
 
 if [ "$with_code_oss" = "1" ]; then
-  tarball="$root/apps/play/public/code-oss-server-linux-x64.tar.gz"
+  tarball="$root/apps/play/public/code-oss-server-linux-${code_oss_arch}.tar.gz"
   if [ -f "$tarball" ]; then
-    cp --reflink=auto "$tarball" "$context/optional/code-oss-server-linux-x64.tar.gz"
+    cp --reflink=auto "$tarball" "$context/optional/code-oss-server.tar.gz"
   else
-    echo "note: $tarball not found; building without Code OSS server (run cargo xtask code-oss first)" >&2
+    echo "note: $tarball not found; building without Code OSS server (run cargo xtask code-oss ${code_oss_arch} first)" >&2
     with_code_oss=0
   fi
 fi

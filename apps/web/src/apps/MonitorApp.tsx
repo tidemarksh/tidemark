@@ -159,12 +159,12 @@ export function MonitorApp() {
                         ? "Running on :8000"
                         : rt.services().codeOssInstalled
                           ? "Installed (starts on demand when Code OSS opens)"
-                          : "Bundled on x86_64"}
+                          : "Bundled on x86_64 & aarch64"}
                     </div>
                   </div>
                   <Show
                     when={rt.services().codeOssInstalled && !rt.services().codeOssActive}
-                    fallback={<span class="mac-pill">{rt.services().codeOssActive ? "Running" : "x86_64"}</span>}
+                    fallback={<span class="mac-pill">{rt.services().codeOssActive ? "Running" : "x86_64 / aarch64"}</span>}
                   >
                     <button type="button" class="mac-btn" onClick={() => void rt.startService("code-oss")}>
                       Start Now

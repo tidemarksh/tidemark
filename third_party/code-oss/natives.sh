@@ -7,8 +7,9 @@
 set -euo pipefail
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential python3 libkrb5-dev curl xz-utils ca-certificates > /dev/null
-curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" | tar -xJ -C /opt
-export PATH="/opt/node-v$NODE_VERSION-linux-x64/bin:$PATH"
+NODE_ARCH="${NODE_ARCH:-x64}"
+curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-$NODE_ARCH.tar.xz" | tar -xJ -C /opt
+export PATH="/opt/node-v$NODE_VERSION-linux-$NODE_ARCH/bin:$PATH"
 # (the server's dependencies are remote/'s; its pnpmfile reads the build scripts beside it)
 mkdir -p /build
 cp -a /src/remote /build/remote

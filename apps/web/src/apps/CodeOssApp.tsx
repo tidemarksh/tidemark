@@ -32,14 +32,17 @@ export function CodeOssApp(props: { win: DesktopWindow }) {
         <Match when={!canRunEditor()}>
           <div class="mac-empty">
             <MacAppIcon kind="editor" size={56} />
-            <h3>Code OSS server is bundled on x86_64</h3>
+            <h3>Code OSS server is bundled on x86_64 &amp; aarch64</h3>
             <p>
-              Currently running <strong>{rt.archInfo().short}</strong>. Switch to <strong>x86_64</strong> to open Code
-              OSS, or edit files directly in Files.
+              Currently running <strong>{rt.archInfo().short}</strong>. Switch to <strong>x86_64</strong> or{" "}
+              <strong>aarch64</strong> to open Code OSS, or edit files directly in Files.
             </p>
             <div class="mac-btn-row">
               <button type="button" class="mac-btn primary" onClick={() => void rt.switchArch("x86_64")}>
                 <Cpu size={13} /> Switch to x86_64
+              </button>
+              <button type="button" class="mac-btn" onClick={() => void rt.switchArch("aarch64")}>
+                <Cpu size={13} /> Switch to aarch64
               </button>
               <button type="button" class="mac-btn" onClick={() => wm.openApp("files")}>
                 <FolderOpen size={13} /> Open Files

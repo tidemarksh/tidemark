@@ -36,10 +36,10 @@ RUN case "$TARGETARCH" in \
         && apt-get clean && rm -rf /var/lib/apt/lists/*; \
     fi
 
-# Optional Code OSS server (x86_64; disabled at boot, started on-demand when Code OSS window opens)
+# Optional Code OSS server (x86_64 / aarch64; disabled at boot, started on-demand when Code OSS window opens)
 COPY optional/ /tmp/optional/
-RUN if [ "$WITH_CODE_OSS" = "1" ] && [ -f /tmp/optional/code-oss-server-linux-x64.tar.gz ]; then \
-      mkdir -p /opt/code-oss && tar -xzf /tmp/optional/code-oss-server-linux-x64.tar.gz -C /opt/code-oss; \
+RUN if [ "$WITH_CODE_OSS" = "1" ] && [ -f /tmp/optional/code-oss-server.tar.gz ]; then \
+      mkdir -p /opt/code-oss && tar -xzf /tmp/optional/code-oss-server.tar.gz -C /opt/code-oss; \
     fi \
  && if [ -f /tmp/optional/nginx-alpine.tar ]; then \
       mkdir -p /opt/images && mv /tmp/optional/nginx-alpine.tar /opt/images/nginx-alpine.tar; \

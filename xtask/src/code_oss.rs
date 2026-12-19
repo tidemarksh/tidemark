@@ -30,7 +30,17 @@ struct Source {
     about: String,
 }
 
-pub fn code_oss() -> ExitCode {
+pub fn code_oss(only: Option<&str>) -> ExitCode {
+    let arches: Vec<&str> = match only {
+        None => vec!["x64", "arm64"],
+        Some("x64" | "x86_64") => vec!["x64"],
+        Some("arm64" | "aarch64") => vec!["arm64"],
+        Some(other) => {
+            eprintln!("code-oss: unknown arch {other:?} (expected x64 or arm64)");
+            return ExitCode::FAILURE;
+        }
+    };
+    let build_workbench = only.is_none();
     let root = root();
     let text = std::fs::read_to_string(root.join("third_party/code-oss/build.toml"))
         .expect("read third_party/code-oss/build.toml");
@@ -77,65 +87,99 @@ pub fn code_oss() -> ExitCode {
         c.current_dir(&src).args(["-y", &pnpm]).args(args);
         run(&format!("code-oss: {what}"), &mut c)
     };
-    // (the bundles are written beside the source: `../vscode-web`, `../vscode-reh-linux-x64`)
-    if !step("install", &["install", "--frozen-lockfile"])
-        || !step("workbench", &["run", "gulp", "vscode-web-min"])
-        || !step("server", &["run", "gulp", "vscode-reh-linux-x64-min"])
-    {
+    // (the bundles are written beside the source: `../vscode-web`, `../vscode-reh-linux-<arch>`)
+    if !step("install", &["install", "--frozen-lockfile"]) {
         return ExitCode::FAILURE;
     }
-    let out = root.join("apps/play/public/code-oss");
-    let _ = std::fs::remove_dir_all(&out);
-    if let Err(e) = copy(&build.join("vscode-web"), &out) {
-        eprintln!("code-oss: copy to {}: {e}", out.display());
-        return ExitCode::FAILURE;
+    if build_workbench {
+        if !step("workbench", &["run", "gulp", "vscode-web-min"]) {
+            return ExitCode::FAILURE;
+        }
+        let out = root.join("apps/play/public/code-oss");
+        let _ = std::fs::remove_dir_all(&out);
+        if let Err(e) = copy(&build.join("vscode-web"), &out) {
+            eprintln!("code-oss: copy to {}: {e}", out.display());
+            return ExitCode::FAILURE;
+        }
+        // (its license and third-party notices, served with it: the site's licenses.txt points at them)
+        for notice in ["LICENSE.txt", "ThirdPartyNotices.txt"] {
+            if let Err(e) = std::fs::copy(src.join(notice), out.join(notice)) {
+                eprintln!("code-oss: copy {notice}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+        println!(
+            "code-oss: {} {} in {}",
+            b.source.name,
+            b.source.about,
+            out.display()
+        );
     }
-    // (its license and third-party notices, served with it: the site's licenses.txt points at them)
-    for notice in ["LICENSE.txt", "ThirdPartyNotices.txt"] {
-        if let Err(e) = std::fs::copy(src.join(notice), out.join(notice)) {
-            eprintln!("code-oss: copy {notice}: {e}");
+    for arch in arches {
+        let task = format!("vscode-reh-linux-{arch}-min");
+        if !step(&format!("server ({arch})"), &["run", "gulp", &task]) {
+            return ExitCode::FAILURE;
+        }
+        if let Err(e) = server(&root, &b, &build, &src, arch) {
+            eprintln!("code-oss: the server ({arch}): {e}");
             return ExitCode::FAILURE;
         }
     }
-    if let Err(e) = server(&root, &b, &build, &src) {
-        eprintln!("code-oss: the server: {e}");
-        return ExitCode::FAILURE;
-    }
-    println!(
-        "code-oss: {} {} in {}",
-        b.source.name,
-        b.source.about,
-        out.display()
-    );
     ExitCode::SUCCESS
 }
 
 /// The server's tarball: its bundle, the native modules built in the guest's distribution, without what it leaves out.
-fn server(root: &Path, b: &BuildFile, build: &Path, src: &Path) -> Result<(), String> {
-    let bundle = build.join("vscode-reh-linux-x64");
+fn server(root: &Path, b: &BuildFile, build: &Path, src: &Path, arch: &str) -> Result<(), String> {
+    let docker_platform = match arch {
+        "x64" => "linux/amd64",
+        "arm64" => "linux/arm64",
+        other => return Err(format!("unsupported arch {other}")),
+    };
+    let bundle = build.join(format!("vscode-reh-linux-{arch}"));
     let out = |c: &mut Command| -> Result<String, String> {
         let o = c.output().map_err(|e| e.to_string())?;
+        if !o.status.success() {
+            return Err(format!(
+                "command failed ({}): {}",
+                o.status,
+                String::from_utf8_lossy(&o.stderr).trim()
+            ));
+        }
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
     };
-    let version = out(Command::new(bundle.join("node")).arg("--version"))?;
+    let mount = |from: &Path, to: &str, ro: bool| {
+        format!("{}:{to}{}", from.display(), if ro { ":ro" } else { "" })
+    };
+    let version = out(Command::new("docker").args([
+        "run",
+        "--rm",
+        "--platform",
+        docker_platform,
+        "-v",
+        &mount(&bundle, "/bundle", true),
+        &b.natives_on,
+        "/bundle/node",
+        "--version",
+    ]))?;
     let owner = format!(
         "{}:{}",
         out(Command::new("id").arg("-u"))?,
         out(Command::new("id").arg("-g"))?
     );
-    let natives = build.join("natives");
+    let natives = build.join(format!("natives-{arch}"));
     let _ = std::fs::remove_dir_all(&natives);
     std::fs::create_dir_all(&natives).map_err(|e| e.to_string())?;
     let script = root.join("third_party/code-oss/natives.sh");
-    let mount = |from: &Path, to: &str, ro: bool| {
-        format!("{}:{to}{}", from.display(), if ro { ":ro" } else { "" })
-    };
     let mut docker = Command::new("docker");
     docker.args([
         "run",
         "--rm",
+        "--platform",
+        docker_platform,
         "-e",
         &format!("NODE_VERSION={}", version.trim_start_matches('v')),
+        "-e",
+        &format!("NODE_ARCH={arch}"),
         "-e",
         &format!("PNPM_VERSION={}", b.pnpm),
         "-e",
@@ -150,28 +194,31 @@ fn server(root: &Path, b: &BuildFile, build: &Path, src: &Path) -> Result<(), St
         "bash",
         "/natives.sh",
     ]);
-    if !run("code-oss: the server's native modules", &mut docker) {
+    if !run(
+        &format!("code-oss: the server's native modules ({arch})"),
+        &mut docker,
+    ) {
         return Err(format!(
-            "its native modules did not build in {}",
+            "its native modules did not build in {} ({docker_platform})",
             b.natives_on
         ));
     }
     // the bundle again, its native modules replaced, without what it leaves out
-    let packed = build.join("server");
+    let packed = build.join(format!("server-{arch}"));
     let _ = std::fs::remove_dir_all(&packed);
     copy(&bundle, &packed).map_err(|e| e.to_string())?;
     replace_natives(&natives, &natives, &packed.join("node_modules"))?;
     for gone in &b.leave_out {
         let _ = std::fs::remove_dir_all(packed.join(gone));
     }
-    let tarball = root.join("apps/play/public/code-oss-server-linux-x64.tar.gz");
+    let tarball = root.join(format!("apps/play/public/code-oss-server-linux-{arch}.tar.gz"));
     let mut tar = Command::new("tar");
     tar.arg("-czf")
         .arg(&tarball)
         .arg("-C")
         .arg(&packed)
         .arg(".");
-    if !run("code-oss: the server's tarball", &mut tar) {
+    if !run(&format!("code-oss: the server's tarball ({arch})"), &mut tar) {
         return Err("tar failed".into());
     }
     println!("code-oss: the server in {}", tarball.display());

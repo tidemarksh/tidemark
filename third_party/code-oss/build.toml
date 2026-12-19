@@ -5,13 +5,6 @@
 # (`vscode-reh-linux-x64-min`, which runs in the guest), its native modules built again in a container of the guest's
 # distribution (natives.sh), to apps/play/public/code-oss-server-linux-x64.tar.gz.
 
-[source]
-name = "Code OSS"
-url = "https://github.com/microsoft/vscode.git"
-# its tag 1.148.0
-commit = "661626d0e72f97806550790a98fb87116c9db825"
-about = "1.148.0"
-
 # the Node.js major version and the pnpm its release builds with (.nvmrc, package.json's packageManager)
 node = "24"
 pnpm = "12.16.0"
@@ -20,3 +13,10 @@ pnpm = "12.16.0"
 natives_on = "debian:trixie"
 # what the server leaves out: the Copilot extension (169 MB; it needs a GitHub account)
 leave_out = ["extensions/copilot"]
+
+[source]
+name = "Code OSS"
+url = "https://github.com/microsoft/vscode.git"
+# its tag 1.148.0
+commit = "661626d0e72f97806550790a98fb87116c9db825"
+about = "1.148.0"

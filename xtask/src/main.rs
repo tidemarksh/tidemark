@@ -19,7 +19,7 @@ fn main() -> ExitCode {
         Some("bindings") => bindings::bindings(),
         Some("third-party") => third_party::third_party(std::env::args().nth(2).as_deref()),
         Some("linux") => linux::linux(std::env::args().nth(2).as_deref()),
-        Some("code-oss") => code_oss::code_oss(),
+        Some("code-oss") => code_oss::code_oss(std::env::args().nth(2).as_deref()),
         Some("dist") => dist::dist(&std::env::args().skip(2).collect::<Vec<_>>()),
         None | Some("help" | "-h" | "--help") => {
             print_usage();
