@@ -4,8 +4,11 @@
 const named = (import.meta.env.VITE_PORTAL_PAGES as string | undefined)?.split(",").map((o) => o.trim());
 
 export const PAGES: string[] = named ?? [
+  "https://tidemark.sh",
   "https://play.tidemark.sh",
   "https://vm.tidemark.sh",
+  "http://tidemark.tm.localhost:5180",
+  "http://web.tm.localhost:5180",
   "http://play.tm.localhost:5181",
   "http://vm.tm.localhost:5173",
 ];

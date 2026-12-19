@@ -3,11 +3,25 @@
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
-  // (apps/play/public/vm is a link to the VM app's built files)
-  fmt: { printWidth: 120, ignorePatterns: ["apps/play/public/vm/**", "packages/sdk/dist/**"] },
+  // (apps/*/public/vm is a link to the built wasm modules; code-oss is built by xtask)
+  fmt: {
+    printWidth: 120,
+    ignorePatterns: [
+      "apps/play/public/vm/**",
+      "apps/web/public/vm/**",
+      "apps/web/public/code-oss/**",
+      "packages/sdk/dist/**",
+    ],
+  },
   lint: {
     // (the tutorial is the guest's: its TypeScript has its own types, in the demos' machine)
-    ignorePatterns: ["apps/play/public/vm/**", "packages/sdk/dist/**", "apps/play/image/tutorial/**"],
+    ignorePatterns: [
+      "apps/play/public/vm/**",
+      "apps/web/public/vm/**",
+      "apps/web/public/code-oss/**",
+      "packages/sdk/dist/**",
+      "apps/play/image/tutorial/**",
+    ],
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
     rules: { "vite-plus/prefer-vite-plus-imports": "error" },
     options: { typeAware: true, typeCheck: true },

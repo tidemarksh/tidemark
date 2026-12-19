@@ -4,8 +4,9 @@
 
 | Directory               | What                                                                                      | Host                            |
 | ----------------------- | ----------------------------------------------------------------------------------------- | ------------------------------- |
+| `pages/web`             | the main web desktop (`tidemark.sh`, instant multi-ISA Linux desktop)                     | a static host (`<domain>`)      |
 | `pages/vm`              | the VM app                                                                                | a static host (`vm.<domain>`)   |
-| `pages/play`            | the demos and their entry page                                                            | a static host (`play.<domain>`) |
+| `pages/play`            | the classic demos                                                                         | a static host (`play.<domain>`) |
 | `dl/<version>/modules`  | the machines' modules, firmware and kernels                                               | a file server (`dl.<domain>`)   |
 | `dl/<version>/prepared` | the demos' prepared machines                                                              | the same file server            |
 | `portal`                | the portal's site: a guest's web server in a tab of its own, for every name of the portal | a server for every name         |
@@ -24,7 +25,7 @@ cargo xtask dist --dl https://dl.example.org/ --relay wss://relay.example.org/ \
 ```
 
 Without them, the places are tidemark.sh's (`https://dl.tidemark.sh/`, `wss://relay.tidemark.sh/`,
-`https://{name}-portal.tidemark.sh/`, and its pages `https://play.tidemark.sh` and `https://vm.tidemark.sh`).
+`https://{name}-portal.tidemark.sh/`, and its pages `https://tidemark.sh`, `https://play.tidemark.sh` and `https://vm.tidemark.sh`).
 `--portal` is where the portal's site answers for a portal of a name, `{name}` in its first label (`https://{name}.portal.example.org/`
 works as well). `--pages` lists the origins of the pages that may open portals (the portal answers no other page).
 The pages take the large files from `<dl>/<version>/`, with `<version>` the SDK's: a prepared machine belongs to the

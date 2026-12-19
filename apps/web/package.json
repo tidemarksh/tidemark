@@ -1,0 +1,30 @@
+{
+  "name": "@tidemarksh/web",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "preview": "vp preview",
+    "image:x86_64": "sh image/build.sh x86_64",
+    "image:aarch64": "sh image/build.sh aarch64",
+    "image:riscv64": "sh image/build.sh riscv64",
+    "image:all": "sh image/build.sh x86_64 && sh image/build.sh aarch64 && sh image/build.sh riscv64",
+    "prepare:x86_64": "sh image/prepare.sh x86_64",
+    "prepare:aarch64": "sh image/prepare.sh aarch64",
+    "prepare:riscv64": "sh image/prepare.sh riscv64",
+    "prepare:all": "sh image/prepare.sh x86_64 && sh image/prepare.sh aarch64 && sh image/prepare.sh riscv64"
+  },
+  "dependencies": {
+    "@lucide/solid": "1.77.0",
+    "@solidjs/web": "2.0.3",
+    "@tidemarksh/sdk": "workspace:*",
+    "@wterm/dom": "0.6.0",
+    "solid-js": "2.0.3"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.1"
+  }
+}

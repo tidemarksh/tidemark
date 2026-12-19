@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tidemark Code</title>
+    <link rel="stylesheet" href="/code-oss/out/vs/workbench/workbench.web.main.internal.css" />
+    <style>
+      #starting {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        gap: 10px;
+        font:
+          13px system-ui,
+          -apple-system,
+          sans-serif;
+        color: #9bb0c4;
+        background: #0e141c;
+      }
+      @media (prefers-color-scheme: light) {
+        #starting {
+          color: #536475;
+          background: #f3f6f9;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="starting"><span id="step">Starting Code OSS server in Linux…</span></div>
+    <script type="module" src="/src/editor/main.ts"></script>
+  </body>
+</html>

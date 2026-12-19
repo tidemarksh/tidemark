@@ -29,17 +29,21 @@ const RELAY: &str = "wss://relay.tidemark.sh/";
 /// server, with the name's label a hash (`{{uuid}}`, as Code OSS names them). The pages that may open portals, unless
 /// named: Tidemark's sites.
 const PORTAL: &str = "https://{name}-portal.tidemark.sh/";
-const PAGES: &str = "https://play.tidemark.sh,https://vm.tidemark.sh";
+const PAGES: &str = "https://tidemark.sh,https://play.tidemark.sh,https://vm.tidemark.sh";
 
-/// The portal's headers (Cloudflare's `_headers`): its Service Worker's scope is the whole origin; the webviews are
-/// embedded by a cross-origin isolated page.
-const PORTAL_HEADERS: &str = "/__tidemark/sw.js\n  Service-Worker-Allowed: /\n/__tidemark/webview/*\n  \
+/// The portal's headers (Cloudflare's `_headers`): its Service Worker's scope is the whole origin; portal pages can be
+/// embedded inside `tidemark.sh`'s built-in browser (same-site COEP/CORP), and Code OSS webviews are cross-origin.
+const PORTAL_HEADERS: &str = "/*\n  Cross-Origin-Embedder-Policy: require-corp\n  Cross-Origin-Resource-Policy: same-site\n\
+                              /__tidemark/sw.js\n  Service-Worker-Allowed: /\n/__tidemark/webview/*\n  \
                               Cross-Origin-Embedder-Policy: require-corp\n  Cross-Origin-Resource-Policy: cross-origin\n";
 
 /// Code OSS's node modules (`node_modules/`), which Cloudflare's tools leave out of a site (wrangler's Pages and Workers
 /// uploads skip every folder of that name), as `modules/`; its bundles, which find them at `vs/../../node_modules`, told
 /// so.
 fn rename_node_modules(code: &Path) -> Result<(), String> {
+    if code.join("modules").exists() && !code.join("node_modules").exists() {
+        return Ok(());
+    }
     const FROM: &str = "vs/../../node_modules";
     const TO: &str = "vs/../../modules";
     std::fs::rename(code.join("node_modules"), code.join("modules"))
@@ -99,8 +103,10 @@ const HEADERS: &str =
 const EDITOR_HEADERS: &str =
     "/code-oss/*\n  Access-Control-Allow-Origin: *\n  Cross-Origin-Resource-Policy: cross-origin\n";
 
-/// The demos' prepared machines (apps/play/public/prepared/<name>).
+/// The demos' prepared machines (apps/play/public/prepared/<name>), and optional multi-arch web snapshots
+/// (apps/web/public/prepared/web-<arch>).
 const PREPARED: [&str; 1] = ["demo"];
+const WEB_PREPARED: [&str; 3] = ["web-x86_64", "web-aarch64", "web-riscv64"];
 
 pub(crate) fn dist(args: &[String]) -> ExitCode {
     let mut dl = DL.to_string();
@@ -150,7 +156,7 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
         ("VITE_TIDEMARK_WEBVIEWS", webviews.as_str()),
         ("VITE_PORTAL_PAGES", pages.as_str()),
     ];
-    for dir in ["apps/vm", "apps/play", "packages/portal"] {
+    for dir in ["apps/vm", "apps/play", "apps/web", "packages/portal"] {
         if !pnpm_build(&root, dir, &env) {
             return ExitCode::FAILURE;
         }
@@ -160,22 +166,29 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
     let _ = std::fs::remove_dir_all(&out);
     let vm = out.join("pages/vm");
     let play = out.join("pages/play");
+    let web = out.join("pages/web");
     copy_tree(&root.join("target/vm"), &vm, &|_| true);
     copy_tree(&root.join("target/play"), &play, &|_| true);
-    // (the editor's workbench: Code OSS's web build)
-    copy_tree(
-        &root.join("apps/play/public/code-oss"),
-        &play.join("code-oss"),
-        &|_| true,
-    );
-    if let Err(why) = rename_node_modules(&play.join("code-oss")) {
-        eprintln!("dist: {why}");
-        return ExitCode::FAILURE;
+    copy_tree(&root.join("target/web"), &web, &|_| true);
+    // (the editor's workbench: Code OSS's web build, shared by play and web)
+    let code_oss_src = if root.join("apps/web/public/code-oss/out").exists() {
+        root.join("apps/web/public/code-oss")
+    } else {
+        root.join("apps/play/public/code-oss")
+    };
+    for site in [&play, &web] {
+        copy_tree(&code_oss_src, &site.join("code-oss"), &|_| true);
+        if let Err(why) = rename_node_modules(&site.join("code-oss")) {
+            eprintln!("dist: {why}");
+            return ExitCode::FAILURE;
+        }
     }
     std::fs::write(vm.join("_headers"), HEADERS).expect("write _headers");
     std::fs::write(play.join("_headers"), format!("{HEADERS}{EDITOR_HEADERS}"))
         .expect("write _headers");
-    for (site, dir) in [(&vm, "apps/vm"), (&play, "apps/play")] {
+    std::fs::write(web.join("_headers"), format!("{HEADERS}{EDITOR_HEADERS}"))
+        .expect("write _headers");
+    for (site, dir) in [(&vm, "apps/vm"), (&play, "apps/play"), (&web, "apps/web")] {
         let bundled = match crate::notices::npm(&root, dir) {
             Ok(text) => text,
             Err(why) => {
@@ -183,7 +196,7 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let editor = if dir == "apps/play" {
+        let editor = if dir == "apps/play" || dir == "apps/web" {
             "The editor's workbench is Code OSS (MIT): its license and third-party notices are code-oss/LICENSE.txt and \
              code-oss/ThirdPartyNotices.txt. The demos' machines run Debian 13 (the Docker demo's also holds nginx's \
              official image, on Alpine Linux): each package's license is in the machine's /usr/share/doc/<package>/\
@@ -221,7 +234,7 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
     )
     .expect("copy the portal's page");
     copy_tree(
-        &root.join("apps/play/public/code-oss/out/vs/workbench/contrib/webview/browser/pre"),
+        &code_oss_src.join("out/vs/workbench/contrib/webview/browser/pre"),
         &portal_out.join("__tidemark/webview"),
         &|_| true,
     );
@@ -240,9 +253,15 @@ pub(crate) fn dist(args: &[String]) -> ExitCode {
             &|_| true,
         );
     }
+    for name in WEB_PREPARED {
+        let src = root.join("apps/web/public/prepared").join(name);
+        if src.join("machine.json").exists() {
+            copy_tree(&src, &files.join("prepared").join(name), &|_| true);
+        }
+    }
 
     let mut ok = true;
-    for site in [&vm, &play] {
+    for site in [&vm, &play, &web] {
         let (count, bytes, over) = survey(site);
         println!(
             "{}: {count} files, {} MiB",
