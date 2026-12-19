@@ -31,10 +31,9 @@ const RELAY: &str = "wss://relay.tidemark.sh/";
 const PORTAL: &str = "https://{name}-portal.tidemark.sh/";
 const PAGES: &str = "https://tidemark.sh,https://play.tidemark.sh,https://vm.tidemark.sh";
 
-/// The portal's headers (Cloudflare's `_headers`): its Service Worker's scope is the whole origin; portal pages can be
-/// embedded inside `tidemark.sh`'s built-in browser (same-site COEP/CORP), and Code OSS webviews are cross-origin.
-const PORTAL_HEADERS: &str = "/*\n  Cross-Origin-Embedder-Policy: require-corp\n  Cross-Origin-Resource-Policy: same-site\n\
-                              /__tidemark/sw.js\n  Service-Worker-Allowed: /\n/__tidemark/webview/*\n  \
+/// The portal's headers (Cloudflare's `_headers`): its Service Worker's scope is the whole origin; the webviews are
+/// embedded by a cross-origin isolated page.
+const PORTAL_HEADERS: &str = "/__tidemark/sw.js\n  Service-Worker-Allowed: /\n/__tidemark/webview/*\n  \
                               Cross-Origin-Embedder-Policy: require-corp\n  Cross-Origin-Resource-Policy: cross-origin\n";
 
 /// Code OSS's node modules (`node_modules/`), which Cloudflare's tools leave out of a site (wrangler's Pages and Workers
@@ -324,7 +323,11 @@ fn check_inputs(root: &Path) -> Result<(), String> {
             "cargo xtask wasm user and cargo xtask linux <isa>",
         ),
         (
-            root.join("apps/play/public/code-oss/out"),
+            if root.join("apps/web/public/code-oss/out").exists() {
+                root.join("apps/web/public/code-oss/out")
+            } else {
+                root.join("apps/play/public/code-oss/out")
+            },
             "cargo xtask code-oss",
         ),
     ];

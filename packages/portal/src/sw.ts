@@ -135,13 +135,6 @@ function answer(reply: MessagePort, request: Request): Promise<Response> {
           headers.delete("content-length");
         }
         const page = request.destination === "document" || request.destination === "iframe";
-        // Allow embedding portal origins inside same-site COEP pages (tidemark.sh built-in browser).
-        if (!headers.has("cross-origin-resource-policy")) {
-          headers.set("cross-origin-resource-policy", "same-site");
-        }
-        if (page && !headers.has("cross-origin-embedder-policy")) {
-          headers.set("cross-origin-embedder-policy", "require-corp");
-        }
         const response = new Response(stream, { status, statusText: m.statusText, headers });
         if (stream !== null && page && headers.get("content-type")?.includes("text/html")) {
           void withScript(response).then(resolve);
