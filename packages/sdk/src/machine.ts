@@ -103,12 +103,20 @@ export async function makeMachine(platform: Platform, options: MachineOptions): 
       name = await nameOf(url);
       file = platform.cache(name);
       if (lazy && typeof XMLHttpRequest !== "undefined") {
-        const head = await fetch(url, { method: "HEAD" });
-        const size = Number(head.headers.get("Content-Length"));
-        if (!head.ok || !(size > 0)) throw new Error(`${url}: its size is not known (${head.status})`);
+        // Single Range GET returns both the 32-byte qcow2 header and total size via Content-Range (saves 1 RTT vs HEAD+GET).
+        const [first, hasFile] = await Promise.all([
+          fetch(url, { headers: { Range: "bytes=0-31" } }),
+          platform.exists(file),
+        ]);
+        const cr = first.headers.get("Content-Range");
+        let size = cr ? Number(/\/(\d+)$/.exec(cr)?.[1] ?? 0) : Number(first.headers.get("Content-Length") ?? 0);
+        if (!first.ok || !(size > 0)) {
+          const head = await fetch(url, { method: "HEAD" });
+          size = Number(head.headers.get("Content-Length"));
+          if (!head.ok || !(size > 0)) throw new Error(`${url}: its size is not known (${head.status})`);
+        }
         remote = { url, size, fetched: platform.cache(`${name}.fetched`) };
-        if (!(await platform.exists(file))) await platform.write(file, new Uint8Array(0));
-        const first = await fetch(url, { headers: { Range: "bytes=0-31" } });
+        if (!hasFile) await platform.write(file, new Uint8Array(0));
         const bytes = qcow2Size(new Uint8Array(await first.arrayBuffer()));
         if (bytes === undefined) throw new Error(`${url}: an image read as it is read is a qcow2 image`);
         return { file, name, qcow2: true, bytes, remote };

@@ -39,7 +39,7 @@ export interface MachinePlaces {
   readonly saveAt: { memory: FileAt; state: FileAt; gpu: FileAt } | null;
   /** the machine's saved state and where its memory (and its GPU renderer's contents) are, if it is to go on from
    *  them */
-  savedState(): Promise<{ state: Uint8Array; memory: FileAt; gpu?: FileAt } | null>;
+  savedState(): Promise<{ state: Uint8Array; memory: FileAt; memoryBytes?: Uint8Array; gpu?: FileAt } | null>;
   /** the machine was saved and stopped */
   saved(): Promise<void>;
   /** the machine went on from its saved state: it is not to be used again */

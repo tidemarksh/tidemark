@@ -128,7 +128,7 @@ export interface CpuStart {
   /** where the machine's state goes when it is saved (Suspend: its memory, and the rest), and the state it starts
    *  from instead of booting (the memory's file and the state's bytes) */
   save: { memory: FileAt; state: FileAt } | null;
-  restore: { memory: FileAt; state: Uint8Array } | null;
+  restore: { memory: FileAt; memoryBytes?: Uint8Array; state: Uint8Array } | null;
 }
 
 /** Another CPU's thread is told to enter the kernel on the CPU's idle task (arch/wasm/kernel/smp.c). */

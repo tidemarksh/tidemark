@@ -9,7 +9,22 @@ import { preloadModule, primeModuleBytes } from "@tidemarksh/user/machine";
 import { openAssets } from "./kinds.ts";
 import type { Platform } from "./platform.ts";
 import type { MachineOptions, NetOptions } from "./types.ts";
-import { unzstd } from "./unzstd.ts";
+import { streamToShared, unzstd, unzstdToShared } from "./unzstd.ts";
+
+/** Expected uncompressed byte length of the sparse memory pieces from a packed `state` header. */
+function expectedMemoryBytes(state: Uint8Array): number {
+  try {
+    const n = new DataView(state.buffer, state.byteOffset, state.byteLength).getUint32(0, true);
+    const header = JSON.parse(new TextDecoder().decode(state.subarray(4, 4 + n))) as {
+      version?: number;
+      pieces?: number[];
+    };
+    if (header.version === 2 && Array.isArray(header.pieces)) return header.pieces.length * (1 << 20);
+  } catch {
+    // fall back to dynamic growth
+  }
+  return 64 << 20;
+}
 
 /** What a prepared machine's machine.json says. */
 interface PreparedMachine {
@@ -83,11 +98,40 @@ export async function preparedOptions(
     }
   })();
 
-  const prepareMemory = (async () => {
-    if (await platform.exists(memory)) return;
+  const statePromise = platform.bytes(new URL(m.state, at).href);
+
+  const prepareMemory = (async (): Promise<Uint8Array | undefined> => {
+    if (await platform.exists(memory)) return undefined;
     // (compressed: zstd (.zst, with a window no browser decodes by itself) or gzip; a server may send it as it is, or
     // say it is encoded so, which the browser undoes itself)
     const zstd = m.memory.endsWith(".zst");
+    if (!platform.paths) {
+      // Browser fast-path: decompress directly into a SharedArrayBuffer (~300 ms vs ~6 s OPFS createWritable)
+      // so the VM starts immediately from RAM, then persist to OPFS in the background for instant repeat visits.
+      const [response, stateBytes, unzstdWasm] = await Promise.all([
+        fetch(new URL(m.memory, at)),
+        statePromise,
+        zstd ? platform.bytes(assets.unzstdWasm) : Promise.resolve(null),
+      ]);
+      if (!response.ok || response.body === null) throw new Error(`${m.memory}: ${response.status}`);
+      const expected = expectedMemoryBytes(stateBytes);
+      const encoded = response.headers.get("content-encoding")?.includes(zstd ? "zstd" : "gzip") ?? false;
+      const bytes = encoded
+        ? await streamToShared(response.body, expected)
+        : zstd
+          ? await unzstdToShared(unzstdWasm!, response.body, expected)
+          : await streamToShared(
+              response.body.pipeThrough(new DecompressionStream("gzip") as ReadableWritablePair<Uint8Array, Uint8Array>),
+              expected,
+            );
+      // Persist to OPFS in the background after the VM is awake so cold boot has zero disk I/O contention.
+      setTimeout(() => {
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        void platform.write(memory, copy).catch(() => {});
+      }, 2000);
+      return bytes;
+    }
     const [response, decoder] = await Promise.all([
       fetch(new URL(m.memory, at)),
       zstd ? platform.bytes(assets.unzstdWasm).then((wasm) => unzstd(wasm)) : new DecompressionStream("gzip"),
@@ -98,13 +142,10 @@ export async function preparedOptions(
       memory,
       encoded ? response.body : response.body.pipeThrough(decoder as ReadableWritablePair<Uint8Array, Uint8Array>),
     );
+    return undefined;
   })();
 
-  const [, , state] = await Promise.all([
-    verifyModules,
-    prepareMemory,
-    platform.bytes(new URL(m.state, at).href),
-  ]);
+  const [, memoryBytes, state] = await Promise.all([verifyModules, prepareMemory, statePromise]);
 
   return {
     kind: m.kind,
@@ -113,7 +154,7 @@ export async function preparedOptions(
     // (the disk as it was prepared, at its URL, fetched as the machine reads it: the machine's disk is over it)
     disks: [{ image: new URL(m.disk.file, at).href, lazy: true }],
     nic: { mac: m.mac, subnet: m.subnet },
-    restore: { state, memory },
+    restore: memoryBytes !== undefined ? { state, memory, memoryBytes } : { state, memory },
     ...(more.net !== undefined ? { net: more.net } : {}),
     ...(more.assets !== undefined ? { assets: more.assets } : {}),
   };

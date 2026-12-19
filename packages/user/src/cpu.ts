@@ -75,12 +75,21 @@ async function start(s: CpuStart) {
         `the saved machine had ${saved.header.cpus} CPUs and ${saved.header.bytes} bytes of memory, not ${s.cpus} and ${memory.buffer.byteLength}`,
       );
     // (its pieces that are not zeros, one after another; the memory is zeros elsewhere)
-    const f = await openFile(s.restore.memory);
-    saved.header.pieces.forEach((piece, k) => {
-      if (!f.read(k * PIECE, new Uint8Array(memory.buffer, piece * PIECE, PIECE)))
+    if (s.restore.memoryBytes !== undefined) {
+      const src = s.restore.memoryBytes;
+      if (src.byteLength < saved.header.pieces.length * PIECE)
         throw new Error("the saved memory is shorter than it was");
-    });
-    f.close();
+      saved.header.pieces.forEach((piece, k) => {
+        new Uint8Array(memory.buffer, piece * PIECE, PIECE).set(src.subarray(k * PIECE, (k + 1) * PIECE));
+      });
+    } else {
+      const f = await openFile(s.restore.memory);
+      saved.header.pieces.forEach((piece, k) => {
+        if (!f.read(k * PIECE, new Uint8Array(memory.buffer, piece * PIECE, PIECE)))
+          throw new Error("the saved memory is shorter than it was");
+      });
+      f.close();
+    }
   }
   const engine = new EngineThread(s.engine.module, engineMemory(), memory, s.engine.shared, null, s.mods, log);
   const make = engine.exports as unknown as EngineMake;

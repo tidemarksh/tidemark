@@ -84,7 +84,7 @@ export interface BootOptions {
    *  state to go on from instead of booting (its memory's file and the other file's bytes; the same disks, cards,
    *  CPUs and memory) */
   saveTo?: { memory: FileAt; state: FileAt };
-  restore?: { memory: FileAt; state: Uint8Array };
+  restore?: { memory: FileAt; memoryBytes?: Uint8Array; state: Uint8Array };
   /** the saved state was taken (its files are not needed any more) */
   restored?: () => void;
   /** the size of the guest's memory, in MiB, and the number of CPUs (default 1) */
@@ -274,7 +274,7 @@ export function boot(o: BootOptions): Machine {
         ...(d.remote ? [d.remote.fetched] : []),
       ]);
       if (o.saveTo !== undefined) files.push(o.saveTo.memory, o.saveTo.state);
-      if (o.restore !== undefined) files.push(o.restore.memory);
+      if (o.restore !== undefined && o.restore.memoryBytes === undefined) files.push(o.restore.memory);
       void releaseLocks(files).finally(() => resolve(why));
     };
     cpu.onmessage = ({ data }) => {

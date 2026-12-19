@@ -73,6 +73,8 @@ export interface NetworkOptions {
 export interface Snapshot {
   state: Uint8Array;
   memory: FileAt;
+  /** Optional already-decompressed sparse memory buffer (used by `prepared()` on cold visits to boot straight from RAM while persisting to OPFS in the background). */
+  memoryBytes?: Uint8Array;
   /** a VirGL GPU's renderer's contents (written only if the guest used its 3D) */
   gpu?: FileAt;
 }
